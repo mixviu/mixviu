@@ -562,7 +562,11 @@ fn timed_out_input_fifo_opens_do_not_leak_threads() {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_deadline_stdin_writers_are_joined() {
-    let count = "to_number(trim(run_argv([\"sh\", \"-c\", \"awk '/^Threads:/ {print $2}' /proc/$PPID/status\"]).stdout))";
+    // Do not launch a captured run_argv to observe the count: its two drain
+    // threads race the observer child, so before/after can differ by two even
+    // when every stdin writer was joined. Read from the process under test
+    // without creating any observer threads. Keep the existing growth bound.
+    let count = "to_number(trim(split(split(read_file(\"/proc/self/status\"), \"Threads:\")[1], \"\\n\")[0]))";
     let mut source = format!("$before = {count}\n");
     for _ in 0..4 {
         source.push_str(
