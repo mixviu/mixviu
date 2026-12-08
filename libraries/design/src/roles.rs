@@ -178,7 +178,8 @@ mod tests {
                     result.candidate.dictionary().colours.primitives["palette.background.1"],
                 );
                 let accent = crate::resolved_accent(&result.candidate).unwrap();
-                let (_, prompt_surface, _) = crate::surface::shared(&result.candidate.dictionary().colours, mode);
+                let (_, prompt_surface, _) =
+                    crate::surface::shared(&result.candidate.dictionary().colours, mode);
                 let prompt_surface = SrgbColour::from_linear(prompt_surface);
                 let prompt = term_prompt(accent, prompt_surface);
                 let ratio = contrast_ratio(prompt.to_linear(), prompt_surface.to_linear());
