@@ -939,6 +939,15 @@ fn reconcile_safe($s, $name, $force)
 end
 
 fn rescan($s, $force)
+  $began = monotonic()
+  try
+    return rescan_inner($s, $force)
+  finally
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"rescan", start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+  end
+end
+
+fn rescan_inner($s, $force)
   $s = load_state($s)
   if not $s.state_ok then
     $s.diagnostic = $s.state_error
@@ -1482,18 +1491,18 @@ fn rewrite_install($source, $name, $panel)
   return $text .. "---\n" .. $d.body
 end
 
-fn stage($s, $template, $name)
+fn stage($s, $template, $name, $with_cache = false)
   if not valid_name($template) then fail("SCENES_TEMPLATE", "invalid template name", {}) end
   $src = $s.templates .. "/" .. $template
   if not is_dir($src) or stat($src, {follow_symlinks:false}).is_symlink then fail("SCENES_TEMPLATE", "shipped template is unavailable", {template:$template}) end
   -- Only this staging validation sees it (a local copy of the state).
   $s.staging_template = $template
-  return stage_from($s, $src, $name, nil)
+  return stage_from($s, $src, $name, nil, $with_cache)
 end
 
 -- Copy a template or a user installation into a fresh .stage-<uuid>, rewrite
 -- it to $name, and validate it exactly as it will be mounted.
-fn stage_from($s, $src, $name, $panel)
+fn stage_from($s, $src, $name, $panel, $with_cache = false)
   if not is_dir($src) or stat($src, {follow_symlinks:false}).is_symlink then fail("SCENES_FILES", "stage source must be a real directory", {file:$src}) end
   -- Templates are data and optional code, not filesystem aliases.
   for each $path in walk($src, {follow_symlinks:false, include_dirs:true})
@@ -1513,6 +1522,7 @@ fn stage_from($s, $src, $name, $panel)
     remove_dir($dst)
     raise($error.code, $message, $error.details)
   end
+  if $with_cache then return {dir:$dst, library_checked:$s.library_checked} end
   return $dst
 end
 
@@ -2977,6 +2987,15 @@ fn prune_upgrades($s)
 end
 
 fn upgrade($s, $retry = false)
+  $began = monotonic()
+  try
+    return upgrade_inner($s, $retry)
+  finally
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+  end
+end
+
+fn upgrade_inner($s, $retry)
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
   -- or perform a recovery/inventory pass when it has nothing left to upgrade.
@@ -3001,7 +3020,11 @@ fn upgrade($s, $retry = false)
     try
       require_review_capacity($s, $name)
       $origin = $s.desired.origins[$name]
-      $tmp = stage($s, $origin, $name)
+      -- Mix copies state into staging. Carry successful library checks back
+      -- to this pass before staging another scene (including reset_scene).
+      $staged = stage($s, $origin, $name, true)
+      $tmp = $staged.dir
+      $s.library_checked = $staged.library_checked
       $new = template_record($tmp, $origin)
       remove_dir($tmp)
       $tmp = nil
