@@ -247,6 +247,30 @@ fn ready($target, $command)
   end
   raise("PANEL_LIVE", "readiness deadline: " .. $target .. "; last reply: " .. to_string($last))
 end
+-- Live panel publication and loader refreshes can invalidate a snapshot before
+-- its action arrives. SCENES_STALE is refused before any plan steps run, so
+-- only that refusal is safe to retry with a fresh snapshot. Keep conflicts and
+-- partial-plan failures fatal: repeating them could conceal a broken fence.
+fn editor_action($selection, $action)
+  for $attempt=1 to 5
+    $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+    try
+      return rpc("scenes", "scenes.editor.action", merge($action,{selection:$selection,state_token:$editor.state_token}))
+    catch $message, $error
+      $details = $error.details ?? {}
+      $reply = $details.reply
+      if type($reply) == "string" then
+        try $reply = json_parse($reply) catch $invalid $reply = nil end
+      end
+      $failure = if type($reply) == "map" then $reply.failure else nil end
+      if ($error.code != "PANEL_LIVE_RPC" or $details.rc != 10 or
+        type($failure) != "map" or $failure.code != "SCENES_STALE" or $attempt == 5) then
+        raise($error.code, $message, $error.details)
+      end
+      print("PANEL_EDITOR_STALE_RETRY action=" .. $action.action .. " attempt=" .. to_string($attempt))
+    end
+  end
+end
 fn notice_matches($n, $snapshot)
   return $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision and $n.output == $snapshot.output and $n.panels.left.mapped == $snapshot.panels.left.mapped
 end
@@ -684,13 +708,7 @@ fn page_order_case()
   for $name in ["launcher","calendar"]
     $prior = load_data($root .. "/profile/desktop.conf.mix").values
     $selection = {view:"arrange",scene:$name}
-    $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
-    $moved = nil
-    try
-      $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"bottom",selection:$selection,state_token:$editor.state_token})
-    catch $why
-      check(false, "unmanaged Arrange move refused: " .. to_string($why))
-    end
+    $moved = editor_action($selection, {action:"move",edge:"bottom"})
     check(contains($moved.panels.bottom.pages,"scene-" .. $name), "unmanaged Arrange move did not reach managed edge")
     check(deep_eq(load_data($root .. "/profile/desktop.conf.mix").values,merge($prior,{"shell.panels.bottom.pages":$moved.panels.bottom.declared})), "unmanaged Arrange move wrote outside the managed owner's key")
   end
@@ -707,8 +725,7 @@ fn page_order_case()
   for $i=0 to 32 push($too_many,"page-" .. to_string($i)) end
   order_refused({edges:{bottom:$too_many}}, "INVALID_ARGUMENT")
   $selection = {view:"arrange",page:{edge:"bottom",page:"scene-launcher"}}
-  $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
-  rpc("scenes", "scenes.editor.action", {action:"order",edge:"bottom",direction:"up",selection:$selection,state_token:$editor.state_token})
+  editor_action($selection, {action:"order",edge:"bottom",direction:"up"})
   check(deep_eq(rpc("shell", "shell.props.get").panels.bottom.pages,["scene-launcher","scene-calendar"]), "shared Arrange command path did not reorder")
   $restart_control.expected_exit = $children.host
   check(kill($children.host,9), "could not stop host for order restart")
@@ -739,8 +756,7 @@ fn page_order_case()
   check($p.failed.code == "INJECTED" and contains($h.finish($p).message,"retry Arrange to finish"), "move failure lost retry message")
   check(deep_eq($partial.panels.top.declared,["scene-calendar"]) and deep_eq($partial.panels.top.pages,[]) and contains($partial.panels.bottom.pages,"scene-calendar") and not contains($partial.panels.bottom.declared,"scene-calendar"), "failed move must leave an absent destination and an unlisted source page")
   $before_move = load_data($root .. "/profile/desktop.conf.mix")
-  $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
-  $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"top",selection:$selection,state_token:$editor.state_token})
+  $moved = editor_action($selection, {action:"move",edge:"top"})
   $after = rpc("shell", "shell.props.get")
   check(deep_eq($after.panels.top.pages,["scene-calendar"]) and deep_eq($after.panels.bottom.pages,["scene-launcher"]), "atomic cross-owner move failed")
   check(to_number($moved.panels.top.settings_revision) == to_number($before_move.revision), "retry must not recommit unchanged order")
