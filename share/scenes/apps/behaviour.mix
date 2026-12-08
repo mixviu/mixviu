@@ -15,7 +15,7 @@ $ctx = $r.scene_context("quoin-apps")
 $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $mix_apps_dir = env("MIX_PREFIX", "/opt/mix") .. "/share/applications/"
-$state = {query: "", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "",
+$state = {query: "", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, queued: false, ready: false}
 
 fn running_ids()
@@ -126,7 +126,8 @@ fn model()
       $sel.libs_hidden = false
     end
   end
-  $status = $state.note
+  -- The last operation's result outlives refreshes; collect() owns only note.
+  $status = if $state.result != "" then $state.result else $state.note end
   if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
   if $status == "" then $status = if $state.view == "installed" then "Click an app for details; Open starts it" else "Craft apps from their own signed releases, installed for you" end end
   return {query: $state.query, view: $state.view, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
@@ -167,6 +168,7 @@ fn releases_op($op, $app)
   if $state.busy != "" then return $r.failure("busy", "Already working on " .. $state.busy) end
   $state.busy = $app
   $state.phase = ""
+  $state.result = ""
   publish_view()
   $command = "releases." .. $op
   -- releases.update takes {apps}; install and remove take {app}.
@@ -176,7 +178,7 @@ fn releases_op($op, $app)
   $body = $result
   $state.busy = ""
   $state.phase = ""
-  $state.note = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. slice(to_string($body.message ?? $body), 0, 160) end
+  $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. slice(to_string($body.message ?? $body), 0, 160) end
   schedule()
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {op: $op, app: $app, rc: $code}}
 end
