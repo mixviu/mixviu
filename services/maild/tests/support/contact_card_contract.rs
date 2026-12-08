@@ -282,5 +282,8 @@ async fn query_changes_copy_and_state_coalescing() {
         )
         .await;
     assert!(copy["created"]["new"]["id"].is_string(), "{copy}");
-    assert_eq!(f.call("ContactCard/get", json!({"ids":[id]})).await["notFound"], json!([id]));
+    assert_eq!(
+        f.call("ContactCard/get", json!({"ids":[id]})).await["notFound"],
+        json!([id])
+    );
 }
