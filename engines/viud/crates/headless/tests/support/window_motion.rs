@@ -551,7 +551,10 @@ fn rounded_close_stack(closing_front: bool) {
     assert_eq!((width, height), (CLOSE_WIDTH, 180));
     // #549: the front CSD window now casts its approved soft shadow
     // onto the rear white client; a rear window stacked above it stays white.
-    assert_eq!(ppm_pixel(&before, width, 75, 80), if closing_front { [255; 3] } else { [249; 3] });
+    assert_eq!(
+        ppm_pixel(&before, width, 75, 80),
+        if closing_front { [255; 3] } else { [249; 3] }
+    );
     assert_eq!(
         ppm_pixel(&before, width, 125, 90),
         if closing_front {
@@ -610,7 +613,8 @@ fn rounded_close_stack(closing_front: bool) {
             assert!((-0.025..=1.025).contains(&transmission));
             assert!(foreground >= -4.0 && foreground <= 255.0 * (1.0 - transmission) + 4.0);
             assert!(
-                (f64::from(rear_red) - (foreground + f64::from(underlay) * transmission)).abs() <= 4.0,
+                (f64::from(rear_red) - (foreground + f64::from(underlay) * transmission)).abs()
+                    <= 4.0,
                 "frame {frame}: retained white client and shadow must composite above both underlays"
             );
             for (actual, under) in over.into_iter().zip([0x20, 0xd0, 0x40]) {

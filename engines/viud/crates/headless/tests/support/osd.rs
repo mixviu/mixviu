@@ -4,12 +4,21 @@ use super::*;
 
 // #549 acceptance uses the live S2 context, not the retired source projection.
 fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
-    let mode = if mode == "dark" { design::Mode::Dark } else { design::Mode::Light };
+    let mode = if mode == "dark" {
+        design::Mode::Dark
+    } else {
+        design::Mode::Light
+    };
     let theme = theme::theme::Theme::for_context(design::DesignContext {
-        scheme: design::Scheme::Mono, mode, ..Default::default()
+        scheme: design::Scheme::Mono,
+        mode,
+        ..Default::default()
     });
     let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, mode);
-    (bg.to_srgba8()[..3].try_into().unwrap(), fg.to_srgba8()[..3].try_into().unwrap())
+    (
+        bg.to_srgba8()[..3].try_into().unwrap(),
+        fg.to_srgba8()[..3].try_into().unwrap(),
+    )
 }
 pub(super) fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
     actual
@@ -427,9 +436,265 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
         call(&bus, "osd.hide", json!({"id":"remap"}));
         wait(&mut pattern, Duration::from_millis(100));
         let (_, _, hidden) = ppm(&bus, &process, &format!("detach-{margin}"), None);
-        let changes: Vec<_> = hidden.chunks_exact(3).zip(before.chunks_exact(3)).enumerate()
-            .filter(|(_, (a,b))| a != b).map(|(i,(a,b))| (i%width,i/width,a,b)).collect();
-        eprintln!("EDGE_REMAP changes={} first={:?} last={:?}", changes.len(),changes.first(),changes.last());
+        assert_eq!(hidden, before, "hide must leave no pixels");
+        }
+        let stopped = bus.call("comp.record.stop", json!({"session":record["session"]}));
+        assert_eq!(stopped["dropped"], 0, "{stopped}");
+        let mut reader = media_vfl::reader::Reader::open(&path).unwrap();
+        let mut final_pixels = Vec::new();
+        while let Some(frame) = reader.read().unwrap() {
+            final_pixels = decoded_rgb(frame.pixels);
+        }
+        assert_eq!(final_pixels, before);
+        // An opaque card must use the panel fill, not a translucent dark literal;
+        // also positively find theme ink in the card's text region.
+        call(
+            &bus,
+            "osd.show",
+            json!({"id":"mode-card","scene":{"kind":"card","text":"Mode","width":240,"height":100},"anchor":{"output":"headless-0","edge":"center"}}),
+        );
+        wait(&mut pattern, Duration::from_millis(150));
+        let (w, _, pixels) = ppm(&bus, &process, &format!("mode-card-{mode}"), None);
+        assert!(
+            close_pixel(rgb(&pixels, w, 206, 180), fill),
+            "{mode} card fill"
+        );
+        assert!(
+            (220..410).any(|x| (150..215).any(|y| close_pixel(rgb(&pixels, w, x, y), ink))),
+            "{mode} card text ink"
+        );
+        call(&bus, "osd.hide", json!({"id":"mode-card"}));
+        wait(&mut pattern, Duration::from_millis(100));
+        let (_, _, hidden) = ppm(&bus, &process, &format!("mode-card-hidden-{mode}"), None);
+        assert_eq!(hidden, before);
+    }
+}
+
+fn osd_helper(action: &str, root: &Path, rest: &[&str], _url: Option<&str>) -> Output {
+    assert_eq!(action, "call");
+    assert_eq!(rest.get(2), Some(&"osd"));
+    // Named supervised citizens send on their registered connection. Shell
+    // one-shot sends use an anonymous lane, even after noded_register.
+    let script = root.join("osd-call.mix");
+    fs::write(&script, format!(
+        "send \"osd-comp-headless\" {} timeout=10 body={}\nprint(json_encode({{rc:$rc,body:$result}}))\nexit(0)\n",
+        serde_json::to_string(rest[0]).unwrap(), serde_json::to_string(rest[1]).unwrap()
+    )).unwrap();
+    Command::new(binary("mixd"))
+        .arg("--serve")
+        .arg(script)
+        .args([
+            "--name",
+            rest.get(3).copied().unwrap_or("headless-osd-owner"),
+        ])
+        .env(
+            "MIX_NODED_URL",
+            format!("unix://{}", root.join("run/noded/bus.sock").display()),
+        )
+        .env("MIX_RUN", root.join("run"))
+        .env("MIX_ETC", root.join("etc"))
+        .env("MIX_VAR", root.join("var"))
+        .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+        .output()
+        .expect("named OSD caller")
+}
+
+pub(super) fn call(bus: &Bus, command: &str, args: Value) -> Value {
+    call_rc(bus, command, args, 0)
+}
+
+fn call_rc(bus: &Bus, command: &str, args: Value, expected: i32) -> Value {
+    let output = osd_helper(
+        "call",
+        &bus.root,
+        &[command, &args.to_string(), "osd"],
+        Some(&bus.url),
+    );
+    assert!(output.status.success(), "OSD helper: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reply: Value = serde_json::from_str(stdout.lines().last().expect("OSD reply")).unwrap();
+    assert_eq!(reply["rc"], expected, "{command}: {reply}");
+    match &reply["body"] {
+        Value::String(body) => serde_json::from_str(body).unwrap(),
+        body => body.clone(),
+    }
+}
+
+pub(super) fn ready(bus: &Bus) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let output = osd_helper(
+            "call",
+            &bus.root,
+            &["osd.list", "{}", "osd"],
+            Some(&bus.url),
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if let Some(line) = stdout.lines().last()
+            && let Ok(reply) = serde_json::from_str::<Value>(line)
+            && reply["rc"] == 0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "OSD host did not register: {output:?}"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        call(bus, "osd.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // The Bus owner starts before Gpu::new. An answer alone does not mean
+    // the renderer can present an entrance: wait for its empty Wayland layer.
+    // This private fixture has no other layer clients at startup/restart.
+    loop {
+        let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+        if surfaces.as_object().is_some_and(|rows| {
+            rows.values().any(|row| {
+                row["role"] == "layer"
+                    && row["output"].is_string()
+                    && row["layer"]["stratum"] == "overlay"
+            })
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "OSD renderer did not create its layer: {surfaces}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    // GPU/font first-use setup is not an entrance sample. Warm it outside
+    // the measured scene, then positively observe detachment before returning.
+    call(
+        bus,
+        "osd.show",
+        json!({"id":"fixture-ready","scene":{"kind":"caption","text":"Ready","width":320,"height":72},"anchor":{"output":"headless-0","edge":"bottom-right","margin":64}}),
+    );
+    for mapped in [true, false] {
+        if !mapped {
+            call(bus, "osd.hide", json!({"id":"fixture-ready","exit":null}));
+        }
+        loop {
+            let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+            let seen = surfaces.as_object().is_some_and(|rows| {
+                rows.values().any(|row| {
+                    row["role"] == "layer"
+                        && row["layer"]["stratum"] == "overlay"
+                        && row["mapped"] == true
+                })
+            });
+            if seen == mapped {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "OSD first-use map/detach did not complete: {surfaces}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn wait(pattern: &mut Pattern, duration: Duration) {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        pattern.pump();
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn caption() -> Value {
+    json!({"id":"caption","scene":{"kind":"caption","text":"An OSD caption above client windows","width":320,"height":72},"anchor":{"output":"headless-0","edge":"bottom-right","margin":64},"enter":"up"})
+}
+
+fn rgb(pixels: &[u8], width: usize, x: usize, y: usize) -> &[u8] {
+    &pixels[(y * width + x) * 3..(y * width + x + 1) * 3]
+}
+
+/// Bounding box of changes within an output-local region, excluding the cursor.
+fn bounds(before: &[u8], after: &[u8], width: usize, region: [usize; 4]) -> Option<[usize; 4]> {
+    let [x, y, w, h] = region;
+    let mut result = [x + w, y + h, 0, 0];
+    for py in y..y + h {
+        for px in x..x + w {
+            if rgb(before, width, px, py)
+                .iter()
+                .zip(rgb(after, width, px, py))
+                .any(|(a, b)| a.abs_diff(*b) > 4)
+            {
+                result[0] = result[0].min(px);
+                result[1] = result[1].min(py);
+                result[2] = result[2].max(px + 1);
+                result[3] = result[3].max(py + 1);
+            }
+        }
+    }
+    (result[2] > result[0] && result[3] > result[1]).then_some(result)
+}
+
+fn decoded_rgb(frame: &[u8]) -> Vec<u8> {
+    frame
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0]])
+        .collect()
+}
+
+#[test]
+fn remap_restores_anchors_before_committing_changed_input_regions() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("osd-remap-order");
+    let mut process = process::spawn_osd("osd-remap-order", &bus.url, "640x360");
+    let mut pattern = Pattern::new(connect(&mut process));
+    pattern.state.size = (640, 360);
+    pattern.solid_buffer(0xff20d040);
+    pattern.commit(true);
+    pattern.wait_callback(0);
+    bus.ready();
+    ready(&bus); // Maps and detaches once: layer-shell has reset its anchors.
+    // #549: isolate OSD attach/detach from floating-frame focus decoration.
+    let row = bus.window(&mut pattern);
+    bus.call("comp.window.fullscreen", target(&row));
+    pump_patterns(&mut [&mut pattern]);
+    let callback = pattern.state.callbacks;
+    pattern.commit(true);
+    pattern.wait_callback(callback);
+    let (width, _, before) = ppm(&bus, &process, "remap-before", None);
+    for margin in [32, 64] {
+        call(
+            &bus,
+            "osd.show",
+            json!({"id":"remap","scene":{"kind":"caption","text":"Remap","width":160,"height":64},"anchor":{"output":"headless-0","edge":"bottom-right","margin":margin}}),
+        );
+        wait(&mut pattern, Duration::from_millis(150));
+        let (_, _, shown) = ppm(&bus, &process, &format!("remap-{margin}"), None);
+        assert!(
+            bounds(&before, &shown, width, [400, 180, 240, 180]).is_some(),
+            "remapped layer must draw after input region changes"
+        );
+        assert_eq!(call(&bus, "osd.list", json!({}))["items"][0]["id"], "remap");
+        call(&bus, "osd.hide", json!({"id":"remap"}));
+        wait(&mut pattern, Duration::from_millis(100));
+        let (_, _, hidden) = ppm(&bus, &process, &format!("detach-{margin}"), None);
+        let changes: Vec<_> = hidden
+            .chunks_exact(3)
+            .zip(before.chunks_exact(3))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, (a, b))| (i % width, i / width, a, b))
+            .collect();
+        eprintln!(
+            "EDGE_REMAP changes={} first={:?} last={:?}",
+            changes.len(),
+            changes.first(),
+            changes.last()
+        );
         assert_eq!(hidden, before, "detach must remove the previous buffer");
     }
 }
@@ -882,8 +1147,6 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
     );
     wait(&mut pattern, Duration::from_millis(150));
     let (_, _, shown) = ppm(&bus, &process, "osd-card-shown", None);
-    eprintln!("EDGE_CARD {:?}", bounds(&before,&shown,w,[0,0,w,720]));
-    bus.call("comp.capture.frame",json!({"path":"/tmp/window-edge-card-shown.png","format":"png","cursor":false}));
     let first = bounds(&before, &shown, w, [320, 80, 220, 180]).expect("window card pixels");
     bus.call(
         "comp.window.place",
@@ -895,7 +1158,9 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let second = loop {
         let (_, _, moved) = ppm(&bus, &process, "osd-card-moved", None);
-        if let Some(bounds) = bounds(&before, &moved, w, [720, 180, 220, 180]) { break bounds; }
+        if let Some(bounds) = bounds(&before, &moved, w, [720, 180, 220, 180]) {
+            break bounds;
+        }
         assert!(Instant::now() < deadline, "moved window card pixels");
         wait(&mut pattern, Duration::from_millis(30));
     };
