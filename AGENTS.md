@@ -62,10 +62,13 @@ warnings use the reserved `::warning::` prefix.
 
 ## Commands
 
-Run these from the repository root. Outside contributors can bootstrap Mix
-locally, then run the relevant checks as described in
+Outside contributors: run these from the repository root (maintainer agents
+use the build service instead). Bootstrap Mix locally, then run the relevant
+checks as described in
 [CONTRIBUTING.md](CONTRIBUTING.md#mix-and-rust). See the
-[source install guide](README.md#install-from-source) for dependencies.
+[source install guide](README.md#install-from-source) for dependencies. Always
+build one engine per `-p`: a workspace-wide `cargo build` unifies features
+into the shell and is refused.
 
 ```text
 cargo build -p mix
@@ -87,7 +90,8 @@ target/debug/mix tools/ci.mix all
 ```
 
 With `mix` on PATH, lint a script (replace `FILE` with its path) and check the
-[foreign-code policy](tools/foreign_gate.mix):
+[foreign-code gate](tools/foreign_gate.mix) against its
+[policy](tools/foreign.conf.mix):
 
 ```text
 mix lint FILE
