@@ -10,7 +10,8 @@ $state = {ready: false, binding: {instance: env("MIX_INSTANCE", "desktop"), prof
 
 fn read_settings()
   $out = $r.call("settingsd", "settings.get", {binding: $state.binding, view: "values"})
-  $answer = $out.value.context.reply ?? $out.value
+  $failure_context = $out.value.context ?? {}
+  $answer = $failure_context.reply ?? $out.value
   if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and $answer.binding.profile == "default" then
     $state.binding = $answer.binding
     $out = $r.call("settingsd", "settings.get", {binding: $state.binding, view: "values"})
