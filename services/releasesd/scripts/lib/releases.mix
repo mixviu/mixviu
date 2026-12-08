@@ -232,10 +232,15 @@ fn selected($ctx, $names)
   return map($names, fn($n) = app_by_name($ctx, $n))
 end
 
-fn _api_get($ctx, $path, $etag)
+fn _api_headers($ctx)
   $h = {"Accept": "application/vnd.github+json", "User-Agent": "mixos-releasesd", "X-GitHub-Api-Version": "2022-11-28"}
   -- The token only ever goes to GitHub itself, never to an overridden API base.
   if $ctx.token != nil and $ctx.api == "https://api.github.com" then $h["Authorization"] = "Bearer " .. $ctx.token end
+  return $h
+end
+
+fn _api_get($ctx, $path, $etag)
+  $h = _api_headers($ctx)
   if $etag != nil then $h["If-None-Match"] = $etag end
   return http_get($ctx.api .. $path, $h, {timeout: 30})
 end
@@ -257,7 +262,12 @@ fn check_app($ctx, $app)
   $st = _json_or($sp, {})
   if $app.tag_prefix != nil then
     $etag = if $st.latest != nil and $tags.tag_key($st.latest.tag, $app.tag_prefix, "") != nil then $st.etag else nil end
-    $found = $tags.find_release(fn($page, $cached) = _api_get($ctx, "/repos/" .. $app.repo .. "/releases?per_page=100&page=" .. to_string($page), $cached), $app.tag_prefix, $etag)
+    -- The page getter runs inside tags.mix, where this module's functions are
+    -- not in scope (a lambda does not carry its module; found on the staging
+    -- desk, 2026-12-08: "undefined function _api_get"). So it calls builtins only.
+    $h = _api_headers($ctx)
+    $base = $ctx.api .. "/repos/" .. $app.repo .. "/releases?per_page=100&page="
+    $found = $tags.find_release(fn($page, $cached) = http_get($base .. to_string($page), merge($h, if $cached != nil then {"If-None-Match": $cached} else {} end), {timeout: 30}), $app.tag_prefix, $etag)
     $st.checked = now_iso()
     if $found.cached then
       $st.changed = false
