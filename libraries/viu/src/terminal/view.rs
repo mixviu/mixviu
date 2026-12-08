@@ -1574,10 +1574,27 @@ impl Views {
         terminal.set_text_palette(&body);
         let accent = toolkit::chrome::Chrome::of(ui.ctx()).palette.accent;
         let prompt_key = egui::Id::new(("term.prompt", accent, body.background));
-        let prompt = ui.ctx().data_mut(|data| *data.get_temp_mut_or_insert_with(prompt_key, || design::roles::term_prompt(
-            design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", accent.r(), accent.g(), accent.b())).unwrap(),
-            design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", body.background.r(), body.background.g(), body.background.b())).unwrap(),
-        ).to_srgba8()));
+        let prompt = ui.ctx().data_mut(|data| {
+            *data.get_temp_mut_or_insert_with(prompt_key, || {
+                design::roles::term_prompt(
+                    design::SrgbColour::from_hex(&format!(
+                        "#{:02x}{:02x}{:02x}",
+                        accent.r(),
+                        accent.g(),
+                        accent.b()
+                    ))
+                    .unwrap(),
+                    design::SrgbColour::from_hex(&format!(
+                        "#{:02x}{:02x}{:02x}",
+                        body.background.r(),
+                        body.background.g(),
+                        body.background.b()
+                    ))
+                    .unwrap(),
+                )
+                .to_srgba8()
+            })
+        });
         terminal.set_prompt_colour([prompt[0], prompt[1], prompt[2]]);
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,

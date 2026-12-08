@@ -14,17 +14,26 @@ const ANGLES: [f64; 6] = [25.0, 145.0, 85.0, 260.0, 325.0, 200.0];
 pub fn term_prompt(accent: SrgbColour, surface: SrgbColour) -> SrgbColour {
     use crate::colour_model::derivation::linear_srgb_to_oklch;
     let (l, c, h) = linear_srgb_to_oklch(accent.to_linear());
-    let endpoint = if crate::colour_model::relative_luminance(surface.to_linear()) < 0.18 { 1.0 } else { 0.0 };
+    let endpoint = if crate::colour_model::relative_luminance(surface.to_linear()) < 0.18 {
+        1.0
+    } else {
+        0.0
+    };
     let mut solved = accent;
     for step in 0..=1000 {
         let lightness = l + (endpoint - l) * step as f64 / 1000.0;
         let rgb = gamut_map_oklch(lightness, c, h, 24);
         let colour = SrgbColour::from_linear(crate::LinearRgba {
-            red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1.0,
+            red: rgb[0],
+            green: rgb[1],
+            blue: rgb[2],
+            alpha: 1.0,
         });
         let [r, g, b, _] = colour.to_srgba8();
         solved = SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap();
-        if contrast_ratio(solved.to_linear(), surface.to_linear()) >= 5.5 { break; }
+        if contrast_ratio(solved.to_linear(), surface.to_linear()) >= 5.5 {
+            break;
+        }
     }
     solved
 }
@@ -171,7 +180,13 @@ mod tests {
                 let accent = crate::resolved_accent(&result.candidate).unwrap();
                 let prompt = term_prompt(accent, bg);
                 let ratio = contrast_ratio(prompt.to_linear(), bg.to_linear());
-                println!("TERM_PROMPT {} {} {} {} {ratio:.3}", scheme.name(), mode.name(), prompt.to_hex(), bg.to_hex());
+                println!(
+                    "TERM_PROMPT {} {} {} {} {ratio:.3}",
+                    scheme.name(),
+                    mode.name(),
+                    prompt.to_hex(),
+                    bg.to_hex()
+                );
                 assert!(ratio >= 4.5, "{scheme:?} {mode:?}: prompt {ratio}");
                 let hues = text_hues(bg);
                 let ansi = hues.ansi(bg);

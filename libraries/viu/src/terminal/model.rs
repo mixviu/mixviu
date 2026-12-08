@@ -1625,11 +1625,15 @@ impl Terminal {
                         style.fg
                     };
                     let mut fg = if style.flags.contains(StyleFlags::PROMPT)
-                        && style.fg == AnsiColor::Named(rio_vt::config::colors::NamedColor::Foreground)
-                        && term.colors()[rio_vt::config::colors::NamedColor::Foreground as usize].is_none()
+                        && style.fg
+                            == AnsiColor::Named(rio_vt::config::colors::NamedColor::Foreground)
+                        && term.colors()[rio_vt::config::colors::NamedColor::Foreground as usize]
+                            .is_none()
                     {
                         prompt_colour.unwrap_or_else(|| colour(fg_source))
-                    } else { colour(fg_source) };
+                    } else {
+                        colour(fg_source)
+                    };
                     let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
@@ -2251,7 +2255,7 @@ mod tests {
                 grid,
                 captured_offset: Mutex::new(0),
                 default_colours: Mutex::new(None),
-            prompt_colour: Mutex::new(None),
+                prompt_colour: Mutex::new(None),
                 captured_colours: Mutex::new(None),
                 damage: Mutex::new(rx),
                 captured_cursor: Mutex::new(None),
@@ -2422,15 +2426,22 @@ mod tests {
 
     #[test]
     fn prompt_role_is_live_and_explicit_ansi_wins() {
-        let terminal = Terminal::from_test_vt(20, 3,
-            b"\x1b]133;A\x07P\x1b[31mR\x1b[38;5;196mI\x1b[38;2;12;34;56mT\x1b[0mQ\x1b]133;B\x07X");
+        let terminal = Terminal::from_test_vt(
+            20,
+            3,
+            b"\x1b]133;A\x07P\x1b[31mR\x1b[38;5;196mI\x1b[38;2;12;34;56mT\x1b[0mQ\x1b]133;B\x07X",
+        );
         terminal.set_default_colours([230; 3], [16; 3]);
         let baseline = terminal.grid_snapshot().screen;
         terminal.set_prompt_colour([123, 180, 210]);
         let first = terminal.grid_snapshot();
         assert!(first.dirty_rows.iter().all(|d| *d));
-        for i in [0, 4] { assert_eq!(first.screen.cells[i].fg, [123, 180, 210]); }
-        for i in [1, 2, 3, 5] { assert_eq!(first.screen.cells[i].fg, baseline.cells[i].fg); }
+        for i in [0, 4] {
+            assert_eq!(first.screen.cells[i].fg, [123, 180, 210]);
+        }
+        for i in [1, 2, 3, 5] {
+            assert_eq!(first.screen.cells[i].fg, baseline.cells[i].fg);
+        }
         assert_eq!(first.screen.cells[3].fg, [12, 34, 56]);
         terminal.set_prompt_colour([40, 70, 100]);
         let second = terminal.grid_snapshot();
