@@ -229,21 +229,57 @@ async fn filters_sorts_errors_and_account_isolation() {
 
 #[tokio::test]
 async fn query_changes_copy_and_state_coalescing() {
-    let f=Fixture::new().await;
-    let b=f.call("AddressBook/set",json!({"create":{"b":{"name":"Query changes"}}})).await["created"]["b"]["id"].as_str().unwrap().to_owned();
+    let f = Fixture::new().await;
+    let b = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{"b":{"name":"Query changes"}}}),
+        )
+        .await["created"]["b"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let r=f.call("ContactCard/set",json!({"create":{"a":{"uid":"original","addressBookIds":{&b:true},"name":{"full":"Alice"}}}})).await;
-    let id=r["created"]["a"]["id"].as_str().unwrap();
-    let q=f.call("ContactCard/query",json!({"filter":{"name":"Alice"}})).await;
-    assert_eq!(q["canCalculateChanges"],true);
-    f.call("ContactCard/set",json!({"update":{id:{"name/full":"Bob"}}})).await;
+    let id = r["created"]["a"]["id"].as_str().unwrap();
+    let q = f
+        .call("ContactCard/query", json!({"filter":{"name":"Alice"}}))
+        .await;
+    assert_eq!(q["canCalculateChanges"], true);
+    f.call(
+        "ContactCard/set",
+        json!({"update":{id:{"name/full":"Bob"}}}),
+    )
+    .await;
     let delta=f.call("ContactCard/queryChanges",json!({"filter":{"name":"Alice"},"sinceQueryState":q["queryState"],"calculateTotal":true})).await;
-    assert_eq!(delta["removed"],json!([id]));assert_eq!(delta["added"],json!([]));assert_eq!(delta["total"],0);
-    let all=f.call("ContactCard/queryChanges",json!({"sinceQueryState":q["queryState"]})).await;
-    assert_eq!(all["added"],json!([{"id":id,"index":0}]));assert!(all.get("total").is_none());
-    let changes=f.call("ContactCard/changes",json!({"sinceState":"0"})).await;
-    assert_eq!(changes["created"],json!([id]));assert_eq!(changes["updated"],json!([]));
-    let copy=f.call("ContactCard/copy",json!({"fromAccountId":"1","create":{"same":{"id":id},"missing":{"id":"absent"}}})).await;
-    assert_eq!(copy["notCreated"]["same"]["type"],"alreadyExists");assert_eq!(copy["notCreated"]["missing"]["type"],"notFound");
-    let copy=f.call("ContactCard/copy",json!({"fromAccountId":"1","create":{"new":{"id":id,"uid":"copy"}}})).await;
-    assert!(copy["created"]["new"]["id"].is_string(),"{copy}");
+    assert_eq!(delta["removed"], json!([id]));
+    assert_eq!(delta["added"], json!([]));
+    assert_eq!(delta["total"], 0);
+    let all = f
+        .call(
+            "ContactCard/queryChanges",
+            json!({"sinceQueryState":q["queryState"]}),
+        )
+        .await;
+    assert_eq!(all["added"], json!([{"id":id,"index":0}]));
+    assert!(all.get("total").is_none());
+    let changes = f
+        .call("ContactCard/changes", json!({"sinceState":"0"}))
+        .await;
+    assert_eq!(changes["created"], json!([id]));
+    assert_eq!(changes["updated"], json!([]));
+    let copy = f
+        .call(
+            "ContactCard/copy",
+            json!({"fromAccountId":"1","create":{"same":{"id":id},"missing":{"id":"absent"}}}),
+        )
+        .await;
+    assert_eq!(copy["notCreated"]["same"]["type"], "alreadyExists");
+    assert_eq!(copy["notCreated"]["missing"]["type"], "notFound");
+    let copy = f
+        .call(
+            "ContactCard/copy",
+            json!({"fromAccountId":"1","create":{"new":{"id":id,"uid":"copy"}}}),
+        )
+        .await;
+    assert!(copy["created"]["new"]["id"].is_string(), "{copy}");
 }

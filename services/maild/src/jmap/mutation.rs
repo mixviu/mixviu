@@ -33,11 +33,24 @@ pub(super) async fn call(
                 && let Some(created) = result["created"].as_object()
             {
                 for key in created.keys() {
-                    if let Some(id) = args["create"][key]["id"].as_str() { destroy.push(id.to_owned()); }
+                    if let Some(id) = args["create"][key]["id"].as_str() {
+                        destroy.push(id.to_owned());
+                    }
                 }
             }
-            let extra = if destroy.is_empty() {None} else {
-                Some(("ContactCard/set".into(), invoke(state, account, "ContactCard/set", json!({"destroy":destroy})).await?))
+            let extra = if destroy.is_empty() {
+                None
+            } else {
+                Some((
+                    "ContactCard/set".into(),
+                    invoke(
+                        state,
+                        account,
+                        "ContactCard/set",
+                        json!({"destroy":destroy}),
+                    )
+                    .await?,
+                ))
             };
             return Ok((result, extra));
         }
@@ -390,12 +403,12 @@ fn record_references(
         && let Some(books) = entry
             .get_mut("addressBookIds")
             .and_then(Value::as_object_mut)
-        {
-            let original = std::mem::take(books);
-            for (key, value) in original {
-                let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
-                books.insert(id, value);
-            }
+    {
+        let original = std::mem::take(books);
+        for (key, value) in original {
+            let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
+            books.insert(id, value);
+        }
     }
     Ok(())
 }

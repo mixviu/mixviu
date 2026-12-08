@@ -479,6 +479,11 @@ pub async fn conditional_upsert_contact_by_uid(
         }
 
         let existing = read_contact_etag_row(&conn, account_id, &ab, &uid)?;
+        let elsewhere: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2 AND addressbook_id!=?3)",
+            params![account_id, uid, ab], |r| r.get(0),
+        )?;
+        if elsewhere { return Ok(UpsertOutcome::PreconditionFailed); }
         let current_etag = existing.as_ref().map(|(_, e)| e.clone());
 
         if !precond.allows(current_etag.as_deref(), existing.is_some()) {
@@ -656,6 +661,11 @@ pub async fn create_contact(
         }
         let id = Uuid::new_v4();
         let id_str = id.to_string();
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
+            params![account_id, uid], |r| r.get(0),
+        )?;
+        if duplicate { return Err(anyhow::anyhow!("ContactCard uid already exists in account")); }
         conn.execute(
             "INSERT INTO contacts (id, account_id, addressbook_id, uid, data, full_name, email, company) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

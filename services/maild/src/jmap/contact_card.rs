@@ -2,6 +2,7 @@
 //! RFC 9610 surface over the shared JSContact/CardDAV store.
 use super::types::JmapMethodError;
 use crate::db::{self, Db};
+use crate::mailstore::{MailStore, SqliteMailStore, BlobId, BlobRefLookup};
 use anyhow::Result;
 use base64::Engine;
 use rusqlite::{Connection, params};
@@ -230,6 +231,28 @@ fn component(v: &Value, kind: &str) -> String {
         .unwrap_or("")
         .to_lowercase()
 }
+fn search_values(v: &Value, field: &str) -> Vec<String> {
+    let mut out=Vec::new();
+    if field=="text" {strings(v,&mut out);return out;}
+    if field=="name" || field.starts_with("name/") {
+        if field=="name" {strings(&v["name"]["full"],&mut out);}
+        if let Some(parts)=v["name"]["components"].as_array() {for p in parts {
+            if field=="name" || p["kind"].as_str()==field.strip_prefix("name/") {strings(&p["value"],&mut out);}
+        }}
+        return out;
+    }
+    let (property,keys):(&str,&[&str])=match field {
+        "nickname"=>("nicknames",&["name"]),"organization"=>("organizations",&["name"]),
+        "email"=>("emails",&["address","label"]),"phone"=>("phones",&["number","label"]),
+        "onlineService"=>("onlineServices",&["service","uri","user","label"]),
+        "address"=>("addresses",&["full"]),"note"=>("notes",&["note"]),_=>return out,
+    };
+    if let Some(items)=v[property].as_object() {for item in items.values() {
+        for key in keys {strings(&item[key],&mut out);}
+        if field=="address" && let Some(parts)=item["components"].as_array() {for part in parts {strings(&part["value"],&mut out);}}
+    }}
+    out
+}
 fn matches(v: &Value, f: &Value) -> bool {
     if let Some(op) = f["operator"].as_str() {
         let cs = f["conditions"].as_array().unwrap();
@@ -253,29 +276,14 @@ fn matches(v: &Value, f: &Value) -> bool {
                 };
                 v[field]
                     .as_str()
-                    .is_some_and(|s| if k.ends_with("Before") { s < w } else { s >= w })
+                    .and_then(|s| datetime::DateTime::parse_from_rfc3339(s).ok())
+                    .is_some_and(|date| {
+                        let bound = datetime::DateTime::parse_from_rfc3339(w).unwrap();
+                        if k.ends_with("Before") { date < bound } else { date >= bound }
+                    })
             }
             _ => {
-                let mut ss = Vec::new();
-                match k.as_str() {
-                    "name/given" | "name/surname" | "name/surname2" => {
-                        ss.push(component(v, &k[5..]))
-                    }
-                    "text" => strings(v, &mut ss),
-                    other => strings(
-                        &v[match other {
-                            "nickname" => "nicknames",
-                            "organization" => "organizations",
-                            "email" => "emails",
-                            "phone" => "phones",
-                            "onlineService" => "onlineServices",
-                            "address" => "addresses",
-                            "note" => "notes",
-                            s => s,
-                        }],
-                        &mut ss,
-                    ),
-                }
+                let ss = search_values(v, k);
                 let text = ss.join(" ").to_lowercase();
                 w.to_lowercase()
                     .split_whitespace()
@@ -334,7 +342,10 @@ fn query(c: &Connection, a: i32, args: &Value) -> Result<Value> {
                     v[p].as_str().unwrap_or("").to_owned()
                 }
             };
-            let cmp = key(x).cmp(&key(y));
+            let cmp = if ["created", "updated"].contains(p) {
+                let date = |v: &Value| v[p].as_str().and_then(|s| datetime::DateTime::parse_from_rfc3339(s).ok());
+                date(x).cmp(&date(y))
+            } else { key(x).cmp(&key(y)) };
             if !cmp.is_eq() {
                 return if *asc { cmp } else { cmp.reverse() };
             }
@@ -481,6 +492,7 @@ fn resolve_media(
     a: i32,
     v: &mut Value,
     blob_dir: &std::path::Path,
+    ms: &SqliteMailStore,
 ) -> std::result::Result<(), String> {
     let Some(media) = v.get_mut("media").and_then(Value::as_object_mut) else {
         return Ok(());
@@ -493,18 +505,23 @@ fn resolve_media(
         if let Some(id) = m.get("blobId") {
             let id = id.as_str().ok_or_else(|| field.clone())?;
             // Uploads bind both their UUID and CAS hash to the owning account.
-            let hash: String = c
-                .query_row(
-                    "SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",
-                    params![a, id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| field.clone())?;
-            if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err(field);
-            }
-            let path = blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
-            let data = std::fs::read(path).map_err(|_| field.clone())?;
+            let native = if let Ok(uuid) = id.parse::<Uuid>() {
+                match ms.resolve_blob_ref(a, BlobId(uuid)).map_err(|_|field.clone())? {
+                    BlobRefLookup::Found(hash) => Some(hash),
+                    BlobRefLookup::Dangling => return Err(field),
+                    BlobRefLookup::NotFound => None,
+                }
+            } else if let Some(hash)=mds::blob::from_hex(id) {
+                if ms.owns_blob_hash(a, &hash).map_err(|_|field.clone())? {Some(hash)} else {None}
+            } else {None};
+            let data = if let Some(hash) = native {
+                ms.mds().get_blob(&hash).map_err(|_|field.clone())?
+            } else {
+                let hash: String = c.query_row("SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",params![a,id],|r|r.get(0)).map_err(|_|field.clone())?;
+                if mds::blob::from_hex(&hash).is_none() {return Err(field);}
+                let path = blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
+                std::fs::read(path).map_err(|_|field.clone())?
+            };
             let ty = image_type(&data).ok_or_else(|| field.clone())?;
             m["mediaType"] = ty.into();
             m["uri"] = format!(
@@ -512,6 +529,9 @@ fn resolve_media(
                 base64::engine::general_purpose::STANDARD.encode(data)
             )
             .into();
+            // The upload alias expires. Persist the image in the JSContact
+            // document instead of retaining a soon-to-be-dangling blobId.
+            m.as_object_mut().unwrap().remove("blobId");
         } else if m["kind"] == "photo" {
             let uri = m["uri"].as_str().ok_or_else(|| field.clone())?;
             if let Some(data) = uri.strip_prefix("data:") {
@@ -561,6 +581,7 @@ fn set(
     args: &Value,
     books: bool,
     blob_dir: &std::path::Path,
+    ms: &SqliteMailStore,
 ) -> Result<Value> {
     let kind = if books { "AddressBook" } else { "ContactCard" };
     let old = state(c, a, kind)?;
@@ -615,7 +636,7 @@ fn set(
                     fail(&mut r, errors, key, "invalidProperties", &f);
                     continue;
                 }
-                if !books && let Err(field) = resolve_media(c, a, &mut v, blob_dir) {
+                if !books && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms) {
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
                 }
@@ -693,6 +714,10 @@ fn set(
                         } else {
                             Value::Null
                         };
+                        if !books && p.as_object().unwrap().keys().any(|k|k=="media" || k.starts_with("media/")) {
+                            if r[bucket][key].is_null() {r[bucket][key]=json!({});}
+                            r[bucket][key]["media"]=v["media"].clone();
+                        }
                         all.retain(|v| v["id"] != id);
                         all.push(v);
                     }
@@ -775,33 +800,64 @@ fn set(
     Ok(r)
 }
 fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
-    let since=args["sinceQueryState"].as_str().and_then(|s|s.parse::<i64>().ok()).filter(|n|*n>=0).ok_or_else(||error("cannotCalculateChanges","sinceQueryState"))?;
+    let since = args["sinceQueryState"]
+        .as_str()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|n| *n >= 0)
+        .ok_or_else(|| error("cannotCalculateChanges", "sinceQueryState"))?;
     let valid:bool=c.query_row("SELECT ?1=0 OR EXISTS(SELECT 1 FROM changelog WHERE account_id=?2 AND object_type='ContactCard' AND id=?1)",params![since,a],|r|r.get(0))?;
-    if !valid {return Err(error("cannotCalculateChanges","sinceQueryState"));}
-    let mut q=args.clone();
-    for key in ["position","anchor","anchorOffset","limit"] {q.as_object_mut().unwrap().remove(key);}
-    let result=query(c,a,&q)?;
+    if !valid {
+        return Err(error("cannotCalculateChanges", "sinceQueryState"));
+    }
+    let mut q = args.clone();
+    for key in ["position", "anchor", "anchorOffset", "limit"] {
+        q.as_object_mut().unwrap().remove(key);
+    }
+    let result = query(c, a, &q)?;
     let mut stmt=c.prepare("SELECT object_id,change_type FROM changelog WHERE account_id=?1 AND object_type='ContactCard' AND id>?2 ORDER BY id")?;
-    let events=stmt.query_map(params![a,since],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
-    let mut changed=std::collections::BTreeMap::new();
-    for event in events {let (id,kind)=event?; changed.entry(id).or_insert(kind=="created");}
+    let events = stmt.query_map(params![a, since], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut changed = std::collections::BTreeMap::new();
+    for event in events {
+        let (id, kind) = event?;
+        changed.entry(id).or_insert(kind == "created");
+    }
     // RFC 8620 §5.6 permits conservative removal for mutable filters and
     // sorts. Reinsert every changed live match at its current absolute index.
-    let removed:Vec<_>=changed.iter().filter(|(_,created)|!**created).map(|(id,_)|id.clone()).collect();
-    let added:Vec<_>=result["ids"].as_array().unwrap().iter().enumerate().filter(|(_,id)|changed.contains_key(id.as_str().unwrap())).map(|(index,id)|json!({"id":id,"index":index})).collect();
-    if let Some(max)=args.get("maxChanges").filter(|v|!v.is_null()) {
-        let max=max.as_u64().filter(|n|*n>0).ok_or_else(||error("invalidArguments","maxChanges"))?;
-        if (removed.len()+added.len()) as u64>max {return Err(error("tooManyChanges","maxChanges"));}
+    let removed: Vec<_> = changed
+        .iter()
+        .filter(|(_, created)| !**created)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let added: Vec<_> = result["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| changed.contains_key(id.as_str().unwrap()))
+        .map(|(index, id)| json!({"id":id,"index":index}))
+        .collect();
+    if let Some(max) = args.get("maxChanges").filter(|v| !v.is_null()) {
+        let max = max
+            .as_u64()
+            .filter(|n| *n > 0)
+            .ok_or_else(|| error("invalidArguments", "maxChanges"))?;
+        if (removed.len() + added.len()) as u64 > max {
+            return Err(error("tooManyChanges", "maxChanges"));
+        }
     }
-    let mut r=json!({"accountId":a.to_string(),"oldQueryState":args["sinceQueryState"],"newQueryState":result["queryState"],"removed":removed,"added":added});
-    if args["calculateTotal"]==true {r["total"]=result["total"].clone();}
+    let mut r = json!({"accountId":a.to_string(),"oldQueryState":args["sinceQueryState"],"newQueryState":result["queryState"],"removed":removed,"added":added});
+    if args["calculateTotal"] == true {
+        r["total"] = result["total"].clone();
+    }
     Ok(r)
 }
 fn primary<'a>(v: &'a Value, field: &str, key: &str) -> Option<&'a str> {
     v[field].as_object()?.values().next()?[key].as_str()
 }
 
-pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
+pub async fn call(db: &Db, ms: &std::sync::Arc<SqliteMailStore>, a: i32, method: &str, args: Value) -> Result<Value> {
     if !args.is_object() {
         return Err(error("invalidArguments", "arguments"));
     }
@@ -815,11 +871,12 @@ pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
             && !entries
                 .as_object()
                 .is_some_and(|m| m.values().all(Value::is_object))
-            {
-                return Err(error("invalidArguments", "create"));
+        {
+            return Err(error("invalidArguments", "create"));
         }
     }
     let conn = db.conn.clone();
+    let ms = ms.clone();
     let blob_dir = db.blob_dir.clone();
     let method = method.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -829,9 +886,9 @@ pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
         let result = match method.split('/').nth(1).unwrap_or("") {
             "get" => get(&tx, a, &args, books),
             "query" => query(&tx, a, &args),
-            "set" => set(&tx, a, &args, books, &blob_dir),
+            "set" => set(&tx, a, &args, books, &blob_dir, &ms),
             "queryChanges" => query_changes(&tx, a, &args),
-            "copy" => copy(&tx, a, &args, &blob_dir),
+            "copy" => copy(&tx, a, &args, &blob_dir, &ms),
             _ => Err(error("unknownMethod", &method)),
         }?;
         tx.commit()?;
@@ -840,7 +897,7 @@ pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
     .await?
 }
 
-fn copy(c: &Connection, a: i32, args: &Value, blob_dir: &std::path::Path) -> Result<Value> {
+fn copy(c: &Connection, a: i32, args: &Value, blob_dir: &std::path::Path, ms: &SqliteMailStore) -> Result<Value> {
     // Only the authenticated account is visible; never use fromAccountId as authority.
     if args["fromAccountId"].as_str() != Some(&a.to_string()) {
         return Err(error("fromAccountNotFound", "fromAccountId"));
@@ -882,6 +939,7 @@ fn copy(c: &Connection, a: i32, args: &Value, blob_dir: &std::path::Path) -> Res
         &json!({"create":creates,"ifInState":args["ifInState"]}),
         false,
         blob_dir,
+        ms,
     )?;
     errors
         .as_object_mut()

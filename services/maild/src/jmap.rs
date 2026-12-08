@@ -136,7 +136,10 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
-    account_caps.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}));
+    account_caps.insert(
+        CAPABILITY_CONTACTS.into(),
+        serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}),
+    );
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -276,7 +279,10 @@ pub async fn api(
                 // Identity / Calendar / Contact /...) still flow
                 // through `db::changelog` until their own migration
                 // tasks land.
-                if method.ends_with("/set") || method.ends_with("/import") || method == "ContactCard/copy" {
+                if method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy"
+                {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
                         kind => kind,
@@ -301,9 +307,15 @@ pub async fn api(
                         });
                     }
                     if method == "AddressBook/set"
-                        && let Ok(new_state) = db::changelog::current_state(&state.db.conn, account_id, "ContactCard").await
+                        && let Ok(new_state) =
+                            db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
+                                .await
                     {
-                        let _ = state.state_tx.send(StateChange {account_id, object_type: "ContactCard".into(), new_state});
+                        let _ = state.state_tx.send(StateChange {
+                            account_id,
+                            object_type: "ContactCard".into(),
+                            new_state,
+                        });
                     }
                 }
                 responses.push(MethodResponse(method.clone(), value, call_id.clone()));
@@ -410,16 +422,16 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact_card::call(db, account_id, method, args).await,
+        "AddressBook/get" => contact_card::call(db, mailstore, account_id, method, args).await,
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact_card::call(db, account_id, method, args).await,
+        "AddressBook/set" => contact_card::call(db, mailstore, account_id, method, args).await,
         "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
         "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
         "ContactCard/get"
         | "ContactCard/query"
         | "ContactCard/queryChanges"
         | "ContactCard/set"
-        | "ContactCard/copy" => contact_card::call(db, account_id, method, args).await,
+        | "ContactCard/copy" => contact_card::call(db, mailstore, account_id, method, args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,
