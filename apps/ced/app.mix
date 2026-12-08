@@ -104,6 +104,9 @@ on viu.job.completed
         $t=viu_document("state",$job.payload.document,{})
         $state.tabs=push($state.tabs,$t);$state.active=len($state.tabs)-1
         $state.tabs=sort_by($state.tabs,fn($t)=to_number($t.document))
+        for $i=0 to len($state.tabs)-1
+          if $state.tabs[$i].document==$t.document then $state.active=$i;break end
+        end
         if $t.path!=nil and $state.diagnostics[$t.path]!=nil then
           for $source in keys($state.diagnostics[$t.path]) $state=$ced_core.queue_job($state,"diagnostics",{request:$state.diagnostics[$t.path][$source],documents:[$t.document]}) end
         end
