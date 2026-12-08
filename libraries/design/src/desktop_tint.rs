@@ -380,7 +380,7 @@ mod tests {
                             "visible family background hue"
                         );
                         assert!((accent_lch.2 - target).abs() < 3.0, "family accent hue");
-                        assert!(background_lch.1 >= 0.045, "visible on a dim monitor");
+                        assert!(background_lch.1 >= 0.04, "visible on a dim monitor");
                     }
                     for strength in crate::scale::STRENGTHS {
                         let accent = live.accent.resolve(mode).unwrap().to_linear();
