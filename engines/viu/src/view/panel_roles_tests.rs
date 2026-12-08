@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+#[test]
+fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
+    fn has_border(shape: &egui::Shape, colour: Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(rect) => rect.stroke.width == 1.0 && rect.stroke.color == colour,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_border(s, colour)),
+            _ => false,
+        }
+    }
+    let source = "---\nscene: 1\nname: selected-border\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"selected\"]}\nselected:{widget:\"row\",height:40,min_width:120,max_width:120,background:\"panel.selected\",hover:\"panel.hover\",children:[]}\n```\n";
+    for (mode, contrast) in [
+        (design::Mode::Light, design::Contrast::Normal),
+        (design::Mode::Dark, design::Contrast::High),
+    ] {
+        let theme = Arc::new(toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Mono,
+            mode,
+            contrast,
+            ..Default::default()
+        }));
+        let mut scene = super::super::SceneUi::with_theme(
+            super::super::tests::content(source, None, false),
+            theme.clone(),
+        );
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let mut pointer = pos2(300.0, 200.0);
+        for frame in 0..3 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            );
+            let name = if frame == 2 {
+                "panel.selected-hover-border"
+            } else {
+                "panel.selected-border"
+            };
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| has_border(&s.shape, scene_colour(&theme, name).unwrap())),
+                "{mode:?} {contrast:?} frame={frame}"
+            );
+            if frame == 1 {
+                pointer = scene
+                    .layout
+                    .placed
+                    .iter()
+                    .find(|p| p.id == "selected")
+                    .unwrap()
+                    .rect
+                    .center();
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn strength_none_preserves_every_unexempted_panel_pixel() {
+    for scheme in [
+        design::Scheme::Ocean,
+        design::Scheme::Crimson,
+        design::Scheme::Stone,
+        design::Scheme::Forest,
+        design::Scheme::Sunset,
+        design::Scheme::Mono,
+    ] {
+        for mode in design::Mode::ALL {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            let roles = roles(&theme, 0.0).unwrap();
+            assert_eq!(
+                linear(roles.panel("pressed").unwrap()),
+                toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,
+                "{scheme:?} {mode:?} pressed"
+            );
+            for name in [
+                "background",
+                "raised",
+                "foreground",
+                "muted",
+                "accent",
+                "accent-soft",
+                "hover",
+            ] {
+                let expected = reference::legacy_colour(&theme, &format!("panel.{name}")).unwrap();
+                assert_eq!(
+                    linear(roles.panel(name).unwrap()),
+                    expected,
+                    "{scheme:?} {mode:?} {name}"
+                );
+            }
+            // r6 explicitly exempts ordinary borders in addition to the four
+            // selection roles. Their old values failed in all twelve rows.
+            assert!(
+                design::roles::ratio(
+                    roles.values["surface"].colour,
+                    roles.values["border"].colour
+                ) >= 1.3
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_accent_still_colours_selection_until_s6() {
+    for mode in design::Mode::ALL {
+        let make = |name| {
+            toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Adwaita,
+                mode,
+                accent: design::AccentChoice::from_name(name).unwrap(),
+                ..Default::default()
+            })
+        };
+        let blue = make("#3584e4");
+        let red = make("#e43535");
+        for name in [
+            "panel.selected",
+            "panel.selected-hover",
+            "panel.selected-foreground",
+        ] {
+            assert_ne!(
+                scene_colour(&blue, name),
+                scene_colour(&red, name),
+                "{mode:?} {name}"
+            );
+            assert!(scene_colour(&blue, name).is_some());
+        }
+    }
+}
+
+#[test]
+fn every_scheme_keeps_resolvable_panel_aliases() {
+    for scheme in design::Scheme::ALL {
+        for mode in design::Mode::ALL {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            for name in [
+                "background",
+                "raised",
+                "foreground",
+                "muted",
+                "border",
+                "accent",
+                "accent-soft",
+                "hover",
+                "selected",
+                "selected-hover",
+                "selected-foreground",
+                "selected-border",
+                "selected-hover-border",
+                "link",
+                "focus",
+                "danger",
+                "warning",
+                "success",
+            ] {
+                assert!(
+                    scene_colour(&theme, &format!("panel.{name}")).is_some(),
+                    "{scheme:?} {mode:?} {name}"
+                );
+            }
+        }
+    }
+}
+
+const FURNITURE: &[&str] = &[
+    include_str!("../../../../share/scenes/panel/scene.mix"),
+    include_str!("../../../../share/scenes/topbar/scene.mix"),
+    include_str!("../../../../share/scenes/toast/scene.mix"),
+    include_str!("../../../../share/scenes/launcher/scene.mix"),
+    include_str!("../../../../share/scenes/notes/scene.mix"),
+    include_str!("../../../../share/scenes/network/scene.mix"),
+    include_str!("../../../../share/scenes/volume/scene.mix"),
+    include_str!("../../../../share/scenes/calendar/scene.mix"),
+    include_str!("../../../../share/scenes/settings/scene.mix"),
+    include_str!("../../../../share/scenes/workspace-rename/scene.mix"),
+];
+
+#[test]
+fn furniture_colour_ports_and_expression_literals_are_semantic() {
+    fn role(value: &Value) {
+        let Some(value) = value.as_str() else { return };
+        if value.starts_with("= ") {
+            for quote in ['\'', '"'] {
+                for literal in value.split(quote).skip(1).step_by(2) {
+                    assert!(
+                        literal.starts_with("panel.") || literal == "#00000000",
+                        "{value}"
+                    );
+                }
+            }
+        } else {
+            assert!(
+                value.starts_with("panel.") || value == "#00000000",
+                "{value}"
+            );
+        }
+    }
+    for source in FURNITURE {
+        let doc = scene::parse(source).unwrap();
+        assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
+        for node in doc.nodes.values() {
+            for (port, value) in &node.ports {
+                if [
+                    "background",
+                    "hover",
+                    "color",
+                    "border",
+                    "fill_color",
+                    "stroke",
+                ]
+                .contains(&port.as_str())
+                {
+                    role(value);
+                }
+            }
+        }
+        // Includes the initial models, not only static ports.
+        for word in source.split('"').chain(source.split('\'')) {
+            if word.starts_with('#') && word.chars().skip(1).all(|c| c.is_ascii_hexdigit()) {
+                assert_eq!(word, "#00000000");
+            }
+        }
+    }
+    let models = include_str!("../../../../share/scenes/lib/models.mix");
+    for word in models.split('"') {
+        if word.starts_with('#') {
+            assert_eq!(word, "#00000000");
+        }
+    }
+}
+
+#[test]
+fn furniture_ink_is_readable_on_every_shared_surface() {
+    for scheme in design::Scheme::ALL {
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            for preview in design::Scheme::ALL {
+                let role = format!("panel.accent.{}", preview.name());
+                assert!(scene_colour(&theme, &role).is_some(), "{role}");
+            }
+            for source in FURNITURE
+                .iter()
+                .copied()
+                .chain([include_str!("../../../../share/scenes/lib/models.mix")])
+            {
+                for role in source
+                    .split(['"', '\''])
+                    .map(|s| s.trim_end_matches('\\'))
+                    .filter(|s| s.starts_with("panel.") && *s != "panel.accent.")
+                {
+                    assert!(
+                        scene_colour(&theme, role).is_some(),
+                        "{scheme:?} {mode:?} {role}"
+                    );
+                }
+            }
+            for surface in [
+                "panel.background",
+                "panel.raised",
+                "panel.hover",
+                "panel.accent-soft",
+            ] {
+                let bg = scene_colour(&theme, surface).unwrap();
+                assert_eq!(bg.a(), 255);
+                if mode == design::Mode::Light {
+                    assert_ne!(bg, Color32::WHITE);
+                }
+                for ink in [
+                    "panel.foreground",
+                    "panel.muted",
+                    "panel.accent",
+                    "panel.warning",
+                    "panel.danger",
+                    "panel.success",
+                ] {
+                    assert!(
+                        reference::contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
+                        "{scheme:?} {mode:?} {surface} {ink}"
+                    );
+                }
+            }
+            assert_ne!(
+                scene_colour(&theme, "panel.raised"),
+                scene_colour(&theme, "panel.hover")
+            );
+            let bytes =
+                |name| design::roles::from_bytes(scene_colour(&theme, name).unwrap().to_array());
+            assert!(design::roles::ratio(bytes("panel.background"), bytes("panel.border")) >= 1.3);
+        }
+    }
+}
+
+#[test]
+fn scheme_preview_matches_live_accent() {
+    for mode in [design::Mode::Light, design::Mode::Dark] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
+        let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.ocean"),
+            Some(Color32::from_rgb(r, g, b))
+        );
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.ocean.#123456"),
+            scene_colour(&theme, "panel.accent.ocean")
+        );
+    }
+}
+
+#[test]
+fn unknown_scheme_preview_uses_snapshot_accent() {
+    let theme = toolkit::Theme::embedded();
+    assert_eq!(
+        scene_colour(&theme, "panel.accent.future-scheme.#123456"),
+        Some(Color32::from_rgb(0x12, 0x34, 0x56))
+    );
+    assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
+}
+
+#[test]
+fn panel_and_editor_share_the_extreme_scheme_surface() {
+    for scheme in design::Scheme::ALL {
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            let palette = editor::Palette::from_theme(&theme);
+            let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
+            assert_eq!(
+                roles(&theme, 0.0).unwrap().panel("background").map(linear),
+                Some(palette.background),
+                "{scheme:?} {mode:?} background"
+            );
+            assert_eq!(
+                roles(&theme, 0.0).unwrap().panel("foreground").map(linear),
+                Some(palette.text),
+                "{scheme:?} {mode:?} foreground"
+            );
+            assert_eq!(palette.background.to_array(), bg.to_srgba8());
+            assert!(reference::contrast(palette.background, palette.text) >= 4.5);
+            assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
+            let luminance =
+                |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+            for pair in theme.dictionary().colours.pairs.values() {
+                let other = pair.rendered_surface.rendered();
+                if mode == design::Mode::Dark {
+                    assert!(luminance(bg) <= luminance(other) + 1e-6);
+                } else if other.to_srgba8() != [255; 4] {
+                    assert!(luminance(bg) + 1e-6 >= luminance(other));
+                }
+            }
+            println!(
+                "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
+                bg.to_srgba8()
+            );
+        }
+    }
+}
