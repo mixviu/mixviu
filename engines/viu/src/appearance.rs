@@ -137,14 +137,18 @@ mod tests {
                 ..Default::default()
             };
             let design::DesignCompileResult::Success(authored) =
-                design::compile_design_context(&document, context)
+                design::compile_design_context(&document, context.clone())
             else {
                 panic!("authored family")
             };
             assert_eq!(look.theme.scheme().name(), scheme);
             assert_eq!(
                 look.theme.accent().unwrap().to_srgba8(),
-                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
+                design::desktop_palette::family_colour(
+                    context.scheme,
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                )
                     .to_srgba8()
             );
         }
