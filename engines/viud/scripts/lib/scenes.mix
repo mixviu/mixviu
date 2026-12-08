@@ -1520,6 +1520,7 @@ fn stage_from($s, $src, $name, $panel, $with_cache = false)
     if $c.behaviour_digest != "" then $s.io.check($dst .. "/behaviour.mix", {lint:"deny"}) end
   catch $message, $error
     remove_dir($dst)
+    if $with_cache then return {error:{code:$error.code, message:$message, details:$error.details}, library_checked:$s.library_checked ?? {}} end
     raise($error.code, $message, $error.details)
   end
   if $with_cache then return {dir:$dst, library_checked:$s.library_checked} end
@@ -3023,8 +3024,9 @@ fn upgrade_inner($s, $retry)
       -- Mix copies state into staging. Carry successful library checks back
       -- to this pass before staging another scene (including reset_scene).
       $staged = stage($s, $origin, $name, true)
-      $tmp = $staged.dir
       $s.library_checked = $staged.library_checked
+      if $staged.error != nil then raise($staged.error.code, $staged.error.message, $staged.error.details) end
+      $tmp = $staged.dir
       $new = template_record($tmp, $origin)
       remove_dir($tmp)
       $tmp = nil
