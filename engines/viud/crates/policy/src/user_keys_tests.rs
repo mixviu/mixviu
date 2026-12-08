@@ -29,6 +29,7 @@ fn audio_keys_share_grab_commands_without_a_grab_and_survive_reload() {
                 assert_eq!(fire.body["id"], "toggle_mute");
                 assert!(press.repeat.is_none());
             } else {
+                assert_eq!(fire.body["params"]["delta"], if code == 115 { 5 } else { -5 });
                 let token = press.repeat.unwrap();
                 assert_eq!(layer.repeat(token), Some(fire));
             }
