@@ -189,7 +189,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
                     .unwrap()
                     .is_empty()
             );
-            let (_, _, hidden) = ppm(&bus, &process, &format!("annotation-hidden-{index}"), None);
+            let (_, _, hidden) = frame_when(&bus, &process, &mut pattern, &format!("annotation-hidden-{index}"), |_,_,p| p == before.as_slice());
             assert_eq!(hidden, before, "hide must leave no pixels");
         }
         let stopped = bus.call("comp.record.stop", json!({"session":record["session"]}));
@@ -208,7 +208,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
             json!({"id":"mode-card","scene":{"kind":"card","text":"Mode","width":240,"height":100},"anchor":{"output":"headless-0","edge":"center"}}),
         );
         wait(&mut pattern, Duration::from_millis(150));
-        let (w, _, pixels) = ppm(&bus, &process, &format!("mode-card-{mode}"), None);
+        let (w, _, pixels) = frame_when(&bus, &process, &mut pattern, &format!("mode-card-{mode}"), |w,_,p| close_pixel(rgb(p,w,206,180),fill));
         assert!(
             close_pixel(rgb(&pixels, w, 206, 180), fill),
             "{mode} card fill"
@@ -219,7 +219,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
         );
         call(&bus, "osd.hide", json!({"id":"mode-card"}));
         wait(&mut pattern, Duration::from_millis(100));
-        let (_, _, hidden) = ppm(&bus, &process, &format!("mode-card-hidden-{mode}"), None);
+        let (_, _, hidden) = frame_when(&bus, &process, &mut pattern, &format!("mode-card-hidden-{mode}"), |_,_,p| p == before.as_slice());
         assert_eq!(hidden, before);
     }
 }
@@ -362,6 +362,21 @@ fn wait(pattern: &mut Pattern, duration: Duration) {
     }
 }
 
+// S6 palette compilation and GPU work are asynchronous with Bus acceptance.
+// Fence on observed pixels; retain exact assertions instead of fixed sleeps.
+fn frame_when(
+    bus: &Bus, process: &process::Process, pattern: &mut Pattern, label: &str,
+    ready: impl Fn(usize, usize, &[u8]) -> bool,
+) -> (usize, usize, Vec<u8>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (w, h, pixels) = ppm(bus, process, label, None);
+        if ready(w, h, &pixels) { return (w, h, pixels); }
+        assert!(Instant::now() < deadline, "OSD frame did not settle: {label}");
+        wait(pattern, Duration::from_millis(20));
+    }
+}
+
 fn caption() -> Value {
     json!({"id":"caption","scene":{"kind":"caption","text":"An OSD caption above client windows","width":320,"height":72},"anchor":{"output":"headless-0","edge":"bottom-right","margin":64},"enter":"up"})
 }
@@ -420,7 +435,7 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
             json!({"id":"remap","scene":{"kind":"caption","text":"Remap","width":160,"height":64},"anchor":{"output":"headless-0","edge":"bottom-right","margin":margin}}),
         );
         wait(&mut pattern, Duration::from_millis(150));
-        let (_, _, shown) = ppm(&bus, &process, &format!("remap-{margin}"), None);
+        let (_, _, shown) = frame_when(&bus, &process, &mut pattern, &format!("remap-{margin}"), |w,_,p| bounds(&before,p,w,[400,180,240,180]).is_some());
         assert!(
             bounds(&before, &shown, width, [400, 180, 240, 180]).is_some(),
             "remapped layer must draw after input region changes"
@@ -428,7 +443,7 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
         assert_eq!(call(&bus, "osd.list", json!({}))["items"][0]["id"], "remap");
         call(&bus, "osd.hide", json!({"id":"remap"}));
         wait(&mut pattern, Duration::from_millis(100));
-        let (_, _, hidden) = ppm(&bus, &process, &format!("detach-{margin}"), None);
+        let (_, _, hidden) = frame_when(&bus, &process, &mut pattern, &format!("detach-{margin}"), |_,_,p| p == before.as_slice());
         assert_eq!(hidden, before, "detach must remove the previous buffer");
     }
 }
@@ -761,7 +776,7 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"caption","scene":{"kind":"caption","text":"NEW TEXT ONLY","width":320,"height":72}}),
     );
     wait(&mut pattern, Duration::from_millis(180));
-    let (_, _, new_text) = ppm(&bus, &process, "osd-new-text", None);
+    let (_, _, new_text) = frame_when(&bus, &process, &mut pattern, "osd-new-text", |_,_,p| p != old_text.as_slice());
     assert_ne!(old_text, new_text, "text-only update must redraw");
     bus.call(
         "comp.record.stop",
@@ -800,7 +815,7 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"clip","scene":{"kind":"card","title":"LONG TITLE".repeat(100),"text":"LONG TEXT\n".repeat(500),"width":32,"height":24},"anchor":{"output":"headless-0","edge":"top-left","margin":100}}),
     );
     wait(&mut pattern, Duration::from_millis(150));
-    let (_, _, clipped) = ppm(&bus, &process, "osd-clipped", None);
+    let (_, _, clipped) = frame_when(&bus, &process, &mut pattern, "osd-clipped", |w,_,p| bounds(&before,p,w,[100,100,32,24]).is_some());
     assert!(
         bounds(&before, &clipped, width, [100, 100, 32, 24]).is_some(),
         "tiny card must positively draw"
@@ -822,11 +837,15 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"clip","pointer_input":false,"backing":"none"}),
     );
     wait(&mut pattern, Duration::from_millis(80));
+    // Wait for the real client enter after the transparent input-region commit.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":116,"y":112}));
+        wait(&mut pattern, Duration::from_millis(20));
+        if pattern.state.pointer_focus.as_ref() == Some(&pattern.surface) { break; }
+        assert!(Instant::now() < deadline, "transparent OSD retained pointer focus: {}", bus.call("comp.props.get", json!({"path":"input.seats"})));
+    }
     let buttons = pattern.state.pointer_buttons;
-    bus.call(
-        "comp.input.pointer.move",
-        json!({"seat":"agent","output":"headless-0","x":116,"y":112}),
-    );
     bus.call(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
@@ -873,21 +892,21 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
         json!({"id":"card","scene":{"kind":"card","title":"Window","text":"Follows its window","width":180,"height":80},"anchor":{"window":target(&row),"offset":{"x":230,"y":0}}}),
     );
     wait(&mut pattern, Duration::from_millis(150));
-    let (_, _, shown) = ppm(&bus, &process, "osd-card-shown", None);
+    let (_, _, shown) = frame_when(&bus, &process, &mut pattern, "osd-card-shown", |w,_,p| bounds(&before,p,w,[320,80,220,180]).is_some());
     let first = bounds(&before, &shown, w, [320, 80, 220, 180]).expect("window card pixels");
     bus.call(
         "comp.window.place",
         place_args(&row, json!({"x":500,"y":200})),
     );
     wait(&mut pattern, Duration::from_millis(200));
-    let (_, _, moved) = ppm(&bus, &process, "osd-card-moved", None);
+    let (_, _, moved) = frame_when(&bus, &process, &mut pattern, "osd-card-moved", |w,_,p| bounds(&before,p,w,[720,180,220,180]).is_some());
     let second =
         bounds(&before, &moved, w, [720, 180, 220, 180]).expect("moved window card pixels");
     assert!((second[0] as i64 - first[0] as i64 - 400).abs() <= 2);
     assert!((second[1] as i64 - first[1] as i64 - 100).abs() <= 2);
     bus.call("comp.window.minimize", target(&row));
     wait(&mut pattern, Duration::from_millis(200));
-    let (_, _, hidden) = ppm(&bus, &process, "osd-card-minimized", None);
+    let (_, _, hidden) = frame_when(&bus, &process, &mut pattern, "osd-card-minimized", |w,_,p| bounds(&before,p,w,[720,180,220,180]).is_none());
     assert!(
         bounds(&before, &hidden, w, [720, 180, 220, 180]).is_none(),
         "minimized anchor must suppress OSD pixels"
