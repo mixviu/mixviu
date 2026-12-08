@@ -565,7 +565,18 @@ where
     // visible frame, never changes client geometry or intercepts input, and
     // shares the content clip's radius. Nine small slices stay cached at idle.
     {
-        let border = if state.focused {
+        // Use compositor intent, rather than waiting for a Wayland client to
+        // acknowledge/commit its Activated configure. Even a stalled client
+        // must gain/lose its outline on the focus change's first frame.
+        let focused = window.x11_surface().map_or_else(
+            || {
+                window.toplevel().is_some_and(|t| {
+                    t.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Activated))
+                })
+            },
+            |x| x.is_activated(),
+        );
+        let border = if focused {
             theme.palette.window_border
         } else {
             theme.palette.window_border_inactive
