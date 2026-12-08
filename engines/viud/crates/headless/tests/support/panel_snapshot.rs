@@ -223,6 +223,11 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
     run_case("timeout");
 }
 
+#[test]
+fn settings_tile_pointer_click_changes_native_settings() {
+    run_case("settings-click");
+}
+
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
     {
