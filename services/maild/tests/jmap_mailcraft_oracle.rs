@@ -286,7 +286,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         .emails
         .borrow()
         .iter()
-        .find(|e| e.subject.as_deref() == Some("attachment"))
+        .find(|e| e.headers.as_ref().is_some_and(|headers| headers.iter().any(|header| header.name.eq_ignore_ascii_case("subject") && header.value.trim() == "attachment")))
         .and_then(|e| e.id.clone())
         .expect("attachment email id");
     let mut request = mailcraft_jmap::ApiRequest::new();
