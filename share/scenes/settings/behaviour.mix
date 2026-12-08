@@ -41,11 +41,23 @@ fn change($event)
   return $out
 end
 
+fn click_result($event)
+  try
+    $out = change($event)
+  catch $reason
+    $out = $r.failure("settings_click", to_string($reason))
+  end
+  if not $out.ok then
+    eprint("Settings click failed: " .. json_encode({node: $r.event_args($event).node, reason: $out.value}))
+  end
+  return $out
+end
+
 on shell.settings.scheme
-  $r.respond(change($event))
+  $r.respond(click_result($event))
 end
 on shell.settings.size
-  $r.respond(change($event))
+  $r.respond(click_result($event))
 end
 on settingsd.desktop.look.default
   refresh()

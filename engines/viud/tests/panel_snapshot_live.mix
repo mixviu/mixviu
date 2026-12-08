@@ -292,6 +292,51 @@ fn start_child($name, $argv)
     stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
   write_file($root .. "/children.json", json_encode($children))
 end
+
+fn settings_click_case()
+  global $vars
+  $vars.MIX_SETTINGS_INSTANCE = "side-percent"
+  start_child("settingsd", [$config.settingsd,"serve","--instance","side-percent","--root",$root .. "/profile"])
+  ready("settingsd", "HELP")
+  start_child("host", [$viu,"--host"])
+  ready("shell", "shell.ping")
+  rpc("shell", "shell.scene.load", {source:read_file($repo .. "/share/scenes/settings/scene.mix")})
+  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_SERVICE = "panel-snapshot-gate"
+  $vars.SCENE_GENERATION = "1"
+  start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
+  ready("scene-quoin-settings", "HELP")
+  rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
+  $panel = nil
+  $until = monotonic() + 5
+  while $panel == nil
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.height > 100 then $panel = $s end
+    end
+    check(monotonic() < $until, "Settings panel mapped: " .. json_encode($surfaces))
+    sleep(0.025)
+  end
+  $binding = {instance:"side-percent",profile:"default"}
+  $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},
+    {name:"forest",col:1,row:0},{name:"sunset",col:1,row:1},{name:"mono",col:1,row:2}]
+  for $tile in $tiles
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$panel.x + 80 + $tile.col * 210,y:$panel.y + 81 + $tile.row * 32})
+    sleep(0.1)
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    $until = monotonic() + 5
+    while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != $tile.name
+      check(monotonic() < $until, "Pointer tile did not change scheme: " .. $tile.name)
+      sleep(0.05)
+    end
+  end
+  check(not contains(read_file($root .. "/behaviour.log"), "Settings click failed:"), "successful clicks must not log failures")
+  send scene-quoin-settings shell.settings.scheme body='{"node":"unknown-control"}' timeout=3
+  check($rc != 0, "unknown control must be refused")
+  $diagnostics = read_file($root .. "/behaviour.log")
+  check(len(split($diagnostics, "Settings click failed:")) == 2 and contains($diagnostics, "settings_node"), "one failure line must include the reason")
+  print("SETTINGS_POINTER_SIX_SCHEMES_CONFIRMED")
+end
 fn rpc($target, $command, $body = {})
   send $target $command body=json_encode($body) timeout=3
   if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result), {target:$target,command:$command,rc:$rc,reply:$result}) end
@@ -857,6 +902,11 @@ on snapshot.run async
     $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
     start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if $config.case == "settings-click" then
+      settings_click_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if contains(["mode","mode-owner","mode-echo"],$config.case) then
       mode_case()
       $outcome.value={ok:true}
