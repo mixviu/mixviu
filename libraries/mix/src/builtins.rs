@@ -10413,7 +10413,7 @@ fn run_pipeline_processes(
         stderr_tasks.push(task);
     }
 
-    let mut exit_wake = ProcessExitWake::new(children.iter().map(|runtime| runtime.child.id()));
+    let poll_interval = Duration::from_millis(50);
     let mut timed_out = false;
     let mut interrupted = false;
     let mut lifecycle_error: Option<MixError> = None;
@@ -10461,13 +10461,7 @@ fn run_pipeline_processes(
             timed_out = true;
             break;
         }
-        exit_wake.wait(
-            children
-                .iter()
-                .filter(|runtime| runtime.status.is_none())
-                .map(|runtime| runtime.child.id()),
-            deadline,
-        );
+        std::thread::sleep(poll_interval);
     }
 
     if interrupted {
@@ -10494,13 +10488,7 @@ fn run_pipeline_processes(
             if all_done {
                 break;
             }
-            exit_wake.wait(
-                children
-                    .iter()
-                    .filter(|runtime| runtime.status.is_none())
-                    .map(|runtime| runtime.child.id()),
-                Some(grace_deadline),
-            );
+            std::thread::sleep(poll_interval);
         }
         #[cfg(unix)]
         signal_pipeline_groups_for_runtime(&mut children, libc::SIGKILL);
@@ -11105,82 +11093,6 @@ pub(crate) fn terminate_process_group(pgid: i32, grace: std::time::Duration) {
     }
 }
 
-/// Exit readiness without reaping: Linux must retain the leader's pid until
-/// process-group cleanup has finished. No waiter threads or global SIGCHLD
-/// handler are needed. The bounded wait also services Mix's interrupt flag.
-struct ProcessExitWake {
-    #[cfg(target_os = "linux")]
-    fds: Vec<(u32, std::os::fd::OwnedFd)>,
-    fallback: std::time::Duration,
-}
-
-impl ProcessExitWake {
-    fn new(pids: impl Iterator<Item = u32>) -> Self {
-        #[cfg(target_os = "linux")]
-        let fds = pids
-            .filter_map(|pid| {
-                use std::os::fd::FromRawFd;
-                // SAFETY: pidfd_open takes scalar arguments and returns a new,
-                // close-on-exec descriptor, owned exclusively by this instance.
-                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-                (fd >= 0).then(|| (pid, unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }))
-            })
-            .collect();
-        #[cfg(not(target_os = "linux"))]
-        let _ = pids;
-        Self {
-            #[cfg(target_os = "linux")]
-            fds,
-            fallback: std::time::Duration::from_millis(1),
-        }
-    }
-
-    fn wait(&mut self, active: impl Iterator<Item = u32>, deadline: Option<std::time::Instant>) {
-        use std::time::Duration;
-        let remaining = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let active: Vec<_> = active.collect();
-            let mut polls: Vec<_> = self
-                .fds
-                .iter()
-                .filter(|(pid, _)| active.contains(pid))
-                .map(|(_, fd)| libc::pollfd {
-                    fd: fd.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                })
-                .collect();
-            if !polls.is_empty() && polls.len() == active.len() {
-                let wait = remaining
-                    .unwrap_or(Duration::from_millis(50))
-                    .min(Duration::from_millis(50));
-                // SAFETY: polls is a live, writable pollfd array. An interrupt
-                // or error returns to the lifecycle checks before waiting again.
-                let rc = unsafe {
-                    libc::poll(
-                        polls.as_mut_ptr(),
-                        polls.len() as libc::nfds_t,
-                        wait.as_millis() as i32,
-                    )
-                };
-                if rc >= 0
-                    || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-                {
-                    return;
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = active;
-        // Old kernels, seccomp-denied pidfd_open, and other platforms have no
-        // exit descriptor here. Start short; cap backoff at 10 ms, not 50 ms.
-        std::thread::sleep(remaining.unwrap_or(self.fallback).min(self.fallback));
-        self.fallback = (self.fallback * 2).min(Duration::from_millis(10));
-    }
-}
-
 fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -11480,7 +11392,8 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
 
     // The deadline starts before route opening. Opening a FIFO, device, or
     // remote filesystem must not consume an unbounded pre-command interval.
-    let mut exit_wake = ProcessExitWake::new(std::iter::once(child.id()));
+    let poll_interval = Duration::from_millis(50);
+
     let mut interrupted = false;
     let mut timed_out = false;
     let mut natural_exit: Option<std::process::ExitStatus> = None;
@@ -11541,7 +11454,7 @@ fn run_process(spec: &ProcSpec<'_>) -> MixResult<ProcOutcome> {
             timed_out = true;
             break;
         }
-        exit_wake.wait(std::iter::once(child.id()), deadline);
+        std::thread::sleep(poll_interval);
     }
 
     // Kill if we left the loop before the leader exited. The escalation
@@ -34038,33 +33951,6 @@ mod ssh_helpers_tests {
     //
     // We invoke real `sh -c '...'` children rather than mocking, which
     // is the only way to test the kill-escalation path end-to-end.
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn run_argv_fast_child_has_no_poll_floor() {
-        let _guard = crate::interrupt::TEST_LOCK.lock().unwrap();
-        crate::interrupt::_test_clear();
-        let mut samples = Vec::new();
-        for _ in 0..50 {
-            let start = std::time::Instant::now();
-            let result = super::builtin_run_argv(vec![Value::list(vec![Value::String(
-                "/usr/bin/true".into(),
-            )])])
-            .unwrap()
-            .unwrap();
-            let Value::Map(ref result) = result else {
-                panic!("expected process result")
-            };
-            assert_eq!(result.get("ok"), Some(&Value::Bool(true)));
-            samples.push(start.elapsed());
-        }
-        samples.sort();
-        assert!(
-            samples[25] < std::time::Duration::from_millis(20),
-            "median: {:?}",
-            samples[25]
-        );
-    }
 
     fn sh(script: &str) -> Vec<String> {
         vec!["sh".into(), "-c".into(), script.into()]
