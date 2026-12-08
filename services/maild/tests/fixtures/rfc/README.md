@@ -15,17 +15,17 @@ For every fixture: remove RFC page furniture and blank layout lines, strip leadi
 | `rfc8620-3.4.1-l1017.json` | 8620 §3.4.1; 1017–1035 | None |
 | `rfc8620-5.7-l2867.json` | 8620 §5.7; 2867–2887 | None |
 | `rfc8620-5.7-l2925.json` | 8620 §5.7; 2925–2958 | line 2956: remove ellipsis and its preceding separator comma; remove trailing separator comma(s) adjacent to omitted ellipsis |
-| `rfc8620-5.7-l2979.json` | 8620 §5.7; 2979–2996 | None; line 2992: correct 360 to 3600 to retain the server-set estimate from the preceding get (the example says only keywords change) |
+| `rfc8620-5.7-l2979.json` | 8620 §5.7; 2979–2996 | line 2993: correct 360 to 3600 to retain the server-set estimate from the preceding get (the example says only keywords change) |
 | `rfc8620-5.7-l3000.json` | 8620 §5.7; 3000–3009 | None |
 | `rfc8620-5.7-l3035.json` | 8620 §5.7; 3035–3044 | None |
 | `rfc8620-5.7-l3056.json` | 8620 §5.7; 3056–3068 | None |
 | `rfc8620-5.7-l3093.json` | 8620 §5.7; 3093–3110 | None |
-| `rfc8620-5.7-l3114.json` | 8620 §5.7; 3114–3129 | None; line 3128: replace null added with the empty array required by section 5.6 |
+| `rfc8620-5.7-l3114.json` | 8620 §5.7; 3114–3129 | line 3128: replace null added with the empty array required by section 5.6 |
 | `rfc8620-5.7-l3147.json` | 8620 §5.7; 3147–3156 | None |
 | `rfc8620-5.7-l3163.json` | 8620 §5.7; 3163–3180 | line 3179: remove ellipsis and its preceding separator comma; remove trailing separator comma(s) adjacent to omitted ellipsis |
 | `rfc8621-4.1.2.3-l1558.json` | 8621 §4.1.2.3; 1558–1562 | None |
 | `rfc8621-4.1.2.4-l1659.json` | 8621 §4.1.2.4; 1659–1667 | None |
-| `rfc8621-4.2.1-l2432.json` | 8621 §4.2.1; 2432–2440 | None; line 2432: add required accountId abc to match the response at line 2445 |
+| `rfc8621-4.2.1-l2432.json` | 8621 §4.2.1; 2432–2440 | line 2432: add required accountId abc to match the response at line 2445 |
 | `rfc8621-4.2.1-l2444.json` | 8621 §4.2.1; 2444–2492 | None |
 | `rfc8621-4.4.2-l2767.json` | 8621 §4.4.2; 2767–2777 | None |
 | `rfc8621-4.10-l3237.json` | 8621 §4.10; 3237–3296 | None |
