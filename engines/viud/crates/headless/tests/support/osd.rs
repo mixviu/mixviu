@@ -2,50 +2,23 @@
 //! OSD acceptance through the real Bus, scene host, compositor and VFL reader.
 use super::*;
 
-// Expected pixels from the independent settings read projection: main's
-// shared-surface contract selects the darkest/lightest non-white pair.
+// #549 acceptance uses the live S2 context, not the retired source projection.
 fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
-    let mut values = settings::registry::Values::from([
-        ("appearance.mode".into(), json!(mode)),
-        // S6: Mono is the current default and must be absent in stored values.
-    ]);
-    // Stored values are canonical: dark is represented by an absent key.
-    if mode == "dark" {
-        values.remove("appearance.mode");
-    }
-    let resolved =
-        settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
-    let luminance = |c: [f64; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-    let ratio = |a: [f64; 4], b: [f64; 4]| {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    let mode = if mode == "dark" {
+        design::Mode::Dark
+    } else {
+        design::Mode::Light
     };
-    let srgb = |c: [f64; 4]| {
-        let channel = |v: f64| {
-            ((if v <= 0.0031308 {
-                12.92 * v
-            } else {
-                1.055 * v.powf(1. / 2.4) - 0.055
-            })
-            .clamp(0., 1.)
-                * 255.)
-                .round() as u8
-        };
-        [channel(c[0]), channel(c[1]), channel(c[2])]
-    };
-    // #549 acceptance: S2 declares its live surface explicitly. The old
-    // minimum-pair heuristic chooses a historical near-black control pair.
-    let design = &resolved["desktop"].design;
-    let bg = design.primitives["palette.background.1"];
-    let mut fg = design.primitives["palette.foreground.default"];
-    if ratio(bg, fg) < 4.5 {
-        fg = if ratio(bg, [0., 0., 0., 1.]) >= ratio(bg, [1.; 4]) {
-            [0., 0., 0., 1.]
-        } else {
-            [1.; 4]
-        };
-    }
-    (srgb(bg), srgb(fg))
+    let theme = theme::theme::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Mono,
+        mode,
+        ..Default::default()
+    });
+    let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, mode);
+    (
+        bg.to_srgba8()[..3].try_into().unwrap(),
+        fg.to_srgba8()[..3].try_into().unwrap(),
+    )
 }
 fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
     actual
