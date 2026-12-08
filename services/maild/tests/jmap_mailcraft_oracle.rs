@@ -267,7 +267,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
                 message_id: parsed.message_id().map(str::to_owned),
             },
             &[],
-            mds::Flags::empty(),
+            mds::Flags(0),
             Default::default(),
             1796731200000 + index as i64,
         )?;
