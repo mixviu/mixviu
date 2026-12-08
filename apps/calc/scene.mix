@@ -234,6 +234,8 @@ citizen: calc
     "widget": "row"
   },
   "key-equals": {
+    "on_hover": "calc.equals.hover",
+    "on_leave": "calc.equals.leave",
     "activate_on_press": true,
     "background": "= $model.keys[\"equals\"].background",
     "hover": "= $model.keys[\"equals\"].hover",
