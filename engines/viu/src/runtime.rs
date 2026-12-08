@@ -1232,14 +1232,6 @@ async fn worker_connected(
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
         .map_err(|e| e.to_string())?;
-    if let Ok(Ok(body)) = tokio::time::timeout(
-        Duration::from_secs(3),
-        client.call(&scenes, "scenes.list", json!({})),
-    )
-    .await
-    {
-        state.lock().unwrap().errors = crate::dev_loop::errors(&body);
-    }
     for suffix in [
         "corner.input",
         "corner.clicked.v2",
@@ -1266,7 +1258,9 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut panel_publish = PanelPublish::new();
-    let mut scenes_refresh = None;
+    // Boot inventory is advisory, just like later refreshes. Poll it beside
+    // commands so a silent scenes service cannot delay first validation.
+    let mut scenes_refresh = Some(Box::pin(scenes_snapshot(&client, &scenes)));
     let mut scenes_refresh_again = false;
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();

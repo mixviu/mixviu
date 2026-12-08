@@ -22,14 +22,16 @@ fn specimens(first: usize) {
         None,
     );
     runtime.load(bundle.program).unwrap();
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    // These are CPU-heavy correctness specimens, not latency assertions.
+    // Twelve fixtures also share the worker with the full-gate test pool.
+    rx.recv_timeout(Duration::from_secs(60)).unwrap();
     let boot = runtime.try_completion().unwrap();
     assert!(boot.error.is_none(), "{:?}", boot.error);
     for index in first..first + 3 {
         runtime
             .event("theming-gallery.select".into(), json!({"index":index}))
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        rx.recv_timeout(Duration::from_secs(60)).unwrap();
         let completion = runtime.try_completion().unwrap();
         assert!(completion.error.is_none(), "{:?}", completion.error);
         assert_eq!(completion.reply.unwrap().rc, 0);

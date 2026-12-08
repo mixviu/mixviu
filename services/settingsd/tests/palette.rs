@@ -120,7 +120,7 @@ fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
                 ..Default::default()
             };
             let design::DesignCompileResult::Success(authored) =
-                design::compile_design_context(&document, context)
+                design::compile_design_context(&document, context.clone())
             else {
                 panic!("authored family")
             };
@@ -129,8 +129,11 @@ fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
                     .unwrap();
             assert_eq!(
                 painted.to_srgba8(),
-                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
-                    .to_srgba8(),
+                design::desktop_palette::family_colour(
+                    context.scheme,
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                ).to_srgba8(),
                 "{values:?}"
             );
             for each in ["dark", "light"] {

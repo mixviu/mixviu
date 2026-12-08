@@ -263,7 +263,7 @@ mod tests {
             .unwrap();
             let updated = build(&snapshot).unwrap();
             // The seal retains the authored interpretation; live tinting
-            // takes the family's accent seed rather than its old soft fill.
+            // takes the corrected live family seed rather than the sealed hue.
             let document = design::parse_design_source(
                 design::SourceIdentity::new("family-accent-input"),
                 settings::EMBEDDED_DEFAULT_SOURCE,
@@ -282,8 +282,11 @@ mod tests {
             assert_eq!(updated.theme.scheme().name(), scheme);
             assert_eq!(
                 updated.theme.accent().unwrap().to_srgba8(),
-                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
-                    .to_srgba8()
+                design::desktop_palette::family_colour(
+                    Scheme::from_name(scheme).unwrap(),
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                ).to_srgba8()
             );
         }
         for style in ChromeStyle::ALL {
