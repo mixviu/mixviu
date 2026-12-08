@@ -166,6 +166,17 @@ fn merge_catalogues($user, $system)
   return concat($user, filter($system, fn($a) = not contains($names, $a.name)))
 end
 
+-- Where entries, icons and MIME types are linked. With no root override this
+-- is the session's own data home (XDG_DATA_HOME when absolute), because that
+-- is where the desktop's application registry looks; a desk whose session
+-- data home is not ~/.local/share otherwise never sees the app (desk12,
+-- 2026-12-08). With an explicit root (a container view), <root>/share.
+fn _default_share($over, $root)
+  if $over.root != nil or env("MIX_RELEASESD_ROOT") != "" then return $root .. "/share" end
+  $x = env("XDG_DATA_HOME")
+  return if starts_with($x, "/") then $x else $root .. "/share" end
+end
+
 fn _github_token()
   $t = env("GITHUB_TOKEN")
   if $t != "" then return $t end
@@ -194,7 +205,7 @@ fn new_context($over)
     root: $root,
     opt_dir: $root .. "/opt",
     view_opt: ($over.view ?? _env_or("MIX_RELEASESD_VIEW", $root)) .. "/opt",
-    share_dir: $over.share ?? _env_or("MIX_RELEASESD_SHARE", $root .. "/share"),
+    share_dir: $over.share ?? _env_or("MIX_RELEASESD_SHARE", _default_share($over, $root)),
     bin_dir: $over.bin ?? _env_or("MIX_RELEASESD_BIN", $root .. "/bin"),
     state_dir: $over.state ?? _env_or("MIX_RELEASESD_STATE", $state_home .. "/mixos/releases"),
     catalogue_path: $over.catalogue ?? _env_or("MIX_RELEASESD_CATALOGUE", $config_home .. "/mixos/releases.mx"),
