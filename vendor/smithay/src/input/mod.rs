@@ -142,7 +142,7 @@ use crate::{
         pointer::{ClickGrab, GrabStartData as PointerGrabStartData, PointerGrab},
         touch::{GrabStartData as TouchGrabStartData, TouchDownGrab},
     },
-    utils::{Serial, user_data::UserDataMap},
+    utils::{user_data::UserDataMap, Serial},
 };
 
 pub mod dnd;
@@ -165,6 +165,15 @@ pub trait SeatHandler: Sized + 'static {
 
     /// Callback that will be notified whenever the focus of the seat changes.
     fn focus_changed(&mut self, _seat: &Seat<Self>, _focused: Option<&Self::KeyboardFocus>) {}
+
+    /// A Wayland surface received an input event after grab routing.
+    #[cfg(feature = "wayland_frontend")]
+    fn surface_input(
+        &mut self,
+        _seat: &Seat<Self>,
+        _surface: &crate::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) {
+    }
 
     /// Callback that will be notified whenever a client requests to set a custom cursor image.
     fn cursor_image(&mut self, _seat: &Seat<Self>, _image: CursorImageStatus) {}

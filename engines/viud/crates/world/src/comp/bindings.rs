@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Compositor key bindings on viud's human keyboard.
+//! Compositor key bindings, with independent key ownership on each seat.
 //!
 //! The filter ([`policy::bindings`]) runs in seat's keyboard path,
 //! after xkb has processed the key and before the engine's own shortcut routing and
 //! the client: [`key`] decides, and a key it takes (the press and, by the
 //! release rule, its release) never reaches a client. Physical and
-//! Bus-injected human keys share that path; the agent seat is never
-//! filtered (agent keys bypass the binding filter).
+//! Bus-injected keys on both seats share that path.
 //!
 //! The table exists once the Bus pass has named the profile ([`Bindings::
 //! ensure`], `nested` or `kms-live`); before that every key is forwarded.
@@ -56,6 +55,7 @@ const BUS_FIRE_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
 pub struct Bindings {
+    agent: Option<Box<Bindings>>,
     pub stop_agent: bool,
     /// The user-key layer, ahead of the table.
     pub user: UserKeys,
@@ -75,12 +75,12 @@ pub struct Bindings {
     /// Actions fired since start, and the last one (`viud.truth`).
     pub fired: u64,
     pub last: Option<&'static str>,
-    /// The last human key edge [`key`] saw (the `key_handled` inputs for
+    /// The last key edge on this seat [`key`] saw (the `key_handled` inputs for
     /// an injected key). Cleared by the injector before each edge.
     pub last_edge: Option<KeyEdge>,
 }
 
-/// One human key edge as the filter saw it.
+/// One key edge as the filter saw it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyEdge {
     /// A binding took it (its press acted, or its release was swallowed).
@@ -91,6 +91,89 @@ pub struct KeyEdge {
 }
 
 impl Bindings {
+    fn sync_interception(&mut self, enabled: bool) {
+        if let Some(state) = self.state.as_mut()
+            && state.enabled() != enabled
+        {
+            state.toggle_interception();
+        }
+        if let Some(agent) = self.agent.as_mut() {
+            agent.sync_interception(enabled);
+        }
+    }
+    pub fn for_seat_mut(&mut self, seat: surfaces::SeatKind) -> &mut Self {
+        if seat == surfaces::SeatKind::Human {
+            return self;
+        }
+        let rows = self.user.rows().to_vec();
+        let profile = self
+            .state
+            .as_ref()
+            .map(|state| (state.profile(), state.enabled()));
+        self.agent.get_or_insert_with(|| {
+            Box::new(Self {
+                user: UserKeys::new(rows),
+                state: profile
+                    .map(|(profile, enabled)| BindingState::for_profile(profile, enabled)),
+                ..Self::default()
+            })
+        })
+    }
+
+    pub fn take_seated_pending(&mut self) -> Vec<(surfaces::SeatKind, BindingAction)> {
+        use surfaces::SeatKind;
+        let mut pending: Vec<_> = self
+            .take_pending()
+            .into_iter()
+            .map(|action| (SeatKind::Human, action))
+            .collect();
+        if let Some(agent) = self.agent.as_mut() {
+            pending.extend(
+                agent
+                    .take_pending()
+                    .into_iter()
+                    .map(|action| (SeatKind::Agent, action)),
+            );
+        }
+        pending
+    }
+
+    pub fn take_seated_comp_fires(&mut self) -> Vec<(surfaces::SeatKind, UserFire)> {
+        use surfaces::SeatKind;
+        let mut fires: Vec<_> = self
+            .take_comp_fires()
+            .into_iter()
+            .map(|fire| (SeatKind::Human, fire))
+            .collect();
+        if let Some(agent) = self.agent.as_mut() {
+            fires.extend(
+                agent
+                    .take_comp_fires()
+                    .into_iter()
+                    .map(|fire| (SeatKind::Agent, fire)),
+            );
+        }
+        fires
+    }
+
+    pub fn take_stop_agent(&mut self) -> bool {
+        let human = std::mem::take(&mut self.stop_agent);
+        let agent = self
+            .agent
+            .as_mut()
+            .is_some_and(|agent| std::mem::take(&mut agent.stop_agent));
+        human || agent
+    }
+
+    pub fn clear_agent(&mut self) {
+        if let Some(agent) = self.agent.as_mut() {
+            agent.reset_holds();
+            agent.pending.clear();
+            agent.comp_fires.clear();
+            agent.bus_fires.clear();
+            agent.launches.clear();
+        }
+    }
     /// Synthetic human-seat releases ended every held binding and repeat.
     pub fn reset_holds(&mut self) {
         self.user.reset();
@@ -107,6 +190,9 @@ impl Bindings {
                 BindingProfile::from_name(profile),
                 true,
             ));
+        }
+        if let Some(agent) = self.agent.as_mut() {
+            agent.ensure(profile);
         }
     }
 
@@ -150,7 +236,11 @@ impl Bindings {
 
     /// The queued Print Screen launches, oldest first.
     pub fn take_launches(&mut self) -> Vec<ScreenshotLaunch> {
-        std::mem::take(&mut self.launches)
+        let mut launches = std::mem::take(&mut self.launches);
+        if let Some(agent) = self.agent.as_mut() {
+            launches.extend(agent.take_launches());
+        }
+        launches
     }
 
     /// Queue a user key's command: a `comp` command for the Bus pass, any other
@@ -181,11 +271,16 @@ impl Bindings {
     /// longer than [`BUS_FIRE_TTL`] is dropped.
     pub fn take_bus_fires(&mut self) -> Vec<UserFire> {
         let now = Instant::now();
-        self.bus_fires
+        let mut fires: Vec<_> = self
+            .bus_fires
             .drain(..)
             .filter(|(queued, _)| now.duration_since(*queued) <= BUS_FIRE_TTL)
             .map(|(_, fire)| fire)
-            .collect()
+            .collect();
+        if let Some(agent) = self.agent.as_mut() {
+            fires.extend(agent.take_bus_fires());
+        }
+        fires
     }
 
     /// Read the user keymap at `path` into the layer. A missing file means
@@ -218,7 +313,11 @@ impl Bindings {
             }
         };
         let count = rows.len();
-        let changed = self.user.replace(rows);
+        let agent_changed = self
+            .agent
+            .as_mut()
+            .is_some_and(|agent| agent.user.replace(rows.clone()));
+        let changed = self.user.replace(rows) || agent_changed;
         if changed {
             info!("user keymap {}: {count} user-key bindings", path.display());
         }
@@ -335,7 +434,7 @@ fn watch_user_keymap(lp: &mut Loop, path: &Path) -> Option<notify::RecommendedWa
 /// armed at the press, re-armed each tick, dropped when the layer says the
 /// repeat is over (the key went up, another was pressed, a pause) or a
 /// session lock began.
-fn arm_repeat(lp: &mut Loop, token: u64) {
+fn arm_repeat(lp: &mut Loop, seat: surfaces::SeatKind, token: u64) {
     use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
     let armed = lp.loop_handle.insert_source(
         Timer::from_duration(REPEAT_DELAY),
@@ -343,7 +442,15 @@ fn arm_repeat(lp: &mut Loop, token: u64) {
             if super::session_lock::active(lp) || lp.inner.comp.blank.blanked {
                 return TimeoutAction::Drop;
             }
-            let bindings = &mut lp.inner.comp.bindings;
+            if seat == surfaces::SeatKind::Agent
+                && super::injection::seat(lp, seat)
+                    .and_then(|s| s.get_keyboard())
+                    .and_then(|k| k.current_focus())
+                    .is_some_and(|surface| lp.state.seat.agent_yielded(&surface))
+            {
+                return TimeoutAction::ToDuration(REPEAT_INTERVAL);
+            }
+            let bindings = lp.inner.comp.bindings.for_seat_mut(seat);
             match bindings.user.repeat(token) {
                 Some(fire) => {
                     bindings.queue_user_fire(fire);
@@ -358,12 +465,30 @@ fn arm_repeat(lp: &mut Loop, token: u64) {
     }
 }
 
-/// One human key edge, after xkb. `keysym` is the layout-agnostic symbol
+/// One key edge, after xkb. `keysym` is the layout-agnostic symbol
 /// (`raw_latin_sym_or_raw_current_sym`); `modifiers` the shortcut view
 /// (nested: Right Ctrl stands in for Super). Returns whether viud took the
 /// key (the client must not see it).
 pub fn key(
     lp: &mut Loop,
+    keycode: u32,
+    pressed: bool,
+    keysym: Option<u32>,
+    modifiers: &ModifiersState,
+) -> bool {
+    key_on(
+        lp,
+        surfaces::SeatKind::Human,
+        keycode,
+        pressed,
+        keysym,
+        modifiers,
+    )
+}
+
+pub fn key_on(
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
     keycode: u32,
     pressed: bool,
     keysym: Option<u32>,
@@ -387,17 +512,14 @@ pub fn key(
     // or a client.
     let locked = super::session_lock::active(lp);
     let unheld = locked
-        && !lp
-            .state
-            .seat
-            .seat
-            .get_keyboard()
+        && !super::injection::seat(lp, seat)
+            .and_then(|seat| seat.get_keyboard())
             .and_then(|keyboard| keyboard.current_focus())
             .is_some_and(|surface| super::session_lock::is_lock_surface(lp, &surface));
     // The user keys first: the user's binding, the user's passthrough, or
     // swallowed. Under a lock every user key is swallowed and nothing fires.
     let user = user_key(
-        &mut lp.inner.comp.bindings,
+        lp.inner.comp.bindings.for_seat_mut(seat),
         keycode,
         pressed,
         locked,
@@ -405,11 +527,11 @@ pub fn key(
     );
     if user.took {
         if let Some(token) = user.repeat {
-            arm_repeat(lp, token);
+            arm_repeat(lp, seat, token);
         }
         return true;
     }
-    let bindings = &mut lp.inner.comp.bindings;
+    let bindings = lp.inner.comp.bindings.for_seat_mut(seat);
     bindings.last_edge = Some(KeyEdge {
         took: false,
         modifier,
@@ -440,6 +562,7 @@ pub fn key(
                 .as_mut()
                 .expect("matched table")
                 .toggle_interception();
+            lp.inner.comp.bindings.sync_interception(enabled);
             info!("compositor key interception toggled: enabled={enabled}");
             // `bindings.enabled` moved.
             lp.inner.comp.settings_changed("bindings", "binding.toggle");
@@ -455,10 +578,11 @@ pub fn key(
         // Print Screen: the window holding the keyboard is read here, at the
         // key press, before any later input or queued action can move focus.
         BindingAction::Screenshot(mode) => {
-            let focused = focused_window(lp);
+            let focused = focused_window_on(lp, seat);
             lp.inner
                 .comp
                 .bindings
+                .for_seat_mut(seat)
                 .launch(ScreenshotLaunch::new(mode, focused));
         }
         action => bindings.pending.push(action),
@@ -494,8 +618,14 @@ pub fn user_key(
 /// The window holding the human keyboard (its root, for a popup), as
 /// `(id, generation)`, if it is a managed toplevel.
 pub fn focused_window(lp: &Loop) -> Option<(u64, u64)> {
+    focused_window_on(lp, surfaces::SeatKind::Human)
+}
+
+pub fn focused_window_on(lp: &Loop, seat: surfaces::SeatKind) -> Option<(u64, u64)> {
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-    let surface = lp.state.seat.seat.get_keyboard()?.current_focus()?;
+    let surface = super::injection::seat(lp, seat)?
+        .get_keyboard()?
+        .current_focus()?;
     let registry = &lp.inner.comp.registry;
     let mut id = registry.id_for_handle(&SurfaceHandle::resolve(&surface))?;
     for _ in 0..64 {
