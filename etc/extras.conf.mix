@@ -6,4 +6,4 @@
   sha256:"568985d97ac9e1a4c6893f88b73672310f9e29c4839762f14265f62c6a1d1465",
   key_asset:"release-signing-key.asc",
   signer:"2B76741B414AAD6CD33E631213A005C0B9D7C3ED",
-  package:"photocraft", id:"photocraft", name:"PhotoCraft", cli:"/usr/bin/photocraft-cli"}}
+  package:"ai.storyteller.photocraft", id:"photocraft", name:"PhotoCraft", cli:"/usr/bin/photocraft-cli"}}

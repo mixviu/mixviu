@@ -101,8 +101,8 @@ before anything is installed:
 
 Then it runs `pacman -U`. Arch x86_64 is required, and the AUR is never
 used. `--from DIR` takes the release files from a directory instead of
-GitHub. `--extra photocraft --remove` runs `pacman -R photocraft` and
-nothing else. PhotoCraft is not included in our archives and has no typed
+GitHub. `--extra photocraft --remove` runs `pacman -R ai.storyteller.photocraft`
+(the package's own name) and nothing else. PhotoCraft is not included in our archives and has no typed
 MixViu Bus actions yet.
 
 To let AI agents use PhotoCraft, each user opts in from a terminal inside
