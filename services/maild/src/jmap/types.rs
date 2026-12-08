@@ -192,4 +192,4 @@ impl std::error::Error for JmapMethodError {}
 pub const CAPABILITY_CORE: &str = "urn:ietf:params:jmap:core";
 pub const CAPABILITY_MAIL: &str = "urn:ietf:params:jmap:mail";
 pub const CAPABILITY_SUBMISSION: &str = "urn:ietf:params:jmap:submission";
-pub const CAPABILITY_PIM: &str = "https://mixviu.org/jmap/pim";
+pub const CAPABILITY_PIM: &str = "https://mixviu.ai/jmap/pim";

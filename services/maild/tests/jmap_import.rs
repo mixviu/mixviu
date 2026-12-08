@@ -88,7 +88,7 @@ async fn session_and_download_contract() {
         json!({"maxDelayedSend":0,"submissionExtensions":{}})
     );
     for level in [&s["capabilities"], caps] {
-        assert_eq!(level["https://mixviu.org/jmap/pim"], json!({}));
+        assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
         assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
@@ -145,6 +145,17 @@ async fn session_and_download_contract() {
     assert_eq!(new.headers()["x-content-type-options"], "nosniff");
     assert_eq!(new.headers()["content-security-policy"], "sandbox");
     assert_eq!(new.bytes().await.unwrap(), bytes);
+    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    let got = f.call("Email/get",json!({"ids":[imported["created"]["a"]["id"]],"properties":["blobId"]})).await;
+    let hash = got["list"][0]["blobId"].as_str().unwrap();
+    for id in [blob.as_str(), hash] {
+        let html = request(format!("/jmap/download/1/{id}?accept=text%2Fhtml")).send().await.unwrap();
+        assert_eq!(html.status(), 200);
+        assert_eq!(html.headers()["content-type"], "text/html");
+        assert_eq!(html.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(html.headers()["content-security-policy"], "sandbox");
+        assert!(html.headers()["content-disposition"].to_str().unwrap().starts_with("attachment;"));
+    }
     let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
         .send()
         .await
@@ -170,6 +181,43 @@ async fn session_and_download_contract() {
 }
 
 #[tokio::test]
+async fn legacy_using_and_eventsource_ping_contract() {
+    let f = Fixture::new().await;
+    let response: Value = f.client.post(format!("{}/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .json(&json!({"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:contacts","urn:ietf:params:jmap:calendars"],"methodCalls":[["Mailbox/get",{"accountId":"1"},"a"]]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(response["methodResponses"][0][0], "Mailbox/get");
+    assert!(!response["sessionState"].as_str().unwrap().is_empty());
+    for ping in ["0", "", "1"] {
+        let mut response = f.client.get(format!("{}/jmap/eventsource?types=*&closeafter=state&ping={ping}",f.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send().await.unwrap();
+        assert_eq!(response.status(), 200, "ping={ping}");
+        let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
+        if ping == "1" {
+            assert!(String::from_utf8_lossy(&chunk.unwrap().unwrap().unwrap()).contains("ping"));
+        } else {
+            assert!(chunk.is_err(), "ping={ping} must not ping after one second");
+        }
+    }
+}
+
+#[tokio::test]
+async fn mailbox_names_enforce_advertised_octet_limit() {
+    let f = Fixture::new().await;
+    let boundary = format!("{}a", "é".repeat(127));
+    let long = "é".repeat(128);
+    let created = f.call("Mailbox/set",json!({"create":{"ok":{"name":boundary},"long":{"name":long}}})).await;
+    let id = created["created"]["ok"]["id"].as_str().expect("255-octet name accepted");
+    assert_eq!(created["notCreated"]["long"]["type"], "invalidProperties");
+    let update = f.call("Mailbox/set",json!({"update":{id:{"name":long}}})).await;
+    assert_eq!(update["notUpdated"][id]["type"], "invalidProperties");
+    let update = f.call("Mailbox/set",json!({"update":{id:{"name":"x".repeat(255)}}})).await;
+    assert!(update["updated"].as_object().unwrap().contains_key(id));
+}
+
+#[tokio::test]
 async fn email_get_header_contract() {
     let f = Fixture::new().await;
     let raw = "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nCc: Carol <carol@example.net>\r\nBcc: Dan <dan@example.net>\r\nReply-To: Reply <reply@example.net>\r\nSender: Agent <agent@example.net>\r\nX-Repeat: first\r\nX-Repeat: second\r\nSubject: Header contract\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello café\r\n";
@@ -183,7 +231,9 @@ async fn email_get_header_contract() {
     let id = &created["created"]["a"]["id"];
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
-    let headers = email["headers"].as_array().unwrap();
+    assert!(email.get("headers").is_none(), "headers are opt-in");
+    let selected = f.call("Email/get", json!({"ids":[id],"properties":["headers"]})).await;
+    let headers = selected["list"][0]["headers"].as_array().unwrap();
     assert_eq!(headers[0]["name"], "Date");
     let repeat: Vec<_> = headers
         .iter()
@@ -213,6 +263,10 @@ async fn email_get_header_contract() {
     assert!(email["date"].is_string());
     assert_eq!(email["preview"], "Hello café");
     assert_eq!(email["hasAttachment"], false);
+    let extras = f.call("Email/get", json!({"ids":[id],"properties":["date","spamScore","spamVerdict"]})).await;
+    for key in ["date", "spamScore", "spamVerdict"] {
+        assert!(extras["list"][0].as_object().unwrap().contains_key(key), "{key}");
+    }
     let bad = f
         .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))
         .await;

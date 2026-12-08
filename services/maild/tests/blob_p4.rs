@@ -721,7 +721,7 @@ async fn mime_projection_has_one_part_scheme_and_honours_properties() {
 }
 
 #[tokio::test]
-async fn unreadable_and_over_cap_messages_refuse_rather_than_claim_no_attachments() {
+async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messages() {
     let f = Fixture::new().await;
     let id = f.deliver(MIME);
     let state = f.state();
@@ -734,16 +734,40 @@ async fn unreadable_and_over_cap_messages_refuse_rather_than_claim_no_attachment
         .unwrap()
         .set_len(maild::attachments::MAX_MESSAGE as u64 + 1)
         .unwrap();
-    let args = json!({"ids": [id.0.to_string()], "fetchTextBodyValues": true});
-    let error = jmap::email::get(&state.db, &state.mailstore, 1, args.clone())
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("too_large:"), "{error}");
-    std::fs::remove_file(path).unwrap();
-    let error = jmap::email::get(&state.db, &state.mailstore, 1, args)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("unreadable:"), "{error}");
+    let good1 = f.deliver(b"Subject: good1\r\n\r\none");
+    let good2 = f.deliver(b"Subject: good2\r\n\r\ntwo");
+    let envelope = state.mailstore.get_email(1, id).unwrap().envelope;
+    for failure in ["oversized", "malformed", "unreadable"] {
+        if failure == "malformed" {
+            std::fs::write(&path, b"").unwrap();
+        } else if failure == "unreadable" {
+            std::fs::remove_file(&path).unwrap();
+        }
+        for properties in [Value::Null, json!(["subject", "from", "to", "preview", "hasAttachment", "headers", "undecodable"])] {
+            let got = jmap::email::get(&state.db, &state.mailstore, 1, json!({
+                "ids":[good1.0.to_string(),id.0.to_string(),good2.0.to_string()],
+                "properties":properties,"fetchTextBodyValues":true
+            })).await.unwrap();
+            assert_eq!(got["list"].as_array().unwrap().len(), 3, "{failure}");
+            let row = &got["list"][1];
+            assert_eq!(row["id"], id.0.to_string());
+            assert_eq!(row["subject"], envelope.subject);
+            assert!(row["from"].is_array());
+            assert!(row["to"].is_array());
+            assert_eq!(row["preview"], "");
+            assert_eq!(row["hasAttachment"], false);
+            assert_eq!(row["undecodable"], true);
+            assert!(row.get("attachments").is_none());
+            assert!(row.get("bodyValues").is_none());
+            if properties.is_null() {
+                assert!(row.get("headers").is_none());
+            } else {
+                assert_eq!(row["headers"], json!([]));
+            }
+            assert_eq!(got["list"][0]["subject"], "good1");
+            assert_eq!(got["list"][2]["subject"], "good2");
+        }
+    }
 }
 
 async fn migrate(f: &Fixture, args: Value) -> (u8, Value) {

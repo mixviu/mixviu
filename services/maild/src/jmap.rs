@@ -21,7 +21,7 @@ use anyhow::Result;
 use axum::extract::{Json, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 
 use mds::Mds;
 
@@ -120,8 +120,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         serde_json::json!({
             "maxMailboxesPerEmail": null,
             "maxMailboxDepth": null,
-            // No application name limit; SQLite's default SQLITE_MAX_LENGTH.
-            "maxSizeMailboxName": 1_000_000_000,
+            "maxSizeMailboxName": mailbox::MAX_MAILBOX_NAME_BYTES,
             "maxSizeAttachmentsPerEmail": crate::attachments::MAX_MESSAGE,
             "emailQuerySortOptions": ["receivedAt", "subject", "from"],
             "mayCreateTopLevelMailbox": true,
@@ -217,6 +216,12 @@ pub async fn api(
             .into_response();
     };
     state.jmap_activity.touch(account_id);
+
+    let account = match db::account::get_by_id(&state.db.conn, account_id).await {
+        Ok(Some(account)) => account,
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
+    };
+    let session_state = session_document(account_id, account.email, &state.base_url).state;
 
     let mut responses = Vec::new();
     let return_created_ids = request.created_ids.is_some();
@@ -329,10 +334,7 @@ pub async fn api(
 
     let resp = JmapResponse {
         method_responses: responses,
-        session_state: match db::account::get_by_id(&state.db.conn, account_id).await {
-            Ok(Some(a)) => session_document(account_id, a.email, &state.base_url).state,
-            _ => String::new(),
-        },
+        session_state,
         created_ids: return_created_ids.then_some(created_ids),
     };
 
@@ -877,7 +879,14 @@ pub struct EventSourceParams {
     #[serde(rename = "closeafter")]
     pub close_after: Option<String>,
     /// Client-requested ping interval in seconds.
+    #[serde(default, deserialize_with = "empty_ping_is_absent")]
     pub ping: Option<u64>,
+}
+
+fn empty_ping_is_absent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    use serde::Deserialize;
+    let value = Option::<String>::deserialize(deserializer)?;
+    value.filter(|v| !v.is_empty()).map(|v| v.parse().map_err(serde::de::Error::custom)).transpose()
 }
 
 /// GET /jmap/eventsource — Server-Sent Events for state changes (RFC 8620 §7.3).
@@ -892,7 +901,7 @@ pub async fn eventsource(
     state.jmap_activity.touch(account_id);
 
     let close_after_state = params.close_after.as_deref() == Some("state");
-    let ping_secs = params.ping.unwrap_or(30).clamp(1, 300);
+    let ping_secs = params.ping.unwrap_or(30).min(300);
 
     // Parse which types to listen for
     let type_filter: Option<Vec<String>> = params
@@ -942,14 +951,12 @@ pub async fn eventsource(
                         Err(_) => break,
                     }
                 }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(ping_secs)) => {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(ping_secs)), if ping_secs != 0 => {
                     yield Ok(Event::default().comment("ping"));
                 }
             }
         }
     };
 
-    Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(ping_secs)))
-        .into_response()
+    Sse::new(stream).into_response()
 }
