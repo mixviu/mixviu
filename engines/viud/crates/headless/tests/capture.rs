@@ -321,7 +321,9 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
         pixels[(y * w + x) * 3..][..3].try_into().unwrap()
     };
-    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    // #549: the clipped-away corner exposes the new soft shadow over the
+    // [18,20,25] backdrop, not an opaque square client pixel.
+    assert_eq!(at(&pixels, x, y), [15, 17, 21]);
     assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
     client.allow_resize();
     bus.call("comp.window.maximize", target(&row));
@@ -3695,11 +3697,19 @@ fn hidden_window_thumbnail(minimised: bool) {
     ));
     let reply = bus.call("comp.capture.frame", args);
     assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
-    assert_eq!(
-        fs::read(path).unwrap(),
-        expected,
-        "must preserve the last client frame"
-    );
+    let actual = fs::read(path).unwrap();
+    let actual_pixels = actual.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    assert_eq!(actual.len(), expected.len());
+    // #549: losing focus changes the compositor border/shadow, even when the
+    // retained client buffer is unchanged. At 96x64 these occupy the outer
+    // eight pixels; require exact equality throughout the client interior.
+    for y in 8..56 {
+        for x in 8..88 {
+            let i = (y * 96 + x) * 3;
+            assert_eq!(&actual_pixels[i..i + 3], &pixels[i..i + 3],
+                "must preserve the last client frame at {x},{y}");
+        }
+    }
     pump_patterns(&mut [&mut pattern]);
     let callbacks = pattern.state.callbacks;
     pattern.commit(false);
