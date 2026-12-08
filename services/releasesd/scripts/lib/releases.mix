@@ -1044,7 +1044,7 @@ fn row($ctx, $app)
     elif $inst == nil then "not installed"
     elif $inst == $latest then "current"
     else "update" end
-  return {app: $app.name, repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
+  return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
     published: if $st.latest != nil then slice($st.latest.published ?? "", 0, 10) else nil end,
     checked: $st.checked, status: $status}
 end
