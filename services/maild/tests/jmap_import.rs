@@ -22,10 +22,31 @@ struct Fixture {
 #[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
-    let session = || f.client.get(format!("{}/.well-known/jmap", f.url))
-        .basic_auth("alice@example.com", Some("password"));
-    let s: Value = session().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    for key in ["capabilities", "accounts", "primaryAccounts", "username", "apiUrl", "downloadUrl", "uploadUrl", "eventSourceUrl", "state"] {
+    let session = || {
+        f.client
+            .get(format!("{}/.well-known/jmap", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+    };
+    let s: Value = session()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for key in [
+        "capabilities",
+        "accounts",
+        "primaryAccounts",
+        "username",
+        "apiUrl",
+        "downloadUrl",
+        "uploadUrl",
+        "eventSourceUrl",
+        "state",
+    ] {
         assert!(!s[key].is_null(), "{key}");
     }
     assert_eq!(s["username"], "alice@example.com");
@@ -34,48 +55,112 @@ async fn session_and_download_contract() {
     assert_eq!(account["isPersonal"], true);
     assert_eq!(account["isReadOnly"], false);
     let core = &s["capabilities"]["urn:ietf:params:jmap:core"];
-    for key in ["maxSizeUpload", "maxConcurrentUpload", "maxSizeRequest", "maxConcurrentRequests", "maxCallsInRequest", "maxObjectsInGet", "maxObjectsInSet"] {
+    for key in [
+        "maxSizeUpload",
+        "maxConcurrentUpload",
+        "maxSizeRequest",
+        "maxConcurrentRequests",
+        "maxCallsInRequest",
+        "maxObjectsInGet",
+        "maxObjectsInSet",
+    ] {
         assert!(core[key].as_u64().unwrap() > 0, "{key}");
     }
     assert_eq!(core["collationAlgorithms"], json!([]));
     let caps = &account["accountCapabilities"];
     let mail = &caps["urn:ietf:params:jmap:mail"];
-    for key in ["maxMailboxesPerEmail", "maxMailboxDepth", "maxSizeMailboxName", "maxSizeAttachmentsPerEmail", "emailQuerySortOptions", "mayCreateTopLevelMailbox"] {
+    for key in [
+        "maxMailboxesPerEmail",
+        "maxMailboxDepth",
+        "maxSizeMailboxName",
+        "maxSizeAttachmentsPerEmail",
+        "emailQuerySortOptions",
+        "mayCreateTopLevelMailbox",
+    ] {
         assert!(mail.as_object().unwrap().contains_key(key), "{key}");
     }
-    assert_eq!(mail["emailQuerySortOptions"], json!(["receivedAt", "subject", "from"]));
-    assert_eq!(caps["urn:ietf:params:jmap:submission"], json!({"maxDelayedSend":0,"submissionExtensions":{}}));
+    assert_eq!(
+        mail["emailQuerySortOptions"],
+        json!(["receivedAt", "subject", "from"])
+    );
+    assert_eq!(
+        caps["urn:ietf:params:jmap:submission"],
+        json!({"maxDelayedSend":0,"submissionExtensions":{}})
+    );
     for level in [&s["capabilities"], caps] {
         assert_eq!(level["https://mixviu.org/jmap/pim"], json!({}));
         assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
-    assert!(s["downloadUrl"].as_str().unwrap().ends_with("/jmap/download/{accountId}/{blobId}?name={name}&accept={type}"));
-    assert!(s["eventSourceUrl"].as_str().unwrap().ends_with("?types={types}&closeafter={closeafter}&ping={ping}"));
+    assert!(
+        s["downloadUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("/jmap/download/{accountId}/{blobId}?name={name}&accept={type}")
+    );
+    assert!(
+        s["eventSourceUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("?types={types}&closeafter={closeafter}&ping={ping}")
+    );
     let using: Vec<_> = s["capabilities"].as_object().unwrap().keys().collect();
-    let response: Value = f.client.post(format!("{}/jmap", f.url))
+    let response: Value = f
+        .client
+        .post(format!("{}/jmap", f.url))
         .basic_auth("alice@example.com", Some("password"))
         .json(&json!({"using":using,"methodCalls":[["Contact/get",{"accountId":"1"},"a"]]}))
-        .send().await.unwrap().json().await.unwrap();
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert_eq!(response["methodResponses"][0][0], "Contact/get");
     assert_eq!(response["sessionState"], s["state"]);
     let blob = f.upload("download").await;
-    let request = |path: String| f.client.get(format!("{}{path}", f.url)).basic_auth("alice@example.com", Some("password"));
+    let request = |path: String| {
+        f.client
+            .get(format!("{}{path}", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+    };
     let old = request(format!("/jmap/blob/{blob}")).send().await.unwrap();
     assert_eq!(old.status(), 200);
     assert_eq!(old.headers()["content-type"], "application/octet-stream");
     let bytes = old.bytes().await.unwrap();
-    let new = request(format!("/jmap/download/1/{blob}")).query(&[("name","café.txt"),("accept","text/plain; charset=utf-8")]).send().await.unwrap();
+    let new = request(format!("/jmap/download/1/{blob}"))
+        .query(&[
+            ("name", "café.txt"),
+            ("accept", "text/plain; charset=utf-8"),
+        ])
+        .send()
+        .await
+        .unwrap();
     assert_eq!(new.status(), 200);
     assert_eq!(new.headers()["content-type"], "text/plain; charset=utf-8");
-    assert_eq!(new.headers()["content-disposition"], "attachment; filename*=UTF-8''caf%C3%A9.txt");
+    assert_eq!(
+        new.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''caf%C3%A9.txt"
+    );
     assert_eq!(new.headers()["x-content-type-options"], "nosniff");
     assert_eq!(new.headers()["content-security-policy"], "sandbox");
     assert_eq!(new.bytes().await.unwrap(), bytes);
-    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid")).send().await.unwrap();
-    assert_eq!(invalid.headers()["content-type"], "application/octet-stream");
-    let foreign = request(format!("/jmap/download/2/{blob}")).send().await.unwrap();
-    let unknown = request(format!("/jmap/download/1/{}", uuid::Uuid::nil())).send().await.unwrap();
+    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid.headers()["content-type"],
+        "application/octet-stream"
+    );
+    let foreign = request(format!("/jmap/download/2/{blob}"))
+        .send()
+        .await
+        .unwrap();
+    let unknown = request(format!("/jmap/download/1/{}", uuid::Uuid::nil()))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(foreign.status(), 404);
     assert_eq!(foreign.status(), unknown.status());
     assert_eq!(foreign.text().await.unwrap(), unknown.text().await.unwrap());
@@ -89,27 +174,56 @@ async fn email_get_header_contract() {
     let f = Fixture::new().await;
     let raw = "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nCc: Carol <carol@example.net>\r\nBcc: Dan <dan@example.net>\r\nReply-To: Reply <reply@example.net>\r\nSender: Agent <agent@example.net>\r\nX-Repeat: first\r\nX-Repeat: second\r\nSubject: Header contract\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello café\r\n";
     let blob = f.upload_message(raw).await;
-    let created = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    let created = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
     let id = &created["created"]["a"]["id"];
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
     let headers = email["headers"].as_array().unwrap();
     assert_eq!(headers[0]["name"], "Date");
-    let repeat: Vec<_> = headers.iter().filter(|h| h["name"] == "X-Repeat").map(|h| h["value"].clone()).collect();
-    assert_eq!(repeat, vec![json!(" first"),json!(" second")]);
-    for (property, name, address) in [("from","Alice Example","alice@example.com"),("to","Bob","bob@example.net"),("cc","Carol","carol@example.net"),("bcc","Dan","dan@example.net"),("replyTo","Reply","reply@example.net"),("sender","Agent","agent@example.net")] {
-        assert_eq!(email[property], json!([{"name":name,"email":address}]), "{property}");
-        let subset = f.call("Email/get",json!({"ids":[id],"properties":[property]})).await;
+    let repeat: Vec<_> = headers
+        .iter()
+        .filter(|h| h["name"] == "X-Repeat")
+        .map(|h| h["value"].clone())
+        .collect();
+    assert_eq!(repeat, vec![json!(" first"), json!(" second")]);
+    for (property, name, address) in [
+        ("from", "Alice Example", "alice@example.com"),
+        ("to", "Bob", "bob@example.net"),
+        ("cc", "Carol", "carol@example.net"),
+        ("bcc", "Dan", "dan@example.net"),
+        ("replyTo", "Reply", "reply@example.net"),
+        ("sender", "Agent", "agent@example.net"),
+    ] {
+        assert_eq!(
+            email[property],
+            json!([{"name":name,"email":address}]),
+            "{property}"
+        );
+        let subset = f
+            .call("Email/get", json!({"ids":[id],"properties":[property]}))
+            .await;
         assert_eq!(subset["list"][0][property], email[property]);
     }
     assert_eq!(email["sentAt"], "2024-01-01T00:00:00Z");
     assert!(email["date"].is_string());
     assert_eq!(email["preview"], "Hello café");
     assert_eq!(email["hasAttachment"], false);
-    let bad = f.request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]])).await;
+    let bad = f
+        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))
+        .await;
     assert_eq!(bad["methodResponses"][0][0], "error");
     assert_eq!(bad["methodResponses"][0][1]["type"], "invalidArguments");
-    assert!(bad["methodResponses"][0][1]["description"].as_str().unwrap().contains("bogus"));
+    assert!(
+        bad["methodResponses"][0][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("bogus")
+    );
 }
 
 #[tokio::test]

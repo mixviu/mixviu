@@ -25,34 +25,9 @@ use crate::mailstore::{
 /// Project [`EmailRecord`] onto the JMAP `Email/get` wire shape (RFC
 /// 8621 §4.1).
 ///
-/// **Wire-shape contract during migration.** The full JMAP key set
-/// is emitted (so clients see a stable shape), but several values
-/// that have not yet migrated to the mds `mail_envelopes` sidecar
-/// project as `null` / `false`:
-///
-/// - `inReplyTo`, `preview`,
-///   `spamScore`, `spamVerdict` — these lived only on the legacy
-///   `db::email` row and have no counterpart in `mail_envelopes`
-///   v1.2.
-/// - `from` / `to` project as bare strings / string arrays from
-///   `EmailEnvelope`, not the RFC 8621 §4.1.2 `[EmailAddress]`
-///   object form the legacy table stored.
-///
-/// A naïve fix — overlaying values from `db::email::get_by_ids`
-/// keyed by `EmailRecord.id` — does **not** work: legacy
-/// `db::email::create` allocates ids via `Uuid::new_v4()`
-/// (`db/email.rs:235`), while mds `MailStore::create_email`
-/// allocates via `Uuid::now_v7()`
-/// (`mds/src/container.rs:2248`). The two id spaces are
-/// disjoint; no row is ever looked up by the wrong id.
-///
-/// The remaining fix is substrate work: extend `mail_envelopes` to carry
-/// the missing fields. `Email/get` fills `threadId` from the account-scoped
-/// `thread_for_email` lookup and attachment metadata from bounded MIME inspection.
-/// Until the remaining fields migrate, this projection
-/// preserves the wire keys so JMAP clients do not see fields
-/// silently disappear; the values fill in once the substrate
-/// catches up.
+/// The store projection supplies identifiers, membership and legacy metadata.
+/// Email/get overlays raw headers, address objects, sentAt, preview and body
+/// metadata from bounded inspection of the account-owned message.
 ///
 /// `keywords` collapses [`Flags`] into the JMAP keyword map. Bits
 /// allocated by `mds` (see [`Flags`] doc-comment in
@@ -393,27 +368,43 @@ fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<St
 fn email_addresses(addr: Option<&mail_parser::Address<'_>>) -> serde_json::Value {
     let addresses: Vec<_> = match addr {
         Some(mail_parser::Address::List(list)) => list.iter().collect(),
-        Some(mail_parser::Address::Group(groups)) => groups.iter().flat_map(|g| g.addresses.iter()).collect(),
+        Some(mail_parser::Address::Group(groups)) => {
+            groups.iter().flat_map(|g| g.addresses.iter()).collect()
+        }
         None => Vec::new(),
     };
-    serde_json::json!(addresses.into_iter().filter_map(|a| a.address.as_ref().map(|email| {
-        serde_json::json!({"name": a.name, "email": email})
-    })).collect::<Vec<_>>())
+    serde_json::json!(
+        addresses
+            .into_iter()
+            .filter_map(|a| a
+                .address
+                .as_ref()
+                .map(|email| { serde_json::json!({"name": a.name, "email": email}) }))
+            .collect::<Vec<_>>()
+    )
 }
 
 fn header_projection(data: &[u8]) -> Result<serde_json::Value> {
-    let message = mail_parser::MessageParser::default().parse(data)
+    let message = mail_parser::MessageParser::default()
+        .parse(data)
         .ok_or_else(|| anyhow::anyhow!("unreadable: message headers"))?;
     let headers: Vec<_> = message.headers().iter().map(|h| {
         let field = &data[h.offset_field as usize..h.offset_end as usize];
         let colon = field.iter().position(|b| *b == b':').unwrap_or(field.len());
         serde_json::json!({
             "name": String::from_utf8_lossy(&field[..colon]),
-            "value": String::from_utf8_lossy(&field[(colon + 1).min(field.len())..]).trim_end_matches(['\r', '\n']),
+            "value": String::from_utf8_lossy(&field[(colon + 1).min(field.len())..]).trim_end_matches(['\r', '\n']).replace('\0', ""),
         })
     }).collect();
-    let preview = message.body_text(0).unwrap_or_default().split_whitespace()
-        .collect::<Vec<_>>().join(" ").chars().take(256).collect::<String>();
+    let preview = message
+        .body_text(0)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(256)
+        .collect::<String>();
     Ok(serde_json::json!({
         "headers": headers,
         "from": email_addresses(message.from()),
@@ -490,8 +481,41 @@ pub async fn get(
 
     if let Some(properties) = &properties {
         for property in properties {
-            if !matches!(property.as_str(), "id" | "blobId" | "threadId" | "size" | "receivedAt" | "mailboxIds" | "keywords" | "subject" | "messageId" | "inReplyTo" | "references" | "headers" | "from" | "to" | "cc" | "bcc" | "replyTo" | "sender" | "sentAt" | "date" | "preview" | "hasAttachment" | "spamScore" | "spamVerdict" | "attachments" | "textBody" | "htmlBody" | "bodyValues") {
-                return Err(JmapMethodError { error_type: "invalidArguments".into(), description: Some(format!("unknown properties entry: {property}")) }.into());
+            if !matches!(
+                property.as_str(),
+                "id" | "blobId"
+                    | "threadId"
+                    | "size"
+                    | "receivedAt"
+                    | "mailboxIds"
+                    | "keywords"
+                    | "subject"
+                    | "messageId"
+                    | "inReplyTo"
+                    | "references"
+                    | "headers"
+                    | "from"
+                    | "to"
+                    | "cc"
+                    | "bcc"
+                    | "replyTo"
+                    | "sender"
+                    | "sentAt"
+                    | "date"
+                    | "preview"
+                    | "hasAttachment"
+                    | "spamScore"
+                    | "spamVerdict"
+                    | "attachments"
+                    | "textBody"
+                    | "htmlBody"
+                    | "bodyValues"
+            ) {
+                return Err(JmapMethodError {
+                    error_type: "invalidArguments".into(),
+                    description: Some(format!("unknown properties entry: {property}")),
+                }
+                .into());
             }
         }
     }
@@ -621,7 +645,15 @@ pub async fn get(
                         | "bodyValues"
                         | "inReplyTo"
                         | "references"
-                        | "headers" | "from" | "to" | "cc" | "bcc" | "replyTo" | "sender" | "sentAt" | "preview"
+                        | "headers"
+                        | "from"
+                        | "to"
+                        | "cc"
+                        | "bcc"
+                        | "replyTo"
+                        | "sender"
+                        | "sentAt"
+                        | "preview"
                 )
             })
         });
@@ -652,13 +684,16 @@ pub async fn get(
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
                 let mime = crate::attachments::inspect(&data, None, fetch_text || fetch_html)?;
-                let headers = header_projection(&data).map_err(|e| crate::attachments::Error::Unreadable(e.to_string()))?;
+                let headers = header_projection(&data)
+                    .map_err(|e| crate::attachments::Error::Unreadable(e.to_string()))?;
                 Ok::<_, crate::attachments::Error>((mime, headers))
             })
             .await?;
             match result {
                 Ok((mime, headers)) => {
-                    val.as_object_mut().expect("Email object").extend(headers.as_object().expect("header object").clone());
+                    val.as_object_mut()
+                        .expect("Email object")
+                        .extend(headers.as_object().expect("header object").clone());
                     val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
                     val["references"] = serde_json::json!(mime.references);
                     add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);

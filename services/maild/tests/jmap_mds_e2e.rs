@@ -471,9 +471,15 @@ async fn session_urls_follow_only_allowed_forwarded_hosts() -> Result<()> {
             };
             for (key, suffix) in [
                 ("apiUrl", "/jmap"),
-                ("downloadUrl", "/jmap/download/{accountId}/{blobId}?name={name}&accept={type}"),
+                (
+                    "downloadUrl",
+                    "/jmap/download/{accountId}/{blobId}?name={name}&accept={type}",
+                ),
                 ("uploadUrl", "/jmap/upload/{accountId}"),
-                ("eventSourceUrl", "/jmap/eventsource?types={types}&closeafter={closeafter}&ping={ping}"),
+                (
+                    "eventSourceUrl",
+                    "/jmap/eventsource?types={types}&closeafter={closeafter}&ping={ping}",
+                ),
             ] {
                 assert_eq!(session[key], format!("{base}{suffix}"), "{host:?} {key}");
             }

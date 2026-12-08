@@ -860,7 +860,10 @@ pub async fn build_runtime_with_sockets(
             "/jmap/upload/{accountId}",
             axum::routing::post(jmap::blob_upload),
         )
-        .route("/jmap/download/{accountId}/{blobId}", axum::routing::get(jmap::download))
+        .route(
+            "/jmap/download/{accountId}/{blobId}",
+            axum::routing::get(jmap::download),
+        )
         .route("/jmap/eventsource", axum::routing::get(jmap::eventsource))
         // CORS applies to the JMAP routes only (browser clients). It is
         // layered BEFORE merging the DAV routes so it does not wrap them:

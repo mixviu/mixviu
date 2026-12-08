@@ -86,7 +86,12 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
         Ok(Some(account)) => account.email,
         _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
     };
-    Json(session_document(account_id, username, session_base_url(&state, &headers))).into_response()
+    Json(session_document(
+        account_id,
+        username,
+        session_base_url(&state, &headers),
+    ))
+    .into_response()
 }
 
 fn session_document(account_id: i32, username: String, base_url: &str) -> Session {
@@ -110,19 +115,25 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
-    account_caps.insert(CAPABILITY_MAIL.into(), serde_json::json!({
-        "maxMailboxesPerEmail": null,
-        "maxMailboxDepth": null,
-        // No application name limit; SQLite's default SQLITE_MAX_LENGTH.
-        "maxSizeMailboxName": 1_000_000_000,
-        "maxSizeAttachmentsPerEmail": crate::attachments::MAX_MESSAGE,
-        "emailQuerySortOptions": ["receivedAt", "subject", "from"],
-        "mayCreateTopLevelMailbox": true,
-    }));
-    account_caps.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({
-        "maxDelayedSend": 0,
-        "submissionExtensions": {},
-    }));
+    account_caps.insert(
+        CAPABILITY_MAIL.into(),
+        serde_json::json!({
+            "maxMailboxesPerEmail": null,
+            "maxMailboxDepth": null,
+            // No application name limit; SQLite's default SQLITE_MAX_LENGTH.
+            "maxSizeMailboxName": 1_000_000_000,
+            "maxSizeAttachmentsPerEmail": crate::attachments::MAX_MESSAGE,
+            "emailQuerySortOptions": ["receivedAt", "subject", "from"],
+            "mayCreateTopLevelMailbox": true,
+        }),
+    );
+    account_caps.insert(
+        CAPABILITY_SUBMISSION.into(),
+        serde_json::json!({
+            "maxDelayedSend": 0,
+            "submissionExtensions": {},
+        }),
+    );
     account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
 
     let mut accounts = HashMap::new();
@@ -149,9 +160,13 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         primary_accounts: primary,
         username,
         api_url: format!("{base_url}/jmap"),
-        download_url: format!("{base_url}/jmap/download/{{accountId}}/{{blobId}}?name={{name}}&accept={{type}}"),
+        download_url: format!(
+            "{base_url}/jmap/download/{{accountId}}/{{blobId}}?name={{name}}&accept={{type}}"
+        ),
         upload_url: format!("{base_url}/jmap/upload/{{accountId}}"),
-        event_source_url: format!("{base_url}/jmap/eventsource?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
+        event_source_url: format!(
+            "{base_url}/jmap/eventsource?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"
+        ),
         state: state_val,
     }
 }
@@ -163,7 +178,9 @@ fn session_state(
 ) -> String {
     // Value's ordered maps make this independent of HashMap iteration order.
     let visible = serde_json::json!([username, accounts, capabilities]);
-    blake3::hash(visible.to_string().as_bytes()).to_hex().to_string()
+    blake3::hash(visible.to_string().as_bytes())
+        .to_hex()
+        .to_string()
 }
 
 fn session_base_url<'a>(state: &'a AppState, headers: &HeaderMap) -> &'a str {
@@ -439,11 +456,16 @@ pub async fn download(
     if account != account_id.to_string() {
         return (StatusCode::NOT_FOUND, "blob not found").into_response();
     }
-    let response = blob_download(State(state), headers, Path(blob)).await.into_response();
+    let response = blob_download(State(state), headers, Path(blob))
+        .await
+        .into_response();
     download_headers(response, params)
 }
 
-fn download_headers(mut response: axum::response::Response, params: DownloadParams) -> axum::response::Response {
+fn download_headers(
+    mut response: axum::response::Response,
+    params: DownloadParams,
+) -> axum::response::Response {
     if response.status() != StatusCode::OK {
         return response;
     }
@@ -455,12 +477,25 @@ fn download_headers(mut response: axum::response::Response, params: DownloadPara
             disposition.push_str(&format!("%{byte:02X}"));
         }
     }
-    let mime = params.accept.as_deref().filter(|v| valid_media_type(v)).unwrap_or("application/octet-stream");
+    let mime = params
+        .accept
+        .as_deref()
+        .filter(|v| valid_media_type(v))
+        .unwrap_or("application/octet-stream");
     let headers = response.headers_mut();
     headers.insert("content-type", mime.parse().expect("validated media type"));
-    headers.insert("content-disposition", disposition.parse().expect("ASCII RFC 5987 value"));
-    headers.insert("x-content-type-options", axum::http::HeaderValue::from_static("nosniff"));
-    headers.insert("content-security-policy", axum::http::HeaderValue::from_static("sandbox"));
+    headers.insert(
+        "content-disposition",
+        disposition.parse().expect("ASCII RFC 5987 value"),
+    );
+    headers.insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "content-security-policy",
+        axum::http::HeaderValue::from_static("sandbox"),
+    );
     response
 }
 
@@ -474,30 +509,56 @@ fn valid_media_type(value: &str) -> bool {
         n != 0
     }
     let mut bytes = value.as_bytes();
-    if !take_token(&mut bytes) || !bytes.starts_with(b"/") { return false; }
+    if !take_token(&mut bytes) || !bytes.starts_with(b"/") {
+        return false;
+    }
     bytes = &bytes[1..];
-    if !take_token(&mut bytes) { return false; }
+    if !take_token(&mut bytes) {
+        return false;
+    }
     while !bytes.is_empty() {
-        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") { bytes = &bytes[1..]; }
-        if bytes.is_empty() { return true; }
-        if !bytes.starts_with(b";") { return false; }
+        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
+            bytes = &bytes[1..];
+        }
+        if bytes.is_empty() {
+            return true;
+        }
+        if !bytes.starts_with(b";") {
+            return false;
+        }
         bytes = &bytes[1..];
-        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") { bytes = &bytes[1..]; }
-        if !take_token(&mut bytes) || !bytes.starts_with(b"=") { return false; }
+        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
+            bytes = &bytes[1..];
+        }
+        if !take_token(&mut bytes) || !bytes.starts_with(b"=") {
+            return false;
+        }
         bytes = &bytes[1..];
         if bytes.starts_with(b"\"") {
             bytes = &bytes[1..];
             loop {
-                let Some((&b, rest)) = bytes.split_first() else { return false; };
+                let Some((&b, rest)) = bytes.split_first() else {
+                    return false;
+                };
                 bytes = rest;
-                if b == b'"' { break; }
+                if b == b'"' {
+                    break;
+                }
                 if b == b'\\' {
-                    let Some((&escaped, rest)) = bytes.split_first() else { return false; };
-                    if !(escaped == b'\t' || (32..=126).contains(&escaped)) { return false; }
+                    let Some((&escaped, rest)) = bytes.split_first() else {
+                        return false;
+                    };
+                    if !(escaped == b'\t' || (32..=126).contains(&escaped)) {
+                        return false;
+                    }
                     bytes = rest;
-                } else if !(b == b'\t' || (32..=126).contains(&b)) { return false; }
+                } else if !(b == b'\t' || (32..=126).contains(&b)) {
+                    return false;
+                }
             }
-        } else if !take_token(&mut bytes) { return false; }
+        } else if !take_token(&mut bytes) {
+            return false;
+        }
     }
     true
 }

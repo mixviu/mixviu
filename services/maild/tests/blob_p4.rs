@@ -721,7 +721,7 @@ async fn mime_projection_has_one_part_scheme_and_honours_properties() {
 }
 
 #[tokio::test]
-async fn unreadable_and_over_cap_messages_project_unknown_not_false() {
+async fn unreadable_and_over_cap_messages_refuse_rather_than_claim_no_attachments() {
     let f = Fixture::new().await;
     let id = f.deliver(MIME);
     let state = f.state();
@@ -734,14 +734,16 @@ async fn unreadable_and_over_cap_messages_project_unknown_not_false() {
         .unwrap()
         .set_len(maild::attachments::MAX_MESSAGE as u64 + 1)
         .unwrap();
-    let email = get_email(&f, id, Value::Null).await;
-    assert!(email["hasAttachment"].is_null());
-    assert!(email.get("attachments").is_none());
-    assert!(email.get("bodyValues").is_none());
+    let args = json!({"ids": [id.0.to_string()], "fetchTextBodyValues": true});
+    let error = jmap::email::get(&state.db, &state.mailstore, 1, args.clone())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("too_large:"), "{error}");
     std::fs::remove_file(path).unwrap();
-    let email = get_email(&f, id, Value::Null).await;
-    assert!(email["hasAttachment"].is_null());
-    assert!(email.get("attachments").is_none());
+    let error = jmap::email::get(&state.db, &state.mailstore, 1, args)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unreadable:"), "{error}");
 }
 
 async fn migrate(f: &Fixture, args: Value) -> (u8, Value) {
