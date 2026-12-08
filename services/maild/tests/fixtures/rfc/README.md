@@ -4,6 +4,8 @@ Source: the published RFC Editor plain-text editions of [RFC 8620](https://www.r
 
 Copyright (c) 2019 IETF Trust and the persons identified as the document authors. All rights reserved. RFC text is subject to the IETF Trust Legal Provisions (https://trustee.ietf.org/license-info/). Code components extracted from these documents are licensed under the Simplified BSD License described in Section 4.e of those provisions and are provided without warranty.
 
+`mailcraft-jmap-types` covers RFC 8620/8621 only; it does not decode ContactCard. The contacts oracle is the `mailcraft-jmap` client and its stand-in. `mailcraft-dav` provides the CalDAV/CardDAV document oracle without sockets.
+
 These are provisioned examples, not assertions of maild behaviour. Method examples remain arrays of invocations, not invented Request/Response envelopes. Ellipses are omitted rather than populated with invented records; abbreviated responses are not complete protocol responses.
 
 For every fixture: remove RFC page furniture and blank layout lines, strip leading layout indentation, join wrapped JSON string lines with one space (without a space inside Session URL templates), and serialise parsed JSON with a final newline. The per-file notes identify all content edits; all other values are retained.
