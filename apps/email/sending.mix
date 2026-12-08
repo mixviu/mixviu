@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold JMAP send recipe. The native host only writes/encodes bounded bytes.
 $p=require("protocol.mix");$arg=require("arguments.mix");$addr=require("addresses.mix");$ids=require("identity.mix")
@@ -128,7 +129,7 @@ fn execute($e,$s,$a)
         $attempt.email_id=nil
       end
       if $attempt.email_id==nil then
-        $url=replace($s.raw.uploadUrl,"{accountId}",$s.account);$request=$p.request($e,$url,"POST","",$s.token)
+        $url=$p.expand_url($s.raw.uploadUrl,{accountId:$s.account,type:"message/rfc822",name:"message.eml"});$request=$p.request($e,$url,"POST","",$s.token)
         $request.headers["Content-Type"]="message/rfc822";$request.request_file=$prepared.path;$request.max_request=67108864
         $uploaded=viu_http($request)
         if $uploaded.status!=200 and $uploaded.status!=201 then raise("SERVER","Upload HTTP "..to_string($uploaded.status)) end

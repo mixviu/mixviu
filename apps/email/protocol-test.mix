@@ -1,0 +1,44 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p=require("protocol.mix")
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+-- Literal expectations cover each server shape and every reserved/UTF-8 byte.
+$vars={accountId:"a/1",blobId:"b?2%",name:"résumé /?%.pdf",type:"application/pdf"}
+for $case in [
+  ["https://h:8443/jmap/blob/{blobId}","https://h:8443/jmap/blob/b%3F2%25"],
+  ["https://jmap.example.com/download/{accountId}/{blobId}/{name}?accept={type}","https://jmap.example.com/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?accept=application%2Fpdf"],
+  ["/jmap/download/{accountId}/{blobId}/{name}?type={type}","/jmap/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?type=application%2Fpdf"],
+  ["https://stalwart.mixviu.ai:443/jmap/download/{accountId}/{blobId}/{name}?accept={type}","https://stalwart.mixviu.ai:443/jmap/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?accept=application%2Fpdf"],
+  ["/jmap/download/{accountId}/{blobId}?name={name}&accept={type}","/jmap/download/a%2F1/b%3F2%25?name=r%C3%A9sum%C3%A9%20%2F%3F%25.pdf&accept=application%2Fpdf"]
+]
+  equal($p.expand_url($case[0],$vars),$case[1])
+end
+for $case in [["a b","a%20b"],["雪😀","%E9%9B%AA%F0%9F%98%80"],["100%","100%25"],["a/b","a%2Fb"],["a?b","a%3Fb"],["AZaz09-._~","AZaz09-._~"],["!$&'()*+,;=:@","%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40"],["{blobId}","%7BblobId%7D"],["",""]]
+  equal($p.expand_url("é/{name}/{name}",{name:$case[0]}),"é/"..$case[1].."/"..$case[1])
+end
+equal($p.expand_url("https://h:8443/jmap/blob/{blobId}",{blobId:"abc-123"}),"https://h:8443/jmap/blob/abc-123")
+equal($p.expand_url("/jmap/upload/{accountId}",$vars),"/jmap/upload/a%2F1")
+equal($p.expand_url("/jmap/upload",{}),"/jmap/upload")
+equal($p.expand_url("/upload/{accountId}?type={type}&name={name}",{accountId:"a/1",type:"message/rfc822",name:"message.eml"}),"/upload/a%2F1?type=message%2Frfc822&name=message.eml")
+$error=nil
+try $p.expand_url("/{accountId}/{unknown}",$vars) catch $message $error=$message end
+equal($error,"Unknown JMAP URL template variable: unknown")
+$error=nil
+try $p.expand_url("/{name}",{name:nil}) catch $message $error=$message end
+equal($error,"Invalid JMAP URL template value: name")
+-- Existing strings and RFC EmailAddress objects share the app's address shape.
+for $value in ["user@example.test",["user@example.test"],{name:"User",email:"user@example.test"},[{name:"User",email:"user@example.test"}]]
+  $m=$p.emails([{id:"m",from:$value,to:$value,cc:$value,bcc:$value,replyTo:$value}])[0]
+  for $field in ["from","to","cc","bcc","replyTo"]
+    equal($m[$field],[{name:if type($value)=="map" or (type($value)=="list" and type($value[0])=="map") then "User" else nil end,email:"user@example.test"}])
+  end
+end
+$m=$p.emails([{id:"m",sentAt:"2026-12-08T01:00:00Z",date:"legacy"}])[0]
+equal($m.date,"2026-12-08T01:00:00Z")
+equal($p.emails([{id:"m",date:"legacy"}])[0].date,"legacy")
+equal($p.emails([{id:"m",sentAt:nil,date:"legacy"}])[0].date,"legacy")
+equal($p.emails([{id:"m"}])[0].date,nil)
+for $field in ["from","to","cc","bcc","replyTo"] equal($p.emails([{id:"m"}])[0][$field],nil) end
+print("email protocol: URL templates, UTF-8 encoding, sentAt fallback and EmailAddress compatibility pass")

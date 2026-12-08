@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- JMAP wire policy, derived from gold 8779f3328. No UI or storage access.
 $legacy=require("mail.mix");$accounts=require("accounts.mix");$arguments=require("arguments.mix")
@@ -104,8 +105,19 @@ end
 fn boxes($raw)
   return jq($raw,'map({id,name,parentId:(.parentId // null),role:(.role // null),sortOrder:(.sortOrder // 0),totalEmails:(.totalEmails // 0),unreadEmails:(.unreadEmails // 0)})')
 end
+-- RFC 6570 level 1: expand once, preserving only unreserved value bytes.
+fn expand_url($template,$variables)
+  $out="";$at=0
+  for $slot in re_find($template,"\\{[^{}]*\\}")
+    $name=substr($slot.match,1,len($slot.match)-2)
+    if not contains(keys($variables),$name) then raise("SERVER","Unknown JMAP URL template variable: "..$name) end
+    if type($variables[$name])!="string" then raise("SERVER","Invalid JMAP URL template value: "..$name) end
+    $out=$out..substr($template,$at,$slot.start-$at)..url_encode($variables[$name]);$at=$slot.end
+  end
+  return $out..substr($template,$at)
+end
 fn emails($raw)
-  return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),messageId:(.messageId // null),date:(.date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
+  return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),bcc:(.bcc|addresses),replyTo:(.replyTo|addresses),messageId:(.messageId // null),date:(.sentAt // .date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
 end
 fn list($e,$s,$a)
   $filter={}
