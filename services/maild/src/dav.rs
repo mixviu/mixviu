@@ -211,7 +211,8 @@ pub(super) fn bad_request() -> Response {
 /// Opaque prefix for DAV sync-tokens (RFC 6578). The token is this prefix
 /// plus the changelog state integer; clients store it verbatim and echo
 /// it back. A URI form maximises client compatibility.
-pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
+pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mixviu.ai/ns/sync/";
+const LEGACY_SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
 
 /// Render a changelog state as a DAV sync-token.
 pub(super) fn sync_token_string(state: &str) -> String {
@@ -230,7 +231,10 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
             if t.is_empty() {
                 return Some(0);
             }
-            let num = t.strip_prefix(SYNC_TOKEN_PREFIX).unwrap_or(t);
+            let num = t
+                .strip_prefix(SYNC_TOKEN_PREFIX)
+                .or_else(|| t.strip_prefix(LEGACY_SYNC_TOKEN_PREFIX))
+                .unwrap_or(t);
             num.parse::<i64>().ok()
         }
     }
@@ -257,4 +261,29 @@ fn not_found() -> Response {
 /// `500` — an internal error (DB failure); detail is logged, never leaked.
 fn server_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn challenge_proves_dav_support_without_credentials() {
+        let response = auth::challenge();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["dav"], DAV_COMPLIANCE);
+        assert_eq!(response.headers()["www-authenticate"], "Basic realm=\"maild\"");
+    }
+
+    #[test]
+    fn sync_tokens_emit_new_namespace_and_accept_both() {
+        assert_eq!(sync_token_string("42"), "https://mixviu.ai/ns/sync/42");
+        for token in ["https://mixviu.ai/ns/sync/42", "https://mixos.invalid/ns/sync/42", "42"] {
+            assert_eq!(parse_sync_token(Some(token)), Some(42));
+        }
+        assert_eq!(parse_sync_token(None), Some(0));
+        assert_eq!(parse_sync_token(Some("")), Some(0));
+        assert_eq!(parse_sync_token(Some("https://example.com/ns/sync/42")), None);
+        assert_eq!(parse_sync_token(Some("https://mixviu.ai/ns/sync/bad")), None);
+    }
 }

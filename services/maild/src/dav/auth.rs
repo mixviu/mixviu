@@ -26,6 +26,7 @@ pub fn challenge() -> Response {
     Response::builder()
         .status(StatusCode::UNAUTHORIZED)
         .header(header::WWW_AUTHENTICATE, "Basic realm=\"maild\"")
+        .header("DAV", super::DAV_COMPLIANCE)
         .body(Body::empty())
         .expect("static challenge response is always valid")
 }
