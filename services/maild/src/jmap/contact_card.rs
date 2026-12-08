@@ -741,14 +741,17 @@ fn set(
                         )?;
                         let old: Value = serde_json::from_str(&raw)?;
                         if let Some(raw) = davproto::vcard::raw_vcard(&old)? {
-                            data[davproto::vcard::RAW_VCARD_KEY] = davproto::vcard::patch_vcf(
+                            let mut patched = davproto::vcard::patch_vcf(
                                 raw,
                                 v["name"]["full"].as_str(),
                                 primary(&v, "emails", "address"),
                                 primary(&v, "organizations", "name"),
                                 primary(&v, "phones", "number"),
-                            )
-                            .into();
+                            );
+                            if old["name"]["components"] != v["name"]["components"] {
+                                patched = davproto::vcard::patch_name(&patched, &v);
+                            }
+                            data[davproto::vcard::RAW_VCARD_KEY] = patched.into();
                         }
                     }
                     data.as_object_mut().unwrap().remove("id");
