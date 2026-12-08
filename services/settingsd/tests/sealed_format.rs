@@ -67,8 +67,12 @@ const PRE_MODERN_EFFECTIVE_DIGEST: &str =
 const PRE_MODERN_SNAPSHOT_DIGEST: &str =
     "5008077faa8a239b06904d9a85f2d1c7528a007df4a7b6ea0677e12a2a09c922";
 
+// Frozen wire pins use the source that produced them, rather than whichever
+// form the current release ships. The bridge below checks the current source.
+const PINNED_SOURCE: &str = include_str!("fixtures/2026-12-07-before-s4.theme.conf.mix");
+
 fn fixed_snapshot() -> Snapshot {
-    snapshot_with_source(EMBEDDED_DEFAULT_SOURCE)
+    snapshot_with_source(PINNED_SOURCE)
 }
 
 fn snapshot_with_source(source: &str) -> Snapshot {
@@ -111,6 +115,27 @@ fn effective_and_snapshot_bytes_match_the_pinned_format() {
             SNAPSHOT_JSON_LEN_PINNED,
             MODERN_SOURCE_DIGEST.to_owned(),
         )
+    );
+}
+
+#[test]
+fn the_s4_source_changes_only_the_frozen_default_identity() {
+    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    let shipped_identity = snapshot.source_digest.clone();
+    assert_ne!(shipped_identity, MODERN_SOURCE_DIGEST);
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, shipped_identity);
+        effective.design.source = MODERN_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = MODERN_SOURCE_DIGEST.into();
+    assert_eq!(
+        digest(&snapshot.effective).unwrap(),
+        EFFECTIVE_DIGEST_PINNED
+    );
+    assert_eq!(digest(&snapshot).unwrap(), SNAPSHOT_DIGEST_PINNED);
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap().len(),
+        SNAPSHOT_JSON_LEN_PINNED
     );
 }
 

@@ -34,8 +34,9 @@ fn both_modes_by_default_one_when_asked_tagged_with_the_record() {
     for mode in ["dark", "light"] {
         let one = &both["palette"][mode];
         assert_eq!(one["mode"], mode);
-        assert_eq!(one["scheme"], "mixos", "a new profile starts on mixos (F5)");
-        assert_eq!(one["parity"], "exact");
+        assert_eq!(one["scheme"], "mono", "a new profile starts on Mono");
+        // Mono uses the authored DCS family; COSMIC export is the closest map.
+        assert_eq!(one["parity"], "closest");
         assert_eq!(one["roles"].as_object().unwrap().len(), 31);
         assert_eq!(one["swatches"].as_object().unwrap().len(), 9);
         assert!(one["cosmic"]["theme"].is_object());
@@ -53,13 +54,13 @@ fn it_follows_the_authored_look() {
     let mut state = authority(
         dir.path(),
         registry::Values::from([
-            ("appearance.scheme".into(), json!("studio")),
+            ("appearance.scheme".into(), json!("forest")),
             ("appearance.contrast".into(), json!("high")),
         ]),
     );
     let answer = palette(&mut state, json!({"binding": binding(), "mode": "dark"})).unwrap();
     let dark = &answer["palette"]["dark"];
-    assert_eq!(dark["scheme"], "studio");
+    assert_eq!(dark["scheme"], "forest");
     assert_eq!(dark["contrast"], "high");
     assert_eq!(dark["parity"], "closest");
 
@@ -81,39 +82,61 @@ fn it_follows_the_authored_look() {
     assert_eq!(after["palette"]["dark"]["contrast"], "normal");
 }
 
-/// The palette's accent in the resolved mode is the accent the toolkit
-/// draws: the one sealed in the desktop context's `Effective` (ruling 8),
-/// for the derived scheme and an authored one, auto and chosen accents; and
-/// each mode carries `flat`.
+/// Live exports use the family's accent seed, as native painting does under
+/// ruling 11. The historical sealed interpretation remains authenticated;
+/// each current mode still carries all 31 flattened roles.
 #[test]
-fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
-    for values in [
-        registry::Values::new(),
-        registry::Values::from([("appearance.accent".into(), json!("purple"))]),
-        registry::Values::from([("appearance.scheme".into(), json!("studio"))]),
-        registry::Values::from([
-            ("appearance.scheme".into(), json!("breeze")),
-            ("appearance.mode".into(), json!("light")),
-            ("appearance.accent".into(), json!("#3a7bd5")),
-        ]),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = authority(dir.path(), values.clone());
-        let desktop = state.snapshot.effective["desktop"].clone();
-        let accent = desktop.accent.expect("sealed accent");
-        assert_eq!(
-            settings::resolve::accents_of(&state.snapshot.effective)["desktop"],
-            accent
-        );
-        let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
-        assert_eq!(
-            answer["palette"][desktop.mode.as_str()]["accent"],
-            serde_json::to_value(accent).unwrap(),
-            "{values:?}"
-        );
-        for each in ["dark", "light"] {
-            let flat = answer["palette"][each]["flat"].as_object().unwrap();
-            assert_eq!(flat.len(), 31, "{each}: every role flattened");
+fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
+    let key = registry::keys()
+        .iter()
+        .find(|key| key.path == "appearance.scheme")
+        .unwrap();
+    let registry::Kind::Enum(schemes) = &key.kind else {
+        panic!("scheme choices must be an enum");
+    };
+    for scheme in *schemes {
+        for mode in ["dark", "light"] {
+            let values = settingsd::store::canonical(registry::Values::from([
+                ("appearance.scheme".into(), json!(scheme)),
+                ("appearance.mode".into(), json!(mode)),
+            ]));
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = authority(dir.path(), values.clone());
+            let desktop = state.snapshot.effective["desktop"].clone();
+            let accent = desktop.accent.expect("sealed accent");
+            assert_eq!(
+                settings::resolve::accents_of(&state.snapshot.effective)["desktop"],
+                accent
+            );
+            let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
+            let document = design::parse_design_source(
+                design::SourceIdentity::new("export-family-input"),
+                design::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let context = design::DesignContext {
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(mode).unwrap(),
+                ..Default::default()
+            };
+            let design::DesignCompileResult::Success(authored) =
+                design::compile_design_context(&document, context)
+            else {
+                panic!("authored family")
+            };
+            let painted: design::SrgbColour =
+                serde_json::from_value(answer["palette"][desktop.mode.as_str()]["accent"].clone())
+                    .unwrap();
+            assert_eq!(
+                painted.to_srgba8(),
+                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
+                    .to_srgba8(),
+                "{values:?}"
+            );
+            for each in ["dark", "light"] {
+                let flat = answer["palette"][each]["flat"].as_object().unwrap();
+                assert_eq!(flat.len(), 31, "{each}: every role flattened");
+            }
         }
     }
 }

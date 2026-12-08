@@ -54,17 +54,33 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     if !role.starts_with("panel.") {
         return hex(role);
     }
+    if let Some(name) = role.strip_prefix("panel.accent-ink.") {
+        let fill = scene_colour(theme, &format!("panel.accent.{name}"))?;
+        return Some(linear(design::desktop_palette::tile_ink(
+            design::roles::from_bytes(fill.to_array()),
+        )));
+    }
     if let Some(name) = role.strip_prefix("panel.accent.") {
         let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
         let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
             return hex(fallback);
         };
-        let preview = toolkit::Theme::for_context(design::DesignContext {
-            scheme,
-            mode: theme.mode(),
-            ..Default::default()
-        });
-        return Some(scheme_accent(&preview));
+        thread_local! {
+            static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+        }
+        return Some(PREVIEWS.with(|cache| {
+            *cache
+                .borrow_mut()
+                .entry((scheme, theme.mode()))
+                .or_insert_with(|| {
+                    let preview = toolkit::Theme::for_context(design::DesignContext {
+                        scheme,
+                        mode: theme.mode(),
+                        ..Default::default()
+                    });
+                    scheme_accent(&preview)
+                })
+        }));
     }
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };

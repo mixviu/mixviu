@@ -22,7 +22,11 @@ fn compile_trial() -> ResolvedDesign {
         None,
         compile_design(
             &parsed_trial("embedded:revision-1"),
-            DesignContext::revision_one(),
+            // This fixture pins Ocean's historical revision-one colours.
+            DesignContext {
+                scheme: Scheme::Ocean,
+                ..DesignContext::revision_one()
+            },
         ),
         SystemTime::UNIX_EPOCH,
     );
