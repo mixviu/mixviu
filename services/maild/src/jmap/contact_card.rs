@@ -2,7 +2,7 @@
 //! RFC 9610 surface over the shared JSContact/CardDAV store.
 use super::types::JmapMethodError;
 use crate::db::{self, Db};
-use crate::mailstore::{MailStore, SqliteMailStore, BlobId, BlobRefLookup};
+use crate::mailstore::{BlobId, BlobRefLookup, MailStore, SqliteMailStore};
 use anyhow::Result;
 use base64::Engine;
 use mds::Mds;
@@ -233,25 +233,48 @@ fn component(v: &Value, kind: &str) -> String {
         .to_lowercase()
 }
 fn search_values(v: &Value, field: &str) -> Vec<String> {
-    let mut out=Vec::new();
-    if field=="text" {strings(v,&mut out);return out;}
-    if field=="name" || field.starts_with("name/") {
-        if field=="name" {strings(&v["name"]["full"],&mut out);}
-        if let Some(parts)=v["name"]["components"].as_array() {for p in parts {
-            if field=="name" || p["kind"].as_str()==field.strip_prefix("name/") {strings(&p["value"],&mut out);}
-        }}
+    let mut out = Vec::new();
+    if field == "text" {
+        strings(v, &mut out);
         return out;
     }
-    let (property,keys):(&str,&[&str])=match field {
-        "nickname"=>("nicknames",&["name"]),"organization"=>("organizations",&["name"]),
-        "email"=>("emails",&["address","label"]),"phone"=>("phones",&["number","label"]),
-        "onlineService"=>("onlineServices",&["service","uri","user","label"]),
-        "address"=>("addresses",&["full"]),"note"=>("notes",&["note"]),_=>return out,
+    if field == "name" || field.starts_with("name/") {
+        if field == "name" {
+            strings(&v["name"]["full"], &mut out);
+        }
+        if let Some(parts) = v["name"]["components"].as_array() {
+            for p in parts {
+                if field == "name" || p["kind"].as_str() == field.strip_prefix("name/") {
+                    strings(&p["value"], &mut out);
+                }
+            }
+        }
+        return out;
+    }
+    let (property, keys): (&str, &[&str]) = match field {
+        "nickname" => ("nicknames", &["name"]),
+        "organization" => ("organizations", &["name"]),
+        "email" => ("emails", &["address", "label"]),
+        "phone" => ("phones", &["number", "label"]),
+        "onlineService" => ("onlineServices", &["service", "uri", "user", "label"]),
+        "address" => ("addresses", &["full"]),
+        "note" => ("notes", &["note"]),
+        _ => return out,
     };
-    if let Some(items)=v[property].as_object() {for item in items.values() {
-        for key in keys {strings(&item[key],&mut out);}
-        if field=="address" && let Some(parts)=item["components"].as_array() {for part in parts {strings(&part["value"],&mut out);}}
-    }}
+    if let Some(items) = v[property].as_object() {
+        for item in items.values() {
+            for key in keys {
+                strings(&item[key], &mut out);
+            }
+            if field == "address"
+                && let Some(parts) = item["components"].as_array()
+            {
+                for part in parts {
+                    strings(&part["value"], &mut out);
+                }
+            }
+        }
+    }
     out
 }
 fn matches(v: &Value, f: &Value) -> bool {
@@ -280,7 +303,11 @@ fn matches(v: &Value, f: &Value) -> bool {
                     .and_then(|s| datetime::DateTime::parse_from_rfc3339(s).ok())
                     .is_some_and(|date| {
                         let bound = datetime::DateTime::parse_from_rfc3339(w).unwrap();
-                        if k.ends_with("Before") { date < bound } else { date >= bound }
+                        if k.ends_with("Before") {
+                            date < bound
+                        } else {
+                            date >= bound
+                        }
                     })
             }
             _ => {
@@ -344,9 +371,14 @@ fn query(c: &Connection, a: i32, args: &Value) -> Result<Value> {
                 }
             };
             let cmp = if ["created", "updated"].contains(p) {
-                let date = |v: &Value| v[p].as_str().and_then(|s| datetime::DateTime::parse_from_rfc3339(s).ok());
+                let date = |v: &Value| {
+                    v[p].as_str()
+                        .and_then(|s| datetime::DateTime::parse_from_rfc3339(s).ok())
+                };
                 date(x).cmp(&date(y))
-            } else { key(x).cmp(&key(y)) };
+            } else {
+                key(x).cmp(&key(y))
+            };
             if !cmp.is_eq() {
                 return if *asc { cmp } else { cmp.reverse() };
             }
@@ -507,21 +539,38 @@ fn resolve_media(
             let id = id.as_str().ok_or_else(|| field.clone())?;
             // Uploads bind both their UUID and CAS hash to the owning account.
             let native = if let Ok(uuid) = id.parse::<Uuid>() {
-                match ms.resolve_blob_ref(a, BlobId(uuid)).map_err(|_|field.clone())? {
+                match ms
+                    .resolve_blob_ref(a, BlobId(uuid))
+                    .map_err(|_| field.clone())?
+                {
                     BlobRefLookup::Found(hash) => Some(hash),
                     BlobRefLookup::Dangling => return Err(field),
                     BlobRefLookup::NotFound => None,
                 }
-            } else if let Some(hash)=mds::blob::from_hex(id) {
-                if ms.owns_blob_hash(a, &hash).map_err(|_|field.clone())? {Some(hash)} else {None}
-            } else {None};
-            let data = if let Some(hash) = native {
-                ms.mds().get_blob(&hash).map_err(|_|field.clone())?
+            } else if let Some(hash) = mds::blob::from_hex(id) {
+                if ms.owns_blob_hash(a, &hash).map_err(|_| field.clone())? {
+                    Some(hash)
+                } else {
+                    None
+                }
             } else {
-                let hash: String = c.query_row("SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",params![a,id],|r|r.get(0)).map_err(|_|field.clone())?;
-                if mds::blob::from_hex(&hash).is_none() {return Err(field);}
+                None
+            };
+            let data = if let Some(hash) = native {
+                ms.mds().get_blob(&hash).map_err(|_| field.clone())?
+            } else {
+                let hash: String = c
+                    .query_row(
+                        "SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",
+                        params![a, id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|_| field.clone())?;
+                if mds::blob::from_hex(&hash).is_none() {
+                    return Err(field);
+                }
                 let path = blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
-                std::fs::read(path).map_err(|_|field.clone())?
+                std::fs::read(path).map_err(|_| field.clone())?
             };
             let ty = image_type(&data).ok_or_else(|| field.clone())?;
             m["mediaType"] = ty.into();
@@ -630,7 +679,17 @@ fn set(
                     .keys()
                     .find(|k| readonly.contains(&k.split('/').next().unwrap()))
                 {
-                    fail(&mut r, errors, key, if k.starts_with("shareWith") {"forbidden"} else {"invalidProperties"}, k);
+                    fail(
+                        &mut r,
+                        errors,
+                        key,
+                        if k.starts_with("shareWith") {
+                            "forbidden"
+                        } else {
+                            "invalidProperties"
+                        },
+                        k,
+                    );
                     continue;
                 }
                 if let Err(f) = patch(&mut v, p).and_then(|()| validate(&v, books)) {
@@ -715,9 +774,16 @@ fn set(
                         } else {
                             Value::Null
                         };
-                        if !books && p.as_object().unwrap().keys().any(|k|k=="media" || k.starts_with("media/")) {
-                            if r[bucket][key].is_null() {r[bucket][key]=json!({});}
-                            r[bucket][key]["media"]=v["media"].clone();
+                        if !books
+                            && p.as_object()
+                                .unwrap()
+                                .keys()
+                                .any(|k| k == "media" || k.starts_with("media/"))
+                        {
+                            if r[bucket][key].is_null() {
+                                r[bucket][key] = json!({});
+                            }
+                            r[bucket][key]["media"] = v["media"].clone();
                         }
                         all.retain(|v| v["id"] != id);
                         all.push(v);
@@ -806,13 +872,32 @@ mod tests {
     use super::*;
     #[test]
     fn rfc_filter_fields_match_values_not_metadata() {
-        let card=json!({"name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"given","value":"Joseph"},{"kind":"surname","value":"Bloggs"},{"kind":"surname2","value":"Smith"}]},"nicknames":{"n":{"name":"Jo"}},"organizations":{"o":{"name":"Example"}},"emails":{"e":{"@type":"EmailAddress","address":"joe@example.com","label":"Work"}},"phones":{"p":{"number":"123456","label":"Mobile"}},"onlineServices":{"s":{"service":"Chat","uri":"https://example.com/joe","user":"joeb","label":"Personal"}},"addresses":{"a":{"full":"Main Street","components":[{"kind":"locality","value":"Brisbane"}]}},"notes":{"n":{"note":"School friend"}},"created":"2024-01-01T00:00:00.500Z","updated":"2024-01-02T00:00:00Z"});
-        for (key,value) in [("name","Joe Bloggs"),("name/given","Joseph"),("name/surname","Bloggs"),("name/surname2","Smith"),("nickname","Jo"),("organization","Example"),("email","work"),("phone","123"),("onlineService","joeb"),("address","Brisbane"),("note","school friend"),("createdAfter","2024-01-01T00:00:00Z"),("updatedBefore","2024-01-03T00:00:00Z")] {
-            let f=json!({key:value});validate_filter(&f).unwrap();assert!(matches(&card,&f),"{f}");
+        let card = json!({"name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"given","value":"Joseph"},{"kind":"surname","value":"Bloggs"},{"kind":"surname2","value":"Smith"}]},"nicknames":{"n":{"name":"Jo"}},"organizations":{"o":{"name":"Example"}},"emails":{"e":{"@type":"EmailAddress","address":"joe@example.com","label":"Work"}},"phones":{"p":{"number":"123456","label":"Mobile"}},"onlineServices":{"s":{"service":"Chat","uri":"https://example.com/joe","user":"joeb","label":"Personal"}},"addresses":{"a":{"full":"Main Street","components":[{"kind":"locality","value":"Brisbane"}]}},"notes":{"n":{"note":"School friend"}},"created":"2024-01-01T00:00:00.500Z","updated":"2024-01-02T00:00:00Z"});
+        for (key, value) in [
+            ("name", "Joe Bloggs"),
+            ("name/given", "Joseph"),
+            ("name/surname", "Bloggs"),
+            ("name/surname2", "Smith"),
+            ("nickname", "Jo"),
+            ("organization", "Example"),
+            ("email", "work"),
+            ("phone", "123"),
+            ("onlineService", "joeb"),
+            ("address", "Brisbane"),
+            ("note", "school friend"),
+            ("createdAfter", "2024-01-01T00:00:00Z"),
+            ("updatedBefore", "2024-01-03T00:00:00Z"),
+        ] {
+            let f = json!({key:value});
+            validate_filter(&f).unwrap();
+            assert!(matches(&card, &f), "{f}");
         }
-        assert!(!matches(&card,&json!({"email":"EmailAddress"})));
-        assert!(!matches(&card,&json!({"name":"given"})));
-        assert!(!matches(&card,&json!({"createdBefore":"2024-01-01T00:00:00Z"})));
+        assert!(!matches(&card, &json!({"email":"EmailAddress"})));
+        assert!(!matches(&card, &json!({"name":"given"})));
+        assert!(!matches(
+            &card,
+            &json!({"createdBefore":"2024-01-01T00:00:00Z"})
+        ));
     }
 }
 fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
@@ -873,7 +958,13 @@ fn primary<'a>(v: &'a Value, field: &str, key: &str) -> Option<&'a str> {
     v[field].as_object()?.values().next()?[key].as_str()
 }
 
-pub async fn call(db: &Db, ms: &std::sync::Arc<SqliteMailStore>, a: i32, method: &str, args: Value) -> Result<Value> {
+pub async fn call(
+    db: &Db,
+    ms: &std::sync::Arc<SqliteMailStore>,
+    a: i32,
+    method: &str,
+    args: Value,
+) -> Result<Value> {
     if !args.is_object() {
         return Err(error("invalidArguments", "arguments"));
     }
@@ -913,7 +1004,13 @@ pub async fn call(db: &Db, ms: &std::sync::Arc<SqliteMailStore>, a: i32, method:
     .await?
 }
 
-fn copy(c: &Connection, a: i32, args: &Value, blob_dir: &std::path::Path, ms: &SqliteMailStore) -> Result<Value> {
+fn copy(
+    c: &Connection,
+    a: i32,
+    args: &Value,
+    blob_dir: &std::path::Path,
+    ms: &SqliteMailStore,
+) -> Result<Value> {
     // Only the authenticated account is visible; never use fromAccountId as authority.
     if args["fromAccountId"].as_str() != Some(&a.to_string()) {
         return Err(error("fromAccountNotFound", "fromAccountId"));
