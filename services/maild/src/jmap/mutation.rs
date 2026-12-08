@@ -209,7 +209,18 @@ pub(super) async fn call(
     {
         let mut call = base;
         call["onSuccessSetIsDefault"] = id.into();
-        merge(&mut response, invoke(state, account, method, call).await?);
+        let mut next = invoke(state, account, method, call).await?;
+        if let Some(updates) = next["updated"].as_object().cloned() {
+            for (id, properties) in updates {
+                if let Some(created) = response["created"].as_object_mut().and_then(|entries|entries.values_mut().find(|v|v["id"]==id))
+                    && let Some(properties) = properties.as_object()
+                {
+                    created.as_object_mut().unwrap().extend(properties.clone());
+                    next["updated"].as_object_mut().unwrap().remove(&id);
+                }
+            }
+        }
+        merge(&mut response, next);
     }
     let extra = if method == "EmailSubmission/set" {
         // RFC 8621 §7.5: these keys name submissions, not emails. Only a

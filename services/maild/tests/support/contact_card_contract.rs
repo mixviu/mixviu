@@ -51,6 +51,7 @@ async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
     let f = Fixture::new().await;
     let books=f.call("AddressBook/set",json!({"create":{"personal":{"name":"Personal"},"auto":{"name":"Autosaved","sortOrder":1}},"onSuccessSetIsDefault":"#personal"})).await;
     let personal = books["created"]["personal"]["id"].as_str().unwrap();
+    assert_eq!(books["created"]["personal"]["isDefault"], true);
     let auto = books["created"]["auto"]["id"].as_str().unwrap();
     let fixture: Value = serde_json::from_str(include_str!("../fixtures/rfc9610.json")).unwrap();
     let mut calls = fixture["initialFetch"].clone();
