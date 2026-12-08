@@ -144,8 +144,7 @@ impl ReplEditor {
                 if let Some(generation) = crate::session_state::prepare_prompt(continuation) {
                     crate::session_state::prompt_activated(generation);
                 }
-                let marked = format!("\x1b]133;A\x07{prompt}\x1b]133;B\x07");
-                editor.readline(&marked).map(ReplInput::Human)
+                editor.readline(prompt).map(ReplInput::Human)
             }
             Self::Owned {
                 editor,

@@ -74,7 +74,14 @@ impl Helper for MixHelper {}
 impl Hinter for MixHelper {
     type Hint = String;
 }
-impl Highlighter for MixHelper {}
+impl Highlighter for MixHelper {
+    fn highlight_prompt<'b, 's: 'b, 'p: 'b>(
+        &'s self, prompt: &'p str, _default: bool,
+    ) -> std::borrow::Cow<'b, str> {
+        // Keep OSC out of rustyline's geometry; only the painted prompt has it.
+        std::borrow::Cow::Owned(format!("\x1b]133;A\x07{prompt}\x1b]133;B\x07"))
+    }
+}
 impl Validator for MixHelper {}
 
 impl Completer for MixHelper {
