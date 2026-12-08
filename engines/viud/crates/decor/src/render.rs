@@ -566,7 +566,7 @@ where
     // shares the content clip's radius. Nine small slices stay cached at idle.
     {
         let border = theme.palette.window_border;
-        let b = s.max(1.0);
+        let b = s;
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
         let rr = radius.ceil().max(b.ceil()) as i32;
         let colour = [border.r, border.g, border.b, border.a];
