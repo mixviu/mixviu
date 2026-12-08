@@ -11,6 +11,7 @@ use maild::{config::Config, runtime::{RuntimeOpts, build_runtime}};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use maild::mailstore::MailStore;
 
 const ALICE: &str = "alice@example.com";
 const BOB: &str = "bob@example.com";
@@ -151,7 +152,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     };
     let built = build_runtime(&cfg, RuntimeOpts { enable_bus: false, disable_outbound_delivery: true, ..Default::default() }).await?;
     for email in [ALICE, BOB] { create_account(&built, email).await?; }
-    let account = maild::db::account::get_by_email(&built.app_state.db, ALICE).await?.unwrap();
+    let account = maild::db::account::get_by_email(&built.app_state.db.conn, ALICE).await?.unwrap();
     let store = &built.app_state.mailstore;
     let inbox = store.list_mailboxes(account.id)?.into_iter().find(|m| m.name == "INBOX" || m.name == "Inbox").expect("Inbox");
     for (index, raw) in messages().iter().enumerate() {
@@ -169,8 +170,8 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     // Ask the real client for body-part metadata, then expand its session template.
     let id = connection.http().emails.borrow().iter().find(|e| e.subject.as_deref() == Some("attachment")).and_then(|e| e.id.clone()).expect("attachment email id");
     let mut request = mailcraft_jmap::ApiRequest::new();
-    request.using(mailcraft_jmap::CAPABILITY_MAIL)?;
-    request.add_call("Email/get", json!({"accountId":connection.client().account_id().as_str(), "ids":[id], "properties":["id","attachments"]}).as_object().unwrap().clone())?;
+    request.using(mailcraft_jmap::CAPABILITY_MAIL).expect("mail capability");
+    request.add_call("Email/get", json!({"accountId":connection.client().account_id().as_str(), "ids":[id], "properties":["id","attachments"]}).as_object().unwrap().clone()).expect("Email/get call");
     connection.client().call(connection.http(), &request).await?;
     let part = connection.http().emails.borrow().iter().filter_map(|e| e.attachments.as_ref()).flatten().next().cloned().expect("attachment part");
     let blob = mailcraft_jmap::Id::new(part.blob_id.as_deref().expect("attachment blobId"))?;
@@ -182,7 +183,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         "subject":"client submission","messageId":"oracle-send@example.com","date":1796731200,
         "body":{"text":"Sent by the independent client."}
     }}])).await;
-    assert!(sent.iter().any(|p| p["sent"].as_array().is_some_and(|items| items.iter().any(|s| s["message"] == 42 && s["outcome"].get("sent").is_some()))), "submission result: {sent:?}");
+    assert!(sent.iter().any(|p| p["sent"].as_array().is_some_and(|items| items.iter().any(|s| s["message"] == 42 && s["outcome"] == "sent"))), "submission result: {sent:?}");
     let recipient = Connection::connect(RouterExchange { router: built.router.clone(), emails: RefCell::new(Vec::new()) }, SESSION, Credentials::basic(BOB, PASSWORD)?).await?;
     let received = sync(&recipient, BOB, SESSION, json!([])).await;
     assert!(received.iter().flat_map(|p| p["pages"].as_array().into_iter().flatten()).flat_map(|p| p["messages"].as_array().into_iter().flatten()).any(|m| m["subject"] == "client submission"), "recipient sync: {received:?}");
