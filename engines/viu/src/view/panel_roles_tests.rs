@@ -342,6 +342,28 @@ fn scheme_preview_matches_live_accent() {
 }
 
 #[test]
+fn every_tile_has_its_own_fill_and_strong_neutral_ink() {
+    for mode in [design::Mode::Light, design::Mode::Dark] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
+        for scheme in design::Scheme::ALL {
+            let fill = scene_colour(&theme, &format!("panel.accent.{}", scheme.name())).unwrap();
+            let ink = scene_colour(&theme, &format!("panel.accent-ink.{}", scheme.name())).unwrap();
+            let ratio = design::roles::ratio(
+                design::roles::from_bytes(ink.to_array()),
+                design::roles::from_bytes(fill.to_array()),
+            );
+            assert!(ratio >= 4.5, "{scheme:?} {mode:?}: {ratio}");
+            assert!(ink == Color32::BLACK || ink == Color32::WHITE);
+            println!("TILE {scheme:?} {mode:?} fill={fill:?} ink={ink:?} contrast={ratio:.6}");
+        }
+    }
+}
+
+#[test]
 fn unknown_scheme_preview_uses_snapshot_accent() {
     let theme = toolkit::Theme::embedded();
     assert_eq!(
