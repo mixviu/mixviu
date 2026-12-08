@@ -36,7 +36,7 @@ There are **nine** classes, no more — `Bus` is the newest, added in 0.20.3 for
 | **Process** | Controls other processes / process lifecycle. | `run` `run_rc` `run_stream` `spawn` `kill` `process_alive` `audio_watch` `audio_unwatch` `audio_state` `chdir` `exit` `panic` |
 | **Env** | Reads host/environment info or stdin. | `env` `cwd` `hostname` `pid` `platform` `which` `net_watch` `net_unwatch` `net_state` `readline` `read_stdin` |
 | **Db** | Host-injected, *mediated* database seam. | `db_query` `db_exec` |
-| **Jmap** | Host-injected, *mediated* JMAP seam. | `jmap` `jmap_session` `jmap_upload` |
+| **Jmap** | Host-injected, *mediated* JMAP seam. | `jmap` `jmap_upload` |
 | **Bus** | Host-injected, *mediated* delegated-Bus seam. | `bus_call` |
 
 A few classifications are deliberate and worth knowing:

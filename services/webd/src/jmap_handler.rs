@@ -28,6 +28,7 @@
 use mix::json::{json_to_mix, mix_to_json};
 use mix::value::Value;
 use mix::{JmapCall, JmapFuture, JmapHandler, MixError, MixResult};
+use std::cell::RefCell;
 
 /// JMAP capability URNs maild advertises. Sent as the request `using`
 /// set on every call so the single primitive can invoke any
@@ -55,6 +56,8 @@ const MAX_JMAP_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 /// which is bound to the main runtime — see `run_with_limits`), the
 /// vhost's upstream base URL, and the forwarded request auth.
 pub(crate) struct WebdJmapHandler {
+    /// Learned from the existing Mailbox/get bootstrap, scoped to this request.
+    upload_account: RefCell<Option<String>>,
     client: reqwest::Client,
     /// Upstream base URL (e.g. `https://127.0.0.1:8443`); `/jmap` is
     /// appended for the API endpoint.
@@ -69,6 +72,7 @@ pub(crate) struct WebdJmapHandler {
 impl WebdJmapHandler {
     pub(crate) fn new(client: reqwest::Client, upstream: String, auth: Option<String>) -> Self {
         Self {
+            upload_account: RefCell::new(None),
             client,
             upstream,
             auth,
@@ -107,35 +111,6 @@ async fn read_body_capped(mut resp: reqwest::Response, what: &str) -> MixResult<
 }
 
 impl JmapHandler for WebdJmapHandler {
-    fn session(&self) -> JmapFuture<'_, MixResult<Value>> {
-        Box::pin(async move {
-            let mut req = self.client.get(format!(
-                "{}/.well-known/jmap",
-                self.upstream.trim_end_matches('/')
-            ));
-            if let Some(auth) = &self.auth {
-                req = req.header(reqwest::header::AUTHORIZATION, auth);
-            }
-            let resp = req
-                .send()
-                .await
-                .map_err(|e| rt_err(format!("jmap session request failed: {e}")))?;
-            if !resp.status().is_success() {
-                return Err(rt_err(format!(
-                    "jmap session returned HTTP {}",
-                    resp.status()
-                )));
-            }
-            let buf = read_body_capped(resp, "session").await?;
-            let json: serde_json::Value = serde_json::from_slice(&buf)
-                .map_err(|e| rt_err(format!("jmap session returned malformed JSON: {e}")))?;
-            if !json.is_object() {
-                return Err(rt_err("jmap session must be an object"));
-            }
-            Ok(json_to_mix(json))
-        })
-    }
-
     fn request<'a>(&'a self, calls: &'a [JmapCall]) -> JmapFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             // Build the JMAP request envelope: one [method, args, callId]
@@ -221,6 +196,14 @@ impl JmapHandler for WebdJmapHandler {
                     )));
                 }
             }
+            for triple in arr {
+                if triple[0] == "Mailbox/get" {
+                    // Clear stale state on a malformed bootstrap rather than
+                    // uploading under an earlier account by accident.
+                    *self.upload_account.borrow_mut() = triple[1]["accountId"]
+                        .as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+                }
+            }
             // Hand back the methodResponses as a Value::List of
             // [method, result, callId] triples; the `jmap()` builtin
             // applies the single-vs-batch unwrap + error policy.
@@ -245,14 +228,17 @@ impl JmapHandler for WebdJmapHandler {
                     "jmap upload: content_type contains control characters",
                 ));
             }
-            // POST the raw bytes to maild's blob-upload endpoint. maild
-            // derives the account from the Bearer token and IGNORES the
-            // URL's accountId path segment (`blob_upload`'s `Path(_acct_id)`),
-            // so a fixed `_` placeholder is correct — no accountId discovery.
-            let url = format!("{}/jmap/upload/_", self.upstream.trim_end_matches('/'));
+            // Compose and billing already bootstrap with Mailbox/get. Reuse
+            // its accountId without another upstream request or a Mix API change.
+            let account = self.upload_account.borrow().clone()
+                .ok_or_else(|| rt_err("jmap upload: Mailbox/get missing accountId; bootstrap before upload"))?;
+            let mut url = reqwest::Url::parse(&format!("{}/jmap/upload/", self.upstream.trim_end_matches('/')))
+                .map_err(|e| rt_err(format!("jmap upload URL failed: {e}")))?;
+            url.path_segments_mut().map_err(|_| rt_err("jmap upload URL has no path"))?
+                .pop_if_empty().push(&account);
             let mut req = self
                 .client
-                .post(&url)
+                .post(url)
                 .header(reqwest::header::CONTENT_TYPE, content_type)
                 .body(bytes.to_vec());
             if let Some(auth) = &self.auth {
@@ -389,7 +375,7 @@ mod tests {
         let captured: CapturedUpload = Arc::new(Mutex::new(None));
         let cap = captured.clone();
         let app = Router::new().route(
-            "/jmap/upload/_",
+            "/jmap/upload/42",
             post(
                 move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
                     let cap = cap.clone();
@@ -414,6 +400,9 @@ mod tests {
                 },
             ),
         );
+        let app = app.route("/jmap", post(|| async {
+            Json(serde_json::json!({"methodResponses": [["Mailbox/get", {"accountId": "42", "list": []}, "b"]]}))
+        }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
@@ -424,6 +413,11 @@ mod tests {
             format!("http://{addr}"),
             Some("Bearer t".to_string()),
         );
+        h.request(&[JmapCall {
+            method: "Mailbox/get".into(),
+            args: Value::map(mix::IndexMap::new()),
+            call_id: "b".into(),
+        }]).await.expect("existing bootstrap succeeds");
         let out = h
             .upload(b"From: a@b\r\n\r\nhi", "message/rfc822")
             .await
@@ -473,11 +467,30 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let h = WebdJmapHandler::new(reqwest::Client::new(), format!("http://{addr}"), None);
+        *h.upload_account.borrow_mut() = Some("_".into());
         let err = h
             .upload(b"x", "message/rfc822")
             .await
             .expect_err("a 401 upload is a transport error");
         assert!(format!("{err}").contains("HTTP 401"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn upload_requires_bootstrap_account_and_drops_stale_account() {
+        let (base, _) = stub_ok(serde_json::json!({
+            "methodResponses": [["Mailbox/get", {"list": []}, "b"]]
+        })).await;
+        let h = WebdJmapHandler::new(reqwest::Client::new(), base, None);
+        let err = h.upload(b"raw", "message/rfc822").await.unwrap_err();
+        assert!(err.to_string().contains("Mailbox/get missing accountId"));
+        *h.upload_account.borrow_mut() = Some("stale".into());
+        h.request(&[JmapCall {
+            method: "Mailbox/get".into(),
+            args: Value::map(mix::IndexMap::new()),
+            call_id: "b".into(),
+        }]).await.unwrap();
+        let err = h.upload(b"raw", "message/rfc822").await.unwrap_err();
+        assert!(err.to_string().contains("Mailbox/get missing accountId"));
     }
 
     #[tokio::test]

@@ -477,7 +477,6 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
 ## jmap  — see [capabilities](capabilities.md)
 
   jmap            Call the host-injected JMAP upstream: jmap(method, args) → result, or jmap([[method,args,callId],…]) → methodResponses
-  jmap_session    Read the authenticated JMAP session from the host-scoped upstream
   jmap_upload     Upload bytes as a JMAP blob via the host-injected upstream: jmap_upload(body[, content_type]) → blobId (the compose half of the mail seam; Email/set create is blob-only)
 
 ## datastar  — see [datastar](datastar.md)

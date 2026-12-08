@@ -14,9 +14,8 @@
 -- is blob-only, so the raw RFC822 is uploaded first, then referenced by blobId. The
 -- To/Subject header values are CRLF-stripped before the build (no header injection);
 -- CSRF = the house SameSite=Lax session cookie + CSP form-action 'self'.
--- maild projects `from` as a bare addr string and `to` as an array of bare
--- strings (RFC 8621 [EmailAddress] objects are substrate-pending), so render
--- them as text. Email/query returns a full `total`; Email/get does NOT preserve
+-- Accept legacy address strings and RFC 8621 EmailAddress objects/lists.
+-- Email/query returns a full `total`; Email/get does NOT preserve
 -- query order, so results are reordered to the query's id order (newest first).
 
 -- esc'd bare address string, "" when absent.
@@ -26,12 +25,13 @@ include (mix_path("prefix") .. "/vhosts/shared/widgets/forms.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/modals.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/contextmenu.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/reader.mix")
+include "../lib/email_address.mix"
 
 function m_addr($v)
   if $v == nil then
     return ""
   end
-  return esc("" .. $v)
+  return esc(mail_address_text($v))
 end
 
 -- Datatable cell: sender (Inbox/Trash) or first recipient (Sent), bold when
@@ -58,9 +58,10 @@ function m_who_text($e, $box)
     if $to == nil or length($to) == 0 then
       return ""
     end
-    return "" .. $to[0]
+    if type($to) == "list" then return mail_address_text($to[0]) end
+    return mail_address_text($to)
   end
-  return "" .. fm_or($e["from"], "")
+  return mail_address_text($e["from"])
 end
 
 -- Datatable cell: the subject text, bold when unread, "(no subject)" fallback. NO inline
@@ -83,26 +84,13 @@ function m_to_first($e)
   if $to == nil or length($to) == 0 then
     return ""
   end
-  return esc("" .. $to[0])
+  if type($to) == "list" then return esc(mail_address_text($to[0])) end
+  return esc(mail_address_text($to))
 end
 
 -- Join a `to` array (bare strings) for the detail header.
 function m_to_join($e)
-  $to = $e["to"]
-  if $to == nil or length($to) == 0 then
-    return ""
-  end
-  $out = ""
-  $first = true
-  for each $a in $to
-    if $first then
-      $out = esc("" .. $a)
-      $first = false
-    else
-      $out = $out .. ", " .. esc("" .. $a)
-    end
-  end
-  return $out
+  return esc(mail_address_text($e["to"]))
 end
 
 -- Trim a JMAP UTCDate ("2026-06-14T12:34:56Z") to "2026-06-14 12:34", "" if nil — RAW (not
@@ -1327,14 +1315,13 @@ end
 
 -- Attachment download rows. maild returns parts in the Email `attachments` property
 -- (EmailBodyPart, disposition=attachment): {blobId, name, type, size}. Each links the
--- session downloadUrl through webd's same-origin proxy with a download="<name>"
+-- streamed JMAP blob (webd `/jmap/blob/<blobId>`, session-authed) with a download="<name>"
 -- hint so the browser saves it under its real filename. "" when there are none.
 function m_attachments_html($e)
   $atts = $e["attachments"]
   if $atts == nil or length($atts) == 0 then
     return ""
   end
-  $js = jmap_session()
   $h = '<div class="card" style="margin-top:var(--space-4)"><div class="muted small" style="margin-bottom:var(--space-2)"><strong>Attachments</strong></div>'
   for each $a in $atts
     $bid = "" .. fm_or($a["blobId"], "")
@@ -1342,8 +1329,7 @@ function m_attachments_html($e)
       $nm = "" .. fm_or($a["name"], "attachment")
       $sz = m_size_kb($a["size"])
       $h = $h .. '<div class="cms-actions" style="justify-content:flex-start;gap:var(--space-2);margin-top:0">'
-      $href = m_download_href($js, $bid, $nm, "" .. fm_or($a["type"], "application/octet-stream"))
-      $h = $h .. '<a class="btn btn-ghost" href="' .. esc($href) .. '" download="' .. esc($nm) .. '">' .. esc($nm) .. '</a>'
+      $h = $h .. '<a class="btn btn-ghost" href="/jmap/blob/' .. url_encode($bid) .. '" download="' .. esc($nm) .. '">' .. esc($nm) .. '</a>'
       if $sz != "" then
         $h = $h .. '<span class="muted small">' .. esc($sz) .. '</span>'
       end
@@ -1352,27 +1338,6 @@ function m_attachments_html($e)
   end
   $h = $h .. '</div>'
   return $h
-end
-
--- RFC 6570 level-1 expansion: url_encode uses UTF-8 bytes and the unreserved
--- set, including %20 for spaces. Discard the advertised origin: browser auth
--- stays on webd's /jmap proxy, never on the upstream's authority.
-function m_download_href($js, $bid, $name, $type)
-  $tpl = re_replace("" .. fm_or($js["downloadUrl"], ""), "^https?://[^/]+", "")
-  if $tpl == "/jmap/blob/{blobId}" or $tpl == "" then
-    return "/jmap/blob/" .. url_encode($bid)
-  end
-  if substr($tpl, 0, 15) != "/jmap/download/" then
-    die("downloadUrl: expected /jmap/download/ template")
-  end
-  $acct = $js["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-  if $acct == nil then
-    die("downloadUrl: missing primaryAccounts mail accountId")
-  end
-  $href = replace($tpl, "{accountId}", url_encode("" .. $acct))
-  $href = replace($href, "{blobId}", url_encode($bid))
-  $href = replace($href, "{name}", url_encode($name))
-  return replace($href, "{type}", url_encode($type))
 end
 
 -- Single-message view. $cur = the box KEY we came from (role or mailbox id), $curname =
@@ -1389,10 +1354,10 @@ function m_read_spec($e, $cur, $curname)
     $subj = "(no subject)"
   end
   $meta = []
-  push($meta, { "label": "From", value: "" .. cms_or($e["from"], "") })
+  push($meta, { "label": "From", value: mail_address_text($e["from"]) })
   $tolist = $e["to"]
   if $tolist != nil and length($tolist) > 0 then
-    push($meta, { "label": "To", value: join($tolist, ", ") })
+    push($meta, { "label": "To", value: mail_address_text($tolist) })
   end
   push($meta, { "label": "Date", value: "" .. m_date_raw($e["receivedAt"]) })
   $bt = m_body_text($e)
@@ -1495,10 +1460,9 @@ end
 -- "Re: …" (no double-prefix), body = the quoted original under an attribution line. Reply and
 -- Reply All both use this; Reply All adds Cc on top. ("to" is a reserved word → quoted key.)
 function m_reply_prefill($src)
-  $to = ""
-  if $src["from"] != nil then
-    $to = m_hdr_clean("" .. $src["from"])
-  end
+  $to = mail_address_text($src["replyTo"])
+  if $to == "" then $to = mail_address_text($src["from"]) end
+  if $to == "" then $to = mail_address_text($src["sender"]) end
   $body = ""
   $obody = m_body_text($src)
   if $obody != "" then
@@ -1533,13 +1497,14 @@ function m_replyall_recipients($src, $selfemail)
     $seen[m_addr_key($selfemail)] = true
   end
   $all = []
-  if $src["from"] != nil then
-    push($all, m_hdr_clean("" .. $src["from"]))
-  end
-  for each $lst in [$src["to"], $src["cc"]]
+  $reply = $src["replyTo"]
+  if mail_address_text($reply) == "" then $reply = $src["from"] end
+  if mail_address_text($reply) == "" then $reply = $src["sender"] end
+  for each $lst in [$reply, $src["to"], $src["cc"]]
     if $lst != nil then
+      if type($lst) != "list" then $lst = [$lst] end
       for each $a in $lst
-        push($all, m_hdr_clean("" .. $a))
+        push($all, mail_address_text($a))
       end
     end
   end
@@ -1574,17 +1539,7 @@ end
 
 -- Plain comma-joined recipient list (CRLF-stripped, empties dropped) for a forward body.
 function m_addr_list_plain($lst)
-  if $lst == nil then
-    return ""
-  end
-  $parts = []
-  for each $a in $lst
-    $t = m_hdr_clean("" .. $a)
-    if $t != "" then
-      push($parts, $t)
-    end
-  end
-  return join($parts, ", ")
+  return mail_address_text($lst)
 end
 
 -- Plain-text attachment summary line for a forward body (NO blob carry in v1 — names + sizes
@@ -1626,7 +1581,7 @@ function m_forward_prefill($src)
   end
   $from = ""
   if $src["from"] != nil then
-    $from = m_hdr_clean("" .. $src["from"])
+    $from = mail_address_text($src["from"])
   end
   $hdr = "---------- Forwarded message ---------\n"
   $hdr = $hdr .. "From: " .. $from .. "\n"
@@ -1851,7 +1806,7 @@ function mail_compose_form($user, $q)
       $srcid = "" .. $fwid
     end
     if $srcid != "" then
-      $gr = jmap("Email/get", { ids: [$srcid], properties: ["from", "to", "cc", "subject", "receivedAt", "textBody", "bodyValues", "attachments"], fetchTextBodyValues: true })
+      $gr = jmap("Email/get", { ids: [$srcid], properties: ["from", "to", "cc", "replyTo", "sender", "subject", "receivedAt", "textBody", "bodyValues", "attachments"], fetchTextBodyValues: true })
       $gl = $gr["list"]
       if $gl != nil and length($gl) > 0 then
         $src = $gl[0]

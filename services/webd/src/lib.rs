@@ -1392,7 +1392,12 @@ mod system_mail {
             .format(&time::format_description::well_known::Rfc2822)
             .unwrap_or_default();
         let rfc822 = build_transactional_rfc822(&email, to, subject, &date, body);
-        let blob_id = jmap_upload(node, &upstream, &auth, rfc822.as_bytes()).await?;
+        let account = jmap_method_result(&bootstrap, "Mailbox/get")
+            .and_then(|r| r.get("accountId"))
+            .and_then(|id| id.as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or("system mail: Mailbox/get missing accountId")?;
+        let blob_id = jmap_upload(node, &upstream, &auth, account, rfc822.as_bytes()).await?;
 
         // 4. Create the Email in the resolved mailbox (Sent, or the warned Inbox
         //    fallback above). maild has NO creation-references, so we read the real
@@ -1482,23 +1487,9 @@ mod system_mail {
         node: &NodeState,
         upstream: &str,
         auth: &str,
+        account: &str,
         bytes: &[u8],
     ) -> Result<String, String> {
-        let session = node
-            .http_client
-            .get(format!("{upstream}/.well-known/jmap"))
-            .header(reqwest::header::AUTHORIZATION, auth)
-            .send()
-            .await
-            .map_err(|e| format!("system mail: session request failed: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("system mail: session failed: {e}"))?
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|e| format!("system mail: session JSON failed: {e}"))?;
-        let account = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
-            .as_str()
-            .ok_or("system mail: session missing primaryAccounts mail accountId")?;
         let mut url = reqwest::Url::parse(&format!("{upstream}/jmap/upload/"))
             .map_err(|e| format!("system mail: upload URL failed: {e}"))?;
         url.path_segments_mut()
@@ -3315,6 +3306,8 @@ fn jmap_path_is_safe(path: &str) -> bool {
             return false;
         }
     }
+    // Deliberately path-only: the download template puts the filename in the
+    // query, where encoded slashes/dots are data and must pass through unchanged.
     if path.contains("%2e") || path.contains("%2E") || path.contains("%2f") || path.contains("%2F")
     {
         return false;
@@ -11910,6 +11903,30 @@ mod jmap_proxy_tests {
             .await
             .expect("proxy returns a response");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A plain browser link supplies Cookie, not Authorization. Preserve and
+    /// document today's proxy behaviour; cookie authentication is separate work.
+    #[tokio::test]
+    async fn browser_blob_link_cookie_is_not_upstream_authority() {
+        let app = Router::new().route("/jmap/blob/{id}", get(|headers: HeaderMap| async move {
+            assert!(!headers.contains_key("cookie"));
+            if headers.contains_key("authorization") {
+                StatusCode::OK
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        for (auth, expected) in [(None, StatusCode::UNAUTHORIZED), (Some("Bearer token"), StatusCode::OK)] {
+            let mut req = axum::http::Request::builder().uri("/jmap/blob/id")
+                .header("cookie", "mixos_session=sealed-session");
+            if let Some(auth) = auth { req = req.header("authorization", auth); }
+            let resp = proxy_jmap(&reqwest::Client::new(), &base, req.body(Body::empty()).unwrap(), JMAP_BLOB_UPLOAD_CAP).await.unwrap();
+            assert_eq!(resp.status(), expected);
+        }
     }
 
     /// A header nominated hop-by-hop by the request's own `Connection` header is

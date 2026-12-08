@@ -1,14 +1,37 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+include "../lib/lib.mix"
 include "h_pim_mail.mix"
 
-$js = { downloadUrl: "https://mail.example.com/jmap/download/{accountId}/{blobId}?name={name}&accept={type}", primaryAccounts: { "urn:ietf:params:jmap:mail": "42" } }
-$got = m_download_href($js, "B+%?", "café & {type}.txt", "text/plain")
-$want = "/jmap/download/42/B%2B%25%3F?name=caf%C3%A9%20%26%20%7Btype%7D.txt&accept=text%2Fplain"
-if $got != $want then
-  die("downloadUrl expansion: " .. $got)
+function check_address($got, $want)
+  if $got != $want then die("address mismatch: " .. $got .. " expected " .. $want) end
 end
-$js.downloadUrl = "https://mail.example.com/jmap/blob/{blobId}"
-if m_download_href($js, "B+", "name", "text/plain") != "/jmap/blob/B%2B" then
-  die("legacy downloadUrl fallback")
+
+check_address(mail_address_text("old@example.com"), "old@example.com")
+check_address(mail_address_text({ email: "new@example.com", name: nil }), "new@example.com")
+check_address(mail_address_text({ email: "new@example.com", name: "A, \"B\" \\ C" }), "\"A, \\\"B\\\" \\\\ C\" <new@example.com>")
+check_address(mail_address_text(["old@example.com", { name: "New", email: "new@example.com" }, nil]), 'old@example.com, "New" <new@example.com>')
+check_address(mail_address_text({ name: "no address" }), "")
+check_address(mail_address_text({ name: "A\r\nB", email: "new@example.com\r\n" }), '"AB" <new@example.com>')
+
+$src = { "from": [{ name: "Sender", email: "sender@example.com" }], "to": ["self@example.com", {name: "Other", email: "other@example.com"}], cc: [{email: "SENDER@example.com"}, "third@example.com"], replyTo: [{email: "reply@example.com"}], textBody: [], bodyValues: {} }
+check_address(m_who_text($src, "inbox"), '"Sender" <sender@example.com>')
+check_address(m_who_text($src, "sent"), "self@example.com")
+check_address(m_to_first($src), "self@example.com")
+check_address(m_addr_list_plain($src["to"]), 'self@example.com, "Other" <other@example.com>')
+check_address(m_reply_prefill($src)["to"], "reply@example.com")
+$ra = m_replyall_recipients($src, "self@example.com")
+check_address($ra["to"], "reply@example.com")
+check_address($ra.cc, '"Other" <other@example.com>, SENDER@example.com, third@example.com')
+$src.replyTo = nil
+check_address(m_reply_prefill($src)["to"], '"Sender" <sender@example.com>')
+$ra = m_replyall_recipients($src, "self@example.com")
+check_address($ra.cc, '"Other" <other@example.com>, third@example.com')
+$src["from"] = nil
+$src.sender = {email: "fallback@example.com"}
+check_address(m_reply_prefill($src)["to"], "fallback@example.com")
+for $field in ["from", "to", "cc", "bcc", "replyTo", "sender"]
+  $value = {}
+  $value[$field] = [{email: "address@example.com"}]
+  check_address(mail_address_text($value[$field]), "address@example.com")
 end
-print("attachment URL tests passed")
+print("address tests passed")
