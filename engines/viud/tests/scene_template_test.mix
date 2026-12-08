@@ -641,7 +641,7 @@ for $name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
 end
 check($settings_state.changes($read, "size_top_plus")["shell.panels.top.thickness"] == 56, "horizontal panel takes registry steps")
 check($settings_state.changes($read, "size_right_plus")["shell.panels.right.width_pct"] == 24, "side panel uses registry percent")
-check($settings_state.changes($read, "motion_slide") == {}, "retired motion command cannot write")
+check(deep_eq($settings_state.changes($read, "motion_slide"), {}), "retired motion command cannot write")
 check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "side panel displays its actual unit")
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
