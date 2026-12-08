@@ -80,13 +80,18 @@ impl JmapHandler for StubJmap {
 
 #[tokio::test]
 async fn session_uses_scoped_handler_and_capability_gate() {
-    let out = run_with("jmap_session()\n", |e| allow_jmap(e, Rc::new(StubJmap::default())))
-        .await.unwrap();
+    let out = run_with("jmap_session()\n", |e| {
+        allow_jmap(e, Rc::new(StubJmap::default()))
+    })
+    .await
+    .unwrap();
     assert_eq!(out.to_mix_string(), "session-ok");
     let err = run_with("jmap_session()\n", |e| {
         e.set_jmap_handler(Rc::new(StubJmap::default()));
         e.set_capability_policy(Rc::new(CategoryAllowList::new(&[CapabilityClass::Pure])));
-    }).await.unwrap_err();
+    })
+    .await
+    .unwrap_err();
     assert!(err.contains("CAPABILITY_DENIED"), "{err}");
 }
 

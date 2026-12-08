@@ -15086,8 +15086,12 @@ impl Evaluator {
                         if !eval_args.is_empty() {
                             return Err(self.runtime_err("jmap_session: expected no arguments"));
                         }
-                        let handler = { self.globals.borrow().jmap_handler.clone() }
-                            .ok_or_else(|| self.runtime_err("jmap_session not available (no jmap handler registered)"))?;
+                        let handler =
+                            { self.globals.borrow().jmap_handler.clone() }.ok_or_else(|| {
+                                self.runtime_err(
+                                    "jmap_session not available (no jmap handler registered)",
+                                )
+                            })?;
                         return handler.session().await;
                     }
                     if name == "jmap_upload" {
