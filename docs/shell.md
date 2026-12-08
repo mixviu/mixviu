@@ -28,6 +28,11 @@ Bus callers can supply `expected_revision` to reject an outdated intent.
 
 Top commands apply live and reply `persisted:false`, reason `TOP_MODE_NOT_PERSISTED`.
 They log `top mode is not persisted` and send no settings transaction.
+
+The shipped topbar behaviour restores its visible default once per output and
+host generation, after its page is seated. Host restart therefore brings the
+bar back without provisioning or a settings write. A manual hide within that
+host lifetime is retained; other top-edge scenes do not inherit this policy.
 An edge whose record is disabled belongs to Quoin's own model: its mode commands
 also apply live and reply `persisted:false`, reason `PANEL_NOT_MANAGED`, with no
 settings transaction. The scenes loader relies on this to pin an edge for a popup.
