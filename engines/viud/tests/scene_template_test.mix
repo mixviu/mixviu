@@ -668,7 +668,7 @@ end
 print("PASS native settings reader success and binding retarget")
 '
   write_file($tmp .. "/probe.mix",$probe)
-  $out=run_argv([$MIX,$tmp .. "/probe.mix"],{timeout:5})
+  $out=run_argv([$test_bins.binary("mix"),$tmp .. "/probe.mix"],{timeout:5})
   print($out.stdout .. $out.stderr)
   check($out.ok,"native settings reader boundary")
 finally
