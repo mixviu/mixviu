@@ -145,6 +145,11 @@ fn wait_model($what, $path, $value)
     if $m != nil and deep_eq(at($m, $path), $value) then return $m end
     sleep(0.1)
   end
+  for $file in glob($tmp .. "/*.log")
+    eprint($file .. chr(10) .. substr(read_file($file),0,8192))
+  end
+  eprint("model " .. json_encode($m))
+  eprint("calls " .. json_encode(calls()))
   raise("VOLUME_BEHAVIOUR_TEST", "timed out waiting for " .. $what .. ": " .. $path .. " is " .. json_encode($m != nil ? at($m, $path) : nil))
 end
 
