@@ -4,6 +4,32 @@ use super::*;
 use crate::registry::tests::{concrete, sample_batch};
 use crate::registry::{KeyDef, keys};
 
+#[test]
+fn an_old_profile_with_every_removed_key_still_decodes_the_fixed_form() {
+    let mut values = Values::new();
+    for key in registry::theming::REMOVED {
+        values.insert((*key).into(), serde_json::json!("old value"));
+    }
+    values.insert("appearance.scheme".into(), "adwaita".into());
+    let appearance = Appearance::of(&values);
+    assert_eq!(appearance.scheme, "mono");
+    assert_eq!(appearance.style.as_deref(), Some("adwaita"));
+    assert_eq!(appearance.accent, Accent::Auto);
+    assert_eq!(appearance.window_bg, None);
+    assert_eq!(appearance.container_bg, None);
+    assert_eq!(appearance.text_tint, None);
+    assert_eq!(appearance.control_tint, None);
+    assert_eq!(appearance.accent_palette, None);
+    assert_eq!(appearance.frosted.thickness, 6);
+    assert_eq!(appearance.frosted.opacity, 0.5);
+    assert!(
+        !appearance.frosted.panel
+            && !appearance.frosted.applets
+            && !appearance.frosted.system
+            && !appearance.frosted.windows
+    );
+}
+
 /// Each view, decoded with a recording reader, by name: what it read and a
 /// debug rendering of what it decoded.
 fn each_view(values: &Values) -> Vec<(&'static str, BTreeSet<&'static str>, String)> {
@@ -65,6 +91,17 @@ fn every_key_is_read_by_exactly_one_view() {
             assert!(readers.is_empty(), "{path}: live, read by {readers:?}");
             continue;
         }
+        if matches!(def.kind, registry::Kind::Enum(names) if names.len() == 1) {
+            assert_eq!(
+                defaults
+                    .iter()
+                    .filter(|(_, seen, _)| seen.contains(def.path))
+                    .count(),
+                1,
+                "{path}"
+            );
+            continue;
+        }
         let values = sampled(def);
         let views = each_view(&values);
         let readers: Vec<&str> = views
@@ -88,7 +125,11 @@ fn every_key_is_read_by_exactly_one_view() {
             .collect();
         for ((name, seen, decoded), (_, _, default)) in views.iter().zip(&defaults) {
             if *name == readers[0] {
-                assert_ne!(decoded, default, "{path}: {name} ignores the value");
+                if matches!(def.kind, registry::Kind::Enum([_])) {
+                    assert_eq!(decoded, default, "{path}: its sole value is the default");
+                } else {
+                    assert_ne!(decoded, default, "{path}: {name} ignores the value");
+                }
             } else if seen.is_disjoint(&companions) {
                 assert_eq!(decoded, default, "{path}: {name} changed too");
             }
@@ -101,7 +142,7 @@ fn defaults_decode_as_the_registry_and_today_s_model_have_them() {
     let v = Views::of(&Values::new());
     assert_eq!(
         (v.appearance.mode.as_str(), v.appearance.scheme.as_str()),
-        ("dark", "mixos")
+        ("dark", "mono")
     );
     assert_eq!(v.appearance.accent, Accent::Auto);
     assert_eq!(v.appearance.density, Density::Standard);
@@ -138,7 +179,7 @@ fn the_look_is_composed_of_the_look_views() {
     let changes = [
         ("appearance.mode", serde_json::json!("auto")),
         ("state.appearance.daylight", true.into()),
-        ("appearance.accent", "purple".into()),
+        ("appearance.scheme", "forest".into()),
         ("appearance.roundness", "square".into()),
         ("appearance.density", "compact".into()),
         ("window.style", "win11".into()),
@@ -208,7 +249,7 @@ fn the_look_is_composed_of_the_look_views() {
     );
     // On the wire (S7's look topic) in the registry's names, and back.
     let wire = serde_json::to_value(&look).unwrap();
-    assert_eq!(wire["appearance"]["accent"], "purple");
+    assert_eq!(wire["appearance"]["accent"], "auto");
     assert_eq!(wire["appearance"]["roundness"], "square");
     assert_eq!(wire["appearance"]["density"], "compact");
     assert_eq!(wire["tune"]["style.radius"], look.tune.0["style.radius"]);

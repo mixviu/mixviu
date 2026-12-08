@@ -76,11 +76,19 @@ fn strength_none_preserves_every_unexempted_panel_pixel() {
         design::Scheme::Mono,
     ] {
         for mode in design::Mode::ALL {
-            let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme,
-                mode,
-                ..Default::default()
-            });
+            // This is S2's historical, untinted DCS/Plain parity fixture.
+            // The live family projection has its own 72-case floor guard.
+            let theme = toolkit::Theme::from_source_in(
+                "untinted-panel-parity",
+                design::EMBEDDED_DEFAULT_SOURCE,
+                design::DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Plain),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
             let roles = roles(&theme, 0.0).unwrap();
             assert_eq!(
                 linear(roles.panel("pressed").unwrap()),
@@ -269,7 +277,10 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                 for role in source
                     .split(['"', '\''])
                     .map(|s| s.trim_end_matches('\\'))
-                    .filter(|s| s.starts_with("panel.") && *s != "panel.accent.")
+                    .filter(|s| {
+                        s.starts_with("panel.")
+                            && !matches!(*s, "panel.accent." | "panel.accent-ink.")
+                    })
                 {
                     assert!(
                         scene_colour(&theme, role).is_some(),
@@ -334,6 +345,28 @@ fn scheme_preview_matches_live_accent() {
 }
 
 #[test]
+fn every_tile_has_its_own_fill_and_strong_neutral_ink() {
+    for mode in [design::Mode::Light, design::Mode::Dark] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
+        for scheme in design::Scheme::ALL {
+            let fill = scene_colour(&theme, &format!("panel.accent.{}", scheme.name())).unwrap();
+            let ink = scene_colour(&theme, &format!("panel.accent-ink.{}", scheme.name())).unwrap();
+            let ratio = design::roles::ratio(
+                design::roles::from_bytes(ink.to_array()),
+                design::roles::from_bytes(fill.to_array()),
+            );
+            assert!(ratio >= 4.5, "{scheme:?} {mode:?}: {ratio}");
+            assert!(ink == Color32::BLACK || ink == Color32::WHITE);
+            println!("TILE {scheme:?} {mode:?} fill={fill:?} ink={ink:?} contrast={ratio:.6}");
+        }
+    }
+}
+
+#[test]
 fn unknown_scheme_preview_uses_snapshot_accent() {
     let theme = toolkit::Theme::embedded();
     assert_eq!(
@@ -344,7 +377,7 @@ fn unknown_scheme_preview_uses_snapshot_accent() {
 }
 
 #[test]
-fn panel_and_editor_share_the_extreme_scheme_surface() {
+fn panel_and_editor_share_the_declared_live_or_historical_extreme_surface() {
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -369,12 +402,24 @@ fn panel_and_editor_share_the_extreme_scheme_surface() {
             assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
             let luminance =
                 |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
-            for pair in theme.dictionary().colours.pairs.values() {
-                let other = pair.rendered_surface.rendered();
-                if mode == design::Mode::Dark {
-                    assert!(luminance(bg) <= luminance(other) + 1e-6);
-                } else if other.to_srgba8() != [255; 4] {
-                    assert!(luminance(bg) + 1e-6 >= luminance(other));
+            if theme
+                .dictionary()
+                .colours
+                .primitives
+                .contains_key("desktop.control.ink")
+            {
+                assert_eq!(
+                    bg.to_srgba8(),
+                    theme.dictionary().colours.primitives["palette.background.1"].to_srgba8()
+                );
+            } else {
+                for pair in theme.dictionary().colours.pairs.values() {
+                    let other = pair.rendered_surface.rendered();
+                    if mode == design::Mode::Dark {
+                        assert!(luminance(bg) <= luminance(other) + 1e-6);
+                    } else if other.to_srgba8() != [255; 4] {
+                        assert!(luminance(bg) + 1e-6 >= luminance(other));
+                    }
                 }
             }
             println!(

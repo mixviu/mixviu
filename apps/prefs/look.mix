@@ -3,14 +3,14 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $registry=require("catalog.mix")
-$paths={scheme:"appearance.scheme",style:"appearance.style",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
+$paths={scheme:"appearance.scheme",form:"appearance.form",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
 fn definition($catalog,$axis)
   return $registry.definition({catalog:$catalog},$paths[$axis])
 end
 fn options($catalog,$axis)
   $meta=definition($catalog,$axis)
   $values=$meta.variants ?? $meta.known_values ?? []
-  return if $axis=="style" then concat(["own"],$values) else $values end
+  return $values
 end
 fn initial()
   return {catalog:[],current:nil,base:nil,edited:{},conflicts:[],sent:nil,uncertain:nil,confirm:false,accepted:false,hold:false,syncing:false,incarnation:nil,revision:nil,job:nil,serial:0,read:false,settings:"unknown",custom_source:false,problem:nil,problem_source:nil,tries:0}
@@ -60,9 +60,8 @@ fn checked_axes($args,$catalog)
     if not contains(keys($args),$axis) then continue end
     $v=$args[$axis]
     $meta=definition($catalog,$axis)
-    if ($meta.kind=="enum" and $axis!="density") or $axis=="scheme" or $axis=="style" then
+    if ($meta.kind=="enum" and $axis!="density") or $axis=="scheme" or $axis=="form" then
       if not contains(options($catalog,$axis),$v) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($v)) end
-      if $axis=="style" and $v=="own" then $v=nil end
     elif contains(["font_family","mono_family"],$axis) then
       if $v!=nil and not plain_name($v,128) then raise("ARGUMENT",$axis.." must be a family name or null") end
     elif contains(["text_scale","density"],$axis) then
