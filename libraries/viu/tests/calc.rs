@@ -1064,3 +1064,54 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
         }
     }
 }
+
+#[test]
+fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
+    let view = layout_view();
+    let ctx = egui::Context::default();
+    let ratio = |a: egui::Color32, b: egui::Color32| {
+        let luminance = |c: egui::Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+        for mode in ["dark", "light"] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(mode).unwrap(),
+                ..Default::default()
+            });
+            viu::appearance::install_theme(&ctx, &theme).unwrap();
+            let colour = |role| viu::appearance::colour(&ctx, role).unwrap();
+            let bg = colour("canvas");
+            let edge = colour("control.border");
+            let fill = colour("card");
+            let ink = colour("text");
+            let hover = colour("hover");
+            let pressed = colour("accent_button");
+            let pressed_ink = colour("accent_button_text");
+            eprintln!(
+                "CALC_CONTRAST {scheme}/{mode} border={} label={} hover_label={} pressed_label={} hover={} pressed_hover={}",
+                ratio(edge, bg),
+                ratio(ink, fill),
+                ratio(ink, hover),
+                ratio(pressed_ink, pressed),
+                ratio(fill, hover),
+                ratio(hover, pressed)
+            );
+            assert!(ratio(edge, bg) >= 1.5, "{scheme}/{mode} edge");
+            assert!(ratio(ink, fill) >= 4.5, "{scheme}/{mode} label");
+            assert!(ratio(ink, hover) >= 4.5, "{scheme}/{mode} hover label");
+            assert!(
+                ratio(pressed_ink, pressed) >= 4.5,
+                "{scheme}/{mode} pressed label"
+            );
+            assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
+            assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
+            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.border");
+        }
+    }
+}
