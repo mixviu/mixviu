@@ -46,6 +46,7 @@ pub mod cosmic_tables;
 pub mod decorations;
 pub mod derive;
 mod design_model;
+pub mod desktop_palette;
 pub mod desktop_tint;
 mod diagnostic;
 mod equivalence;
