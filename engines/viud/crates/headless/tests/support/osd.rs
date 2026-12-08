@@ -909,6 +909,18 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     call(&bus, "osd.hide", json!({"id":"clip"}));
     wait(&mut pattern, Duration::from_millis(100));
 
+    // Start the idle measurement after the renderer actually detaches its
+    // layer, rather than including an asynchronous hide in the interval.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+        let mapped = surfaces.as_object().unwrap().values().any(|row| row["role"] == "layer" && row["layer"]["stratum"] == "overlay" && row["mapped"] == true);
+        if !mapped { break; }
+        assert!(Instant::now() < deadline, "empty OSD did not detach: {surfaces}");
+        wait(&mut pattern, Duration::from_millis(20));
+    }
+    ppm(&bus, &process, "osd-detached-before-idle", None);
+
     let idle=bus.call("comp.record.start",json!({"request_id":"osd-idle","target":{"output":"headless-0"},"path":process.root.join("osd-idle.vfl"),"cursor":false,"max_seconds":3}));
     let a = bus.call("comp.record.status", json!({"session":idle["session"]}));
     wait(&mut pattern, Duration::from_millis(400));
