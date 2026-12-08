@@ -143,6 +143,7 @@ fn accent_button_colours(
             .accent_button;
     for (role, value) in [
         ("accent_button", button.base),
+        ("accent_button_hover", button.hover),
         ("accent_button_text", button.on),
     ] {
         let [r, g, b, a] = value.to_srgba8();
