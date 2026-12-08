@@ -12,7 +12,7 @@
 //! - no user key ever reaches a client, and no shipped default binds one
 //!   (the default user keymap is empty).
 //!
-//! Inputd's canonical fullscreen recovery rows also run in this same
+//! Inputd's canonical audio and fullscreen recovery rows also run in this same
 //! interceptor, before the compositor table, including after keymap reloads.
 //!
 //! The decision is inputd's own: the same [`Resolver`] and press-latched
@@ -228,7 +228,7 @@ impl UserKeys {
     }
 }
 
-/// Use inputd's canonical recovery rows in viud's existing physical-key
+/// Use inputd's canonical audio/recovery rows in viud's existing physical-key
 /// interceptor too. No second chord matcher or client-visible key path.
 fn recovery_rows() -> Vec<PhysicalBinding> {
     inputd_core::default_keymap()

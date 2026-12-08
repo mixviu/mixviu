@@ -119,7 +119,7 @@ and `openssh` for both profiles. Additional packages that provide the binaries'
 direct dynamic libraries (pacman installs their own dependencies):
 
 - Server: `libgcc`.
-- Desktop (in addition to server): `libgcc`, `libinput`, `libpipewire`, `libpulse`, `libstdc++`, `libxkbcommon`, `mesa`, `pixman`, `seatd`, `systemd-libs`.
+- Desktop (in addition to server): `libgcc`, `libinput`, `libpipewire`, `libstdc++`, `libxkbcommon`, `mesa`, `pixman`, `seatd`, `systemd-libs`.
 
 Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
 drivers for the host GPU are installed and available to the desktop.
