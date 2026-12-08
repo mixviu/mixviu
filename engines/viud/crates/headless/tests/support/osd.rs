@@ -33,22 +33,11 @@ fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
         };
         [channel(c[0]), channel(c[1]), channel(c[2])]
     };
-    let pair = resolved["desktop"]
-        .design
-        .pairs
-        .values()
-        .filter(|p| mode == "dark" || srgb(p.rendered_surface) != [255; 3])
-        .min_by(|a, b| {
-            let order = luminance(a.rendered_surface).total_cmp(&luminance(b.rendered_surface));
-            if mode == "dark" {
-                order
-            } else {
-                order.reverse()
-            }
-        })
-        .unwrap();
-    let bg = pair.rendered_surface;
-    let mut fg = pair.rendered_foreground;
+    // #549 acceptance: S2 declares its live surface explicitly. The old
+    // minimum-pair heuristic chooses a historical near-black control pair.
+    let design = &resolved["desktop"].design;
+    let bg = design.primitives["palette.background.1"];
+    let mut fg = design.primitives["palette.foreground.default"];
     if ratio(bg, fg) < 4.5 {
         fg = if ratio(bg, [0., 0., 0., 1.]) >= ratio(bg, [1.; 4]) {
             [0., 0., 0., 1.]
