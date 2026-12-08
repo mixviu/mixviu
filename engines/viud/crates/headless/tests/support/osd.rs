@@ -914,9 +914,16 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
-        let mapped = surfaces.as_object().unwrap().values().any(|row| row["role"] == "layer" && row["layer"]["stratum"] == "overlay" && row["mapped"] == true);
-        if !mapped { break; }
-        assert!(Instant::now() < deadline, "empty OSD did not detach: {surfaces}");
+        let mapped = surfaces.as_object().unwrap().values().any(|row| {
+            row["role"] == "layer" && row["layer"]["stratum"] == "overlay" && row["mapped"] == true
+        });
+        if !mapped {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "empty OSD did not detach: {surfaces}"
+        );
         wait(&mut pattern, Duration::from_millis(20));
     }
     ppm(&bus, &process, "osd-detached-before-idle", None);
