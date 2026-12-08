@@ -390,6 +390,43 @@ fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<St
     }
 }
 
+fn email_addresses(addr: Option<&mail_parser::Address<'_>>) -> serde_json::Value {
+    let addresses: Vec<_> = match addr {
+        Some(mail_parser::Address::List(list)) => list.iter().collect(),
+        Some(mail_parser::Address::Group(groups)) => groups.iter().flat_map(|g| g.addresses.iter()).collect(),
+        None => Vec::new(),
+    };
+    serde_json::json!(addresses.into_iter().filter_map(|a| a.address.as_ref().map(|email| {
+        serde_json::json!({"name": a.name, "email": email})
+    })).collect::<Vec<_>>())
+}
+
+fn header_projection(data: &[u8]) -> Result<serde_json::Value> {
+    let message = mail_parser::MessageParser::default().parse(data)
+        .ok_or_else(|| anyhow::anyhow!("unreadable: message headers"))?;
+    let headers: Vec<_> = message.headers().iter().map(|h| {
+        let field = &data[h.offset_field as usize..h.offset_end as usize];
+        let colon = field.iter().position(|b| *b == b':').unwrap_or(field.len());
+        serde_json::json!({
+            "name": String::from_utf8_lossy(&field[..colon]),
+            "value": String::from_utf8_lossy(&field[(colon + 1).min(field.len())..]).trim_end_matches(['\r', '\n']),
+        })
+    }).collect();
+    let preview = message.body_text(0).unwrap_or_default().split_whitespace()
+        .collect::<Vec<_>>().join(" ").chars().take(256).collect::<String>();
+    Ok(serde_json::json!({
+        "headers": headers,
+        "from": email_addresses(message.from()),
+        "to": email_addresses(message.to()),
+        "cc": email_addresses(message.cc()),
+        "bcc": email_addresses(message.bcc()),
+        "replyTo": email_addresses(message.reply_to()),
+        "sender": email_addresses(message.sender()),
+        "sentAt": message.date().map(|d| utc_seconds_to_jmap(d.to_timestamp())),
+        "preview": preview,
+    }))
+}
+
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
     _db: &Db,
@@ -450,6 +487,14 @@ pub async fn get(
             .into());
         }
     };
+
+    if let Some(properties) = &properties {
+        for property in properties {
+            if !matches!(property.as_str(), "id" | "blobId" | "threadId" | "size" | "receivedAt" | "mailboxIds" | "keywords" | "subject" | "messageId" | "inReplyTo" | "references" | "headers" | "from" | "to" | "cc" | "bcc" | "replyTo" | "sender" | "sentAt" | "date" | "preview" | "hasAttachment" | "spamScore" | "spamVerdict" | "attachments" | "textBody" | "htmlBody" | "bodyValues") {
+                return Err(JmapMethodError { error_type: "invalidArguments".into(), description: Some(format!("unknown properties entry: {property}")) }.into());
+            }
+        }
+    }
 
     // Snapshot the mds-side `Email`-type state *before* any reads.
     // JMAP §5.2 says the returned `state` should reflect the data
@@ -576,6 +621,7 @@ pub async fn get(
                         | "bodyValues"
                         | "inReplyTo"
                         | "references"
+                        | "headers" | "from" | "to" | "cc" | "bcc" | "replyTo" | "sender" | "sentAt" | "preview"
                 )
             })
         });
@@ -605,20 +651,23 @@ pub async fn get(
             let hash = record.blob_hash;
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
-                crate::attachments::inspect(&data, None, fetch_text || fetch_html)
+                let mime = crate::attachments::inspect(&data, None, fetch_text || fetch_html)?;
+                let headers = header_projection(&data).map_err(|e| crate::attachments::Error::Unreadable(e.to_string()))?;
+                Ok::<_, crate::attachments::Error>((mime, headers))
             })
             .await?;
             match result {
-                Ok(mime) => {
+                Ok((mime, headers)) => {
+                    val.as_object_mut().expect("Email object").extend(headers.as_object().expect("header object").clone());
                     val["inReplyTo"] = serde_json::json!(mime.in_reply_to);
                     val["references"] = serde_json::json!(mime.references);
                     add_body_parts(&mut val, &record, mime, fetch_text, fetch_html);
                 }
                 Err(e) => {
-                    // Unknown is not false. Do not publish a partial list.
+                    // Refuse an unreadable projection rather than claim no attachments.
                     tracing::warn!(item_id = %record.id.0, error = %e,
                         "MIME inspection failed for Email/get");
-                    val["hasAttachment"] = serde_json::Value::Null;
+                    return Err(anyhow::anyhow!("Email/get MIME inspection failed: {e}"));
                 }
             }
         }

@@ -85,6 +85,34 @@ async fn session_and_download_contract() {
 }
 
 #[tokio::test]
+async fn email_get_header_contract() {
+    let f = Fixture::new().await;
+    let raw = "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nCc: Carol <carol@example.net>\r\nBcc: Dan <dan@example.net>\r\nReply-To: Reply <reply@example.net>\r\nSender: Agent <agent@example.net>\r\nX-Repeat: first\r\nX-Repeat: second\r\nSubject: Header contract\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello café\r\n";
+    let blob = f.upload_message(raw).await;
+    let created = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    let id = &created["created"]["a"]["id"];
+    let got = f.call("Email/get", json!({"ids":[id]})).await;
+    let email = &got["list"][0];
+    let headers = email["headers"].as_array().unwrap();
+    assert_eq!(headers[0]["name"], "Date");
+    let repeat: Vec<_> = headers.iter().filter(|h| h["name"] == "X-Repeat").map(|h| h["value"].clone()).collect();
+    assert_eq!(repeat, vec![json!(" first"),json!(" second")]);
+    for (property, name, address) in [("from","Alice Example","alice@example.com"),("to","Bob","bob@example.net"),("cc","Carol","carol@example.net"),("bcc","Dan","dan@example.net"),("replyTo","Reply","reply@example.net"),("sender","Agent","agent@example.net")] {
+        assert_eq!(email[property], json!([{"name":name,"email":address}]), "{property}");
+        let subset = f.call("Email/get",json!({"ids":[id],"properties":[property]})).await;
+        assert_eq!(subset["list"][0][property], email[property]);
+    }
+    assert_eq!(email["sentAt"], "2024-01-01T00:00:00Z");
+    assert!(email["date"].is_string());
+    assert_eq!(email["preview"], "Hello café");
+    assert_eq!(email["hasAttachment"], false);
+    let bad = f.request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]])).await;
+    assert_eq!(bad["methodResponses"][0][0], "error");
+    assert_eq!(bad["methodResponses"][0][1]["type"], "invalidArguments");
+    assert!(bad["methodResponses"][0][1]["description"].as_str().unwrap().contains("bogus"));
+}
+
+#[tokio::test]
 async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     use mail_parser::MimeHeaders;
     let f = Fixture::new().await;
