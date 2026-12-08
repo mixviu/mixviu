@@ -38,6 +38,41 @@ pub fn tile_ink(fill: LinearRgba) -> LinearRgba {
 mod tests {
     use super::*;
     #[test]
+    fn print_live_family_colours() {
+        let document = crate::parse_design_source(
+            crate::SourceIdentity::new("family-colour-pin"),
+            crate::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in [Scheme::Crimson, Scheme::Sunset] {
+            for mode in [crate::Mode::Light, crate::Mode::Dark] {
+                let crate::DesignCompileResult::Success(authored) = crate::compile_design_context(
+                    &document,
+                    crate::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("authored family");
+                };
+                let primitives = &authored.candidate.dictionary().colours.primitives;
+                let background = if mode == crate::Mode::Dark {
+                    "palette.background.elevated"
+                } else {
+                    "palette.background.2"
+                };
+                for (role, neutral) in [("palette.accent.default", false), (background, true)] {
+                    println!(
+                        "{scheme:?} {mode:?} {role}: {:?}",
+                        family_colour(scheme, primitives[role], neutral).to_srgba8()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn red_and_orange_remain_distinct_and_tiles_have_accessible_ink() {
         for neutral in [true, false] {
             let input = crate::roles::from_bytes([150, 90, 70, 255]);
