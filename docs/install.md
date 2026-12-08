@@ -90,10 +90,35 @@ prefixes are refused. External packages and user data are kept.
 
 After installing MixViu, install the optional PhotoCraft system package as
 root with `mix /opt/mix/install.mix --extra photocraft`. This downloads
-PhotoCraft 0.24.2 directly from `storytold/photocraft` on GitHub, checks its
-`SHA256SUMS.txt` and the SHA-256 pin in `etc/extras.conf.mix`, then runs
-`pacman -U`. Arch x86_64 is required. It never uses the AUR; PhotoCraft is
-not included in our archives and has no typed MixViu Bus actions yet.
+PhotoCraft 0.24.2 directly from `storytold/photocraft` on GitHub and checks it
+before anything is installed:
+
+- `SHA256SUMS.txt.asc` and the package's `.sig` must both be signed by the
+  release key whose fingerprint is pinned in `etc/extras.conf.mix`. They are
+  checked in a temporary GnuPG home, so nothing changes in pacman's keyring
+  or yours.
+- The package must match `SHA256SUMS.txt` and the SHA-256 pin.
+
+Then it runs `pacman -U`. Arch x86_64 is required, and the AUR is never
+used. `--from DIR` takes the release files from a directory instead of
+GitHub. `--extra photocraft --remove` runs `pacman -R photocraft` and
+nothing else. PhotoCraft is not included in our archives and has no typed
+MixViu Bus actions yet.
+
+To let AI agents use PhotoCraft, each user opts in from a terminal inside
+their desktop session:
+
+```
+mix /opt/mix/install.mix --extra photocraft --agents
+```
+
+This writes PhotoCraft's own agent list,
+`ArtCraft/mcp/apps.json`, and `ArtCraft/flags.toml` in that session's
+config home (`$XDG_CONFIG_HOME`, or `~/.config`). Outside a session, pass
+the session's config home as `--config-home DIR`; it refuses to guess.
+`--agents --remove` takes PhotoCraft out of the list, and removes the list
+when it is empty, which turns agents off. PhotoCraft is an independent
+project, not affiliated with MixViu.
 
 Release maintainers: `tools/release_stage.mix --sign-cmd EXECUTABLE` invokes
 that executable with the absolute `SHA256SUMS` path as its sole argument.
