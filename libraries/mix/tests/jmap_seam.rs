@@ -31,6 +31,9 @@ struct StubJmap {
 }
 
 impl JmapHandler for StubJmap {
+    fn session(&self) -> JmapFuture<'_, mix::MixResult<Value>> {
+        Box::pin(async { Ok(Value::String("session-ok".into())) })
+    }
     fn upload<'a>(
         &'a self,
         bytes: &'a [u8],
@@ -73,6 +76,15 @@ impl JmapHandler for StubJmap {
         }
         Box::pin(async move { Ok(Value::list(responses)) })
     }
+}
+
+#[tokio::test]
+async fn session_uses_scoped_handler_and_capability_gate() {
+    let out = run_with("jmap_session()\n", |e| allow_jmap(e, Rc::new(StubJmap::default())))
+        .await.unwrap();
+    assert_eq!(out.to_mix_string(), "session-ok");
+    let err = run_with("jmap_session()\n", |_| {}).await.unwrap_err();
+    assert!(err.contains("jmap_session"), "{err}");
 }
 
 async fn run_with(source: &str, configure: impl FnOnce(&mut Evaluator)) -> Result<Value, String> {
