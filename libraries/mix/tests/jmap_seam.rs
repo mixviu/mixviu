@@ -92,7 +92,10 @@ async fn session_uses_scoped_handler_and_capability_gate() {
     })
     .await
     .unwrap_err();
-    assert!(err.contains("capability denied: jmap_session requires Jmap"), "{err}");
+    assert!(
+        err.contains("capability denied: jmap_session requires Jmap"),
+        "{err}"
+    );
 }
 
 async fn run_with(source: &str, configure: impl FnOnce(&mut Evaluator)) -> Result<Value, String> {
