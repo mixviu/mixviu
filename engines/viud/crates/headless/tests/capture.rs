@@ -38,6 +38,45 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("outline-focus-authority");
+    let mut process = process::spawn_size("outline-focus-authority", &bus.url, "1280x720");
+    let mut a = Pattern::named(connect(&mut process), "outline-a", false);
+    let mut b = Pattern::named(connect(&mut process), "outline-b", false);
+    a.wait_callback(0);
+    b.wait_callback(0);
+    a.allow_resize();
+    b.allow_resize();
+    bus.ready();
+    let ar = bus.window_for("outline-a", &mut [&mut a, &mut b]);
+    let br = bus.window_for("outline-b", &mut [&mut a, &mut b]);
+    for (row, x) in [(&ar, 100), (&br, 500)] {
+        bus.call("comp.window.place", place_args(row, json!({"x":x,"y":100,"width":500,"height":400})));
+    }
+    pump_patterns(&mut [&mut a, &mut b]);
+    let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
+    let rgb = |c: decor::layout::Srgba| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+    let full = rgb(theme.palette.window_border);
+    let inactive = rgb(theme.palette.window_border_inactive);
+    assert_ne!(full, inactive);
+    for row in [&ar, &br, &ar] {
+        bus.call("comp.window.focus", target(row));
+        pump_patterns(&mut [&mut a, &mut b]);
+        let state = bus.call("comp.windows.list", json!({}));
+        let focused = state["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap();
+        assert_eq!(focused["id"], row["id"]);
+        let (width, _, pixels) = ppm(&bus, &process, "outline-focus", None);
+        for (window, x) in [(&ar, 100usize), (&br, 999usize)] {
+            let expected = if window["id"] == focused["id"] { full } else { inactive };
+            assert_eq!(&pixels[(250 * width + x) * 3..][..3], expected, "recorded focus {} window {}", focused["id"], window["id"]);
+        }
+    }
+}
+
+#[test]
 fn capture_admission_native_and_tcp() {
     if !process::record_available() {
         return;

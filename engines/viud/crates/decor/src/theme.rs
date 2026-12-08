@@ -76,7 +76,7 @@ pub struct Pair {
 pub struct Palette {
     /// Opaque 2.5:1 outline against the shared window/backdrop surface.
     pub window_border: Srgba,
-    /// Opaque half-intensity outline with a 1.5:1 shared-surface floor.
+    /// Opaque quarter-intensity inactive outline.
     pub window_border_inactive: Srgba,
     pub base: Pair,
     pub secondary: Pair,
@@ -438,11 +438,9 @@ mod tests {
                 let inactive = design::roles::window_border_inactive(d, mode);
                 let inactive_ratio = design::roles::ratio(inactive, background);
                 let half_ratio =
-                    design::roles::ratio(design::roles::gamma(background, border, 0.5), background);
-                assert!(inactive_ratio >= 1.5 && inactive_ratio < ratio);
-                if half_ratio >= 1.5 {
-                    assert_eq!(inactive, design::roles::gamma(background, border, 0.5));
-                }
+                    design::roles::ratio(design::roles::gamma(background, border, 0.25), background);
+                assert!(inactive_ratio > 1.0 && inactive_ratio < 1.5);
+                assert_eq!(inactive, design::roles::gamma(background, border, 0.25));
                 for style in ChromeStyle::ALL {
                     let chrome = ChromeTheme::from_read(
                         style,
