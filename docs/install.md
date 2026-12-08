@@ -88,12 +88,46 @@ mix /path/to/install.mix --prefix /home/user/.local/mix --remove
 The running bootstrap must be outside the prefix being removed. Unrelated
 prefixes are refused. External packages and user data are kept.
 
-After installing MixViu, install the optional PhotoCraft system package as
-root with `mix /opt/mix/install.mix --extra photocraft`. This downloads
-PhotoCraft 0.24.2 directly from `storytold/photocraft` on GitHub, checks its
-`SHA256SUMS.txt` and the SHA-256 pin in `etc/extras.conf.mix`, then runs
-`pacman -U`. Arch x86_64 is required. It never uses the AUR; PhotoCraft is
-not included in our archives and has no typed MixViu Bus actions yet.
+After installing MixViu, each user can add the optional Craft apps: the
+official ArtCraft apps (PhotoCraft, VectorCraft, WordCraft and the rest) and
+approved community apps. They are independent projects, not affiliated with
+MixViu. As the desktop user, not root:
+
+```
+mix /opt/mix/install.mix --extra photocraft
+```
+
+This asks releasesd to install the app's latest release, or the release
+named with `--version TAG`, into `~/.local/opt/photocraft`. The release is
+the plain Linux tarball from the app's own GitHub releases; nothing is
+repackaged, no system package manager is involved and the AUR is never
+used. Before it is unpacked, the tarball must match:
+
+- the release's `SHA256SUMS.txt`;
+- GitHub's own digest of the asset;
+- an OpenPGP signature, checked in a temporary GnuPG home, by the release key
+  whose fingerprint is pinned in releasesd's catalogue. This applies to apps
+  that publish one, which is every official app.
+
+The apps, their repositories and their pinned keys are in
+`services/releasesd/scripts/catalogues/craft.mx`. They also appear under
+Preferences › Software. `--extra photocraft --remove` removes the app and its
+links. Releasesd keeps the previous version for a one-step rollback. These
+apps have no typed MixViu Bus actions yet.
+
+To let AI agents use an app, each user opts in from a terminal inside their
+desktop session:
+
+```
+mix /opt/mix/install.mix --extra photocraft --agents
+```
+
+This writes the app's own agent list, `ArtCraft/mcp/apps.json`, and
+`ArtCraft/flags.toml`, into that session's config home (`$XDG_CONFIG_HOME`, or
+`~/.config`). Outside a session, pass the session's config home as
+`--config-home DIR`; it refuses to guess. `--agents --remove` takes the app
+out of the list, and removes the list when it is empty, which turns agents
+off.
 
 Release maintainers: `tools/release_stage.mix --sign-cmd EXECUTABLE` invokes
 that executable with the absolute `SHA256SUMS` path as its sole argument.
