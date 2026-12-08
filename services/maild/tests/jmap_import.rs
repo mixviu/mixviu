@@ -20,6 +20,71 @@ struct Fixture {
 }
 
 #[tokio::test]
+async fn session_and_download_contract() {
+    let f = Fixture::new().await;
+    let session = || f.client.get(format!("{}/.well-known/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"));
+    let s: Value = session().send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    for key in ["capabilities", "accounts", "primaryAccounts", "username", "apiUrl", "downloadUrl", "uploadUrl", "eventSourceUrl", "state"] {
+        assert!(!s[key].is_null(), "{key}");
+    }
+    assert_eq!(s["username"], "alice@example.com");
+    let account = &s["accounts"]["1"];
+    assert_eq!(account["name"], s["username"]);
+    assert_eq!(account["isPersonal"], true);
+    assert_eq!(account["isReadOnly"], false);
+    let core = &s["capabilities"]["urn:ietf:params:jmap:core"];
+    for key in ["maxSizeUpload", "maxConcurrentUpload", "maxSizeRequest", "maxConcurrentRequests", "maxCallsInRequest", "maxObjectsInGet", "maxObjectsInSet"] {
+        assert!(core[key].as_u64().unwrap() > 0, "{key}");
+    }
+    assert_eq!(core["collationAlgorithms"], json!([]));
+    let caps = &account["accountCapabilities"];
+    let mail = &caps["urn:ietf:params:jmap:mail"];
+    for key in ["maxMailboxesPerEmail", "maxMailboxDepth", "maxSizeMailboxName", "maxSizeAttachmentsPerEmail", "emailQuerySortOptions", "mayCreateTopLevelMailbox"] {
+        assert!(mail.as_object().unwrap().contains_key(key), "{key}");
+    }
+    assert_eq!(mail["emailQuerySortOptions"], json!(["receivedAt", "subject", "from"]));
+    assert_eq!(caps["urn:ietf:params:jmap:submission"], json!({"maxDelayedSend":0,"submissionExtensions":{}}));
+    for level in [&s["capabilities"], caps] {
+        assert_eq!(level["https://mixviu.org/jmap/pim"], json!({}));
+        assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
+        assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
+    }
+    assert!(s["downloadUrl"].as_str().unwrap().ends_with("/jmap/download/{accountId}/{blobId}?name={name}&accept={type}"));
+    assert!(s["eventSourceUrl"].as_str().unwrap().ends_with("?types={types}&closeafter={closeafter}&ping={ping}"));
+    let using: Vec<_> = s["capabilities"].as_object().unwrap().keys().collect();
+    let response: Value = f.client.post(format!("{}/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .json(&json!({"using":using,"methodCalls":[["Contact/get",{"accountId":"1"},"a"]]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(response["methodResponses"][0][0], "Contact/get");
+    assert_eq!(response["sessionState"], s["state"]);
+    let blob = f.upload("download").await;
+    let request = |path: String| f.client.get(format!("{}{path}", f.url)).basic_auth("alice@example.com", Some("password"));
+    let old = request(format!("/jmap/blob/{blob}")).send().await.unwrap();
+    assert_eq!(old.status(), 200);
+    assert_eq!(old.headers()["content-type"], "application/octet-stream");
+    let bytes = old.bytes().await.unwrap();
+    let new = request(format!("/jmap/download/1/{blob}")).query(&[("name","café.txt"),("accept","text/plain; charset=utf-8")]).send().await.unwrap();
+    assert_eq!(new.status(), 200);
+    assert_eq!(new.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(new.headers()["content-disposition"], "attachment; filename*=UTF-8''caf%C3%A9.txt");
+    assert_eq!(new.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(new.headers()["content-security-policy"], "sandbox");
+    assert_eq!(new.bytes().await.unwrap(), bytes);
+    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid")).send().await.unwrap();
+    assert_eq!(invalid.headers()["content-type"], "application/octet-stream");
+    let foreign = request(format!("/jmap/download/2/{blob}")).send().await.unwrap();
+    let unknown = request(format!("/jmap/download/1/{}", uuid::Uuid::nil())).send().await.unwrap();
+    assert_eq!(foreign.status(), 404);
+    assert_eq!(foreign.status(), unknown.status());
+    assert_eq!(foreign.text().await.unwrap(), unknown.text().await.unwrap());
+    f.import("state-stability").await;
+    let after: Value = session().send().await.unwrap().json().await.unwrap();
+    assert_eq!(s["state"], after["state"]);
+}
+
+#[tokio::test]
 async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     use mail_parser::MimeHeaders;
     let f = Fixture::new().await;
