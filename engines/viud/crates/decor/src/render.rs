@@ -453,8 +453,11 @@ where
         return out;
     };
     if toplevel_has(window, xdg_toplevel::State::Fullscreen)
-        || window.x11_surface().is_some_and(|x| x.is_fullscreen() || x.is_override_redirect())
-        || scale <= 0.0 {
+        || window
+            .x11_surface()
+            .is_some_and(|x| x.is_fullscreen() || x.is_override_redirect())
+        || scale <= 0.0
+    {
         return out;
     }
     let ChromeTheme { deco, .. } = &*theme;
@@ -468,7 +471,11 @@ where
     let ssd = crate::window::decorated(window);
     let mut layout = (*wc.layout(deco, crate::window::generation())).clone();
     let s = scale as f32;
-    let extents = if ssd { DecoExtents::of(deco) } else { DecoExtents::default() };
+    let extents = if ssd {
+        DecoExtents::of(deco)
+    } else {
+        DecoExtents::default()
+    };
     if !ssd {
         layout.window = crate::layout::rect(0.0, 0.0, content_size.w as f32, content_size.h as f32);
     }
@@ -481,51 +488,50 @@ where
 
     // CSD retains its own titlebar and input geometry.
     if ssd {
-    // Titlebar band.
-    let key = RasterKey {
-        commit: wc.chrome.commit(),
-        scale_bits: s.to_bits(),
-    };
-    if wc.titlebar.as_ref().is_none_or(|(k, ..)| *k != key) {
-        let slot_w = layout.title_slot.w * s;
-        let mask = crate::text::title_mask(
-            &state.title,
-            &deco.metrics.title_font_family,
-            deco.metrics.fitted_title_size(s),
-            deco.metrics.title_font_weight.0,
-            slot_w,
-            s,
-        );
-        let image = raster::titlebar(deco, &layout, &state, s, mask.as_ref());
-        let size = Size::<i32, Buffer>::from((image.width as i32, image.height as i32));
-        let buffer = MemoryRenderBuffer::from_slice(
-            &image.to_argb8888(),
-            Fourcc::Argb8888,
-            size,
-            1,
-            Transform::Normal,
-            None,
-        );
-        wc.titlebar = Some((key, buffer, size));
-        wc.commit.increment();
-    }
-    let titlebar_id = wc.titlebar_id.get_or_insert_with(Id::new).clone();
-    if let Some((_, buffer, size)) = &wc.titlebar {
-        let dst = Rectangle::new(origin, (size.w, size.h).into());
-        if let Some(e) = piece(
-            renderer,
-            titlebar_id,
-            wc.commit,
-            buffer,
-            Rectangle::from_size(size.to_f64()),
-            dst,
-            clip,
-            opacity,
-        ) {
-            out.front.push(e);
+        // Titlebar band.
+        let key = RasterKey {
+            commit: wc.chrome.commit(),
+            scale_bits: s.to_bits(),
+        };
+        if wc.titlebar.as_ref().is_none_or(|(k, ..)| *k != key) {
+            let slot_w = layout.title_slot.w * s;
+            let mask = crate::text::title_mask(
+                &state.title,
+                &deco.metrics.title_font_family,
+                deco.metrics.fitted_title_size(s),
+                deco.metrics.title_font_weight.0,
+                slot_w,
+                s,
+            );
+            let image = raster::titlebar(deco, &layout, &state, s, mask.as_ref());
+            let size = Size::<i32, Buffer>::from((image.width as i32, image.height as i32));
+            let buffer = MemoryRenderBuffer::from_slice(
+                &image.to_argb8888(),
+                Fourcc::Argb8888,
+                size,
+                1,
+                Transform::Normal,
+                None,
+            );
+            wc.titlebar = Some((key, buffer, size));
+            wc.commit.increment();
         }
-    }
-
+        let titlebar_id = wc.titlebar_id.get_or_insert_with(Id::new).clone();
+        if let Some((_, buffer, size)) = &wc.titlebar {
+            let dst = Rectangle::new(origin, (size.w, size.h).into());
+            if let Some(e) = piece(
+                renderer,
+                titlebar_id,
+                wc.commit,
+                buffer,
+                Rectangle::from_size(size.to_f64()),
+                dst,
+                clip,
+                opacity,
+            ) {
+                out.front.push(e);
+            }
+        }
     }
     // The frame, rounded all the way round unless maximised: the content is cut
     // to it (phase 2, `clip::Clipped`), the titlebar band rounds its top.
@@ -575,32 +581,61 @@ where
             for y in 0..dim {
                 for x in 0..dim {
                     let d = design::frame::rounded_box(
-                        (x as f32 + 0.5, y as f32 + 0.5), (0.0, 0.0),
-                        (dim as f32, dim as f32), radius, radius,
+                        (x as f32 + 0.5, y as f32 + 0.5),
+                        (0.0, 0.0),
+                        (dim as f32, dim as f32),
+                        radius,
+                        radius,
                     );
                     let a = design::frame::coverage(d) - design::frame::coverage(d + b);
-                    tile.pixels[(y * dim + x) as usize] = [border.r * a, border.g * a, border.b * a, a];
+                    tile.pixels[(y * dim + x) as usize] =
+                        [border.r * a, border.g * a, border.b * a, a];
                 }
             }
-            let buffer = MemoryRenderBuffer::from_slice(&tile.to_argb8888(), Fourcc::Argb8888,
-                (dim as i32, dim as i32), 1, Transform::Normal, None);
+            let buffer = MemoryRenderBuffer::from_slice(
+                &tile.to_argb8888(),
+                Fourcc::Argb8888,
+                (dim as i32, dim as i32),
+                1,
+                Transform::Normal,
+                None,
+            );
             wc.outline = Some((key, buffer, rr));
             wc.commit.increment();
         }
         let ids = ensure_ids(&mut wc.outline_ids);
         if let Some((_, buffer, rr)) = &wc.outline {
             let c = *rr;
-            let cols = [(0, c, 0.0, c as f64), (c, frame_w - c, c as f64, 1.0),
-                (frame_w - c, frame_w, c as f64 + 1.0, c as f64)];
-            let rows = [(0, c, 0.0, c as f64), (c, frame_h - c, c as f64, 1.0),
-                (frame_h - c, frame_h, c as f64 + 1.0, c as f64)];
+            let cols = [
+                (0, c, 0.0, c as f64),
+                (c, frame_w - c, c as f64, 1.0),
+                (frame_w - c, frame_w, c as f64 + 1.0, c as f64),
+            ];
+            let rows = [
+                (0, c, 0.0, c as f64),
+                (c, frame_h - c, c as f64, 1.0),
+                (frame_h - c, frame_h, c as f64 + 1.0, c as f64),
+            ];
             for (j, &(ya, yb, sy, sh)) in rows.iter().enumerate() {
                 for (i, &(xa, xb, sx, sw)) in cols.iter().enumerate() {
-                    if i == 1 && j == 1 { continue; }
-                    if let Some(e) = piece(renderer, ids[j * 3 + i].clone(), wc.commit, buffer,
+                    if i == 1 && j == 1 {
+                        continue;
+                    }
+                    if let Some(e) = piece(
+                        renderer,
+                        ids[j * 3 + i].clone(),
+                        wc.commit,
+                        buffer,
                         Rectangle::new((sx, sy).into(), (sw, sh).into()),
-                        Rectangle::new((origin.x + xa, origin.y + ya).into(), (xb - xa, yb - ya).into()),
-                        clip, opacity) { out.front.push(e); }
+                        Rectangle::new(
+                            (origin.x + xa, origin.y + ya).into(),
+                            (xb - xa, yb - ya).into(),
+                        ),
+                        clip,
+                        opacity,
+                    ) {
+                        out.front.push(e);
+                    }
                 }
             }
         }

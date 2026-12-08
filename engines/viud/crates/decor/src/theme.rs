@@ -105,7 +105,10 @@ impl Palette {
         let non_text = |name: &str| colours.non_text.get(name).map(|c| srgba(c.value));
         let base = pair("base").unwrap_or_default();
         Palette {
-            window_border: srgba(design::roles::window_border(dictionary, dictionary_mode(dictionary))),
+            window_border: srgba(design::roles::window_border(
+                dictionary,
+                dictionary_mode(dictionary),
+            )),
             base,
             secondary: pair("secondary").unwrap_or(base),
             primary: pair("primary").unwrap_or(base),
@@ -401,12 +404,19 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
 mod tests {
     #[test]
     fn window_edges_clear_the_shared_surface_in_all_six_modes() {
-        for scheme in [design::Scheme::Ocean, design::Scheme::Crimson,
-            design::Scheme::Stone, design::Scheme::Forest,
-            design::Scheme::Sunset, design::Scheme::Mono] {
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
             for mode in [design::Mode::Light, design::Mode::Dark] {
                 let theme = theme::theme::Theme::for_context(design::DesignContext {
-                    scheme, mode, ..Default::default()
+                    scheme,
+                    mode,
+                    ..Default::default()
                 });
                 let d = theme.dictionary();
                 let (_, background, _) = design::surface::shared(&d.colours, mode);
@@ -414,12 +424,20 @@ mod tests {
                 let ratio = design::roles::ratio(border, background);
                 assert!(ratio >= 2.5, "{scheme:?}/{mode:?}: {ratio}");
                 for style in ChromeStyle::ALL {
-                    let chrome = ChromeTheme::from_read(style, d, DecoFontFamily::SystemUi,
-                        DecoFontWeight(400), 14.0);
+                    let chrome = ChromeTheme::from_read(
+                        style,
+                        d,
+                        DecoFontFamily::SystemUi,
+                        DecoFontWeight(400),
+                        14.0,
+                    );
                     assert_eq!(chrome.palette.window_border.a, 1.0);
                 }
-                println!("WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6}",
-                    border.to_srgba8(), background.to_srgba8());
+                println!(
+                    "WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6}",
+                    border.to_srgba8(),
+                    background.to_srgba8()
+                );
             }
         }
     }
