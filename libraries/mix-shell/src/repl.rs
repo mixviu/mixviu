@@ -1311,7 +1311,7 @@ fn build_prompt(eval: &mut Evaluator, rt: &tokio::runtime::Runtime) -> Result<St
         .unwrap_or_else(|_| "?".to_string());
 
     let sigil = if user == "root" { "#" } else { "$" };
-    if env::var("TERM_PROGRAM").as_deref() == Ok("MixViu-Term") {
+    if env::var(paths::env::TERM_PROGRAM).as_deref() == Ok("MixViu-Term") {
         return Ok(format!("{user}:{dir} {sigil} "));
     }
     Ok(format!(

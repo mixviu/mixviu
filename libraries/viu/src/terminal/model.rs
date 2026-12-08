@@ -1244,7 +1244,7 @@ impl Terminal {
         let spawn = |dir: String| {
             let mut env = launch_settings.environment.clone();
             env.push(("TERM".into(), settings.term.clone()));
-            env.push(("TERM_PROGRAM".into(), "MixViu-Term".into()));
+            env.push((::paths::env::TERM_PROGRAM.into(), "MixViu-Term".into()));
             let mut args = vec!["-u".into(), "TERM_CWD".into()];
             // Never propagate a marker inherited by Term itself. The one
             // current launch marker is supplied explicitly after env's unsets.
