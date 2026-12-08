@@ -48,37 +48,57 @@ mod tests {
         // Pin the accent and neutral anchor consumed by desktop_tint::seeds.
         // These are the corrected live colours, not the historical source bytes.
         for (scheme, mode, accent, background_rgb) in [
-            (Scheme::Crimson, crate::Mode::Light, [161, 10, 105, 255], [255, 214, 232, 255]),
-            (Scheme::Crimson, crate::Mode::Dark, [229, 51, 156, 255], [77, 44, 60, 255]),
-            (Scheme::Sunset, crate::Mode::Light, [173, 64, 37, 255], [255, 217, 207, 255]),
-            (Scheme::Sunset, crate::Mode::Dark, [238, 130, 102, 255], [80, 45, 36, 255]),
+            (
+                Scheme::Crimson,
+                crate::Mode::Light,
+                [161, 10, 105, 255],
+                [255, 214, 232, 255],
+            ),
+            (
+                Scheme::Crimson,
+                crate::Mode::Dark,
+                [229, 51, 156, 255],
+                [77, 44, 60, 255],
+            ),
+            (
+                Scheme::Sunset,
+                crate::Mode::Light,
+                [173, 64, 37, 255],
+                [255, 217, 207, 255],
+            ),
+            (
+                Scheme::Sunset,
+                crate::Mode::Dark,
+                [238, 130, 102, 255],
+                [80, 45, 36, 255],
+            ),
         ] {
-                let crate::DesignCompileResult::Success(authored) = crate::compile_design_context(
-                    &document,
-                    crate::DesignContext {
-                        scheme,
-                        mode,
-                        ..Default::default()
-                    },
-                ) else {
-                    panic!("authored family");
-                };
-                let primitives = &authored.candidate.dictionary().colours.primitives;
-                let background = if mode == crate::Mode::Dark {
-                    "palette.background.elevated"
-                } else {
-                    "palette.background.2"
-                };
-                for (role, neutral, expected) in [
-                    ("palette.accent.default", false, accent),
-                    (background, true, background_rgb),
-                ] {
-                    assert_eq!(
-                        family_colour(scheme, primitives[role], neutral).to_srgba8(),
-                        expected,
-                        "{scheme:?} {mode:?} {role}"
-                    );
-                }
+            let crate::DesignCompileResult::Success(authored) = crate::compile_design_context(
+                &document,
+                crate::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                },
+            ) else {
+                panic!("authored family");
+            };
+            let primitives = &authored.candidate.dictionary().colours.primitives;
+            let background = if mode == crate::Mode::Dark {
+                "palette.background.elevated"
+            } else {
+                "palette.background.2"
+            };
+            for (role, neutral, expected) in [
+                ("palette.accent.default", false, accent),
+                (background, true, background_rgb),
+            ] {
+                assert_eq!(
+                    family_colour(scheme, primitives[role], neutral).to_srgba8(),
+                    expected,
+                    "{scheme:?} {mode:?} {role}"
+                );
+            }
         }
     }
 
