@@ -78,6 +78,8 @@ webpki-roots.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]
+mailcraft-jmap-types = { git = "https://github.com/UCSLabs/mailcraft", rev = "0760c222e23b53719bd7f42e4425f16519ae74f3" }
+mailcraft-jmap = { git = "https://github.com/UCSLabs/mailcraft", rev = "0760c222e23b53719bd7f42e4425f16519ae74f3", features = ["stand-in"] }
 async-trait.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true
