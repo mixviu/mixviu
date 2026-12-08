@@ -467,6 +467,9 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
         call(&bus, "osd.hide", json!({"id":"remap"}));
         wait(&mut pattern, Duration::from_millis(100));
         let (_, _, hidden) = ppm(&bus, &process, &format!("detach-{margin}"), None);
+        let changes: Vec<_> = hidden.chunks_exact(3).zip(before.chunks_exact(3)).enumerate()
+            .filter(|(_, (a,b))| a != b).map(|(i,(a,b))| (i%width,i/width,a,b)).collect();
+        eprintln!("EDGE_REMAP changes={} first={:?} last={:?}", changes.len(),changes.first(),changes.last());
         assert_eq!(hidden, before, "detach must remove the previous buffer");
     }
 }
@@ -912,6 +915,8 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
     );
     wait(&mut pattern, Duration::from_millis(150));
     let (_, _, shown) = ppm(&bus, &process, "osd-card-shown", None);
+    eprintln!("EDGE_CARD {:?}", bounds(&before,&shown,w,[0,0,w,720]));
+    bus.call("comp.capture.frame",json!({"path":"/tmp/window-edge-card-shown.png","format":"png","cursor":false}));
     let first = bounds(&before, &shown, w, [320, 80, 220, 180]).expect("window card pixels");
     bus.call(
         "comp.window.place",

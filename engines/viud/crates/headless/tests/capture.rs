@@ -3703,15 +3703,22 @@ fn hidden_window_thumbnail(minimised: bool) {
     // #549: losing focus changes the compositor border/shadow, even when the
     // retained client buffer is unchanged. For this bounded preview these occupy the outer
     // eight pixels; require exact equality throughout the client interior.
-    let dimensions: Vec<usize> = std::str::from_utf8(expected.splitn(4, |b| *b == b'\n').nth(1).unwrap())
-        .unwrap().split_whitespace().map(|v| v.parse().unwrap()).collect();
+    let dimensions: Vec<usize> =
+        std::str::from_utf8(expected.splitn(4, |b| *b == b'\n').nth(1).unwrap())
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
     let (width, height) = (dimensions[0], dimensions[1]);
     assert!(width > 16 && height > 16);
     for y in 8..height - 8 {
         for x in 8..width - 8 {
             let i = (y * width + x) * 3;
-            assert_eq!(&actual_pixels[i..i + 3], &pixels[i..i + 3],
-                "must preserve the last client frame at {x},{y}");
+            assert_eq!(
+                &actual_pixels[i..i + 3],
+                &pixels[i..i + 3],
+                "must preserve the last client frame at {x},{y}"
+            );
         }
     }
     pump_patterns(&mut [&mut pattern]);
