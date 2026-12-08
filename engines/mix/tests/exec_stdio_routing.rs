@@ -114,6 +114,31 @@ fn run_script_after_stdout_stall(
     let mut child_stdout = child.stdout.take().expect("piped stdout");
     let mut child_stderr = child.stderr.take().expect("piped stderr");
 
+    // Observe the actual unread pipe, rather than assuming dd has started by
+    // the time a short process deadline expires. No output is consumed here.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = child_stdout.as_raw_fd();
+        // SAFETY: fd is a live pipe; F_GETPIPE_SZ takes no third argument.
+        let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+        assert!(capacity > 0, "get stdout pipe capacity");
+        let ready_deadline = Instant::now() + guard;
+        loop {
+            let mut available: libc::c_int = 0;
+            // SAFETY: available points to writable storage for FIONREAD.
+            assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) }, 0);
+            if available == capacity {
+                break;
+            }
+            if Instant::now() >= ready_deadline || child.try_wait().expect("poll mix").is_some() {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("`{label}` never filled stdout: {available}/{capacity} bytes");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     std::thread::sleep(stall);
     let returned_while_stdout_stalled = returned_marker.exists();
     let stdout_reader = std::thread::spawn(move || {
@@ -376,15 +401,37 @@ fn argv_without_deadline_waits_for_capture_eof() {
 /// later descendant output into the Mix process's real fd 1.
 #[test]
 fn abandoned_stream_reader_stops_teeing_after_return() {
+    let ready = script_path("abandoned-reader-ready");
+    let release = script_path("abandoned-reader-release");
+    let emitted = script_path("abandoned-reader-emitted");
+    let command = format!(
+        "setsid sh -c 'touch {}; while [ ! -e {} ]; do sleep 0.01; done; echo LATE; touch {}' & sleep 5",
+        ready.display(), release.display(), emitted.display()
+    );
+    let source = format!(
+        "$r = run_argv([\"sh\", \"-c\", {command:?}], {{timeout: 0.5, stream: true}})\n\
+         assert(exists({ready:?}), \"detached writer did not start\")\n\
+         print(\"AFTER \" .. $r.stdout_truncated)\n\
+         write_file({release:?}, \"go\")\n\
+         for $attempt = 1 to 500\n\
+           if exists({emitted:?}) then break end\n\
+           sleep(0.01)\n\
+         end\n\
+         assert(exists({emitted:?}), \"detached writer did not emit\")\n\
+         run_argv([\"sleep\", \"0.2\"], {{stdout: \"null\", stderr: \"null\"}})\n\
+         print(\"DONE\")\n",
+        ready = ready.to_string_lossy(),
+        release = release.to_string_lossy(),
+        emitted = emitted.to_string_lossy(),
+    );
     let (stdout, stderr) = run_script(
         "argv-abandoned-live-tee",
-        "$r = run_argv([\"sh\", \"-c\", \"setsid sh -c 'sleep 0.4; echo LATE' & sleep 5\"], \
-             {timeout: 0.1, stream: true})\n\
-         print(\"AFTER \" .. $r.stdout_truncated)\n\
-         run_argv([\"sleep\", \"0.6\"], {stdout: \"null\", stderr: \"null\"})\n\
-         print(\"DONE\")\n",
-        Duration::from_secs(3),
+        &source,
+        Duration::from_secs(8),
     );
+    for path in [&ready, &release, &emitted] {
+        let _ = std::fs::remove_file(path);
+    }
     assert_eq!(stdout, "AFTER true\nDONE\n", "stderr={stderr:?}");
 }
 
@@ -395,16 +442,17 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
 /// released the lock; any queued writer at that point can only write after its
 /// `run_argv` call has returned.
 #[test]
+#[cfg(target_os = "linux")]
 fn abandoned_in_flight_stream_write_cannot_follow_return() {
     let returned_marker = script_path("argv-in-flight-returned");
     let mut source = String::from(
         "run_argv([\"sh\", \"-c\", \"dd if=/dev/zero bs=131072 count=1 2>/dev/null; setsid sleep 2 & sleep 5\"], \
-             {timeout: 0.01, stream: true})\n",
+             {timeout: 0.5, stream: true})\n",
     );
     for _ in 0..8 {
         source.push_str(
             "run_argv([\"sh\", \"-c\", \"printf LATE; setsid sleep 2 & sleep 5\"], \
-                 {timeout: 0.01, stream: true})\n",
+                 {timeout: 0.1, stream: true})\n",
         );
     }
     source.push_str(&format!(
@@ -424,7 +472,7 @@ fn abandoned_in_flight_stream_write_cannot_follow_return() {
     );
     assert!(
         !returned_while_stdout_stalled,
-        "run_argv returned while an enabled tee write was still queued on stdout"
+        "all run_argv calls returned before the harness released the full stdout pipe"
     );
     let after = stdout
         .split_once("AFTER\n")

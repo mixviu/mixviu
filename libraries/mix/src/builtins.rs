@@ -34060,7 +34060,9 @@ mod ssh_helpers_tests {
         }
         samples.sort();
         assert!(
-            samples[25] < std::time::Duration::from_millis(20),
+            // Stay below the old 50 ms polling floor, with room for the pooled
+            // gate's scheduler and process-start overhead.
+            samples[25] < std::time::Duration::from_millis(45),
             "median: {:?}",
             samples[25]
         );
