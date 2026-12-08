@@ -107,7 +107,10 @@ impl Palette {
         Palette {
             window_border: srgba(design::roles::window_border(
                 dictionary,
-                dictionary_mode(dictionary),
+                match dictionary_mode(dictionary) {
+                    Mode::Light => design::Mode::Light,
+                    Mode::Dark => design::Mode::Dark,
+                },
             )),
             base,
             secondary: pair("secondary").unwrap_or(base),
