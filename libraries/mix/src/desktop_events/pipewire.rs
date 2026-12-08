@@ -110,18 +110,24 @@ impl Monitor {
                     for entry in object["metadata"].as_array()? {
                         let key = entry["key"].as_str().unwrap_or_default();
                         if matches!(key, "default.audio.sink" | "default.audio.source") {
-                            if !self.objects.contains_key(&id) && self.objects.len() >= MAX_OBJECTS {
+                            if !self.objects.contains_key(&id) && self.objects.len() >= MAX_OBJECTS
+                            {
                                 *overflow = true;
                                 return None;
                             }
                             relevant = true;
-                            self.defaults.insert((id, key.to_owned()), fingerprint(&entry["value"]));
+                            self.defaults
+                                .insert((id, key.to_owned()), fingerprint(&entry["value"]));
                         }
                     }
-                    if !relevant { return None; }
-                    json!([self.defaults.get(&(id, "default.audio.sink".into())),
-                        self.defaults.get(&(id, "default.audio.source".into()))])
-                },
+                    if !relevant {
+                        return None;
+                    }
+                    json!([
+                        self.defaults.get(&(id, "default.audio.sink".into())),
+                        self.defaults.get(&(id, "default.audio.source".into()))
+                    ])
+                }
                 "sink" | "source" | "sink-input" | "source-output" => json!({
                     "props": object["info"]["props"],
                     "state": object["info"]["state"],
