@@ -3382,9 +3382,12 @@ impl<U: EventListener> Handler for Crosswords<U> {
             Attr::UnderlineColor(color) => self
                 .grid
                 .update_template_style(|s| s.underline_color = color),
-            Attr::Reset => self
-                .grid
-                .set_template_style(crate::crosswords::style::Style::default()),
+            Attr::Reset => {
+                let prompt = self.grid.template_style().flags.contains(StyleFlags::PROMPT);
+                let mut style = crate::crosswords::style::Style::default();
+                style.flags.set(StyleFlags::PROMPT, prompt);
+                self.grid.set_template_style(style);
+            }
             Attr::Reverse => self
                 .grid
                 .update_template_style(|s| s.flags.insert(StyleFlags::INVERSE)),
@@ -3478,6 +3481,10 @@ impl<U: EventListener> Handler for Crosswords<U> {
     ) {
         let row = self.grid.cursor.pos.row;
         self.grid[row].semantic_prompt = mark;
+    }
+
+    fn set_prompt_zone(&mut self, active: bool) {
+        self.grid.update_template_style(|s| s.flags.set(StyleFlags::PROMPT, active));
     }
 
     fn set_user_var(&mut self, name: String, value: String) {

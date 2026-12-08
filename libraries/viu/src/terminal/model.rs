@@ -797,6 +797,7 @@ pub struct Terminal {
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
     default_colours: Mutex<Option<TextDefaults>>,
+    prompt_colour: Mutex<Option<[u8; 3]>>,
     captured_colours: Mutex<Option<TextDefaults>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
@@ -1023,6 +1024,7 @@ impl Terminal {
             grid,
             captured_offset: Mutex::new(0),
             default_colours: Mutex::new(None),
+            prompt_colour: Mutex::new(None),
             captured_colours: Mutex::new(None),
             damage: Mutex::new(rx),
             captured_cursor: Mutex::new(None),
@@ -1242,6 +1244,7 @@ impl Terminal {
         let spawn = |dir: String| {
             let mut env = launch_settings.environment.clone();
             env.push(("TERM".into(), settings.term.clone()));
+            env.push(("TERM_PROGRAM".into(), "MixViu-Term".into()));
             let mut args = vec!["-u".into(), "TERM_CWD".into()];
             // Never propagate a marker inherited by Term itself. The one
             // current launch marker is supplied explicitly after env's unsets.
@@ -1351,6 +1354,14 @@ impl Terminal {
     #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
         *self.default_colours.lock().unwrap() = Some((foreground, background, None));
+    }
+    pub(crate) fn set_prompt_colour(&self, colour: [u8; 3]) {
+        let mut previous = self.prompt_colour.lock().unwrap();
+        if *previous != Some(colour) {
+            *previous = Some(colour);
+            drop(previous);
+            self.grid.lock().mark_fully_damaged();
+        }
     }
     pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
         *self.default_colours.lock().unwrap() = Some((
@@ -1575,6 +1586,7 @@ impl Terminal {
                 (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let prompt_colour = *self.prompt_colour.lock().unwrap();
         let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
@@ -1612,7 +1624,12 @@ impl Terminal {
                     } else {
                         style.fg
                     };
-                    let mut fg = colour(fg_source);
+                    let mut fg = if style.flags.contains(StyleFlags::PROMPT)
+                        && style.fg == AnsiColor::Named(rio_vt::config::colors::NamedColor::Foreground)
+                        && term.colors()[rio_vt::config::colors::NamedColor::Foreground as usize].is_none()
+                    {
+                        prompt_colour.unwrap_or_else(|| colour(fg_source))
+                    } else { colour(fg_source) };
                     let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
@@ -2234,6 +2251,7 @@ mod tests {
                 grid,
                 captured_offset: Mutex::new(0),
                 default_colours: Mutex::new(None),
+            prompt_colour: Mutex::new(None),
                 captured_colours: Mutex::new(None),
                 damage: Mutex::new(rx),
                 captured_cursor: Mutex::new(None),
@@ -2400,6 +2418,28 @@ mod tests {
                 assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
             }
         }
+    }
+
+    #[test]
+    fn prompt_role_is_live_and_explicit_ansi_wins() {
+        let terminal = Terminal::from_test_vt(20, 3,
+            b"\x1b]133;A\x07P\x1b[31mR\x1b[38;5;196mI\x1b[38;2;12;34;56mT\x1b[0mQ\x1b]133;B\x07X");
+        terminal.set_default_colours([230; 3], [16; 3]);
+        let baseline = terminal.grid_snapshot().screen;
+        terminal.set_prompt_colour([123, 180, 210]);
+        let first = terminal.grid_snapshot();
+        assert!(first.dirty_rows.iter().all(|d| *d));
+        for i in [0, 4] { assert_eq!(first.screen.cells[i].fg, [123, 180, 210]); }
+        for i in [1, 2, 3, 5] { assert_eq!(first.screen.cells[i].fg, baseline.cells[i].fg); }
+        assert_eq!(first.screen.cells[3].fg, [12, 34, 56]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        let second = terminal.grid_snapshot();
+        assert!(second.dirty_rows.iter().all(|d| *d));
+        assert_eq!(second.screen.cells[0].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[4].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[5].fg, [230; 3]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        assert!(terminal.grid_snapshot().dirty_rows.iter().all(|d| !*d));
     }
 
     #[test]
