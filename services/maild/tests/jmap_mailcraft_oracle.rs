@@ -62,6 +62,18 @@ fn shapes(kind: RequestKind, body: &[u8]) {
             "Email/query" => {
                 let _: wire::QueryResponse = decode(args);
             }
+            "ContactCard/query" => {
+                let _: wire::QueryResponse = decode(args);
+            }
+            "AddressBook/get" | "ContactCard/get" => {
+                let _: wire::GetResponse<Value> = decode(args);
+            }
+            "AddressBook/set" | "ContactCard/set" => {
+                let _: wire::SetResponse<Value> = decode(args);
+            }
+            "ContactCard/changes" => {
+                let _: wire::ChangesResponse = decode(args);
+            }
             "Identity/get" => {
                 let _: wire::GetResponse<wire::Identity> = decode(args);
             }
@@ -82,10 +94,15 @@ fn shapes(kind: RequestKind, body: &[u8]) {
 struct RouterExchange {
     router: Router,
     emails: RefCell<Vec<wire::Email>>,
+    calls: RefCell<Vec<Value>>,
 }
 
 impl HttpExchange for RouterExchange {
     async fn exchange(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        if request.kind() == RequestKind::Api {
+            let value: Value = serde_json::from_slice(request.body()).unwrap();
+            self.calls.borrow_mut().extend(value["methodCalls"].as_array().unwrap().iter().cloned());
+        }
         let url: axum::http::Uri = request.url().parse().expect("client URL");
         let mut builder = Request::builder()
             .method(request.method().as_str())
@@ -275,6 +292,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     let http = RouterExchange {
         router: built.router.clone(),
         emails: RefCell::new(Vec::new()),
+        calls: RefCell::new(Vec::new()),
     };
     let connection =
         Connection::connect(http, SESSION, Credentials::basic(ALICE, PASSWORD)?).await?;
@@ -350,6 +368,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         RouterExchange {
             router: built.router.clone(),
             emails: RefCell::new(Vec::new()),
+            calls: RefCell::new(Vec::new()),
         },
         SESSION,
         Credentials::basic(BOB, PASSWORD)?,
@@ -366,6 +385,9 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     );
     Ok(())
 }
+
+#[path = "support/mailcraft_contacts.rs"]
+mod contacts;
 
 async fn create_account(built: &maild::runtime::BuiltMaild, email: &str) -> Result<()> {
     use props::{
