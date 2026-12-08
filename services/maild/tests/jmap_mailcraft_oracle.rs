@@ -101,7 +101,9 @@ impl HttpExchange for RouterExchange {
     async fn exchange(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         if request.kind() == RequestKind::Api {
             let value: Value = serde_json::from_slice(request.body()).unwrap();
-            self.calls.borrow_mut().extend(value["methodCalls"].as_array().unwrap().iter().cloned());
+            self.calls
+                .borrow_mut()
+                .extend(value["methodCalls"].as_array().unwrap().iter().cloned());
         }
         let url: axum::http::Uri = request.url().parse().expect("client URL");
         let mut builder = Request::builder()
@@ -240,6 +242,7 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
         base_url: "https://mail.example.com".into(),
         hostname: "example.com".into(),
+        smtp_inbound: None,
         spam_enabled: Some(false),
         ..Default::default()
     };
