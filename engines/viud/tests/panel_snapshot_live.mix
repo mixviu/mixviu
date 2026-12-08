@@ -241,7 +241,7 @@ fn settings_click_case()
   $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
   $panel = nil
   for $s in values($surfaces)
-    if $s.role == "layer" and $s.mapped == true and contains($s.namespace ?? "", "right") then $panel = $s end
+    if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.width < 1280 and $s.height > 600 then $panel = $s end
   end
   check($panel != nil, "Settings panel mapped")
   $binding = {instance:"side-percent",profile:"default"}
