@@ -3344,6 +3344,8 @@ async fn jmap_proxy(
 ///   attachment doesn't sit in webd's heap.
 /// - `GET /jmap/blob/{blobId}` — the RESPONSE body STREAMS to the browser (a
 ///   large download isn't buffered + isn't JSON-parsed).
+/// - `GET /jmap/download/{accountId}/{blobId}` — the RFC download route streams
+///   the same way; query parameters are forwarded unchanged.
 /// - `GET /jmap/eventsource` — the RESPONSE STREAMS; it never ends, so the old
 ///   `resp.bytes()` buffer-the-whole-body path would hang/OOM (the bug this
 ///   fixes).
