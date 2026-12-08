@@ -257,6 +257,11 @@ fn settings_click_case()
       sleep(0.05)
     end
   end
+  check(not contains(read_file($root .. "/behaviour.log"), "Settings click failed:"), "successful clicks must not log failures")
+  send scene-quoin-settings shell.settings.scheme body='{"node":"unknown-control"}' timeout=3
+  check($rc != 0, "unknown control must be refused")
+  $diagnostics = read_file($root .. "/behaviour.log")
+  check(len(split($diagnostics, "Settings click failed:")) == 2 and contains($diagnostics, "settings_node"), "one failure line must include the reason")
   print("SETTINGS_POINTER_SIX_SCHEMES_CONFIRMED")
 end
 fn rpc($target, $command, $body = {})
