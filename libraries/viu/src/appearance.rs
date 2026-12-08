@@ -129,6 +129,8 @@ fn accent_button_colours(
     colours: &mut std::collections::BTreeMap<String, Color32>,
     theme: &toolkit::Theme,
 ) {
+    let [r, g, b, a] = design::surface::control_border(&theme.dictionary().colours, theme.mode()).to_srgba8();
+    colours.insert("control.border".into(), Color32::from_rgba_unmultiplied(r, g, b, a));
     let mut seeds = design::seeds::seeds_of(theme.dictionary())
         .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
     seeds.accent = theme.accent();

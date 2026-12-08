@@ -1092,7 +1092,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             viu::appearance::install_theme(&ctx, &theme).unwrap();
             let colour = |role| viu::appearance::colour(&ctx, role).unwrap();
             let bg = colour("canvas");
-            let edge = colour("field_border");
+            let edge = colour("control.border");
             let fill = colour("card");
             let ink = colour("text");
             let hover = colour("hover");
@@ -1105,7 +1105,7 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             assert!(ratio(pressed_ink, pressed) >= 4.5, "{scheme}/{mode} pressed label");
             assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
             assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
-            assert_eq!(view.model()["keys"]["7"]["border"], "design.field_border");
+            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.border");
         }
     }
 }
