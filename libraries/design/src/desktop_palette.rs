@@ -12,7 +12,7 @@ pub fn family_colour(scheme: Scheme, colour: LinearRgba, neutral: bool) -> Linea
         _ => return colour,
     };
     let (l, c, _) = linear_srgb_to_oklch(colour);
-    let l = if neutral { l.min(0.90) } else { l };
+    let l = if neutral { l.min(0.915) } else { l };
     let c = if neutral { c.max(0.055) } else { c };
     let [red, green, blue] = gamut_map_oklch(l, c, hue, 64);
     LinearRgba {
