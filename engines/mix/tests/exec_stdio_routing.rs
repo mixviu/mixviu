@@ -410,14 +410,14 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
     );
     let source = format!(
         "$r = run_argv([\"sh\", \"-c\", {command:?}], {{timeout: 0.5, stream: true}})\n\
-         assert(exists({ready:?}), \"detached writer did not start\")\n\
+         if not exists({ready:?}) then raise(\"PRECONDITION\", \"detached writer did not start\") end\n\
          print(\"AFTER \" .. $r.stdout_truncated)\n\
          write_file({release:?}, \"go\")\n\
          for $attempt = 1 to 500\n\
            if exists({emitted:?}) then break end\n\
            sleep(0.01)\n\
          end\n\
-         assert(exists({emitted:?}), \"detached writer did not emit\")\n\
+         if not exists({emitted:?}) then raise(\"PRECONDITION\", \"detached writer did not emit\") end\n\
          run_argv([\"sleep\", \"0.2\"], {{stdout: \"null\", stderr: \"null\"}})\n\
          print(\"DONE\")\n",
         ready = ready.to_string_lossy(),
