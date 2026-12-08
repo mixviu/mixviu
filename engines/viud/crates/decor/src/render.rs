@@ -189,6 +189,8 @@ struct WindowChrome {
     last_clip: Option<crate::clip::Clip>,
     /// The border's two bottom corners (an arc each), when the frame is rounded.
     corners: Option<(CornerKey, MemoryRenderBuffer, i32)>,
+    outline: Option<(CornerKey, MemoryRenderBuffer, i32)>,
+    outline_ids: Option<[Id; 9]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -450,7 +452,9 @@ where
     let Some(theme) = crate::window::installed() else {
         return out;
     };
-    if !crate::window::decorated(window) || scale <= 0.0 {
+    if toplevel_has(window, xdg_toplevel::State::Fullscreen)
+        || window.x11_surface().is_some_and(|x| x.is_fullscreen() || x.is_override_redirect())
+        || scale <= 0.0 {
         return out;
     }
     let ChromeTheme { deco, .. } = &*theme;
@@ -461,9 +465,13 @@ where
     };
     let mut wc = cell.borrow_mut();
     let state = refresh(&mut wc.chrome, window, content_size);
-    let layout = wc.layout(deco, crate::window::generation());
+    let ssd = crate::window::decorated(window);
+    let mut layout = (*wc.layout(deco, crate::window::generation())).clone();
     let s = scale as f32;
-    let extents = DecoExtents::of(deco);
+    let extents = if ssd { DecoExtents::of(deco) } else { DecoExtents::default() };
+    if !ssd {
+        layout.window = crate::layout::rect(0.0, 0.0, content_size.w as f32, content_size.h as f32);
+    }
 
     // The frame's physical origin: the content's corner less the extents.
     let origin = Point::<i32, Physical>::from((
@@ -471,6 +479,8 @@ where
         content.loc.y - (extents.top * s).round() as i32,
     ));
 
+    // CSD retains its own titlebar and input geometry.
+    if ssd {
     // Titlebar band.
     let key = RasterKey {
         commit: wc.chrome.commit(),
@@ -516,6 +526,7 @@ where
         }
     }
 
+    }
     // The frame, rounded all the way round unless maximised: the content is cut
     // to it (phase 2, `clip::Clipped`), the titlebar band rounds its top.
     let radius = if state.maximized {
@@ -544,86 +555,52 @@ where
         wc.last_clip = out.clip;
     }
 
-    // Border below the band (left, right, bottom) in the border colour: straight
-    // strips, and with a rounded frame the two bottom corners as arcs (one
-    // rasterised tile) where the strips stop short.
-    let border = deco.border(state.focus());
-    if deco.metrics.border_thickness > 0.0 && border.a > 0.0 {
-        let ids = ensure_ids(&mut wc.border_ids);
-        let b = (deco.metrics.border_thickness * s).round().max(1.0) as i32;
-        let band_bottom = origin.y + ((layout.titlebar.y + layout.titlebar.h) * s).round() as i32;
-        let frame_bottom = origin.y + frame_h;
-        let rr = radius.ceil() as i32;
-        let side_h = (frame_bottom - rr - band_bottom).max(0);
-        let colour = [
-            border.r * border.a,
-            border.g * border.a,
-            border.b * border.a,
-            border.a,
-        ];
-        let strips = [
-            Rectangle::new((origin.x, band_bottom).into(), (b, side_h).into()),
-            Rectangle::new(
-                (origin.x + frame_w - b, band_bottom).into(),
-                (b, side_h).into(),
-            ),
-            Rectangle::new(
-                (origin.x + rr, frame_bottom - b).into(),
-                ((frame_w - 2 * rr).max(0), b).into(),
-            ),
-        ];
-        for (id, rect) in ids[..3].iter().cloned().zip(strips) {
-            if let Some(rect) = rect.intersection(clip) {
-                out.front
-                    .push(ChromeElement::Solid(SolidColorRenderElement::new(
-                        id,
-                        rect,
-                        wc.commit,
-                        colour,
-                        Kind::Unspecified,
-                    )));
+    // A compositor-owned outline for SSD and CSD alike. It sits inside the
+    // visible frame, never changes client geometry or intercepts input, and
+    // shares the content clip's radius. Nine small slices stay cached at idle.
+    if !state.maximized {
+        let border = theme.palette.window_border;
+        let b = s.max(1.0);
+        let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
+        let rr = radius.ceil().max(b.ceil()) as i32;
+        let colour = [border.r, border.g, border.b, border.a];
+        let key = CornerKey {
+            radius_bits: radius.to_bits(),
+            thickness: b.to_bits() as i32,
+            colour_bits: colour.map(f32::to_bits),
+        };
+        if wc.outline.as_ref().is_none_or(|(k, ..)| *k != key) {
+            let dim = (rr * 2 + 1) as u32;
+            let mut tile = raster::Image::new(dim, dim);
+            for y in 0..dim {
+                for x in 0..dim {
+                    let d = design::frame::rounded_box(
+                        (x as f32 + 0.5, y as f32 + 0.5), (0.0, 0.0),
+                        (dim as f32, dim as f32), radius, radius,
+                    );
+                    let a = design::frame::coverage(d) - design::frame::coverage(d + b);
+                    tile.pixels[(y * dim + x) as usize] = [border.r * a, border.g * a, border.b * a, a];
+                }
             }
+            let buffer = MemoryRenderBuffer::from_slice(&tile.to_argb8888(), Fourcc::Argb8888,
+                (dim as i32, dim as i32), 1, Transform::Normal, None);
+            wc.outline = Some((key, buffer, rr));
+            wc.commit.increment();
         }
-        if rr > 0 {
-            let key = CornerKey {
-                radius_bits: radius.to_bits(),
-                thickness: b,
-                colour_bits: colour.map(f32::to_bits),
-            };
-            if wc.corners.as_ref().is_none_or(|(k, ..)| *k != key) {
-                let tile = raster::bottom_corners(border, radius, b as f32);
-                let size = (tile.width as i32, tile.height as i32);
-                let buffer = MemoryRenderBuffer::from_slice(
-                    &tile.to_argb8888(),
-                    Fourcc::Argb8888,
-                    size,
-                    1,
-                    Transform::Normal,
-                    None,
-                );
-                wc.corners = Some((key, buffer, rr));
-            }
-            if let Some((_, buffer, rr)) = &wc.corners {
-                let rr = *rr;
-                let pieces = [
-                    (
-                        ids[3].clone(),
-                        (0.0, rr as f64 + 1.0),
-                        (origin.x, frame_bottom - rr),
-                    ),
-                    (
-                        ids[4].clone(),
-                        (rr as f64 + 1.0, rr as f64 + 1.0),
-                        (origin.x + frame_w - rr, frame_bottom - rr),
-                    ),
-                ];
-                for (id, (sx, _), (dx, dy)) in pieces {
-                    let src = Rectangle::new((sx, 0.0).into(), (rr as f64, rr as f64).into());
-                    let dst = Rectangle::new((dx, dy).into(), (rr, rr).into());
-                    if let Some(e) = piece(renderer, id, wc.commit, buffer, src, dst, clip, opacity)
-                    {
-                        out.front.push(e);
-                    }
+        let ids = ensure_ids(&mut wc.outline_ids);
+        if let Some((_, buffer, rr)) = &wc.outline {
+            let c = *rr;
+            let cols = [(0, c, 0.0, c as f64), (c, frame_w - c, c as f64, 1.0),
+                (frame_w - c, frame_w, c as f64 + 1.0, c as f64)];
+            let rows = [(0, c, 0.0, c as f64), (c, frame_h - c, c as f64, 1.0),
+                (frame_h - c, frame_h, c as f64 + 1.0, c as f64)];
+            for (j, &(ya, yb, sy, sh)) in rows.iter().enumerate() {
+                for (i, &(xa, xb, sx, sw)) in cols.iter().enumerate() {
+                    if i == 1 && j == 1 { continue; }
+                    if let Some(e) = piece(renderer, ids[j * 3 + i].clone(), wc.commit, buffer,
+                        Rectangle::new((sx, sy).into(), (sw, sh).into()),
+                        Rectangle::new((origin.x + xa, origin.y + ya).into(), (xb - xa, yb - ya).into()),
+                        clip, opacity) { out.front.push(e); }
                 }
             }
         }

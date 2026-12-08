@@ -227,6 +227,16 @@ pub struct Roles {
     pub status_fallbacks: Vec<&'static str>,
 }
 
+/// Window outlines must survive identical window/backdrop surfaces on dim
+/// displays. Resolve an opaque neutral role at 2.5:1, after sRGB quantisation.
+pub fn window_border(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
+    let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
+    (0..=1000)
+        .map(|i| gamma(surface, ink, i as f32 / 1000.0))
+        .find(|c| ratio(*c, surface) >= 2.5)
+        .unwrap_or(ink)
+}
+
 impl Roles {
     pub fn resolve(
         d: &crate::ResolvedDictionary,
