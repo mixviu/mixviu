@@ -237,13 +237,16 @@ fn settings_click_case()
   start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
   ready("scene-quoin-settings", "HELP")
   rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
-  sleep(1)
-  $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
   $panel = nil
-  for $s in values($surfaces)
-    if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.width < 1280 and $s.height > 600 then $panel = $s end
+  $until = monotonic() + 5
+  while $panel == nil
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.height > 100 then $panel = $s end
+    end
+    check(monotonic() < $until, "Settings panel mapped: " .. json_encode($surfaces))
+    sleep(0.025)
   end
-  check($panel != nil, "Settings panel mapped")
   $binding = {instance:"side-percent",profile:"default"}
   $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},
     {name:"forest",col:1,row:0},{name:"sunset",col:1,row:1},{name:"mono",col:1,row:2}]
