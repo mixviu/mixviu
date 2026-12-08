@@ -125,7 +125,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             opaque.pump();
             let (w, _, pixels) = ppm(&bus, &process, roundness, None);
             let corner = &pixels[(y * w + x) * 3..][..3];
-            if (roundness == "round" && corner == [15, 17, 21])
+            if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
                 || (roundness == "square" && corner == [154, 154, 154])
             {
                 break;
@@ -213,7 +213,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
         loop {
             let (w, _, pixels) = ppm(&bus, &process, &format!("viu-{roundness}"), None);
             let corner = &pixels[(y * w + x) * 3..][..3];
-            if (roundness == "round" && corner == [15, 17, 21])
+            if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
                 || (roundness == "square" && corner.iter().any(|c| *c > 80))
             {
                 break;

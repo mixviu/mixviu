@@ -58,7 +58,7 @@ fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
     }
     (srgb(bg), srgb(fg))
 }
-fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
+pub(super) fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
     actual
         .iter()
         .copied()
@@ -450,6 +450,10 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
     pattern.wait_callback(0);
     bus.ready();
     ready(&bus); // Maps and detaches once: layer-shell has reset its anchors.
+    // #549: isolate OSD attach/detach from floating-frame focus decoration.
+    let row = bus.window(&mut pattern);
+    bus.call("comp.window.fullscreen", target(&row));
+    pump_patterns(&mut [&mut pattern]);
     let (width, _, before) = ppm(&bus, &process, "remap-before", None);
     for margin in [32, 64] {
         call(
@@ -492,6 +496,10 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     bus.ready();
     ready(&bus);
     let row = bus.window(&mut pattern);
+    // #549: listed-window recordings intentionally omit compositor framing.
+    // This fixture must actually be fullscreen for output pixels to equal it.
+    bus.call("comp.window.fullscreen", target(&row));
+    pump_patterns(&mut [&mut pattern]);
     bus.call(
         "comp.window.place",
         place_args(&row, json!({"z":2147483647})),
@@ -923,9 +931,15 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
         place_args(&row, json!({"x":500,"y":200})),
     );
     wait(&mut pattern, Duration::from_millis(200));
-    let (_, _, moved) = ppm(&bus, &process, "osd-card-moved", None);
-    let second =
-        bounds(&before, &moved, w, [720, 180, 220, 180]).expect("moved window card pixels");
+    // #549: frame/shadow rendering adds work; fence on actual tracked
+    // pixels rather than assuming 200ms always includes an OSD tick.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let second = loop {
+        let (_, _, moved) = ppm(&bus, &process, "osd-card-moved", None);
+        if let Some(bounds) = bounds(&before, &moved, w, [720, 180, 220, 180]) { break bounds; }
+        assert!(Instant::now() < deadline, "moved window card pixels");
+        wait(&mut pattern, Duration::from_millis(30));
+    };
     assert!((second[0] as i64 - first[0] as i64 - 400).abs() <= 2);
     assert!((second[1] as i64 - first[1] as i64 - 100).abs() <= 2);
     bus.call("comp.window.minimize", target(&row));
