@@ -24,6 +24,18 @@ if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode
 $grid=$pages.browser_row($state,$appearance,$appearance.sections[0].rows[0])
 if $grid.presentation!="colour-grid" or not deep_eq(map($grid.choices,fn($c)=$c.label),["Ocean","Crimson","Stone","Forest","Sunset","Mono"]) then raise("COLOUR_GRID","The six named colours must be the first Appearance control, in column order") end
 if not deep_eq($grid.grid,{chip:{height:12,width:12},item:{height:28,padding:5,radius:6,outline_width:1},name:{size:12},layout:{columns:2,gap:6},column:{rows:3,gap:4}}) then raise("COLOUR_GRID","Match the right-hand Settings panel's chip, item, name, gap and selected outline sizes") end
+-- Mark deferred DCS transitions until the carousel. Reduced motion is a
+-- separate working accessibility control and remains in Advanced.
+for $section in concat($appearance.sections,$experimental.sections)
+  for $row in $section.rows
+    if contains(["slide","fade","motion"],lower($row.id)) then raise("DCS_DEFERRED","Appearance must not expose a slide/fade control") end
+  end
+end
+$w=$state;$w.role="authority";$w.stale=false;$w.incarnation="theme-grid";$w.revision="1"
+for $choice in $grid.choices
+  $write=$core.admitted($w,"appearance.scheme",$choice.value)
+  if not deep_eq($write.changes,{"appearance.scheme":$choice.value}) then raise("COLOUR_GRID","Every tile writes appearance.scheme directly") end
+end
 for $drawer in $appearance.drawers
   $tier=if $drawer.id=="font" then "main" else $drawer.id end
   for $section in $drawer.sections
