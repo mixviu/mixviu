@@ -45,6 +45,8 @@ decor = { workspace = true }
 screencopy = { workspace = true }
 
 [dev-dependencies]
+design.workspace = true
+theme.workspace = true
 bus = { workspace = true, features = ["client"] }
 tokio.workspace = true
 settings.workspace = true
