@@ -28,7 +28,7 @@ pub fn context(
     if is_family(context.scheme) {
         let baseline = crate::compile_design_context(document, context.clone());
         if let crate::DesignCompileResult::Success(compiled) = baseline {
-            let family = seeds(compiled.candidate.dictionary(), context.mode);
+            let family = seeds(compiled.candidate.dictionary(), context.mode, context.scheme);
             (context.accent, context.tints) = crate::seeds::tint_batch(&family);
         }
     }
@@ -38,19 +38,20 @@ pub fn context(
 /// Retain the family's neutral hue, accent and text seeds. The dark neutral
 /// anchor occupies the legacy swatches' visible lightness/chroma band rather
 /// than the almost-black authored endpoint. Mono remains achromatic.
-pub fn seeds(dictionary: &ResolvedDictionary, mode: Mode) -> Seeds {
+pub fn seeds(dictionary: &ResolvedDictionary, mode: Mode, scheme: Scheme) -> Seeds {
     let p = &dictionary.colours.primitives;
-    let neutral = p[if mode == Mode::Dark {
+    let neutral = crate::desktop_palette::family_colour(scheme, p[if mode == Mode::Dark {
         "palette.background.elevated"
     } else {
         "palette.background.2"
-    }];
+    }], true);
+    let accent = crate::desktop_palette::family_colour(scheme, p["palette.accent.default"], false);
     let (l, c, h) = linear_srgb_to_oklch(neutral);
     // Interpolate the dark neutral ramp at the legacy #203040 swatch's
     // lightness band. Its elevated anchor alone is too light for the
     // high-contrast transient-ink floors.
     let l = if mode == Mode::Dark { 0.30 } else { l };
-    let (_, accent_chroma, _) = linear_srgb_to_oklch(p["palette.accent.default"]);
+    let (_, accent_chroma, _) = linear_srgb_to_oklch(accent);
     let chroma = if accent_chroma < 0.00001 {
         0.0
     } else {
@@ -68,16 +69,16 @@ pub fn seeds(dictionary: &ResolvedDictionary, mode: Mode) -> Seeds {
         // Derive the container from the same neutral ramp, as an auto
         // container did after a window swatch click.
         primary_container_bg: None,
-        neutral_tint: Some(SrgbColour::from_linear(p["palette.accent.default"])),
+        neutral_tint: Some(SrgbColour::from_linear(accent)),
         text_tint: Some(SrgbColour::from_linear(p["palette.foreground.default"])),
-        accent: Some(SrgbColour::from_linear(p["palette.accent.default"])),
+        accent: Some(SrgbColour::from_linear(accent)),
         ..Seeds::default()
     }
 }
 
 pub fn theme(dictionary: &ResolvedDictionary, context: &DesignContext) -> DerivedTheme {
     crate::derive::derive(
-        &seeds(dictionary, context.mode),
+        &seeds(dictionary, context.mode, context.scheme),
         context.mode,
         context.contrast,
         &Default::default(),
@@ -354,6 +355,16 @@ mod tests {
                     };
                     let d = compiled.candidate.dictionary();
                     let (_, bg, fg) = crate::surface::shared(&d.colours, mode);
+                    let accent = live.accent.resolve(mode).unwrap().to_linear();
+                    let background_lch = linear_srgb_to_oklch(bg);
+                    let accent_lch = linear_srgb_to_oklch(accent);
+                    println!("FAMILY_OKLCH {scheme:?} {mode:?} {contrast:?} background={background_lch:?} accent={accent_lch:?}");
+                    if matches!(scheme, Scheme::Crimson | Scheme::Sunset) {
+                        let target = if scheme == Scheme::Crimson { 350.0 } else { 35.0 };
+                        assert!((background_lch.2 - target).abs() < 3.0, "visible family background hue");
+                        assert!((accent_lch.2 - target).abs() < 3.0, "family accent hue");
+                        assert!(background_lch.1 >= 0.045, "visible on a dim monitor");
+                    }
                     for strength in crate::scale::STRENGTHS {
                         let accent = live.accent.resolve(mode).unwrap().to_linear();
                         let roles = crate::roles::Roles::resolve_with_override(

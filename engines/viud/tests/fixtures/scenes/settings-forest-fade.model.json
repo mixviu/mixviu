@@ -1,13 +1,46 @@
 {
   "schemes": {
-    "ocean": {"accent": "panel.accent.ocean", "background": "#00000000", "border": 0},
-    "crimson": {"accent": "panel.accent.crimson", "background": "#00000000", "border": 0},
-    "stone": {"accent": "panel.accent.stone", "background": "#00000000", "border": 0},
-    "forest": {"accent": "panel.accent.forest", "background": "panel.raised", "border": 1},
-    "sunset": {"accent": "panel.accent.sunset", "background": "#00000000", "border": 0},
-    "mono": {"accent": "panel.accent.mono", "background": "#00000000", "border": 0}
+    "crimson": {
+      "accent": "panel.accent.crimson",
+      "background": "panel.accent.crimson",
+      "border": 0,
+      "ink": "panel.accent-ink.crimson"
+    },
+    "forest": {
+      "accent": "panel.accent.forest",
+      "background": "panel.accent.forest",
+      "border": 1,
+      "ink": "panel.accent-ink.forest"
+    },
+    "mono": {
+      "accent": "panel.accent.mono",
+      "background": "panel.accent.mono",
+      "border": 0,
+      "ink": "panel.accent-ink.mono"
+    },
+    "ocean": {
+      "accent": "panel.accent.ocean",
+      "background": "panel.accent.ocean",
+      "border": 0,
+      "ink": "panel.accent-ink.ocean"
+    },
+    "stone": {
+      "accent": "panel.accent.stone",
+      "background": "panel.accent.stone",
+      "border": 0,
+      "ink": "panel.accent-ink.stone"
+    },
+    "sunset": {
+      "accent": "panel.accent.sunset",
+      "background": "panel.accent.sunset",
+      "border": 0,
+      "ink": "panel.accent-ink.sunset"
+    }
   },
-  "sizes": {"top": "260 px", "bottom": "53 px", "left": "200 px", "right": "240 px"},
-  "fade_reason": "Fade needs renderer sibling\nstacking in one rectangle.\nOnly slide is available.",
-  "motion": {"slide": "○ Slide", "fade": "● Fade (unavailable)"}
+  "sizes": {
+    "bottom": "53 px",
+    "left": "200 px",
+    "right": "240 px",
+    "top": "260 px"
+  }
 }

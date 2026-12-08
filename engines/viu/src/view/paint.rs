@@ -54,6 +54,12 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     if !role.starts_with("panel.") {
         return hex(role);
     }
+    if let Some(name) = role.strip_prefix("panel.accent-ink.") {
+        let fill = scene_colour(theme, &format!("panel.accent.{name}"))?;
+        return Some(linear(design::desktop_palette::tile_ink(
+            design::roles::from_bytes(fill.to_array()),
+        )));
+    }
     if let Some(name) = role.strip_prefix("panel.accent.") {
         let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
         let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
