@@ -172,8 +172,12 @@ pub(super) async fn call(
         merge(&mut response, invoke(state, account, method, call).await?);
     }
     if method == "AddressBook/set"
-        && ["notCreated", "notUpdated", "notDestroyed"].iter().all(|k| response[k].as_object().is_none_or(|m| m.is_empty()))
-        && let Some(id) = args["onSuccessSetIsDefault"].as_str().and_then(|id| resolve_id(id, ids))
+        && ["notCreated", "notUpdated", "notDestroyed"]
+            .iter()
+            .all(|k| response[k].as_object().is_none_or(|m| m.is_empty()))
+        && let Some(id) = args["onSuccessSetIsDefault"]
+            .as_str()
+            .and_then(|id| resolve_id(id, ids))
     {
         let mut call = base;
         call["onSuccessSetIsDefault"] = id.into();
@@ -368,7 +372,10 @@ fn record_references(
         }
     }
     if method == "ContactCard/set" {
-        if let Some(books) = entry.get_mut("addressBookIds").and_then(Value::as_object_mut) {
+        if let Some(books) = entry
+            .get_mut("addressBookIds")
+            .and_then(Value::as_object_mut)
+        {
             let original = std::mem::take(books);
             for (key, value) in original {
                 let id = resolve_id(&key, ids).ok_or("addressBookIds")?;

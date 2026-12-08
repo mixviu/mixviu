@@ -584,7 +584,8 @@ async fn addressbook_sync(
     let Some(since) = super::parse_sync_token(parsed.sync_token.as_deref()) else {
         return Ok(super::invalid_sync_token());
     };
-    match crate::db::changelog::is_valid_state(&state.db.conn, account, "ContactCard", since).await {
+    match crate::db::changelog::is_valid_state(&state.db.conn, account, "ContactCard", since).await
+    {
         Ok(true) => {}
         Ok(false) => return Ok(super::invalid_sync_token()),
         Err(e) => {
@@ -636,7 +637,8 @@ async fn addressbook_sync(
     }
 
     let destroyed_ids = to_uuids(&changes.destroyed);
-    match crate::db::tombstone::lookup(&state.db.conn, account, "ContactCard", &destroyed_ids).await {
+    match crate::db::tombstone::lookup(&state.db.conn, account, "ContactCard", &destroyed_ids).await
+    {
         Ok(tombs) => {
             for t in tombs {
                 if t.collection_id != book_id {

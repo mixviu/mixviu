@@ -349,7 +349,8 @@ pub async fn contact_set(
             .await
             {
                 Ok(id) => {
-                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "created").await?;
+                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "created")
+                        .await?;
                     created_map.insert(
                         client_id.clone(),
                         serde_json::json!({ "id": id.to_string(), "uid": uid }),

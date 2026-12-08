@@ -731,7 +731,14 @@ pub async fn delete_contact(
         if changes > 0
             && let Some((addressbook_id, uid)) = ids
         {
-            crate::db::tombstone::insert(&tx, account_id, "ContactCard", id, &addressbook_id, &uid)?;
+            crate::db::tombstone::insert(
+                &tx,
+                account_id,
+                "ContactCard",
+                id,
+                &addressbook_id,
+                &uid,
+            )?;
         }
         tx.commit()?;
         Ok(changes > 0)

@@ -407,7 +407,11 @@ async fn dispatch(
         "AddressBook/set" => contact_card::call(db, account_id, method, args).await,
         "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
         "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
-        "ContactCard/get" | "ContactCard/query" | "ContactCard/queryChanges" | "ContactCard/set" | "ContactCard/copy" => contact_card::call(db, account_id, method, args).await,
+        "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => contact_card::call(db, account_id, method, args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,
