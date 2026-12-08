@@ -91,7 +91,8 @@ data behind two commands, `<app>.actions` (list) and
 `<app>.execute {id, params}`, with typed parameters. Menus, keybindings, the
 CLI and agents all end in the same `execute`. MCP is an edge adapter for AI
 clients, written in Mix. It exposes a few generic tools, never one tool per
-action, and never bypasses the Bus.
+action, and never bypasses the Bus. The wire rules are the
+[Bus application contract](bus-contract.md).
 
 **Boundaries.** The engines share only the Mix library and the Bus crate. No
 engine links another, and every other boundary is the Bus.
