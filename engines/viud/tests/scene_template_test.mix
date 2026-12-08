@@ -641,6 +641,39 @@ check($settings_state.changes($read, "size_top_plus")["shell.panels.top.thicknes
 check($settings_state.changes($read, "size_right_plus")["shell.panels.right.width_pct"] == 24, "side panel uses registry percent")
 check(deep_eq($settings_state.changes($read, "motion_slide"), {}), "retired motion command cannot write")
 check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "side panel displays its actual unit")
+-- Exercise the shipped reader with real reply shapes, including a successful
+-- reply with no error context and the first-read binding retarget.
+$settings_source = read_file($directory .. "/behaviour.mix")
+$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn refresh()")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/settings-reader.XXXXXXXX"]))
+try
+  $probe = '
+$state = {binding:{instance:"desktop",profile:"default"},read:nil}
+$calls = {retarget:false,count:0}
+fn call_fixture($target,$command,$args)
+  $calls.count=$calls.count+1
+  if $calls.retarget and $args.binding.instance=="desktop" then
+    return {ok:false,value:{context:{reply:{status:"wrong_target",binding:{instance:"example",profile:"default"}}}}}
+  end
+  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:{"appearance.scheme":"forest"}}}
+end
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a)}
+' .. $reader .. '
+for $retarget in [false,true]
+  $state.binding={instance:"desktop",profile:"default"};$state.read=nil
+  $calls.retarget=$retarget;$calls.count=0
+  $out=read_settings()
+  if not $out.ok or $state.read.revision!="7" or $calls.count!=($retarget ? 2 : 1) then raise("SETTINGS_READER","Successful reads and retargets must populate state without error-context access") end
+end
+print("PASS native settings reader success and binding retarget")
+'
+  write_file($tmp .. "/probe.mix",$probe)
+  $out=run_argv([$MIX,$tmp .. "/probe.mix"],{timeout:5})
+  print($out.stdout .. $out.stderr)
+  check($out.ok,"native settings reader boundary")
+finally
+  remove_dir($tmp)
+end
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),
