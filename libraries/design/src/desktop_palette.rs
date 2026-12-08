@@ -3,7 +3,8 @@
 use crate::colour_model::derivation::{gamut_map_oklch, linear_srgb_to_oklch};
 use crate::{LinearRgba, Scheme};
 
-/// Crimson is red; Sunset is orange. Retain lightness and accent chroma,
+/// Crimson is rose-magenta (350° family, approved by Mark 2026-12-09);
+/// Sunset is orange. Retain lightness and accent chroma,
 /// with a visible neutral tint on dim displays rather than a near-grey step.
 pub fn family_colour(scheme: Scheme, colour: LinearRgba, neutral: bool) -> LinearRgba {
     let hue = match scheme {
@@ -38,14 +39,20 @@ pub fn tile_ink(fill: LinearRgba) -> LinearRgba {
 mod tests {
     use super::*;
     #[test]
-    fn print_live_family_colours() {
+    fn live_family_colours_keep_approved_bytes() {
         let document = crate::parse_design_source(
             crate::SourceIdentity::new("family-colour-pin"),
             crate::EMBEDDED_DEFAULT_SOURCE,
         )
         .unwrap();
-        for scheme in [Scheme::Crimson, Scheme::Sunset] {
-            for mode in [crate::Mode::Light, crate::Mode::Dark] {
+        // Pin the accent and neutral anchor consumed by desktop_tint::seeds.
+        // These are the corrected live colours, not the historical source bytes.
+        for (scheme, mode, accent, background_rgb) in [
+            (Scheme::Crimson, crate::Mode::Light, [161, 10, 105, 255], [255, 214, 232, 255]),
+            (Scheme::Crimson, crate::Mode::Dark, [229, 51, 156, 255], [77, 44, 60, 255]),
+            (Scheme::Sunset, crate::Mode::Light, [173, 64, 37, 255], [255, 217, 207, 255]),
+            (Scheme::Sunset, crate::Mode::Dark, [238, 130, 102, 255], [80, 45, 36, 255]),
+        ] {
                 let crate::DesignCompileResult::Success(authored) = crate::compile_design_context(
                     &document,
                     crate::DesignContext {
@@ -62,13 +69,16 @@ mod tests {
                 } else {
                     "palette.background.2"
                 };
-                for (role, neutral) in [("palette.accent.default", false), (background, true)] {
-                    println!(
-                        "{scheme:?} {mode:?} {role}: {:?}",
-                        family_colour(scheme, primitives[role], neutral).to_srgba8()
+                for (role, neutral, expected) in [
+                    ("palette.accent.default", false, accent),
+                    (background, true, background_rgb),
+                ] {
+                    assert_eq!(
+                        family_colour(scheme, primitives[role], neutral).to_srgba8(),
+                        expected,
+                        "{scheme:?} {mode:?} {role}"
                     );
                 }
-            }
         }
     }
 
