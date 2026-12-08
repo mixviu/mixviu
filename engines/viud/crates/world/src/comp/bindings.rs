@@ -56,6 +56,7 @@ const BUS_FIRE_TTL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
 pub struct Bindings {
+    pub stop_agent: bool,
     /// The user-key layer, ahead of the table.
     pub user: UserKeys,
     /// User-key commands fired since start, and the last one.
@@ -158,6 +159,10 @@ impl Bindings {
         self.user_fired = self.user_fired.saturating_add(1);
         self.user_last = Some(fire.command);
         if fire.is_comp() {
+            if fire.command == "comp.agent.stop" {
+                self.stop_agent = true;
+                return;
+            }
             self.comp_fires.push(fire);
             return;
         }
@@ -428,6 +433,7 @@ pub fn key(
     bindings.fired = bindings.fired.saturating_add(1);
     bindings.last = Some(action.name());
     match action {
+        BindingAction::StopAgent => bindings.stop_agent = true,
         BindingAction::ToggleInterception => {
             let enabled = bindings
                 .state

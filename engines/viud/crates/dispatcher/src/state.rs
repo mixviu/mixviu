@@ -819,8 +819,8 @@ impl SeatHandler for Dispatch {
     }
 
     fn cursor_image(&mut self, seat: &Seat<Self>, image: CursorImageStatus) {
-        // Only the primary seat drives the visible cursor; the agent seat
-        // (`agent`) is routed nowhere yet.
+        // Only the primary seat accepts client cursor artwork. The agent
+        // cursor and label are compositor-owned, drawn by seat::pointer::draw.
         if *seat != self.seat.seat {
             return;
         }
