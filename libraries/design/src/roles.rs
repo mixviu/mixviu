@@ -178,14 +178,16 @@ mod tests {
                     result.candidate.dictionary().colours.primitives["palette.background.1"],
                 );
                 let accent = crate::resolved_accent(&result.candidate).unwrap();
-                let prompt = term_prompt(accent, bg);
-                let ratio = contrast_ratio(prompt.to_linear(), bg.to_linear());
+                let (_, prompt_surface, _) = crate::surface::shared(&result.candidate.dictionary().colours, mode);
+                let prompt_surface = SrgbColour::from_linear(prompt_surface);
+                let prompt = term_prompt(accent, prompt_surface);
+                let ratio = contrast_ratio(prompt.to_linear(), prompt_surface.to_linear());
                 println!(
                     "TERM_PROMPT {} {} {} {} {ratio:.3}",
                     scheme.name(),
                     mode.name(),
                     prompt.to_hex(),
-                    bg.to_hex()
+                    prompt_surface.to_hex()
                 );
                 assert!(ratio >= 4.5, "{scheme:?} {mode:?}: prompt {ratio}");
                 let hues = text_hues(bg);
