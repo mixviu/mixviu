@@ -124,6 +124,12 @@ fn load_catalogue($path)
     if $a.category != nil and not contains(["mixos-desktop", "mixos-server", "creative", "other"], $a.category) then
       raise("CATALOGUE", $path .. ": " .. $a.name .. ".category must be mixos-desktop, mixos-server, creative or other")
     end
+    if $a.signer != nil and (type($a.signer) != "string" or not re_match($a.signer, "^[0-9A-Fa-f]{40}$")) then
+      raise("CATALOGUE", $path .. ": " .. $a.name .. ".signer must be an OpenPGP primary key fingerprint (40 hex digits)")
+    end
+    if $a.signing_key != nil and (type($a.signing_key) != "string" or not re_match($a.signing_key, "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$") or $a.signer == nil) then
+      raise("CATALOGUE", $path .. ": " .. $a.name .. ".signing_key must be a release asset name, and needs signer")
+    end
     if $a.exec_wrapper != nil and not valid_wrapper($a.exec_wrapper) then
       raise("CATALOGUE", $path .. ": " .. $a.name .. ".exec_wrapper must be a list of 1 to 32 strings without control characters, the first an absolute path without =")
     end
@@ -134,6 +140,41 @@ fn load_catalogue($path)
     push($out, $a)
   end
   return $out
+end
+
+-- Catalogues shipped with MixViu (<releasesd>/catalogues/*.mx), in name
+-- order. An app may appear in only one of them. A missing directory is none.
+fn load_system($dir)
+  $out = []
+  $seen = []
+  if not is_dir($dir) then return $out end
+  for $f in sort(glob($dir .. "/*.mx"))
+    for $a in load_catalogue($f)
+      if contains($seen, $a.name) then raise("CATALOGUE", $f .. ": " .. $a.name .. " is already in another shipped catalogue") end
+      push($seen, $a.name)
+      $a.source = "system"
+      push($out, $a)
+    end
+  end
+  return $out
+end
+
+-- The user's catalogue first; a shipped entry is added unless the user's
+-- catalogue names the same app (the user's entry wins).
+fn merge_catalogues($user, $system)
+  $names = map($user, fn($a) = $a.name)
+  return concat($user, filter($system, fn($a) = not contains($names, $a.name)))
+end
+
+-- Where entries, icons and MIME types are linked. With no root override this
+-- is the session's own data home (XDG_DATA_HOME when absolute), because that
+-- is where the desktop's application registry looks; a desk whose session
+-- data home is not ~/.local/share otherwise never sees the app (found on the
+-- staging desk, 2026-12-08). With an explicit root (a container view), <root>/share.
+fn _default_share($over, $root)
+  if $over.root != nil or env("MIX_RELEASESD_ROOT") != "" then return $root .. "/share" end
+  $x = env("XDG_DATA_HOME")
+  return if starts_with($x, "/") then $x else $root .. "/share" end
 end
 
 fn _github_token()
@@ -164,7 +205,7 @@ fn new_context($over)
     root: $root,
     opt_dir: $root .. "/opt",
     view_opt: ($over.view ?? _env_or("MIX_RELEASESD_VIEW", $root)) .. "/opt",
-    share_dir: $over.share ?? _env_or("MIX_RELEASESD_SHARE", $root .. "/share"),
+    share_dir: $over.share ?? _env_or("MIX_RELEASESD_SHARE", _default_share($over, $root)),
     bin_dir: $over.bin ?? _env_or("MIX_RELEASESD_BIN", $root .. "/bin"),
     state_dir: $over.state ?? _env_or("MIX_RELEASESD_STATE", $state_home .. "/mixos/releases"),
     catalogue_path: $over.catalogue ?? _env_or("MIX_RELEASESD_CATALOGUE", $config_home .. "/mixos/releases.mx"),
@@ -173,7 +214,8 @@ fn new_context($over)
     arch_re: if $arch == "x86_64" then "(x86_64|amd64|x64)" elif $arch == "aarch64" then "(aarch64|arm64)" else $arch end,
     token: if $over.offline then nil else _github_token() end
   }
-  $ctx.catalogue = load_catalogue($ctx.catalogue_path)
+  $ctx.system_dir = $over.system ?? _env_or("MIX_RELEASESD_SYSTEM", dirname(script_path() ?? "/nonexistent/x") .. "/catalogues")
+  $ctx.catalogue = merge_catalogues(load_catalogue($ctx.catalogue_path), load_system($ctx.system_dir))
   if uid() != 0 then mkdir($ctx.state_dir, {parents: true}) end
   return $ctx
 end
@@ -322,6 +364,61 @@ fn verify($tar_path, $tar, $sums, $sums_path)
   end
   if len($proofs) == 0 then raise("UNVERIFIABLE", $tar.name .. ": the release publishes no digest and no checksum file") end
   return {sha256: $got, proofs: $proofs}
+end
+
+-- OpenPGP, for apps whose catalogue entry pins a `signer`: the release's key
+-- (`signing_key`, default release-signing-key.asc) is imported into a
+-- throwaway GnuPG home, and a signature counts only when gpg reports
+-- VALIDSIG with the pinned primary fingerprint as its last field. Every
+-- signature present must pass, and at least one of <tarball>.asc or the
+-- checksum file's .asc must exist: a signed checksum file covers the tarball
+-- because verify() has already matched the tarball against it. gpg is a
+-- tier-3 edge tool (Mix has no OpenPGP verify).
+fn _signed_by($home, $sig, $data, $signer)
+  $r = run_argv(["gpg", "--homedir", $home, "--batch", "--no-tty", "--status-fd", "1", "--verify", $sig, $data], {timeout: 60})
+  if not $r.ok then return false end
+  for $l in lines($r.stdout ?? "")
+    if starts_with($l, "[GNUPG:] VALIDSIG ") then
+      $f = fields($l)
+      if upper($f[len($f) - 1]) == upper($signer) then return true end
+    end
+  end
+  return false
+end
+
+fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
+  $key_name = $app.signing_key ?? "release-signing-key.asc"
+  $find = fn($n) = filter($assets, fn($a) = $a.name == $n)
+  $key = $find($key_name)
+  if len($key) != 1 then raise("UNVERIFIABLE", $app.name .. ": the release has no " .. $key_name .. " for the pinned signer") end
+  $pairs = []
+  $tsig = $find($tar.name .. ".asc")
+  if len($tsig) == 1 then push($pairs, [$tsig[0], $tar_path]) end
+  if $sums != nil then
+    $ssig = $find($sums.name .. ".asc")
+    if len($ssig) == 1 then push($pairs, [$ssig[0], $sums_path]) end
+  end
+  if len($pairs) == 0 then raise("UNVERIFIABLE", $app.name .. ": neither " .. $tar.name .. ".asc nor a signed checksum file") end
+  if which("gpg") == nil then raise("UNVERIFIABLE", $app.name .. " is signed: gpg is required to verify it") end
+  $home = $dl .. "/gnupg"
+  mkdir($home)
+  $c = run_argv(["chmod", "700", $home])
+  try
+    $kp = $dl .. "/" .. basename($key[0].name)
+    fetch($key[0].url, $kp, _cap($key[0], 1048576))
+    $imp = run_argv(["gpg", "--homedir", $home, "--batch", "--no-tty", "--import", $kp], {timeout: 60})
+    if not $imp.ok then raise("SIGNATURE", $app.name .. ": " .. $key_name .. " does not import") end
+    $proofs = []
+    for $p in $pairs
+      $sp = $dl .. "/" .. basename($p[0].name)
+      fetch($p[0].url, $sp, _cap($p[0], 65536))
+      if not _signed_by($home, $sp, $p[1], $app.signer) then raise("SIGNATURE", $app.name .. ": " .. $p[0].name .. " is not a valid signature by " .. $app.signer) end
+      push($proofs, "openpgp:" .. upper($app.signer) .. ":" .. $p[0].name)
+    end
+    return $proofs
+  finally
+    $k = run_argv(["gpgconf", "--homedir", $home, "--kill", "all"], {timeout: 10})
+  end
 end
 
 -- Lexical normalisation of an absolute path ("." and ".." resolved).
@@ -650,6 +747,22 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
     if len(glob($top .. "/bin/*")) == 0 then raise("LAYOUT", basename($tar_path) .. " has no bin/ directory: not a prefix tarball") end
     validate_prefix($top)
     check_entries($app, $top)
+    -- Shared libraries this host lacks (e.g. libasound for an app that plays
+    -- sound): recorded with the proof so a front end can say so; not fatal,
+    -- the app may still start. ldd is a glibc edge tool.
+    $missing = []
+    if which("ldd") != nil then
+      for $b in glob($top .. "/bin/*")
+        $l = run_argv(["ldd", $b], {timeout: 30})
+        for $line in lines($l.stdout ?? "")
+          if contains($line, "=> not found") then
+            $lib = fields($line)[0]
+            if not contains($missing, $lib) then push($missing, $lib) end
+          end
+        end
+      end
+    end
+    $proof.missing_libs = $missing
     if is_dir($dest) then remove_dir($dest) end
     write_atomic($appdir .. "/.verified-" .. $version .. ".json", json_encode($proof))
     rename($top, $dest)
@@ -835,6 +948,7 @@ fn install($ctx, $app, $tag)
       fetch($sums.url, $sp, _cap($sums, $MAX_SUMS))
     end
     $v = verify($tp, $tar, $sums, $sp)
+    if $app.signer != nil then $v.proofs = concat($v.proofs, verify_signer($app, $rel.assets, $dl, $tar, $tp, $sums, $sp)) end
     return install_tarball($ctx, $app, $version, $tp, {asset: $tar.name, sha256: $v.sha256, proofs: $v.proofs, tag: $rel.tag})
   finally
     remove_dir($dl)
@@ -930,7 +1044,7 @@ fn row($ctx, $app)
     elif $inst == nil then "not installed"
     elif $inst == $latest then "current"
     else "update" end
-  return {app: $app.name, repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
+  return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
     published: if $st.latest != nil then slice($st.latest.published ?? "", 0, 10) else nil end,
     checked: $st.checked, status: $status}
 end
