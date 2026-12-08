@@ -883,10 +883,15 @@ pub struct EventSourceParams {
     pub ping: Option<u64>,
 }
 
-fn empty_ping_is_absent<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+fn empty_ping_is_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
     use serde::Deserialize;
     let value = Option::<String>::deserialize(deserializer)?;
-    value.filter(|v| !v.is_empty()).map(|v| v.parse().map_err(serde::de::Error::custom)).transpose()
+    value
+        .filter(|v| !v.is_empty())
+        .map(|v| v.parse().map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 /// GET /jmap/eventsource — Server-Sent Events for state changes (RFC 8620 §7.3).

@@ -452,11 +452,16 @@ pub async fn set(
             let mut new_name: Option<String> = None;
             if let Some(v) = patch_obj.get("name") {
                 match v.as_str() {
-                    Some(s) if !s.is_empty() && s.len() <= MAX_MAILBOX_NAME_BYTES => new_name = Some(s.to_string()),
+                    Some(s) if !s.is_empty() && s.len() <= MAX_MAILBOX_NAME_BYTES => {
+                        new_name = Some(s.to_string())
+                    }
                     Some(_) => {
                         not_updated.insert(
                             id_str.clone(),
-                            set_error_invalid_properties("name", "must be non-empty and at most 255 UTF-8 octets"),
+                            set_error_invalid_properties(
+                                "name",
+                                "must be non-empty and at most 255 UTF-8 octets",
+                            ),
                         );
                         continue;
                     }

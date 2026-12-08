@@ -251,7 +251,9 @@ pub(crate) fn inspect_projected<T: Send>(
         std::thread::Builder::new()
             .name("maild-mime".into())
             .stack_size(64 * 1024 * 1024)
-            .spawn_scoped(scope, || inspect_inner(data, selected, body_values, project))
+            .spawn_scoped(scope, || {
+                inspect_inner(data, selected, body_values, project)
+            })
             .map_err(|e| Error::Unreadable(format!("MIME thread: {e}")))?
             .join()
             .map_err(|_| Error::Unreadable("MIME worker panicked".into()))?

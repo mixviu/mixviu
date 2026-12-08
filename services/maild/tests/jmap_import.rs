@@ -145,16 +145,34 @@ async fn session_and_download_contract() {
     assert_eq!(new.headers()["x-content-type-options"], "nosniff");
     assert_eq!(new.headers()["content-security-policy"], "sandbox");
     assert_eq!(new.bytes().await.unwrap(), bytes);
-    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
-    let got = f.call("Email/get",json!({"ids":[imported["created"]["a"]["id"]],"properties":["blobId"]})).await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[imported["created"]["a"]["id"]],"properties":["blobId"]}),
+        )
+        .await;
     let hash = got["list"][0]["blobId"].as_str().unwrap();
     for id in [blob.as_str(), hash] {
-        let html = request(format!("/jmap/download/1/{id}?accept=text%2Fhtml")).send().await.unwrap();
+        let html = request(format!("/jmap/download/1/{id}?accept=text%2Fhtml"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(html.status(), 200);
         assert_eq!(html.headers()["content-type"], "text/html");
         assert_eq!(html.headers()["x-content-type-options"], "nosniff");
         assert_eq!(html.headers()["content-security-policy"], "sandbox");
-        assert!(html.headers()["content-disposition"].to_str().unwrap().starts_with("attachment;"));
+        assert!(
+            html.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .starts_with("attachment;")
+        );
     }
     let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
         .send()
@@ -190,9 +208,16 @@ async fn legacy_using_and_eventsource_ping_contract() {
     assert_eq!(response["methodResponses"][0][0], "Mailbox/get");
     assert!(!response["sessionState"].as_str().unwrap().is_empty());
     for ping in ["0", "", "1"] {
-        let mut response = f.client.get(format!("{}/jmap/eventsource?types=*&closeafter=state&ping={ping}",f.url))
+        let mut response = f
+            .client
+            .get(format!(
+                "{}/jmap/eventsource?types=*&closeafter=state&ping={ping}",
+                f.url
+            ))
             .basic_auth("alice@example.com", Some("password"))
-            .send().await.unwrap();
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200, "ping={ping}");
         let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
         if ping == "1" {
@@ -208,12 +233,26 @@ async fn mailbox_names_enforce_advertised_octet_limit() {
     let f = Fixture::new().await;
     let boundary = format!("{}a", "é".repeat(127));
     let long = "é".repeat(128);
-    let created = f.call("Mailbox/set",json!({"create":{"ok":{"name":boundary},"long":{"name":long}}})).await;
-    let id = created["created"]["ok"]["id"].as_str().expect("255-octet name accepted");
+    let created = f
+        .call(
+            "Mailbox/set",
+            json!({"create":{"ok":{"name":boundary},"long":{"name":long}}}),
+        )
+        .await;
+    let id = created["created"]["ok"]["id"]
+        .as_str()
+        .expect("255-octet name accepted");
     assert_eq!(created["notCreated"]["long"]["type"], "invalidProperties");
-    let update = f.call("Mailbox/set",json!({"update":{id:{"name":long}}})).await;
+    let update = f
+        .call("Mailbox/set", json!({"update":{id:{"name":long}}}))
+        .await;
     assert_eq!(update["notUpdated"][id]["type"], "invalidProperties");
-    let update = f.call("Mailbox/set",json!({"update":{id:{"name":"x".repeat(255)}}})).await;
+    let update = f
+        .call(
+            "Mailbox/set",
+            json!({"update":{id:{"name":"x".repeat(255)}}}),
+        )
+        .await;
     assert!(update["updated"].as_object().unwrap().contains_key(id));
 }
 
@@ -232,7 +271,9 @@ async fn email_get_header_contract() {
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
     assert!(email.get("headers").is_none(), "headers are opt-in");
-    let selected = f.call("Email/get", json!({"ids":[id],"properties":["headers"]})).await;
+    let selected = f
+        .call("Email/get", json!({"ids":[id],"properties":["headers"]}))
+        .await;
     let headers = selected["list"][0]["headers"].as_array().unwrap();
     assert_eq!(headers[0]["name"], "Date");
     let repeat: Vec<_> = headers
@@ -263,9 +304,17 @@ async fn email_get_header_contract() {
     assert!(email["date"].is_string());
     assert_eq!(email["preview"], "Hello café");
     assert_eq!(email["hasAttachment"], false);
-    let extras = f.call("Email/get", json!({"ids":[id],"properties":["date","spamScore","spamVerdict"]})).await;
+    let extras = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":["date","spamScore","spamVerdict"]}),
+        )
+        .await;
     for key in ["date", "spamScore", "spamVerdict"] {
-        assert!(extras["list"][0].as_object().unwrap().contains_key(key), "{key}");
+        assert!(
+            extras["list"][0].as_object().unwrap().contains_key(key),
+            "{key}"
+        );
     }
     let bad = f
         .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))

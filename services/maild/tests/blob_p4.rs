@@ -743,11 +743,29 @@ async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messag
         } else if failure == "unreadable" {
             std::fs::remove_file(&path).unwrap();
         }
-        for properties in [Value::Null, json!(["subject", "from", "to", "preview", "hasAttachment", "headers", "undecodable"])] {
-            let got = jmap::email::get(&state.db, &state.mailstore, 1, json!({
-                "ids":[good1.0.to_string(),id.0.to_string(),good2.0.to_string()],
-                "properties":properties,"fetchTextBodyValues":true
-            })).await.unwrap();
+        for properties in [
+            Value::Null,
+            json!([
+                "subject",
+                "from",
+                "to",
+                "preview",
+                "hasAttachment",
+                "headers",
+                "undecodable"
+            ]),
+        ] {
+            let got = jmap::email::get(
+                &state.db,
+                &state.mailstore,
+                1,
+                json!({
+                    "ids":[good1.0.to_string(),id.0.to_string(),good2.0.to_string()],
+                    "properties":properties,"fetchTextBodyValues":true
+                }),
+            )
+            .await
+            .unwrap();
             assert_eq!(got["list"].as_array().unwrap().len(), 3, "{failure}");
             let row = &got["list"][1];
             assert_eq!(row["id"], id.0.to_string());
@@ -764,8 +782,10 @@ async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messag
             } else {
                 assert_eq!(row["headers"], json!([]));
             }
-            assert_eq!(got["list"][0]["subject"], "good1");
-            assert_eq!(got["list"][2]["subject"], "good2");
+            assert_eq!(got["list"][0]["id"], good1.0.to_string());
+            assert_eq!(got["list"][2]["id"], good2.0.to_string());
+            assert_eq!(got["list"][0]["preview"], "one");
+            assert_eq!(got["list"][2]["preview"], "two");
         }
     }
 }
