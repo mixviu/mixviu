@@ -437,7 +437,7 @@ mod tests {
                 assert!(ratio >= 2.5, "{scheme:?}/{mode:?}: {ratio}");
                 let inactive = design::roles::window_border_inactive(d, mode);
                 let inactive_ratio = design::roles::ratio(inactive, background);
-                let half_ratio = design::roles::ratio(
+                let quarter_ratio = design::roles::ratio(
                     design::roles::gamma(background, border, 0.25),
                     background,
                 );
@@ -455,7 +455,7 @@ mod tests {
                     assert_eq!(chrome.palette.window_border_inactive, srgba(inactive));
                 }
                 println!(
-                    "WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6} inactive={:?} inactive_contrast={inactive_ratio:.6} half_contrast={half_ratio:.6}",
+                    "WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6} inactive={:?} inactive_contrast={inactive_ratio:.6} quarter_contrast={quarter_ratio:.6}",
                     border.to_srgba8(),
                     background.to_srgba8(),
                     inactive.to_srgba8()

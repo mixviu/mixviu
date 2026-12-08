@@ -68,6 +68,13 @@ fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     for row in [&ar, &br, &ar] {
         bus.call("comp.window.focus", target(row));
         pump_patterns(&mut [&mut a, &mut b]);
+        for other in [&ar, &br] {
+            fullscreen_security::authority_fixture(
+                &process,
+                &mut a,
+                json!({"id":other["id"],"outline_activation":other["id"] != row["id"]}),
+            );
+        }
         let state = bus.call("comp.windows.list", json!({}));
         let focused = state["windows"]
             .as_array()
