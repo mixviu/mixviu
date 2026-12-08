@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+include "h_pim_mail.mix"
+
+$js = { downloadUrl: "https://mail.example.com/jmap/download/{accountId}/{blobId}?name={name}&accept={type}", primaryAccounts: { "urn:ietf:params:jmap:mail": "42" } }
+$got = m_download_href($js, "B+%?", "café & {type}.txt", "text/plain")
+$want = "/jmap/download/42/B%2B%25%3F?name=caf%C3%A9%20%26%20%7Btype%7D.txt&accept=text%2Fplain"
+if $got != $want then
+  die("downloadUrl expansion: " .. $got)
+end
+$js.downloadUrl = "https://mail.example.com/jmap/blob/{blobId}"
+if m_download_href($js, "B+", "name", "text/plain") != "/jmap/blob/B%2B" then
+  die("legacy downloadUrl fallback")
+end
+print("attachment URL tests passed")
