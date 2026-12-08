@@ -24,8 +24,8 @@ pub fn family_colour(scheme: Scheme, colour: LinearRgba, neutral: bool) -> Linea
 
 /// Strong neutral label ink, chosen against the actual quantised tile fill.
 pub fn tile_ink(fill: LinearRgba) -> LinearRgba {
-    let dark = crate::roles::from_bytes([17, 17, 17, 255]);
-    let light = crate::roles::from_bytes([250, 250, 250, 255]);
+    let dark = crate::roles::from_bytes([0, 0, 0, 255]);
+    let light = crate::roles::from_bytes([255, 255, 255, 255]);
     if crate::roles::ratio(dark, fill) >= crate::roles::ratio(light, fill) {
         dark
     } else {
