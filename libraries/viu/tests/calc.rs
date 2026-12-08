@@ -1118,24 +1118,66 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
             assert_eq!(view.model()["keys"]["7"]["border"], "design.control.border");
             for _ in 0..4 {
-                ctx.run_ui(egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.,560.))),
-                    ..Default::default()
-                }, |ui| { view.show(ui); }).drop_without_applying_deltas();
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 560.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
             }
             let key = view.geometry["key-7"];
             for down in [false, true] {
                 let mut events = vec![egui::Event::PointerMoved(key.center())];
-                if down { events.push(egui::Event::PointerButton { pos:key.center(),button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE }); }
-                let output = ctx.run_ui(egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(380.,560.))),
-                    events, ..Default::default()
-                }, |ui| { view.show(ui); });
+                if down {
+                    events.push(egui::Event::PointerButton {
+                        pos: key.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 560.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                );
                 let expected = if down { fill } else { hover };
                 assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect == key && r.fill == expected)),"{scheme}/{mode} down={down}: missing native row fill");
                 output.drop_without_applying_deltas();
             }
-            ctx.run_ui(egui::RawInput { events:vec![egui::Event::PointerGone,egui::Event::PointerButton { pos:key.center(),button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE }],..Default::default() }, |ui| { view.show(ui); }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerGone,
+                        egui::Event::PointerButton {
+                            pos: key.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
         }
     }
 }
