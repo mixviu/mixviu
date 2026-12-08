@@ -34052,7 +34052,7 @@ mod ssh_helpers_tests {
             )])])
             .unwrap()
             .unwrap();
-            let Value::Map(result) = result else {
+            let Value::Map(ref result) = result else {
                 panic!("expected process result")
             };
             assert_eq!(result.get("ok"), Some(&Value::Bool(true)));
