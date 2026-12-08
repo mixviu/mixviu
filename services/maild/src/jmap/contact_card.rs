@@ -33,7 +33,8 @@ fn rows(c: &Connection, a: i32, books: bool) -> Result<Vec<Value>> {
             v.as_object_mut().unwrap().retain(|k,_| k != davproto::vcard::RAW_VCARD_KEY && (CARD.contains(&k.as_str()) || k.contains(':')));
             v["id"]=r.get::<_,String>(0)?.into();
             v["uid"]=r.get::<_,String>(2)?.into();
-            v["addressBookIds"]=json!({r.get::<_,String>(1)?:true});
+            let book: String = r.get(1)?;
+            v["addressBookIds"]=json!({book:true});
             Ok(v)
         })?.collect::<rusqlite::Result<Vec<_>>>()?)
     }
