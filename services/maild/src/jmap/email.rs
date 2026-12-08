@@ -178,9 +178,9 @@ fn apply_email_properties(
         if p == "id" {
             continue;
         }
-        if let Some(v) = map.get(p) {
-            out.insert(p.clone(), v.clone());
-        }
+        // A valid RFC property may be unavailable for this message (e.g.
+        // unreadable MIME); retain the requested key with a null value.
+        out.insert(p.clone(), map.get(p).cloned().unwrap_or(serde_json::Value::Null));
     }
     serde_json::Value::Object(out)
 }
@@ -430,6 +430,67 @@ fn header_projection(
     projection
 }
 
+/// Build the outer MIME tree from the already parsed message and the existing
+/// bounded walk's decoded sizes. Embedded messages remain opaque body parts.
+fn body_structure(
+    message: &mail_parser::Message<'_>,
+    index: u32,
+    path: String,
+    item: ItemId,
+    hash: &BlobHash,
+    parts: &std::collections::HashMap<&str, &crate::attachments::Part>,
+) -> serde_json::Value {
+    use mail_parser::{MimeHeaders, PartType};
+    let part = &message.parts[index as usize];
+    let ct = part.content_type();
+    let multipart = matches!(part.body, PartType::Multipart(_));
+    let inspected = parts.get(path.as_str());
+    let mime = ct.map(|ct| format!("{}/{}", ct.c_type, ct.c_subtype.as_deref().unwrap_or("octet-stream")))
+        .unwrap_or_else(|| inspected.map_or("text/plain", |p| p.mime.as_str()).to_owned())
+        .to_ascii_lowercase();
+    let headers: Vec<_> = part.headers.iter().map(|h| {
+        let field = &message.raw_message[h.offset_field as usize..h.offset_end as usize];
+        let colon = field.iter().position(|b| *b == b':').unwrap_or(field.len());
+        serde_json::json!({
+            "name": String::from_utf8_lossy(&field[..colon]),
+            "value": String::from_utf8_lossy(&field[(colon + 1).min(field.len())..]).trim_end_matches(['\r', '\n']).replace('\0', ""),
+        })
+    }).collect();
+    let charset = if mime.starts_with("text/") || ct.is_none() {
+        Some(ct.and_then(|ct| ct.attribute("charset")).unwrap_or("us-ascii"))
+    } else { None };
+    let language = match part.content_language() {
+        HeaderValue::Text(s) => Some(vec![s.as_ref()]),
+        HeaderValue::TextList(list) => Some(list.iter().map(|s| s.as_ref()).collect()),
+        _ => None,
+    };
+    let children = match &part.body {
+        PartType::Multipart(children) => Some(children.iter().enumerate().map(|(n, child)| {
+            body_structure(message, *child, format!("{path}.{}", n + 1), item, hash, parts)
+        }).collect::<Vec<_>>()),
+        _ => None,
+    };
+    let blob = inspected.filter(|p| !p.undecodable).map(|_| crate::attachments::PartBlobId {
+        item, message_hash: *hash, part: path.clone(),
+    }.to_string());
+    let mut value = serde_json::json!({
+        "partId": if multipart { None } else { Some(path) },
+        "blobId": if multipart { None } else { blob },
+        "size": inspected.map_or(0, |p| p.size),
+        "headers": headers,
+        "name": part.attachment_name(),
+        "type": mime,
+        "charset": charset,
+        "disposition": part.content_disposition().map(|d| d.c_type.to_ascii_lowercase()),
+        "cid": part.content_id(),
+        "language": language,
+        "location": part.content_location(),
+        "subParts": children,
+    });
+    if inspected.is_some_and(|p| p.undecodable) { value["undecodable"] = serde_json::json!(true); }
+    value
+}
+
 /// Email/get — returns email metadata and optionally body values.
 pub async fn get(
     _db: &Db,
@@ -518,7 +579,7 @@ pub async fn get(
                     | "hasAttachment"
                     | "spamScore"
                     | "spamVerdict"
-                    | "undecodable"
+                    | "bodyStructure"
                     | "attachments"
                     | "textBody"
                     | "htmlBody"
@@ -648,6 +709,9 @@ pub async fn get(
     let include_headers = properties
         .as_ref()
         .is_some_and(|p| p.iter().any(|p| p == "headers"));
+    let include_structure = properties
+        .as_ref()
+        .is_some_and(|p| p.iter().any(|p| p == "bodyStructure"));
     let inspect_mime = fetch_text
         || fetch_html
         || properties.as_ref().is_none_or(|p| {
@@ -655,6 +719,7 @@ pub async fn get(
                 matches!(
                     p.as_str(),
                     "hasAttachment"
+                        | "bodyStructure"
                         | "attachments"
                         | "textBody"
                         | "htmlBody"
@@ -700,13 +765,23 @@ pub async fn get(
             // large Email/get. Parsing and file reads stay off the async loop.
             let ms = mailstore.clone();
             let hash = record.blob_hash;
+            let item = record.id;
             let result = tokio::task::spawn_blocking(move || {
                 let data = crate::attachments::read_message(&ms, &hash)?;
                 crate::attachments::inspect_projected(
                     &data,
                     None,
                     fetch_text || fetch_html,
-                    |message| header_projection(&data, message, include_headers),
+                    |message, inspection| {
+                        let mut projection = header_projection(&data, message, include_headers);
+                        if include_structure {
+                            let parts = inspection.parts.iter().map(|p| (p.path.as_str(), p)).collect();
+                            projection["bodyStructure"] = body_structure(
+                                message, 0, "1".into(), item, &hash, &parts,
+                            );
+                        }
+                        projection
+                    },
                 )
             })
             .await
