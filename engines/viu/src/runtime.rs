@@ -2165,7 +2165,9 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        let refresh = tokio::time::timeout(Duration::from_secs(1), requests.recv())
+        // A notification can arrive while the boot inventory is outstanding;
+        // its coalesced refresh follows that bounded request.
+        let refresh = tokio::time::timeout(Duration::from_secs(5), requests.recv())
             .await
             .unwrap()
             .unwrap();
