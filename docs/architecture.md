@@ -3,7 +3,7 @@
 ## Agent input
 
 viud keeps `seat0` unchanged and offers the independent `agent` Wayland seat
-only to opted-in executables. settingsd owns `agent_seat.default` (false),
+to shell layer surfaces and opted-in app executables. settingsd owns `agent_seat.default` (false),
 `agent_seat.allow` (["viu"]) and `agent_seat.deny` ([]). Deny wins over allow,
 then the global default applies. Names are executable basenames resolved from
 the client's credentials and `/proc/<pid>/exe`, never app IDs or directories.
@@ -11,12 +11,29 @@ If the executable is unknown, `allows(None)` follows the global default.
 Xwayland never receives the seat; in-process testkit clients always do.
 The embedded defaults apply before the first settingsd snapshot.
 
-The decision is fixed on the client's first registry fetch: **applies the next
+App eligibility is fixed on the client's first registry fetch: **applies the next
 time the app starts**. This avoids GTK3's conflicting first/last seat lookups
 breaking Firefox tab and bookmark drags. `comp.windows.list` and the snapshot
 report `agent_seat: true|false` per window. `comp.input.*` targeting a window
 without it refuses `seat_unavailable` with the seat, window and setting to
 change, including output hit tests. There is no fallback to `seat0`.
+Shell surfaces need no executable opt-in: once a client creates a layer role,
+viud advertises the same agent Seat to it. App windows on that connection still
+follow executable policy. Layer-rooted popups and subsurfaces inherit shell access.
+The layer host binds each seat's devices, retaining separate focus, holds,
+modifiers and repeat timers for them.
+
+Both seats use the compositor's binding and hot-corner policy. Each has its own
+pressed keys, repeats, corner dwell detector and corner button ownership over
+the same configuration. Corner events include `seat: "human"|"agent"`.
+Binding actions retain the invoking seat; pinning from a corner focuses the
+panel on that seat. Agent input never substitutes the human seat handle.
+
+Both seats resolve output edges through the same extent policy and teleport
+geometry. Monitor-zone ownership is per seat, so an agent crossing cannot
+change the human pointer's output or next crossing. Camera edge-panning is
+currently disabled for both seats because the engine pins its camera to
+identity; the active edge behaviour is monitor crossing or clamping.
 
 Prefs → Applications → Agent seat offers the global switch and per-executable
 Allowed, Denied or Follow the default choices. Add a basename in the text field;

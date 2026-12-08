@@ -77,12 +77,11 @@ use crate::wayland::{Dispatch2, GlobalDispatch2};
 
 pub use self::{
     keyboard::KeyboardUserData,
-    pointer::{CURSOR_IMAGE_ROLE, PointerUserData},
+    pointer::{PointerUserData, CURSOR_IMAGE_ROLE},
     touch::TouchUserData,
 };
 
 use wayland_server::{
-    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
     backend::{ClientId, GlobalId, ObjectId},
     protocol::{
         wl_keyboard::WlKeyboard,
@@ -91,6 +90,7 @@ use wayland_server::{
         wl_surface,
         wl_touch::WlTouch,
     },
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
 
 use super::compositor::CompositorHandler;
@@ -212,6 +212,28 @@ impl<D: SeatHandler + 'static> SeatState<D> {
 }
 
 impl<D: SeatHandler + 'static> Seat<D> {
+    /// Advertise this same seat through an additional filtered global.
+    ///
+    /// This lets a compositor admit a client after its surface role is known,
+    /// without creating another seat or changing its focus, grabs or capabilities.
+    /// The caller owns the returned global's lifetime.
+    pub fn advertise_with_filter(
+        &self,
+        display: &DisplayHandle,
+        filter: impl Fn(&Client) -> bool + Send + Sync + 'static,
+    ) -> GlobalId
+    where
+        D: GlobalDispatch<WlSeat, SeatGlobalData<D>>,
+    {
+        display.create_global::<D, WlSeat, _>(
+            9,
+            SeatGlobalData {
+                arc: self.arc.clone(),
+                filter: Box::new(filter),
+            },
+        )
+    }
+
     /// Checks whether a given [`WlSeat`] is associated with this [`Seat`]
     pub fn owns(&self, seat: &wl_seat::WlSeat) -> bool {
         let inner = self.arc.inner.lock().unwrap();

@@ -174,6 +174,11 @@ fn furniture_events_carry_output_context() {
 }
 
 #[test]
+fn agent_corner_pins_and_docks_the_native_panel_with_seat_attribution() {
+    run_case("agent-seat");
+}
+
+#[test]
 fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     run_case("normal");
 }
@@ -265,6 +270,13 @@ fn run_case(case: &str) {
                         serde_json::json!(true),
                     ),
                 ])
+            } else if matches!(case, "agent-seat" | "output-context") {
+                // Shell layers are public even when the host executable's app
+                // windows are explicitly denied agent-seat sharing.
+                settings::registry::Values::from([(
+                    "agent_seat.deny".into(),
+                    serde_json::json!(["viu"]),
+                )])
             } else {
                 Default::default()
             },

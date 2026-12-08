@@ -7,12 +7,17 @@
 //!   meets the same bindings, corners, edge pan and focus policy as a device.
 //!   A `{window}`-targeted button skips the device hit-test: the focus command
 //!   already applied the raise policy.
-//! - AGENT seat (`agent`): events go straight to that seat's own
-//!   smithay handles, hit-tested by the engine's `surface_under_filtered` in host-Space
-//!   coordinates. The agent pointer has compositor-owned cursor artwork; its
+//! - AGENT seat (`agent`): keys and buttons enter the seat-parametric
+//!   synthetic handlers, with independent binding and corner ownership. Hits use
+//!   the engine's `surface_under_filtered` in host-Space coordinates.
+//!   The agent pointer has compositor-owned cursor artwork; its
 //!   position is what injection last put there. Refusals are policy
 //!   `agent`'s, fed the facts read here.
-//!   Clients opt in through settingsd's `agent_seat.*`; changes apply the next
+//!   App windows opt in through settingsd's `agent_seat.*`; shell layers are public.
+//!   Extents use the device policy and teleport geometry before hit admission,
+//!   retaining the agent's own zone. Camera edge-pan is disabled for both seats
+//!   while the engine's camera is pinned to identity; edges cross or clamp.
+//!   Executable policy changes apply the next
 //!   time the app starts. A window without the advertised seat refuses
 //!   `seat_unavailable`, never falls back to seat0. Read `windows.*.agent_seat`.
 //!
@@ -134,32 +139,76 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 /// bumps the agent epoch and answers the agent's runs `input_cleared`.
 pub fn clear_agent(lp: &mut Loop) {
     dismiss_agent_popups(lp);
+    lp.inner.comp.corners.cancel_agent();
+    lp.state.seat.agent_corner_engaged = false;
+    lp.state.seat.agent_constraint_deferred = false;
+    lp.state.seat.agent_unlock_restoration_location = None;
+    lp.state.deferred.retain(|event| {
+        !matches!(
+            event,
+            dispatcher::state::deferred::Deferred::PointerRestore {
+                seat: SeatKind::Agent,
+                ..
+            }
+        )
+    });
+    lp.inner
+        .comp
+        .panels
+        .focus_owed
+        .retain(|_, claim| claim.2 != SeatKind::Agent);
     let Some(agent) = lp.state.seat.agent.clone() else {
+        lp.inner.comp.bindings.clear_agent();
         return;
     };
     let time = now_ms(lp);
     if let Some(keyboard) = agent.get_keyboard() {
         keyboard.unset_grab(&mut lp.state);
         for key in keyboard.pressed_keys() {
+            let bindings = lp.inner.comp.bindings.for_seat_mut(SeatKind::Agent);
+            let swallowed = bindings.user.is_swallowed(key.raw())
+                || bindings
+                    .state()
+                    .is_some_and(|state| state.is_intercepted(key.raw()));
             keyboard.input::<(), _>(
                 &mut lp.state,
                 key,
                 KeyState::Released,
                 SERIAL_COUNTER.next_serial(),
                 time,
-                |_, _, _| FilterResult::Forward,
+                |_, _, _| {
+                    if swallowed {
+                        FilterResult::Intercept(())
+                    } else {
+                        FilterResult::Forward
+                    }
+                },
             );
         }
         keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
     }
     pointer_off(lp);
+    lp.inner.comp.bindings.clear_agent();
     lp.inner.comp.injection.agent = Default::default();
 }
 
 /// Release only the agent pointer. Keyboard focus, keys and run ownership survive.
 pub fn pointer_off(lp: &mut Loop) {
+    lp.inner.comp.corners.clear_agent();
+    lp.state.seat.agent_corner_engaged = false;
+    lp.state.seat.agent_constraint_deferred = false;
+    lp.state.seat.agent_unlock_restoration_location = None;
+    lp.state.deferred.retain(|event| {
+        !matches!(
+            event,
+            dispatcher::state::deferred::Deferred::PointerRestore {
+                seat: SeatKind::Agent,
+                ..
+            }
+        )
+    });
     // Popup grabs need protocol dismissal before removing their pointer and
-    // keyboard halves. Agent-seat DnD is refused by can_start_drag.
+    // keyboard halves. Cancel a live drag before releases can authorise a drop.
     dismiss_agent_popups(lp);
     let time = now_ms(lp);
     if let Some(pointer) = agent_pointer(lp)
@@ -168,6 +217,9 @@ pub fn pointer_off(lp: &mut Loop) {
             || !pointer.current_pressed().is_empty()
             || pointer.is_grabbed())
     {
+        if let Some(surface) = pointer.current_focus() {
+            lp.state.deactivate_constraint_for(&surface, &pointer);
+        }
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
             pointer.button(
@@ -195,6 +247,7 @@ pub fn pointer_off(lp: &mut Loop) {
     let injection = &mut lp.inner.comp.injection;
     injection.agent.take_kind(false);
     injection.agent_pointer_input_at = None;
+    injection.agent_placement = None;
     // A drawn agent arrow goes with it.
     if injection.agent_pointer.take().is_some() {
         lp.state
@@ -207,7 +260,10 @@ pub fn pointer_idle_deadline(lp: &Loop) -> Option<std::time::Instant> {
     let injection = &lp.inner.comp.injection;
     injection.agent_pointer?;
     let pointer = agent_pointer(lp)?;
-    injection.agent_pointer_deadline(!pointer.current_pressed().is_empty(), pointer.is_grabbed())
+    injection.agent_pointer_deadline(
+        !pointer.current_pressed().is_empty() || lp.inner.comp.corners.agent_pressed(),
+        pointer.is_grabbed(),
+    )
 }
 
 pub fn expire_agent_pointer(lp: &mut Loop) {
@@ -219,6 +275,19 @@ pub fn expire_agent_pointer(lp: &mut Loop) {
 /// Inject one op on one seat, then reply with
 /// the `input_seq` minted for it and where it went.
 fn payload(
+    lp: &mut Loop,
+    seat: SeatKind,
+    op: &InputOp,
+    target_window: Option<(u64, u64)>,
+) -> ControlReply {
+    let previous = lp.state.seat.human_input_dispatch;
+    lp.state.seat.human_input_dispatch = seat == SeatKind::Human;
+    let reply = payload_inner(lp, seat, op, target_window);
+    lp.state.seat.human_input_dispatch = previous;
+    reply
+}
+
+fn payload_inner(
     lp: &mut Loop,
     seat: SeatKind,
     op: &InputOp,
@@ -250,6 +319,24 @@ fn payload(
         return ControlReply::refused("seat_unavailable", json!({"reason":"no_sources"}));
     }
     if seat == SeatKind::Agent {
+        let cleanup = cleanup_input(op);
+        if !cleanup {
+            let handle = seat_of(lp, seat);
+            let recipient = match op {
+                InputOp::Key { .. } | InputOp::Text(_) => handle
+                    .and_then(|s| s.get_keyboard())
+                    .and_then(|k| k.current_focus()),
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. } => handle
+                    .and_then(|s| s.get_pointer())
+                    .and_then(|p| p.current_focus()),
+                _ => None,
+            };
+            if let Some(surface) = recipient
+                && let Err(reply) = agent_yield(lp, &surface)
+            {
+                return reply;
+            }
+        }
         let window = match op {
             InputOp::Targeted { id, generation, .. }
             | InputOp::PointerMove {
@@ -263,6 +350,15 @@ fn payload(
             && let Some(window) = crate::control::window_of(lp, sid)
             && let Some(surface) = window.wl_surface()
             && let Err(reply) = require_agent_seat(lp, &surface)
+        {
+            return reply;
+        }
+        if !cleanup
+            && let Some((id, generation)) = window
+            && let Some(sid) = window_record(lp, id, generation)
+            && let Some(window) = crate::control::window_of(lp, sid)
+            && let Some(surface) = window.wl_surface()
+            && let Err(reply) = agent_yield(lp, &surface)
         {
             return reply;
         }
@@ -283,7 +379,18 @@ fn payload(
                 json!({"message":"agent pointer is off; send a pointer move or a targeted call with window and x/y first"}),
             );
         }
-        if let Err(reply) = agent_preflight(op, &facts) {
+        // Global bindings and reserved corners do not require a client focus.
+        // Client delivery retains the existing opt-in and binding checks.
+        let policy_target = matches!(op, InputOp::Key { .. }) && facts.keyboard_target.is_none()
+            || matches!(op, InputOp::PointerButton { .. })
+                && lp
+                    .inner
+                    .comp
+                    .corners
+                    .for_seat_mut(SeatKind::Agent)
+                    .contact()
+                    .is_some();
+        if !policy_target && let Err(reply) = agent_preflight(op, &facts) {
             return reply;
         }
         // A stationary pointer may have a new surface/input region beneath
@@ -326,7 +433,20 @@ fn payload(
         }
         InputOp::PointerMove { target, corners } => {
             let moved = match seat {
-                SeatKind::Agent => move_agent_pointer(lp, target, time),
+                SeatKind::Agent => {
+                    lp.inner
+                        .comp
+                        .corners
+                        .for_seat_mut(seat)
+                        .set_suppressed(!corners);
+                    let moved = move_agent_pointer(lp, target, time);
+                    lp.inner
+                        .comp
+                        .corners
+                        .for_seat_mut(seat)
+                        .set_suppressed(false);
+                    moved
+                }
                 SeatKind::Human => move_human_pointer(lp, target, *corners, time),
             };
             if let Err(reply) = moved {
@@ -350,8 +470,8 @@ fn payload(
                 }
                 button_delivery = delivery_target(lp, seat, false);
                 match (seat, target_window) {
-                    (SeatKind::Human, Some((id, generation))) => {
-                        targeted_human_button(lp, id, generation, *button, *pressed, time);
+                    (seat, Some((id, generation))) => {
+                        targeted_button(lp, seat, id, generation, *button, *pressed, time);
                         button_delivery = delivery_target(lp, seat, false);
                     }
                     _ => inject_button(lp, seat, *button, *pressed, time),
@@ -577,8 +697,9 @@ fn human_targeted(
 
 /// The button goes to the named window
 /// without the device hit-test (which would raise it regardless of `raise`).
-fn targeted_human_button(
+fn targeted_button(
     lp: &mut Loop,
+    seat: SeatKind,
     id: u64,
     generation: u64,
     button: u32,
@@ -587,15 +708,15 @@ fn targeted_human_button(
 ) {
     if swallow_blank(
         lp,
-        SeatKind::Human,
+        seat,
         world::comp::blank::Edge::injected_button(button, pressed),
     ) {
         return;
     }
-    let Some(pointer) = lp.state.seat.seat.get_pointer() else {
+    let Some(pointer) = seat_of(lp, seat).and_then(|handle| handle.get_pointer()) else {
         return;
     };
-    if !pointer.is_grabbed() {
+    if pressed && !pointer.is_grabbed() {
         let Some(sid) = window_record(lp, id, generation) else {
             return;
         };
@@ -620,8 +741,8 @@ fn targeted_human_button(
         );
         pointer.frame(&mut lp.state);
     }
-    note_hold(lp, SeatKind::Human, Hold::Button(button), pressed);
-    injected(lp, SeatKind::Human);
+    note_hold(lp, seat, Hold::Button(button), pressed);
+    injected(lp, seat);
     pointer.button(
         &mut lp.state,
         &ButtonEvent {
@@ -818,6 +939,13 @@ fn agent_targeted(
             focus_keyboard,
             move_pointer,
         }) => {
+            if raise {
+                match crate::control::window(lp, &WindowOp::Raise { id, generation }) {
+                    Some(ControlReply::Body(_)) => {}
+                    Some(reply) => return reply,
+                    None => return ControlReply::Busy,
+                }
+            }
             if focus_keyboard
                 && let (Some(keyboard), Some(surface)) = (agent.get_keyboard(), surface)
             {
@@ -837,8 +965,21 @@ fn move_agent_pointer(
     target: &PointerMoveTarget,
     time: u32,
 ) -> Result<(), ControlReply> {
-    let (hit, position) = resolve_agent_motion(lp, target)?;
-    agent_motion(lp, hit, position, time);
+    let (hit, position, placement) = resolve_agent_motion(lp, target)?;
+    let previous_placement = lp.inner.comp.injection.agent_placement;
+    match target {
+        PointerMoveTarget::Relative { dx, dy } => {
+            agent_motion_delta(lp, hit, position, time, Some((*dx, *dy)))
+        }
+        _ => agent_motion(lp, hit, position, time),
+    }
+    lp.inner.comp.injection.agent_placement =
+        if lp.inner.comp.injection.agent_pointer == Some(position) {
+            placement
+        } else {
+            // A client constraint kept the pointer in its original zone.
+            previous_placement
+        };
     injected(lp, SeatKind::Agent);
     Ok(())
 }
@@ -902,20 +1043,36 @@ fn resolve_agent_motion(
             (None, (f64::from(row.x) + x, f64::from(row.y) + y))
         }
     };
+    let (extent_position, placement) = seat::pointer::input::extent::agent_position(
+        lp,
+        Point::from(position),
+        matches!(target, PointerMoveTarget::Relative { .. }),
+    );
+    let position = (extent_position.x, extent_position.y);
     let click_grab = pointer
         .with_grab(|_, grab| grab.is::<ClickGrab<Dispatch>>())
         .unwrap_or(false);
+    let popup_grab = pointer
+        .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
+        .unwrap_or(false);
     if pointer.is_grabbed() {
-        if !click_grab {
+        if let Some((surface, _)) = pointer.grab_start_data().and_then(|start| start.focus) {
+            agent_yield(lp, &surface)?;
+        }
+        if !click_grab && !popup_grab && !lp.state.dnd.for_seat(SeatKind::Agent).active {
             return Err(agent_refusal("pointer_grab"));
         }
-        // The implicit button grab may continue within its own root.
+        // Click and popup grabs keep routing on this seat. An explicitly
+        // named window must still belong to the grab's original root. A DnD
+        // grab may cross to another admitted target instead.
         let start = pointer
             .grab_start_data()
             .and_then(|start| start.focus)
             .and_then(|(focus, _)| record_of(lp, &focus))
             .map(|id| root_of(lp, id));
-        if start.is_none_or(|start| root.is_some_and(|root| root != start)) {
+        if !lp.state.dnd.for_seat(SeatKind::Agent).active
+            && start.is_none_or(|start| root.is_some_and(|root| root != start))
+        {
             return Err(agent_refusal("pointer_grab"));
         }
     }
@@ -926,7 +1083,7 @@ fn resolve_agent_motion(
     if let Some((surface, _)) = &hit {
         policy::agent::validate_agent_surface(agent_target(lp, surface), false, false)?;
     }
-    Ok((hit, position))
+    Ok((hit, position, placement))
 }
 
 /// Two adjacent agent moves with the same
@@ -942,7 +1099,12 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
             seat: SeatKind::Agent,
             op,
         } => match op.as_ref() {
-            InputOp::PointerMove { target, .. } => Some(target.clone()),
+            // Corner velocity and press slop need every sample. Only a caller
+            // explicitly suppressing corners permits motion coalescing.
+            InputOp::PointerMove {
+                target,
+                corners: false,
+            } => Some(target.clone()),
             _ => None,
         },
         _ => None,
@@ -980,8 +1142,18 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
         ) if output == next_output => next.clone(),
         _ => return None,
     };
-    let (before, _) = resolve_agent_motion(lp, &previous).ok()?;
-    let (after, _) = resolve_agent_motion(lp, &combined).ok()?;
+    let (before, before_position, _) = resolve_agent_motion(lp, &previous).ok()?;
+    let (after, after_position, _) = resolve_agent_motion(lp, &combined).ok()?;
+    if let (
+        PointerMoveTarget::Relative { dx, dy },
+        PointerMoveTarget::Relative { dx: cx, dy: cy },
+    ) = (&previous, &combined)
+    {
+        let (x, y) = lp.inner.comp.injection.agent_pointer?;
+        if before_position != (x + dx, y + dy) || after_position != (x + cx, y + cy) {
+            return None;
+        }
+    }
     if before.as_ref()?.0 != after.as_ref()?.0 {
         return None;
     }
@@ -994,25 +1166,33 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
     })
 }
 
-/// What the agent pointer reaches at `position` (host Space): a client
-/// surface and its origin, or nothing. Over compositor chrome (SSD bars, UI:
-/// the backdrop, panels, toasts) the agent pointer moves with no focus, as
-/// over an empty spot: chrome takes its input from the human seat only, so an
-/// agent press there reaches nothing, and a glide may cross the wallpaper or
-/// rest on a panel without stranding the pointer. A named root still counts
-/// only that root's surfaces (`chrome_target` when none is under the point).
+/// Resolve the Wayland surface at a host-Space point. Compositor pixels
+/// without a Wayland surface yield no client focus. A named root restricts
+/// the hit to that root (or refuses `chrome_target`).
 /// The agent seat's hit: the surface under the point and its surface-local position.
 type AgentHit = (WlSurface, Point<f64, Logical>);
 /// Where an agent move lands (host Space) and what it hits there.
-type AgentMotion = (Option<AgentHit>, (f64, f64));
+type AgentMotion = (Option<AgentHit>, (f64, f64), Option<u64>);
 
 fn agent_hit(
     lp: &Loop,
     root: Option<SurfaceId>,
     position: (f64, f64),
 ) -> Result<Option<AgentHit>, ControlReply> {
+    let carried_root = lp
+        .state
+        .toplevel_drag
+        .carried_surface(SeatKind::Agent)
+        .as_ref()
+        .and_then(|surface| record_of(lp, surface))
+        .map(|id| root_of(lp, id));
     let hit = surface_under_filtered(lp, Point::from(position), &|hit| {
-        if !visible_hit(lp, hit) {
+        if carried_root.is_some_and(|carried| {
+            hit.surface()
+                .and_then(|s| record_of(lp, s))
+                .is_some_and(|id| root_of(lp, id) == carried)
+        }) || !visible_hit(lp, hit)
+        {
             return false;
         }
         match root {
@@ -1028,6 +1208,7 @@ fn agent_hit(
         Some(hit) => match (hit.surface(), hit.position_motion()) {
             (Some(surface), Some(origin)) => {
                 require_agent_seat(lp, surface)?;
+                agent_yield(lp, surface)?;
                 Ok(Some((surface.clone(), origin)))
             }
             _ => Ok(None),
@@ -1035,44 +1216,64 @@ fn agent_hit(
     }
 }
 
+fn agent_yield(lp: &Loop, surface: &WlSurface) -> Result<(), ControlReply> {
+    if lp.state.seat.agent_yielded(surface) {
+        Err(ControlReply::refused(
+            "human_input",
+            json!({"seat":"agent","yield_ms":500}),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn cleanup_input(op: &InputOp) -> bool {
+    match op {
+        InputOp::ReleaseAll
+        | InputOp::PointerOff
+        | InputOp::Key {
+            action: PressAction::Release,
+            ..
+        }
+        | InputOp::PointerButton {
+            action: PressAction::Release,
+            ..
+        } => true,
+        InputOp::Targeted { op, .. } | InputOp::OnSeat { op, .. } => cleanup_input(op),
+        _ => false,
+    }
+}
+
 fn agent_motion(
     lp: &mut Loop,
-    mut focus: Option<(WlSurface, Point<f64, Logical>)>,
+    focus: Option<(WlSurface, Point<f64, Logical>)>,
     position: (f64, f64),
     time: u32,
 ) {
-    lp.inner.comp.injection.agent_pointer = Some(position);
+    agent_motion_delta(lp, focus, position, time, None);
+}
+
+fn agent_motion_delta(
+    lp: &mut Loop,
+    focus: Option<(WlSurface, Point<f64, Logical>)>,
+    position: (f64, f64),
+    time: u32,
+    relative: Option<(f64, f64)>,
+) {
+    if relative.is_none() {
+        lp.inner.comp.injection.agent_placement = None;
+    }
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
-    // The agent arrow is drawn at this position (seat `pointer::draw`).
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
-    let Some(pointer) = agent_pointer(lp) else {
-        return;
-    };
-    if let Some((surface, _)) = pointer.grab_start_data().and_then(|grab| grab.focus) {
-        if world::surface::interface::hit::grabbed_surface_suppressed(lp, &surface) {
-            pointer.unset_grab_without_focus_restore(
-                &mut lp.state,
-                SERIAL_COUNTER.next_serial(),
-                time,
-            );
-            focus = None;
-        } else if let Some(origin) =
-            world::surface::interface::hit::grabbed_surface_origin(lp, &surface, position.into())
-        {
-            focus = Some((surface, origin));
-        }
-    }
-    pointer.motion(
-        &mut lp.state,
+    seat::inject::pointer_at_on(
+        lp,
+        SeatKind::Agent,
+        Point::from(position),
         focus,
-        &MotionEvent {
-            location: Point::from(position),
-            serial: SERIAL_COUNTER.next_serial(),
-            time,
-        },
+        relative.map(Point::from),
+        time,
     );
-    pointer.frame(&mut lp.state);
 }
 
 /// Convert wlcs screen coordinates with the compositor's native camera transform.
@@ -1186,7 +1387,9 @@ fn agent_seat_facts(lp: &Loop) -> AgentSeatFacts {
             .as_ref()
             .and_then(|pointer| {
                 pointer.with_grab(|_, grab| {
-                    !grab.is::<PopupPointerGrab<Dispatch>>() && !grab.is::<ClickGrab<Dispatch>>()
+                    !grab.is::<PopupPointerGrab<Dispatch>>()
+                        && !grab.is::<ClickGrab<Dispatch>>()
+                        && !lp.state.dnd.for_seat(SeatKind::Agent).active
                 })
             })
             .unwrap_or(false),
@@ -1215,6 +1418,18 @@ pub(crate) fn agent_seat_offered(lp: &Loop, surface: &WlSurface) -> bool {
                 &client,
                 &lp.state.output.display_handle,
             );
+        }
+        if client
+            .get_data::<smithay::xwayland::XWaylandClientData>()
+            .is_some()
+        {
+            return false;
+        }
+        if record_of(lp, surface)
+            .and_then(|id| lp.inner.comp.registry.get(root_of(lp, id)))
+            .is_some_and(|record| matches!(record.role(), SurfaceRole::Layer))
+        {
+            return true;
         }
         lp.state
             .seat
@@ -1321,24 +1536,7 @@ fn inject_button(lp: &mut Loop, seat: SeatKind, button: u32, pressed: bool, time
     }
     note_hold(lp, seat, Hold::Button(button), pressed);
     injected(lp, seat);
-    match seat {
-        SeatKind::Human => seat::inject::button(lp, button, pressed, time),
-        SeatKind::Agent => {
-            let Some(pointer) = agent_pointer(lp) else {
-                return;
-            };
-            pointer.button(
-                &mut lp.state,
-                &ButtonEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time,
-                    button,
-                    state: button_state(pressed),
-                },
-            );
-            pointer.frame(&mut lp.state);
-        }
-    }
+    seat::inject::button_on(lp, seat, button, pressed, time);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1485,57 +1683,23 @@ fn inject_key(
     }
     note_hold(lp, seat, Hold::Key(keycode.raw()), pressed);
     injected(lp, seat);
-    match seat {
-        SeatKind::Human => {
-            // A compositor UI surface holding the keyboard (a scene dialog
-            // takes it on show and drops the seat's wayland focus) gets the key
-            // ahead of any client (seat `should_forward`): it is the
-            // keyboard target, as Quoin's dialog layer is. Read
-            // before the key, which may hide the dialog (Escape).
-            let ui_held = ui_keyboard_held(lp);
-            // A key a binding took (its press acted, or
-            // its release was swallowed) is handled with or without a focused
-            // client, and so is a bare modifier (a chord's prefix); a key the
-            // binding filter took is delivered to no window.
-            lp.inner.comp.bindings.last_edge = None;
-            seat::inject::key(lp, keycode, pressed, time);
-            if let Some(edge) = lp.inner.comp.bindings.last_edge
-                && (edge.took || edge.modifier)
-            {
-                let delivered = if edge.took {
-                    None
-                } else {
-                    delivery_target(lp, seat, true)
-                };
-                return (true, delivered);
-            }
-            if ui_held {
-                return (true, scene_keyboard_target(lp));
-            }
-        }
-        SeatKind::Agent => {
-            if let Some(keyboard) = lp
-                .state
-                .seat
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.get_keyboard())
-            {
-                let state = if pressed {
-                    KeyState::Pressed
-                } else {
-                    KeyState::Released
-                };
-                keyboard.input::<(), _>(
-                    &mut lp.state,
-                    keycode,
-                    state,
-                    SERIAL_COUNTER.next_serial(),
-                    time,
-                    |_, _, _| FilterResult::Forward,
-                );
-            }
-        }
+    let ui_held = seat == SeatKind::Human && ui_keyboard_held(lp);
+    lp.inner.comp.bindings.for_seat_mut(seat).last_edge = None;
+    seat::inject::key_on(lp, seat, keycode, pressed, time);
+    if let Some(edge) = lp.inner.comp.bindings.for_seat_mut(seat).last_edge
+        && (edge.took || edge.modifier)
+    {
+        return (
+            true,
+            if edge.took {
+                None
+            } else {
+                delivery_target(lp, seat, true)
+            },
+        );
+    }
+    if ui_held {
+        return (true, scene_keyboard_target(lp));
     }
     let focused = seat_of(lp, seat)
         .and_then(|handle| handle.get_keyboard())

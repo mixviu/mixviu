@@ -19,11 +19,41 @@ pub fn dispatch(
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
     was_constrain_locked: bool,
 ) {
+    dispatch_on(
+        _loop,
+        event_time,
+        serial,
+        pointer,
+        position_normalized,
+        delta,
+        was_constrain_locked,
+        surfaces::SeatKind::Human,
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_on(
+    _loop: &mut Loop,
+    event_time: u32,
+    serial: Serial,
+    pointer: PointerHandle<Dispatch>,
+    position_normalized: Point<f64, Logical>,
+    delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
+    was_constrain_locked: bool,
+    seat: surfaces::SeatKind,
+    admitted_focus: Option<
+        Option<(
+            smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+            Point<f64, Logical>,
+        )>,
+    >,
+) {
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
     // filter so the closure does not also borrow `_loop`.
-    let carried = _loop.state.toplevel_drag.carried_surface();
+    let carried = _loop.state.toplevel_drag.carried_surface(seat);
     let under = surface_under_filtered(_loop, position_normalized, &|hit| {
         if let (Some(carried), Some(window)) = (carried.as_ref(), hit.window())
             && find::is_surface(window, carried)
@@ -80,19 +110,24 @@ pub fn dispatch(
     }
 
     let (ui_transform, ui_output_size) = hit::ui_camera(_loop);
+    if let Some(admitted) = admitted_focus {
+        under_hit = admitted;
+    }
 
     if let Some((surface, _)) = pointer.grab_start_data().and_then(|grab| grab.focus) {
         if hit::grabbed_surface_suppressed(_loop, &surface) {
             pointer.unset_grab_without_focus_restore(&mut _loop.state, serial, event_time);
             under_hit = None;
-        } else if let Some(origin) =
-            hit::grabbed_surface_origin(_loop, &surface, position_normalized)
+        } else if !_loop.state.dnd.for_seat(seat).active
+            && let Some(origin) = hit::grabbed_surface_origin(_loop, &surface, position_normalized)
         {
             under_hit = Some((surface, origin));
         }
     }
 
-    if let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
+    if seat == surfaces::SeatKind::Human
+        && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()
+    {
         registry.route_pointer_to(ui_target, ui_screen_point, &ui_transform, ui_output_size);
     }
 
@@ -105,7 +140,8 @@ pub fn dispatch(
     // it gets `leave` when the tool engages and `enter` when it is released, the
     // same shape as a compositor grab, and consistent with the withheld button
     // and relative motion. Compositor UI above keeps its hover.
-    let hand = crate::pointer::input::constraint::hand_active(_loop);
+    let hand =
+        seat == surfaces::SeatKind::Human && crate::pointer::input::constraint::hand_active(_loop);
     // BEFORE the enter goes out. If the surface the pointer is moving onto belongs to an
     // X11 window, that window has to be top of the X STACK first: the X server hit-tests
     // its own tree at the coordinate Xwayland derives, so a raise that lands after the
@@ -153,7 +189,9 @@ pub fn dispatch(
 
     pointer.frame(&mut _loop.state);
 
-    crate::pointer::input::chrome::motion(_loop, if hand { None } else { chrome_target });
+    if seat == surfaces::SeatKind::Human {
+        crate::pointer::input::chrome::motion(_loop, if hand { None } else { chrome_target });
+    }
 
     // The focus actually handed to `motion` above — none under the hand tool.
     let new_focus = if hand {
@@ -173,5 +211,7 @@ pub fn dispatch(
         );
     }
     // Arm edge dwell from this motion, even if no client commits another frame.
-    world::comp::fullscreen::reveal::service(_loop);
+    if seat == surfaces::SeatKind::Human {
+        world::comp::fullscreen::reveal::service(_loop);
+    }
 }

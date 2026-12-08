@@ -141,7 +141,9 @@ where
             1.0,
         );
 
-    if include_drag && let Some(icon_surface) = &state.state.dnd.icon {
+    if include_drag
+        && let Some(icon_surface) = &state.state.dnd.for_seat(surfaces::SeatKind::Human).icon
+    {
         let dnd_element = render_elements_from_surface_tree::<_, PointerRenderElement<R>>(
             renderer,
             icon_surface,
@@ -251,6 +253,19 @@ where
         (x - geometry.loc.x as f64) * scale,
         (y - geometry.loc.y as f64) * scale,
     ));
+    if let Some(icon) = &state.state.dnd.for_seat(surfaces::SeatKind::Agent).icon {
+        elements.extend(render_elements_from_surface_tree::<
+            _,
+            PointerRenderElement<R>,
+        >(
+            renderer,
+            icon,
+            at.to_i32_round(),
+            Scale::from(scale),
+            1.0,
+            Kind::Unspecified,
+        ));
+    }
     let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
     let cursor = theme.agent_arrow(scale);
     let (tag, tag_size) = theme.agent_tag(scale);

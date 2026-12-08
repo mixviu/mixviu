@@ -81,6 +81,7 @@ pub fn topic_name(service: &str, suffix: &str) -> String {
 }
 
 pub const PANEL_ARGS: &[&str] = &[
+    "seat",
     "output",
     "edge",
     "surface",
@@ -93,6 +94,8 @@ pub const PANEL_ARGS: &[&str] = &[
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PanelRequest {
+    /// Seat that initiated a mode transition; omitted by older human callers.
+    pub seat: Option<String>,
     pub output: String,
     pub edge: String,
     pub surface: String,
@@ -127,7 +130,8 @@ impl PanelRequest {
         }
         // A missing required field or a wrong JSON type names that field too.
         type Check = (&'static str, bool, fn(&Value) -> bool);
-        let typed: [Check; 7] = [
+        let typed: [Check; 8] = [
+            ("seat", false, Value::is_string),
             ("output", true, Value::is_string),
             ("edge", true, Value::is_string),
             ("surface", true, Value::is_string),
@@ -149,6 +153,13 @@ impl PanelRequest {
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
+            (
+                "seat",
+                request
+                    .seat
+                    .as_deref()
+                    .is_none_or(|seat| matches!(seat, "human" | "agent")),
+            ),
             ("output", bounded(&request.output)),
             ("surface", bounded(&request.surface)),
             (
@@ -411,6 +422,7 @@ pub enum ObservationRecord {
         event_seq: u64,
     },
     CornerInput {
+        seat: surfaces::SeatKind,
         output: String,
         corner: Corner,
         phase: &'static str,
@@ -486,24 +498,28 @@ pub enum ObservationRecord {
         event_seq: u64,
     },
     CornerEntered {
+        seat: surfaces::SeatKind,
         output: String,
         corner: Corner,
         dwell_ms: u64,
         event_seq: u64,
     },
     CornerLeft {
+        seat: surfaces::SeatKind,
         output: String,
         corner: Corner,
         dwell_ms: u64,
         event_seq: u64,
     },
     CornerClicked {
+        seat: surfaces::SeatKind,
         output: String,
         corner: Corner,
         dwell_ms: u64,
         event_seq: u64,
     },
     CornerClickedV2 {
+        seat: surfaces::SeatKind,
         output: String,
         corner: Corner,
         dwell_ms: u64,
@@ -598,7 +614,7 @@ impl ObservationRecord {
             Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),
             Self::RecordState { state, event_seq } => { let mut body = state.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::ChromeHover { hover, event_seq } => json!({"version":1,"hover":hover,"event_seq":event_seq}).to_string(),
-            Self::CornerInput { output, corner, phase, button, consumed, event_seq } => json!({"version":1,"output":output,"corner":corner.name(),"phase":phase,"button":button,"consumed":consumed,"event_seq":event_seq}).to_string(),
+            Self::CornerInput { seat, output, corner, phase, button, consumed, event_seq } => json!({"version":1,"seat":seat.name(),"output":output,"corner":corner.name(),"phase":phase,"button":button,"consumed":consumed,"event_seq":event_seq}).to_string(),
             Self::PlacementChanged { id, generation, placement, output, event_seq } => json!({
                 "id": id, "generation": generation, "placement": placement, "output": output, "event_seq": event_seq,
             }).to_string(),
@@ -624,6 +640,7 @@ impl ObservationRecord {
             })
             .to_string(),
             Self::CornerClickedV2 {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -632,6 +649,7 @@ impl ObservationRecord {
                 modifiers,
                 event_seq,
             } => json!({
+                "seat": seat.name(),
                 "output": output,
                 "corner": corner.name(),
                 "dwell_ms": dwell_ms,
@@ -739,23 +757,27 @@ impl ObservationRecord {
             })
             .to_string(),
             Self::CornerEntered {
+                seat,
                 output,
                 corner,
                 dwell_ms,
                 event_seq,
             }
             | Self::CornerLeft {
+                seat,
                 output,
                 corner,
                 dwell_ms,
                 event_seq,
             }
             | Self::CornerClicked {
+                seat,
                 output,
                 corner,
                 dwell_ms,
                 event_seq,
             } => json!({
+                "seat": seat.name(),
                 "output": output,
                 "corner": corner.name(),
                 "dwell_ms": dwell_ms,
