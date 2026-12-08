@@ -1,3 +1,4 @@
+-- host: viu
 -- Each job owns its transport state; protocol helpers return refreshed session tokens.
 $email_protocol_transport={tokens:{},ambiguous:true}
 -- SPDX-License-Identifier: MIT OR Apache-2.0
@@ -20,7 +21,8 @@ on job.run
     end
     if $command=="email.preview" then
       try
-        $request=$protocol.request($e,replace($s.raw.downloadUrl,"{blobId}",$p.blob),"GET","",$s.token)
+        $url=$protocol.expand_url($s.raw.downloadUrl,{accountId:$s.account,blobId:$p.blob,type:$p.mime,name:$p.name ?? "attachment"})
+        $request=$protocol.request($e,$url,"GET","",$s.token)
         $request.response_file=$p.source;$request.max_response=16777216
         $response=viu_http($request)
         if $response.status!=200 then raise("UNAVAILABLE","Download HTTP "..to_string($response.status)) end
