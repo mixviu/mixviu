@@ -1327,13 +1327,14 @@ end
 
 -- Attachment download rows. maild returns parts in the Email `attachments` property
 -- (EmailBodyPart, disposition=attachment): {blobId, name, type, size}. Each links the
--- streamed JMAP blob (webd `/jmap/blob/<blobId>`, session-authed) with a download="<name>"
+-- session downloadUrl through webd's same-origin proxy with a download="<name>"
 -- hint so the browser saves it under its real filename. "" when there are none.
 function m_attachments_html($e)
   $atts = $e["attachments"]
   if $atts == nil or length($atts) == 0 then
     return ""
   end
+  $js = jmap_session()
   $h = '<div class="card" style="margin-top:var(--space-4)"><div class="muted small" style="margin-bottom:var(--space-2)"><strong>Attachments</strong></div>'
   for each $a in $atts
     $bid = "" .. fm_or($a["blobId"], "")
@@ -1341,7 +1342,8 @@ function m_attachments_html($e)
       $nm = "" .. fm_or($a["name"], "attachment")
       $sz = m_size_kb($a["size"])
       $h = $h .. '<div class="cms-actions" style="justify-content:flex-start;gap:var(--space-2);margin-top:0">'
-      $h = $h .. '<a class="btn btn-ghost" href="/jmap/blob/' .. url_encode($bid) .. '" download="' .. esc($nm) .. '">' .. esc($nm) .. '</a>'
+      $href = m_download_href($js, $bid, $nm, "" .. fm_or($a["type"], "application/octet-stream"))
+      $h = $h .. '<a class="btn btn-ghost" href="' .. esc($href) .. '" download="' .. esc($nm) .. '">' .. esc($nm) .. '</a>'
       if $sz != "" then
         $h = $h .. '<span class="muted small">' .. esc($sz) .. '</span>'
       end
@@ -1350,6 +1352,27 @@ function m_attachments_html($e)
   end
   $h = $h .. '</div>'
   return $h
+end
+
+-- RFC 6570 level-1 expansion: url_encode uses UTF-8 bytes and the unreserved
+-- set, including %20 for spaces. Discard the advertised origin: browser auth
+-- stays on webd's /jmap proxy, never on the upstream's authority.
+function m_download_href($js, $bid, $name, $type)
+  $tpl = re_replace("" .. fm_or($js["downloadUrl"], ""), "^https?://[^/]+", "")
+  if $tpl == "/jmap/blob/{blobId}" or $tpl == "" then
+    return "/jmap/blob/" .. url_encode($bid)
+  end
+  if substr($tpl, 0, 15) != "/jmap/download/" then
+    die("downloadUrl: expected /jmap/download/ template")
+  end
+  $acct = $js["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+  if $acct == nil then
+    die("downloadUrl: missing primaryAccounts mail accountId")
+  end
+  $href = replace($tpl, "{accountId}", url_encode("" .. $acct))
+  $href = replace($href, "{blobId}", url_encode($bid))
+  $href = replace($href, "{name}", url_encode($name))
+  return replace($href, "{type}", url_encode($type))
 end
 
 -- Single-message view. $cur = the box KEY we came from (role or mailbox id), $curname =

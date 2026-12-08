@@ -107,6 +107,26 @@ async fn read_body_capped(mut resp: reqwest::Response, what: &str) -> MixResult<
 }
 
 impl JmapHandler for WebdJmapHandler {
+    fn session(&self) -> JmapFuture<'_, MixResult<Value>> {
+        Box::pin(async move {
+            let mut req = self.client.get(format!("{}/.well-known/jmap", self.upstream.trim_end_matches('/')));
+            if let Some(auth) = &self.auth {
+                req = req.header(reqwest::header::AUTHORIZATION, auth);
+            }
+            let resp = req.send().await.map_err(|e| rt_err(format!("jmap session request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Err(rt_err(format!("jmap session returned HTTP {}", resp.status())));
+            }
+            let buf = read_body_capped(resp, "session").await?;
+            let json: serde_json::Value = serde_json::from_slice(&buf)
+                .map_err(|e| rt_err(format!("jmap session returned malformed JSON: {e}")))?;
+            if !json.is_object() {
+                return Err(rt_err("jmap session must be an object"));
+            }
+            Ok(json_to_mix(json))
+        })
+    }
+
     fn request<'a>(&'a self, calls: &'a [JmapCall]) -> JmapFuture<'a, MixResult<Value>> {
         Box::pin(async move {
             // Build the JMAP request envelope: one [method, args, callId]

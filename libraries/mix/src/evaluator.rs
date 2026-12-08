@@ -1854,6 +1854,16 @@ pub struct JmapCall {
 pub trait JmapHandler {
     fn request<'a>(&'a self, calls: &'a [JmapCall]) -> JmapFuture<'a, MixResult<Value>>;
 
+    /// Read the authenticated RFC 8620 session from the scoped upstream.
+    fn session(&self) -> JmapFuture<'_, MixResult<Value>> {
+        Box::pin(async {
+            Err(MixError::RuntimeError {
+                msg: "jmap_session not supported by this host".into(),
+                span: None,
+            })
+        })
+    }
+
     /// Upload `bytes` as a JMAP blob (RFC 8620 §6.1) with the given
     /// `content_type`, returning the minted `blobId` as a
     /// `Value::String`. Backs the `jmap_upload(body, content_type)`
@@ -15071,6 +15081,15 @@ impl Evaluator {
                     // `body` is a string (e.g. the RFC822 text) or raw
                     // bytes; `content_type` defaults to
                     // "application/octet-stream".
+                    if name == "jmap_session" {
+                        self.check_capability(name)?;
+                        if !eval_args.is_empty() {
+                            return Err(self.runtime_err("jmap_session: expected no arguments"));
+                        }
+                        let handler = { self.globals.borrow().jmap_handler.clone() }
+                            .ok_or_else(|| self.runtime_err("jmap_session not available (no jmap handler registered)"))?;
+                        return handler.session().await;
+                    }
                     if name == "jmap_upload" {
                         self.check_capability(name)?; // Knob A — CapabilityClass::Jmap
                         let body_bytes: Vec<u8> = match eval_args.first() {
