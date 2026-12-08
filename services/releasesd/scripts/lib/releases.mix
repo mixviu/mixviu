@@ -410,8 +410,13 @@ fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
   end
   if len($pairs) == 0 then raise("UNVERIFIABLE", $app.name .. ": neither " .. $tar.name .. ".asc nor a signed checksum file") end
   if which("gpg") == nil then raise("UNVERIFIABLE", $app.name .. " is signed: gpg is required to verify it") end
-  $home = $dl .. "/gnupg"
-  mkdir($home)
+  -- A short private home: gpg puts its agent sockets there, and a Unix
+  -- socket path is limited to about 107 bytes. Under <opt>/<app>/.download-
+  -- <uuid>/ an app name of 11 or more characters went over it, and the key
+  -- import failed ("does not import", 5 of 20 Craft apps, 2026-12-08).
+  $mk = run_argv(["mktemp", "-d", "/tmp/releasesd-gpg.XXXXXXXX"], {timeout: 10})
+  if not $mk.ok then raise("SIGNATURE", $app.name .. ": cannot make a temporary GnuPG home") end
+  $home = trim($mk.stdout)
   $c = run_argv(["chmod", "700", $home])
   try
     $kp = $dl .. "/" .. basename($key[0].name)
@@ -428,6 +433,7 @@ fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
     return $proofs
   finally
     $k = run_argv(["gpgconf", "--homedir", $home, "--kill", "all"], {timeout: 10})
+    remove_dir($home)
   end
 end
 
