@@ -151,7 +151,7 @@ You need Linux on x86-64, Git, a C compiler and linker, and
 pinned in [`rust-toolchain.toml`](rust-toolchain.toml), and rustup fetches it
 on the first build. Install the system libraries listed in the
 [CI recipe](.github/workflows/ci.yml) before building the desktop.
-See [system packages per engine](docs/development/system-packages.md) for Arch and Debian/Ubuntu prerequisites.
+See [system packages per engine](docs/development/system-packages.md) for Arch and Debian/Ubuntu prerequisites; stock Ubuntu 24.04 cannot build `viud`.
 
 **Four-engine install.** Run this block in your existing shell from a fresh
 clone. Build `mix` first, then each other engine in a separate Cargo invocation.
