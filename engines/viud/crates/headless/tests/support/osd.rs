@@ -4,12 +4,21 @@ use super::*;
 
 // #549 acceptance uses the live S2 context, not the retired source projection.
 fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
-    let mode = if mode == "dark" { design::Mode::Dark } else { design::Mode::Light };
+    let mode = if mode == "dark" {
+        design::Mode::Dark
+    } else {
+        design::Mode::Light
+    };
     let theme = theme::theme::Theme::for_context(design::DesignContext {
-        scheme: design::Scheme::Mono, mode, ..Default::default()
+        scheme: design::Scheme::Mono,
+        mode,
+        ..Default::default()
     });
     let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, mode);
-    (bg.to_srgba8()[..3].try_into().unwrap(), fg.to_srgba8()[..3].try_into().unwrap())
+    (
+        bg.to_srgba8()[..3].try_into().unwrap(),
+        fg.to_srgba8()[..3].try_into().unwrap(),
+    )
 }
 fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
     actual
