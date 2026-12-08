@@ -51,6 +51,7 @@ pub(super) async fn call(
         "destroy",
         "onSuccessUpdateEmail",
         "onSuccessDestroyEmail",
+        "onSuccessSetIsDefault",
     ] {
         base.as_object_mut()
             .ok_or_else(|| JmapMethodError {
@@ -166,8 +167,16 @@ pub(super) async fn call(
         }
     }
     if !resolved.is_empty() {
-        let mut call = base;
+        let mut call = base.clone();
         call["destroy"] = resolved.into();
+        merge(&mut response, invoke(state, account, method, call).await?);
+    }
+    if method == "AddressBook/set"
+        && ["notCreated", "notUpdated", "notDestroyed"].iter().all(|k| response[k].as_object().is_none_or(|m| m.is_empty()))
+        && let Some(id) = args["onSuccessSetIsDefault"].as_str().and_then(|id| resolve_id(id, ids))
+    {
+        let mut call = base;
+        call["onSuccessSetIsDefault"] = id.into();
         merge(&mut response, invoke(state, account, method, call).await?);
     }
     let extra = if method == "EmailSubmission/set" {
@@ -355,6 +364,15 @@ fn record_references(
                 if patch.insert(format!("mailboxIds/{id}"), value).is_some() {
                     return Err("mailboxIds".into());
                 }
+            }
+        }
+    }
+    if method == "ContactCard/set" {
+        if let Some(books) = entry.get_mut("addressBookIds").and_then(Value::as_object_mut) {
+            let original = std::mem::take(books);
+            for (key, value) in original {
+                let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
+                books.insert(id, value);
             }
         }
     }

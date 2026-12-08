@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! RFC 9610 surface over the shared JSContact/CardDAV store.
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use uuid::Uuid;
+use crate::db::{self, Db};
+use super::types::JmapMethodError;
+
+fn error(kind: &str, field: &str) -> anyhow::Error {
+    JmapMethodError { error_type: kind.into(), description: Some(field.into()) }.into()
+}
+const CARD: &[&str] = &["id", "addressBookIds", "@type", "version", "uid", "created", "updated", "kind", "members", "name", "nicknames", "organizations", "titles", "emails", "onlineServices", "phones", "preferredLanguages", "calendars", "schedulingAddresses", "addresses", "cryptoKeys", "directories", "links", "media", "anniversaries", "personalInfo", "notes", "keywords", "speakToAs", "grammaticalGender", "localizations", "prodId", "language", "relatedTo"];
+const BOOK: &[&str] = &["id", "name", "description", "sortOrder", "isDefault", "isSubscribed", "shareWith", "myRights"];
+
+fn state(c: &Connection, a: i32, kind: &str) -> Result<String> {
+    Ok(c.query_row("SELECT COALESCE(MAX(id),0) FROM changelog WHERE account_id=?1 AND object_type=?2", params![a,kind], |r| r.get::<_,i64>(0))?.to_string())
+}
+fn record(c: &Connection, a: i32, kind: &str, id: &str, change: &str) -> Result<()> {
+    db::changelog::record_tx(c,a,kind,id.parse()?,change)?;
+    Ok(())
+}
+fn rows(c: &Connection, a: i32, books: bool) -> Result<Vec<Value>> {
+    if books {
+        let mut s=c.prepare("SELECT id,name,description,sort_order,is_default,is_subscribed FROM addressbooks WHERE account_id=?1 ORDER BY sort_order,name,id")?;
+        Ok(s.query_map([a], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"description":r.get::<_,Option<String>>(2)?,"sortOrder":r.get::<_,i64>(3)?,"isDefault":r.get::<_,bool>(4)?,"isSubscribed":r.get::<_,bool>(5)?,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayShare":false,"mayDelete":true}})))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    } else {
+        let mut s=c.prepare("SELECT id,addressbook_id,uid,data FROM contacts WHERE account_id=?1 ORDER BY id")?;
+        Ok(s.query_map([a], |r| {
+            let raw:String=r.get(3)?;
+            let mut v:Value=serde_json::from_str(&raw).unwrap_or(json!({}));
+            // Storage-only vCard preservation data must never escape on this surface.
+            v.as_object_mut().unwrap().retain(|k,_| CARD.contains(&k.as_str()) || k.contains(':'));
+            v["id"]=r.get::<_,String>(0)?.into();
+            v["uid"]=r.get::<_,String>(2)?.into();
+            v["addressBookIds"]=json!({r.get::<_,String>(1)?:true});
+            Ok(v)
+        })?.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+fn string_array(v: &Value, field: &str) -> Result<Vec<String>> {
+    v.as_array().filter(|a| a.iter().all(Value::is_string)).map(|a|a.iter().map(|s|s.as_str().unwrap().to_owned()).collect()).ok_or_else(||error("invalidArguments",field))
+}
+fn get(c: &Connection,a:i32,args:&Value,books:bool) -> Result<Value> {
+    let allowed=if books {BOOK} else {CARD};
+    let props=args.get("properties").filter(|v|!v.is_null()).map(|v|string_array(v,"properties")).transpose()?;
+    if let Some(p)=&props { for k in p { if !allowed.contains(&k.as_str()) { return Err(error("invalidArguments",&format!("properties/{k}"))); } } }
+    let ids=args.get("ids").filter(|v|!v.is_null()).map(|v|string_array(v,"ids")).transpose()?;
+    let mut list=rows(c,a,books)?;
+    let not_found:Vec<_>=ids.as_ref().map(|ids|ids.iter().filter(|id|!list.iter().any(|v|v["id"].as_str()==Some(id))).cloned().collect()).unwrap_or_default();
+    if let Some(ids)=ids { list.retain(|v|ids.iter().any(|id|v["id"].as_str()==Some(id))); list.sort_by_key(|v|ids.iter().position(|id|v["id"].as_str()==Some(id))); }
+    if let Some(props)=props { for v in &mut list { v.as_object_mut().unwrap().retain(|k,_|k=="id" || props.contains(k)); } }
+    Ok(json!({"accountId":a.to_string(),"state":state(c,a,if books {"AddressBook"} else {"ContactCard"})?,"list":list,"notFound":not_found}))
+}
+
+const FILTERS: &[&str]= &["inAddressBook","uid","hasMember","kind","createdBefore","createdAfter","updatedBefore","updatedAfter","text","name","name/given","name/surname","name/surname2","nickname","organization","email","phone","onlineService","address","note"];
+fn validate_filter(f:&Value) -> Result<()> {
+    let m=f.as_object().ok_or_else(||error("invalidArguments","filter"))?;
+    if let Some(op)=m.get("operator") {
+        if !matches!(op.as_str(),Some("AND"|"OR"|"NOT")) || m.keys().any(|k|k!="operator"&&k!="conditions") { return Err(error("invalidArguments","filter/operator")); }
+        let cs=m.get("conditions").and_then(Value::as_array).ok_or_else(||error("invalidArguments","filter/conditions"))?;
+        for f in cs {validate_filter(f)?;}
+    } else { for (k,v) in m { if !FILTERS.contains(&k.as_str()) {return Err(error("unsupportedFilter",k));} if !v.is_string() {return Err(error("invalidArguments",k));} } }
+    Ok(())
+}
+fn strings(v:&Value,out:&mut Vec<String>) {
+    match v { Value::String(s)=>out.push(s.clone()), Value::Array(a)=>for v in a {strings(v,out)}, Value::Object(m)=>for v in m.values() {strings(v,out)}, _=>() }
+}
+fn component(v:&Value,kind:&str)->String {
+    v["name"]["components"].as_array().and_then(|a|a.iter().find(|v|v["kind"]==kind)).and_then(|v|v["value"].as_str()).unwrap_or("").to_lowercase()
+}
+fn matches(v:&Value,f:&Value)->bool {
+    if let Some(op)=f["operator"].as_str() {
+        let cs=f["conditions"].as_array().unwrap();
+        return match op {"AND"=>cs.iter().all(|f|matches(v,f)),"OR"=>cs.iter().any(|f|matches(v,f)),_=>!cs.iter().any(|f|matches(v,f))};
+    }
+    f.as_object().unwrap().iter().all(|(k,w)| {
+        let w=w.as_str().unwrap();
+        match k.as_str() {
+            "inAddressBook"=>v["addressBookIds"][w]==true,
+            "uid"|"kind"=>v[k]==w,
+            "hasMember"=>v["members"][w]==true,
+            "createdBefore"|"updatedBefore"|"createdAfter"|"updatedAfter"=>{
+                let field=if k.starts_with("created") {"created"} else {"updated"};
+                v[field].as_str().is_some_and(|s|if k.ends_with("Before") {s<w} else {s>=w})
+            }
+            _=>{
+                let mut ss=Vec::new();
+                match k.as_str() {
+                    "name/given"|"name/surname"|"name/surname2"=>ss.push(component(v,&k[5..])),
+                    "text"=>strings(v,&mut ss),
+                    other=>strings(&v[match other {"nickname"=>"nicknames","organization"=>"organizations","email"=>"emails","phone"=>"phones","onlineService"=>"onlineServices","address"=>"addresses","note"=>"notes",s=>s}],&mut ss),
+                }
+                let text=ss.join(" ").to_lowercase();
+                w.to_lowercase().split_whitespace().all(|word|text.contains(word.trim_matches(['\'','"'])))
+            }
+        }
+    })
+}
+fn query(c:&Connection,a:i32,args:&Value)->Result<Value> {
+    let filter=args.get("filter").filter(|v|!v.is_null());
+    if let Some(f)=filter { validate_filter(f)?; }
+    let mut sorts=Vec::new();
+    if let Some(s)=args.get("sort").filter(|v|!v.is_null()) {
+        for s in s.as_array().ok_or_else(||error("invalidArguments","sort"))? {
+            let p=s["property"].as_str().ok_or_else(||error("invalidArguments","sort/property"))?;
+            if !["created","updated","name/given","name/surname","name/surname2"].contains(&p) || s.get("collation").is_some_and(|v|!v.is_null()) {return Err(error("unsupportedSort",p));}
+            let asc=s.get("isAscending").map(|v|v.as_bool().ok_or_else(||error("invalidArguments","sort/isAscending"))).transpose()?.unwrap_or(true);
+            sorts.push((p,asc));
+        }
+    }
+    let mut list=rows(c,a,false)?;
+    if let Some(f)=filter {list.retain(|v|matches(v,f));}
+    list.sort_by(|x,y| {
+        for (p,asc) in &sorts {
+            let key=|v:&Value|if let Some(kind)=p.strip_prefix("name/"){component(v,kind)} else {v[p].as_str().unwrap_or("").to_owned()};
+            let cmp=key(x).cmp(&key(y));
+            if !cmp.is_eq() {return if *asc {cmp} else {cmp.reverse()};}
+        }
+        x["id"].as_str().cmp(&y["id"].as_str())
+    });
+    let total=list.len();
+    let pos=args.get("position").map(|v|v.as_i64().ok_or_else(||error("invalidArguments","position"))).transpose()?.unwrap_or(0);
+    let mut pos=if pos<0 {(total as i64+pos).max(0) as usize} else {pos as usize};
+    if let Some(anchor)=args.get("anchor").filter(|v|!v.is_null()) {
+        let index=list.iter().position(|v|v["id"]==*anchor).ok_or_else(||error("anchorNotFound","anchor"))?;
+        let offset=args.get("anchorOffset").map(|v|v.as_i64().ok_or_else(||error("invalidArguments","anchorOffset"))).transpose()?.unwrap_or(0);
+        pos=(index as i64+offset).max(0) as usize;
+    }
+    let limit=args.get("limit").filter(|v|!v.is_null()).map(|v|v.as_u64().ok_or_else(||error("invalidArguments","limit"))).transpose()?.unwrap_or(total as u64);
+    let ids:Vec<_>=list.into_iter().skip(pos).take(limit as usize).map(|v|v["id"].clone()).collect();
+    Ok(json!({"accountId":a.to_string(),"queryState":state(c,a,"ContactCard")?,"canCalculateChanges":false,"position":pos,"ids":ids,"total":total}))
+}
+
+fn fail(r:&mut Value,bucket:&str,id:&str,kind:&str,field:&str) {
+    r[bucket][id]=json!({"type":kind,"description":field});
+    if kind=="invalidProperties" {r[bucket][id]["properties"]=json!([field]);}
+}
+fn patch(v:&mut Value,p:&Value)->std::result::Result<(),String> {
+    let m=p.as_object().ok_or("patch")?;
+    for (path,value) in m {
+        if m.keys().any(|k|k!=path && path.starts_with(&(k.to_owned()+"/"))) {return Err(path.clone());}
+        let parts:Vec<_>=path.split('/').map(|s|s.replace("~1","/").replace("~0","~")).collect();
+        let mut at=&mut *v;
+        for part in &parts[..parts.len()-1] { at=at.as_object_mut().and_then(|m|m.get_mut(part)).ok_or(path.clone())?; }
+        let map=at.as_object_mut().ok_or(path.clone())?;
+        let key=parts.last().unwrap();
+        if value.is_null(){map.remove(key);} else {map.insert(key.clone(),value.clone());}
+    }
+    Ok(())
+}
+fn validate(v:&Value,books:bool)->std::result::Result<(),String> {
+    let allowed=if books {BOOK} else {CARD};
+    let m=v.as_object().ok_or("object")?;
+    for k in m.keys() { if !allowed.contains(&k.as_str()) && !(!books && k.contains(':')) {return Err(k.clone());} }
+    if books {
+        if !v["name"].as_str().is_some_and(|s|!s.is_empty()&&s.len()<=255) {return Err("name".into());}
+        if !v["sortOrder"].as_u64().is_some_and(|n|n<1<<31) {return Err("sortOrder".into());}
+        if !v["isSubscribed"].is_boolean() {return Err("isSubscribed".into());}
+        if !v["description"].is_null()&&!v["description"].is_string(){return Err("description".into());}
+    } else {
+        if !v["uid"].as_str().is_some_and(|s|!s.is_empty()) {return Err("uid".into());}
+        if !v["addressBookIds"].as_object().is_some_and(|m|m.len()==1&&m.values().all(|v|v==true)) {return Err("addressBookIds".into());}
+        davproto::validate_raw_keys(v).map_err(|_|"vCard".to_owned())?;
+        // Blob-backed media requires an image resolver; reject it until that exists.
+        if v["media"].as_object().is_some_and(|m|m.values().any(|v|v.get("blobId").is_some() || v["kind"]=="photo" && !v["mediaType"].as_str().is_some_and(|t|t.starts_with("image/")))) {return Err("media".into());}
+    }
+    Ok(())
+}
+fn delete_card(c:&Connection,a:i32,v:&Value)->Result<()> {
+    let id=v["id"].as_str().unwrap();
+    let book=v["addressBookIds"].as_object().unwrap().keys().next().unwrap();
+    db::tombstone::insert(c,a,"ContactCard",id.parse()?,book,v["uid"].as_str().unwrap())?;
+    c.execute("DELETE FROM contacts WHERE account_id=?1 AND id=?2",params![a,id])?;
+    record(c,a,"ContactCard",id,"destroyed")
+}
+fn set(c:&Connection,a:i32,args:&Value,books:bool)->Result<Value> {
+    let kind=if books {"AddressBook"} else {"ContactCard"};
+    let old=state(c,a,kind)?;
+    if args.get("ifInState").is_some_and(|v|!v.is_null()&&v.as_str()!=Some(&old)) {return Err(error("stateMismatch","ifInState"));}
+    let mut r=json!({"accountId":a.to_string(),"oldState":old,"created":{},"updated":{},"destroyed":[],"notCreated":{},"notUpdated":{},"notDestroyed":{}});
+    let mut all=rows(c,a,books)?;
+    for (op,bucket,errors) in [("create","created","notCreated"),("update","updated","notUpdated")] {
+        if let Some(entries)=args[op].as_object() { for (key,p) in entries {
+            let current=all.iter().find(|v|v["id"]==key.as_str());
+            if op=="update"&&current.is_none() {fail(&mut r,errors,key,"notFound","id");continue;}
+            let id=if op=="create"{Uuid::new_v4().to_string()}else{key.clone()};
+            let mut v=if op=="create" {if books {json!({"name":"Untitled","sortOrder":0,"isSubscribed":true})} else {json!({"uid":Uuid::new_v4().to_string(),"@type":"Card","version":"1.0"})}} else {current.unwrap().clone()};
+            let readonly=if books {&["id","isDefault","myRights","shareWith"][..]} else {&["id"][..]};
+            if let Some(k)=p.as_object().unwrap().keys().find(|k|readonly.contains(&k.split('/').next().unwrap())) {fail(&mut r,errors,key,"invalidProperties",k);continue;}
+            if let Err(f)=patch(&mut v,p).and_then(|()|validate(&v,books)) {fail(&mut r,errors,key,"invalidProperties",&f);continue;}
+            let result=if books {
+                if op=="create" {
+                    c.execute("INSERT INTO addressbooks(id,account_id,name,description,sort_order,is_subscribed) VALUES(?1,?2,?3,?4,?5,?6)",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool()])
+                } else {
+                    c.execute("UPDATE addressbooks SET name=?3,description=?4,sort_order=?5,is_subscribed=?6 WHERE id=?1 AND account_id=?2",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool()])
+                }
+            } else {
+                let book=v["addressBookIds"].as_object().unwrap().keys().next().unwrap();
+                let owns:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM addressbooks WHERE id=?1 AND account_id=?2)",params![book,a],|r|r.get(0))?;
+                if !owns {fail(&mut r,errors,key,"invalidProperties","addressBookIds");continue;}
+                let uid=v["uid"].as_str().unwrap();
+                let duplicate:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2 AND id!=?3)",params![a,uid,id],|r|r.get(0))?;
+                if duplicate {fail(&mut r,errors,key,"invalidProperties","uid");continue;}
+                if op=="update"&&current.unwrap()["uid"]!=v["uid"] {fail(&mut r,errors,key,"invalidProperties","uid");continue;}
+                let mut data=v.clone();
+                data.as_object_mut().unwrap().remove("id");data.as_object_mut().unwrap().remove("addressBookIds");
+                c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,data.to_string(),v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
+            };
+            match result { Ok(_)=>{
+                record(c,a,kind,&id,if op=="create"{"created"}else{"updated"})?;
+                v["id"]=id.clone().into();
+                r[bucket][key]=if op=="create"{json!({"id":id,"uid":v["uid"]})}else{Value::Null};
+                all.retain(|v|v["id"]!=id);all.push(v);
+            },Err(e)=>fail(&mut r,errors,key,"invalidProperties",&e.to_string()) }
+        } }
+    }
+    if let Some(ids)=args["destroy"].as_array(){for id in ids {
+        let key=id.as_str().unwrap();
+        let Some(v)=all.iter().find(|v|v["id"]==*id) else {fail(&mut r,"notDestroyed",key,"notFound","id");continue;};
+        if books {
+            let cards:Vec<_>=rows(c,a,false)?.into_iter().filter(|v|v["addressBookIds"][key]==true).collect();
+            if !cards.is_empty()&&args["onDestroyRemoveContents"]!=true {fail(&mut r,"notDestroyed",key,"addressBookHasContents","onDestroyRemoveContents");continue;}
+            for card in cards {delete_card(c,a,&card)?;}
+            c.execute("DELETE FROM addressbooks WHERE id=?1 AND account_id=?2",params![key,a])?;
+            record(c,a,kind,key,"destroyed")?;
+        } else {delete_card(c,a,v)?;}
+        r["destroyed"].as_array_mut().unwrap().push(id.clone());
+    }}
+    if books && ["notCreated","notUpdated","notDestroyed"].iter().all(|k|r[k].as_object().unwrap().is_empty()) {
+        let mut target=args["onSuccessSetIsDefault"].as_str().map(str::to_owned);
+        if let Some(key)=target.as_ref().and_then(|s|s.strip_prefix('#')) {target=r["created"][key]["id"].as_str().map(str::to_owned);}
+        let list=rows(c,a,true)?;
+        if let Some(target)=target.filter(|id|list.iter().any(|v|v["id"]==id.as_str())) {
+            for v in list {let id=v["id"].as_str().unwrap();let default=id==target;
+                if v["isDefault"]!=default {c.execute("UPDATE addressbooks SET is_default=?1 WHERE id=?2 AND account_id=?3",params![default,id,a])?;record(c,a,kind,id,"updated")?;
+                    if let Some((_,created))=r["created"].as_object_mut().unwrap().iter_mut().find(|(_,v)|v["id"]==id) {created["isDefault"]=default.into();}else{r["updated"][id]=json!({"isDefault":default});}
+                }
+            }
+        }
+    }
+    r["newState"]=state(c,a,kind)?.into();
+    Ok(r)
+}
+fn primary<'a>(v:&'a Value,field:&str,key:&str)->Option<&'a str>{v[field].as_object()?.values().next()?[key].as_str()}
+
+pub async fn call(db:&Db,a:i32,method:&str,args:Value)->Result<Value> {
+    let conn=db.conn.clone(); let method=method.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let c=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
+        let tx=c.unchecked_transaction()?;
+        let books=method.starts_with("AddressBook/");
+        let result=match method.split('/').nth(1).unwrap_or("") {
+            "get"=>get(&tx,a,&args,books),
+            "query"=>query(&tx,a,&args),
+            "set"=>set(&tx,a,&args,books),
+            "queryChanges"=>Err(error("cannotCalculateChanges","ContactCard/query advertises canCalculateChanges=false")),
+            "copy"=>copy(&tx,a,&args),
+            _=>Err(error("unknownMethod",&method)),
+        }?;
+        tx.commit()?; Ok(result)
+    }).await?
+}
+
+fn copy(c:&Connection,a:i32,args:&Value)->Result<Value> {
+    // Only the authenticated account is visible; never use fromAccountId as authority.
+    if args["fromAccountId"].as_str()!=Some(&a.to_string()) {return Err(error("fromAccountNotFound","fromAccountId"));}
+    let old=state(c,a,"ContactCard")?;
+    if args.get("ifFromInState").is_some_and(|v|!v.is_null()&&v.as_str()!=Some(&old)) {return Err(error("stateMismatch","ifFromInState"));}
+    let mut creates=json!({});let mut errors=json!({});
+    let all=rows(c,a,false)?;
+    if let Some(entries)=args["create"].as_object(){for (key,p) in entries {
+        if let Some(v)=all.iter().find(|v|v["id"]==p["id"]) {
+            let mut v=v.clone();v.as_object_mut().unwrap().remove("id");
+            let mut p=p.clone();p.as_object_mut().unwrap().remove("id");
+            if let Err(field)=patch(&mut v,&p){errors[key]=json!({"type":"invalidProperties","properties":[field]});}else{creates[key]=v;}
+        }else{errors[key]=json!({"type":"notFound"});}
+    }}
+    let r=set(c,a,&json!({"create":creates,"ifInState":args["ifInState"]}),false)?;
+    errors.as_object_mut().unwrap().extend(r["notCreated"].as_object().unwrap().clone());
+    Ok(json!({"fromAccountId":a.to_string(),"accountId":a.to_string(),"oldState":r["oldState"],"newState":r["newState"],"created":r["created"],"notCreated":errors}))
+}
+
+pub async fn changes(db:&Db,a:i32,kind:&str,args:Value)->Result<Value> {
+    let since=args["sinceState"].as_str().and_then(|s|s.parse::<i64>().ok()).ok_or_else(||error("cannotCalculateChanges","sinceState"))?;
+    if !db::changelog::is_valid_state(&db.conn,a,kind,since).await? {return Err(error("cannotCalculateChanges","sinceState"));}
+    let max=args.get("maxChanges").filter(|v|!v.is_null()).map(|v|v.as_i64().filter(|n|*n>0).ok_or_else(||error("invalidArguments","maxChanges"))).transpose()?.unwrap_or(500);
+    let r=db::changelog::changes_since(&db.conn,a,kind,since,max.min(i64::MAX-1)).await?;
+    Ok(json!({"accountId":a.to_string(),"oldState":since.to_string(),"newState":r.new_state,"hasMoreChanges":r.has_more_changes,"created":r.created,"updated":r.updated,"destroyed":r.destroyed}))
+}

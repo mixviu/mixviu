@@ -169,12 +169,12 @@ async fn put_contact(
     .await;
     match outcome {
         Ok(UpsertOutcome::Created(_)) => {
-            notify_state(state, account, "Contact").await;
+            notify_state(state, account, "ContactCard").await;
             let etag = contact_etag(state, account, book_uuid, uid).await;
             write_ok(true, &etag)
         }
         Ok(UpsertOutcome::Updated(_)) => {
-            notify_state(state, account, "Contact").await;
+            notify_state(state, account, "ContactCard").await;
             let etag = contact_etag(state, account, book_uuid, uid).await;
             write_ok(false, &etag)
         }
@@ -225,7 +225,7 @@ pub async fn delete(
                 &precond,
             )
             .await;
-            map_delete(state, account, "Contact", outcome).await
+            map_delete(state, account, "ContactCard", outcome).await
         }
         _ => super::method_not_allowed(),
     }

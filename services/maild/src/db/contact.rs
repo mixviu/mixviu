@@ -496,7 +496,7 @@ pub async fn conditional_upsert_contact_by_uid(
                         account_id, ab, uid, data_json, full_name, email, company, now
                     ],
                 )?;
-                crate::db::changelog::record_tx(&tx, account_id, "Contact", id, "updated")?;
+                crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "updated")?;
                 UpsertOutcome::Updated(id)
             }
             None => {
@@ -516,7 +516,7 @@ pub async fn conditional_upsert_contact_by_uid(
                         company
                     ],
                 )?;
-                crate::db::changelog::record_tx(&tx, account_id, "Contact", id, "created")?;
+                crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "created")?;
                 UpsertOutcome::Created(id)
             }
         };
@@ -564,8 +564,8 @@ pub async fn conditional_delete_contact_by_uid(
             "DELETE FROM contacts WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
             params![account_id, ab, uid],
         )?;
-        crate::db::tombstone::insert(&tx, account_id, "Contact", id, &ab, &uid)?;
-        crate::db::changelog::record_tx(&tx, account_id, "Contact", id, "destroyed")?;
+        crate::db::tombstone::insert(&tx, account_id, "ContactCard", id, &ab, &uid)?;
+        crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "destroyed")?;
         tx.commit()?;
         Ok(DeleteOutcome::Deleted(id))
     })
@@ -731,7 +731,7 @@ pub async fn delete_contact(
         if changes > 0
             && let Some((addressbook_id, uid)) = ids
         {
-            crate::db::tombstone::insert(&tx, account_id, "Contact", id, &addressbook_id, &uid)?;
+            crate::db::tombstone::insert(&tx, account_id, "ContactCard", id, &addressbook_id, &uid)?;
         }
         tx.commit()?;
         Ok(changes > 0)

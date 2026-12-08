@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod contact;
+pub mod contact_card;
 pub mod email;
 pub mod mailbox;
 mod mutation;
@@ -273,7 +274,10 @@ pub async fn api(
                 // through `db::changelog` until their own migration
                 // tasks land.
                 if method.ends_with("/set") || method.ends_with("/import") {
-                    let object_type = method.split('/').next().unwrap_or("");
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     let new_state_opt: Option<String> = if object_type == "Email" {
                         let ms = state.mailstore.clone();
                         match tokio::task::spawn_blocking(move || ms.email_state(account_id)).await
@@ -398,10 +402,12 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact::get(db, account_id, args).await,
+        "AddressBook/get" => contact_card::call(db, account_id, method, args).await,
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact::set(db, account_id, args).await,
-        "AddressBook/changes" => contact::changes(db, account_id, args).await,
+        "AddressBook/set" => contact_card::call(db, account_id, method, args).await,
+        "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
+        "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
+        "ContactCard/get" | "ContactCard/query" | "ContactCard/queryChanges" | "ContactCard/set" | "ContactCard/copy" => contact_card::call(db, account_id, method, args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,
