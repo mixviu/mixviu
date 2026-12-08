@@ -52,7 +52,13 @@ pub fn control_border(colours: &ResolvedColours, mode: Mode) -> LinearRgba {
             let [red, green, blue] = std::array::from_fn(|i| {
                 ((1.0 - t) * f64::from(a[i]) + t * f64::from(b[i])).round() as u8
             });
-            crate::SrgbColour { red: f64::from(red) / 255.0, green: f64::from(green) / 255.0, blue: f64::from(blue) / 255.0, alpha: 1.0 }.to_linear()
+            crate::SrgbColour {
+                red: f64::from(red) / 255.0,
+                green: f64::from(green) / 255.0,
+                blue: f64::from(blue) / 255.0,
+                alpha: 1.0,
+            }
+            .to_linear()
         })
         .find(|edge| contrast_ratio(bg, edge.rendered()) >= 1.5)
         .unwrap_or(ink)
