@@ -5,6 +5,7 @@ use crate::db::{self, Db};
 use crate::mailstore::{MailStore, SqliteMailStore, BlobId, BlobRefLookup};
 use anyhow::Result;
 use base64::Engine;
+use mds::Mds;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use uuid::Uuid;
