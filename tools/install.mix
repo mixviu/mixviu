@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
 -- Standalone bootstrap: no repository imports or installed Mix required.
-$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
-if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra photocraft] [--yes]") end
+$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, agents:{}, "config-home":{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
+if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra photocraft [--from DIR] [--remove] | --extra photocraft --agents [--config-home DIR] [--remove]] [--yes]") end
 $insecure = $g.opts["insecure-no-sig"] ?? false
 if $insecure then
   if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
@@ -38,6 +38,107 @@ end
 fn managed($p)
   return link_target($p) != nil and starts_with(link_target($p), $p .. ".versions/") and is_file($p .. "/.mixviu-install")
 end
+-- A signature counts only when gpg reports VALIDSIG and the primary key
+-- fingerprint (its last field) is the pinned signer.
+fn signed_by($home, $sig, $data, $signer)
+  $r = run_argv(["gpg","--homedir",$home,"--batch","--no-tty","--status-fd","1","--verify",$sig,$data], {timeout:60})
+  if not $r.ok then return false end
+  for $l in lines($r.stdout ?? "")
+    if starts_with($l, "[GNUPG:] VALIDSIG ") then
+      $f = split(trim($l), " ")
+      if upper($f[len($f) - 1]) == upper($signer) then return true end
+    end
+  end
+  return false
+end
+-- Extras are handled before --remove: `--extra X --remove` removes the extra,
+-- never the MixViu prefix.
+if $g.opts.extra != nil then
+  -- In a checkout or an installed prefix; the standalone asset can use --prefix.
+  $conf = if is_file($p .. "/etc/extras.conf.mix") then $p .. "/etc/extras.conf.mix" else "etc/extras.conf.mix" end
+  $pins = load_data($conf)
+  $pin = $pins[$g.opts.extra]
+  if $pin == nil then raise("EXTRA", "unknown extra; known: " .. join(sort(keys($pins)), ", ")) end
+  $removing = $g.opts.remove ?? false
+  if $g.opts.agents ?? false then
+    -- Per user, from the desktop session: the app and its agent gateway read
+    -- <XDG_CONFIG_HOME or ~/.config>/ArtCraft/mcp/apps.json, and agents reach
+    -- the app only while that list names it. Removing the last entry removes
+    -- the list, which turns agents off.
+    if uid() == 0 then raise("AGENTS", "run --agents as the desktop user, not root") end
+    $cfg = $g.opts["config-home"] ?? ""
+    if $cfg == "" then
+      if env("WAYLAND_DISPLAY", "") == "" then raise("AGENTS", "run from a terminal in the desktop session, or pass --config-home DIR (that session's XDG_CONFIG_HOME)") end
+      $x = env("XDG_CONFIG_HOME", "")
+      $cfg = if starts_with($x, "/") then $x else env("HOME") .. "/.config" end
+    end
+    if not starts_with($cfg, "/") then raise("AGENTS", "--config-home must be absolute") end
+    $dir = $cfg .. "/ArtCraft/mcp"
+    $file = $dir .. "/apps.json"
+    $apps = []
+    if is_file($file) then
+      $have = json_parse(read_file($file))
+      if $have.version != 1 then raise("AGENTS", $file .. " is not version 1; not changing it") end
+      $apps = filter($have.apps ?? [], fn($a) = $a.id != $pin.id)
+    end
+    if not $removing then
+      if not is_file($pin.cli) then raise("AGENTS", $pin.cli .. " is missing; install the extra first, as root") end
+      push($apps, {id:$pin.id, name:$pin.name, command:$pin.cli, args:["mcp"]})
+    end
+    if len($apps) == 0 then
+      if is_file($file) then remove($file) end
+      print("Agents off: no apps listed (" .. $file .. " removed)")
+    else
+      mkdir($dir)
+      write_file($file, json_encode({version:1, apps:$apps}) .. "\n")
+      print("Agents list: " .. $file .. " names " .. join(map($apps, fn($a) = $a.id), ", "))
+    end
+    $flags = $cfg .. "/ArtCraft/flags.toml"
+    if not $removing and not is_file($flags) then
+      write_file($flags, "[flags]\nAI-MCP = true\n")
+      print("Wrote " .. $flags)
+    end
+    exit(0)
+  end
+  if not is_file("/etc/arch-release") or trim(run_argv_must(["uname","-m"])) != "x86_64" then raise("EXTRA", $pin.name .. " requires Arch Linux x86_64; no AUR fallback") end
+  if uid() != 0 then raise("EXTRA", "run as root: pacman installs and removes system packages") end
+  if $removing then
+    confirm_change("Remove " .. $pin.name .. " via pacman -R " .. $pin.package .. " (each user's agents list is kept; run --agents --remove as that user)", $g.opts.yes ?? false)
+    run_argv_must(["pacman","-R","--noconfirm",$pin.package], {timeout:600, stdout:"inherit", stderr:"inherit"})
+    exit(0)
+  end
+  if which("gpg") == nil then raise("SIGNATURE", "gpg is required to verify " .. $pin.name) end
+  confirm_change("Install " .. $pin.name .. " " .. $pin.version .. " via pacman -U (system package; outside MixViu)", $g.opts.yes ?? false)
+  $tmp = trim(run_argv_must(["mktemp","-d"]))
+  try
+    -- The detached signatures stay out of the package's directory, so pacman
+    -- does not look for the signer in its own keyring.
+    mkdir($tmp .. "/sig")
+    mkdir($tmp .. "/gnupg")
+    run_argv_must(["chmod","700",$tmp .. "/gnupg"])
+    $base = "https://github.com/" .. $pin.repository .. "/releases/download/" .. $pin.tag .. "/"
+    $files = [["SHA256SUMS.txt", ""], ["SHA256SUMS.txt.asc", "/sig"], [$pin.asset, ""], [$pin.asset .. ".sig", "/sig"], [$pin.key_asset, "/sig"]]
+    for $f in $files
+      $dest = $tmp .. $f[1] .. "/" .. $f[0]
+      if $g.opts.from != nil then copy($g.opts.from .. "/" .. $f[0], $dest) else fetch($base .. $f[0], $dest) end
+    end
+    $import = run_argv(["gpg","--homedir",$tmp .. "/gnupg","--batch","--no-tty","--import",$tmp .. "/sig/" .. $pin.key_asset], {timeout:60})
+    if not $import.ok then raise("SIGNATURE", "release key does not import: " .. ($import.stderr ?? "")) end
+    if not signed_by($tmp .. "/gnupg", $tmp .. "/sig/SHA256SUMS.txt.asc", $tmp .. "/SHA256SUMS.txt", $pin.signer) then raise("SIGNATURE", "SHA256SUMS.txt is not signed by the pinned " .. $pin.name .. " key " .. $pin.signer) end
+    if not signed_by($tmp .. "/gnupg", $tmp .. "/sig/" .. $pin.asset .. ".sig", $tmp .. "/" .. $pin.asset, $pin.signer) then raise("SIGNATURE", $pin.asset .. " is not signed by the pinned key " .. $pin.signer) end
+    checked($tmp, $pin.asset, read_file($tmp .. "/SHA256SUMS.txt"))
+    if hash_file($tmp .. "/" .. $pin.asset,"sha256") != $pin.sha256 then raise("CHECKSUM", $pin.name .. " differs from repository pin") end
+    print("Verified: signed by " .. $pin.signer .. ", sha256 " .. $pin.sha256)
+    run_argv_must(["pacman","-U","--noconfirm",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
+  catch $message, $error
+    $killed = run_argv(["gpgconf","--homedir",$tmp .. "/gnupg","--kill","all"], {timeout:10})
+    remove_dir($tmp); raise($error.code,$message)
+  end
+  $killed = run_argv(["gpgconf","--homedir",$tmp .. "/gnupg","--kill","all"], {timeout:10})
+  remove_dir($tmp)
+  print("Installed. For AI agents, run as the desktop user from a session terminal: mix " .. script_path() .. " --extra " .. $g.opts.extra .. " --agents")
+  exit(0)
+end
 if $g.opts.remove then
   if not managed($p) then raise("PREFIX", "refusing to remove an unmanaged prefix") end
   confirm_change("Remove " .. $p .. " and retained versions in " .. $versions, $g.opts.yes ?? false)
@@ -45,26 +146,6 @@ if $g.opts.remove then
   remove($p)
   remove_dir($versions)
   exit(0)
-end
-if $g.opts.extra != nil then
-  if $g.opts.extra != "photocraft" then raise("EXTRA", "unknown extra") end
-  if not is_file("/etc/arch-release") or trim(run_argv_must(["uname","-m"])) != "x86_64" then raise("EXTRA", "PhotoCraft requires Arch Linux x86_64; no AUR fallback") end
-  -- In a checkout or an installed prefix; the standalone asset can use --prefix.
-  $conf = if is_file($p .. "/etc/extras.conf.mix") then $p .. "/etc/extras.conf.mix" else "etc/extras.conf.mix" end
-  $pin = load_data($conf).photocraft
-  confirm_change("Install PhotoCraft " .. $pin.version .. " via pacman -U (system package; outside MixViu)", $g.opts.yes ?? false)
-  $tmp = trim(run_argv_must(["mktemp","-d"]))
-  try
-    $base = "https://github.com/" .. $pin.repository .. "/releases/download/" .. $pin.tag .. "/"
-    fetch($base .. "SHA256SUMS.txt", $tmp .. "/SHA256SUMS.txt")
-    fetch($base .. $pin.asset, $tmp .. "/" .. $pin.asset)
-    checked($tmp, $pin.asset, read_file($tmp .. "/SHA256SUMS.txt"))
-    if hash_file($tmp .. "/" .. $pin.asset,"sha256") != $pin.sha256 then raise("CHECKSUM", "PhotoCraft differs from repository pin") end
-    run_argv_must(["pacman","-U","--noconfirm",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
-  catch $message, $error
-    remove_dir($tmp); raise($error.code,$message)
-  end
-  remove_dir($tmp); exit(0)
 end
 $profile = $g.opts.profile ?? "server"
 if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end

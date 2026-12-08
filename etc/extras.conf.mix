@@ -1,4 +1,9 @@
 -- External programs, never redistributed in the MixViu archives.
+-- signer is the release key's primary fingerprint; the key file itself comes
+-- from the release, and only a signature by this fingerprint is accepted.
 {photocraft:{version:"0.24.2", repository:"storytold/photocraft", tag:"v0.24.2",
   asset:"photocraft-0.24.2-linux-x86_64.pkg.tar.zst",
-  sha256:"568985d97ac9e1a4c6893f88b73672310f9e29c4839762f14265f62c6a1d1465"}}
+  sha256:"568985d97ac9e1a4c6893f88b73672310f9e29c4839762f14265f62c6a1d1465",
+  key_asset:"release-signing-key.asc",
+  signer:"2B76741B414AAD6CD33E631213A005C0B9D7C3ED",
+  package:"photocraft", id:"photocraft", name:"PhotoCraft", cli:"/usr/bin/photocraft-cli"}}
