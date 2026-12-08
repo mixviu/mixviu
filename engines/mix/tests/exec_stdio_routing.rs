@@ -127,7 +127,10 @@ fn run_script_after_stdout_stall(
         loop {
             let mut available: libc::c_int = 0;
             // SAFETY: available points to writable storage for FIONREAD.
-            assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) }, 0);
+            assert_eq!(
+                unsafe { libc::ioctl(fd, libc::FIONREAD, &mut available) },
+                0
+            );
             if available == capacity {
                 break;
             }
@@ -405,8 +408,10 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
     let release = script_path("abandoned-reader-release");
     let emitted = script_path("abandoned-reader-emitted");
     let command = format!(
-        "setsid sh -c 'touch {}; while [ ! -e {} ]; do sleep 0.01; done; echo LATE; touch {}' & sleep 5",
-        ready.display(), release.display(), emitted.display()
+        "setsid timeout 10 sh -c 'touch {}; while [ ! -e {} ]; do sleep 0.01; done; echo LATE; touch {}' & sleep 5",
+        ready.display(),
+        release.display(),
+        emitted.display()
     );
     let source = format!(
         "$r = run_argv([\"sh\", \"-c\", {command:?}], {{timeout: 0.5, stream: true}})\n\
@@ -424,11 +429,7 @@ fn abandoned_stream_reader_stops_teeing_after_return() {
         release = release.to_string_lossy(),
         emitted = emitted.to_string_lossy(),
     );
-    let (stdout, stderr) = run_script(
-        "argv-abandoned-live-tee",
-        &source,
-        Duration::from_secs(8),
-    );
+    let (stdout, stderr) = run_script("argv-abandoned-live-tee", &source, Duration::from_secs(8));
     for path in [&ready, &release, &emitted] {
         let _ = std::fs::remove_file(path);
     }
