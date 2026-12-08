@@ -17,7 +17,7 @@ fn render($s)
     clear_label:clear_label($s.calc),
     keys:{},local_mode:$s.mode,keyboard_events:true,text_events:true,native_header:true,window_close:$s.closed,values:{}}
   for $id in $core.key_ids
-    $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.accent_button" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.accent_button_text" else "design.text" end,focused:$s.focus==$id,border:if $s.focus==$id then "design.accent_button" else "design.canvas" end}
+    $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.accent_button" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.accent_button_text" else "design.text" end,focused:$s.focus==$id,border:if $s.focus==$id then "design.accent_button" else "design.field_border" end}
   end
   $m.values["shortcut-help"]={open:$s.help_open==true,title:"Keyboard shortcuts",body:"Digits, operators, Enter, =, decimal point and % use the keypad.",instance:"keys",grid:map(filter($actions.rows(),fn($a)=$a.shortcut!=nil),fn($a)={label:$a.label,keys:[$a.shortcut]}),grid_striped:true,grid_monospace:true,choices:[{id:"done",label:"Close",enabled:true,default:true}]}
   $m.hint=$s.notice ?? "Tab to focus · Space to press · Esc to clear"
