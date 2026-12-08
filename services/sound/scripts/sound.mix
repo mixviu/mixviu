@@ -12,7 +12,7 @@ fn execute($id,$p)
   $s.check_action($id,$p)
   if contains(["state","devices","streams"],$id) then return $audio.snapshot($runtime) end
   if contains(["step_volume","toggle_mute"],$id) then
-    $snap=$audio.snapshot($runtime)
+    $snap=$audio.snapshot($runtime,false)
     $argv=if $id=="step_volume" then $s.step_command($p,$snap) else $s.toggle_command($p,$snap) end
     if len($argv)==0 then return {ok:false,message:"Audio target unavailable"} end
     return $s.run_edge($argv,$runtime,fn($a,$o)=run_argv($a,$o))
@@ -25,7 +25,7 @@ fn execute($id,$p)
   $choice=$values["sound.test_sound"] ?? "chime"
   if not contains(["chime","two-tone"],$choice) then return {ok:false,message:"Unknown test sound"} end
   $file=path_join(dirname(script_path()),$choice..".wav")
-  return $s.run_edge($s.command($id,$p,$player,$file,$audio.snapshot($runtime)),$runtime,fn($a,$o)=run_argv($a,$o))
+  return $s.run_edge($s.command($id,$p,$player,$file,$audio.snapshot($runtime,false)),$runtime,fn($a,$o)=run_argv($a,$o))
 end
 on sound.actions
   reply(0,json_encode({actions:$s.actions()}))
@@ -47,7 +47,7 @@ fn reconcile()
     send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
     if $rc!=0 or type($reply.values)!="map" then return end
     $values=$reply.values;$seen=$reply
-    $snapshot=$audio.snapshot($runtime)
+    $snapshot=$audio.snapshot($runtime,false)
     $follow=$s.preferred_presence($snapshot,$values,$preferred)
     if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next end
   catch $m
