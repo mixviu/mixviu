@@ -46,14 +46,14 @@ end
 -- One device list: up to $MAX_DEVICES other devices, plus the default
 -- wherever PipeWire lists it. $sources leaves the monitors out, unless the
 -- monitor is the default source.
-fn devices($raw, $default, $sources)
+fn devices($raw, $default, $sources, $capped=true)
   $list = []
   $others = 0
   for each $d in type($raw) == "list" ? $raw : []
     if type($d) != "map" then continue end
     $is_default = $default != "" and to_string($d.name) == $default
-    if not $is_default and $sources and is_monitor($d) then continue end
-    if not $is_default and $others >= $MAX_DEVICES then continue end
+    if $capped and not $is_default and $sources and is_monitor($d) then continue end
+    if $capped and not $is_default and $others >= $MAX_DEVICES then continue end
     if not $is_default then $others = $others + 1 end
     push($list, device($d, $default))
   end
@@ -77,20 +77,20 @@ end
 -- Each device is {index, name, description, level, muted, default}; each
 -- stream {index, name, media, level, muted, sink}. Monitors are left out of
 -- the sources, except a monitor that is the default. Anything that is not the expected shape counts as empty.
-fn from_devices($info, $sinks, $sources, $inputs)
+fn from_devices($info, $sinks, $sources, $inputs, $capped=true)
   $info = type($info) == "map" ? $info : {}
   $default_sink = to_string($info.default_sink_name ?? "")
   $default_source = to_string($info.default_source_name ?? "")
   $out = {ok: true, default_sink: $default_sink, default_source: $default_source, sinks: [], sources: [], streams: []}
-  $out.sinks = devices($sinks, $default_sink, false)
-  $out.sources = devices($sources, $default_source, true)
+  $out.sinks = devices($sinks, $default_sink, false, $capped)
+  $out.sources = devices($sources, $default_source, true, $capped)
   $out.default_sink_found = raw_has($sinks, $default_sink)
   $out.default_source_found = raw_has($sources, $default_source)
   -- nil when the sources read is not a list: the guard then fails closed.
   $out.raw_sources = type($sources) == "list" ? length(filter($sources, function ($d) = type($d) == "map")) : nil
   $list = []
   for each $s in type($inputs) == "list" ? $inputs : []
-    if type($s) != "map" or length($list) >= $MAX_STREAMS then continue end
+    if type($s) != "map" or ($capped and length($list) >= $MAX_STREAMS) then continue end
     $props = type($s.properties) == "map" ? $s.properties : {}
     push($list, {index: $s.index, name: stream_name($s), media: $props["media.name"] ?? "",
       level: level_of($s.volume), muted: $s.mute == true, sink: $s.sink})
@@ -100,18 +100,18 @@ fn from_devices($info, $sinks, $sources, $inputs)
 end
 
 $pw=require("pipewire.mix")
-fn from_graph($graph)
+fn from_graph($graph,$capped=true)
   $raw=$pw.lists($graph)
-  return from_devices($raw.info,$raw.sinks,$raw.sources,$raw.sink_inputs)
+  return from_devices($raw.info,$raw.sinks,$raw.sources,$raw.sink_inputs,$capped)
 end
-fn snapshot($runtime_dir)
+fn snapshot($runtime_dir,$capped=true)
   if which("pw-dump")==nil then return {ok:false,reason:"pw-dump is not installed"} end
   try
     $run=run_argv(["pw-dump"],{timeout:3,env:{XDG_RUNTIME_DIR:$runtime_dir,PIPEWIRE_RUNTIME_DIR:$runtime_dir}})
     if not $run.ok then return {ok:false,reason:trim($run.stderr ?? "")} end
     $graph=json_parse($run.stdout)
     if type($graph)!="list" then return {ok:false,reason:"Invalid PipeWire graph"} end
-    return from_graph($graph)
+    return from_graph($graph,$capped)
   catch $message
     return {ok:false,reason:to_string($message)}
   end
@@ -119,7 +119,7 @@ end
 fn write($runtime_dir,$argv)
   if which("wpctl")==nil then return {ok:false,message:"wpctl is not installed"} end
   try
-    $command=$pw.command(snapshot($runtime_dir),$argv)
+    $command=$pw.command(snapshot($runtime_dir,false),$argv)
     if len($command)==0 then return {ok:false,message:"Audio target unavailable"} end
     $run=run_argv($command,{timeout:3,env:{XDG_RUNTIME_DIR:$runtime_dir,PIPEWIRE_RUNTIME_DIR:$runtime_dir}})
     if $run.ok then return {ok:true,message:""} end

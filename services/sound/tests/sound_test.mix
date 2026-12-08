@@ -48,3 +48,16 @@ end
 check("default toggle",deep_eq($s.toggle_command({target:"out"},$snap),["wpctl","set-mute","@DEFAULT_AUDIO_SINK@","toggle"]))
 check("unknown stream refused",len($s.command("set_stream_mute",{stream:999,mute:true},nil,nil,$snap))==0)
 check("numeric device name is not an id",len($s.command("set_default_output",{output:"2"},nil,nil,$snap))==0)
+
+-- Display caps must not remove valid targets from the service's write API.
+$many_devices=[]; $many_streams=[]
+for $i=1 to 40
+  if $i<=20 then push($many_devices,{index:100+$i,name:"device_"..to_string($i),volume:{mono:{value:32768}}}) end
+  push($many_streams,{index:200+$i,properties:{"application.name":"Stream "..to_string($i)}})
+end
+$info={default_sink_name:"device_1"}
+$display=$a.from_devices($info,$many_devices,[],$many_streams)
+$targets=$a.from_devices($info,$many_devices,[],$many_streams,false)
+check("display caps retained",len($display.sinks)==17 and len($display.streams)==32)
+check("write targets past display caps",len($targets.sinks)==20 and len($targets.streams)==40 and deep_eq($s.command("set_default_output",{output:"device_20"},nil,nil,$targets),["wpctl","set-default","120"]))
+check("stream past display cap",deep_eq($s.command("set_stream_mute",{stream:240,mute:false},nil,nil,$targets),["wpctl","set-mute","240","0"]))
