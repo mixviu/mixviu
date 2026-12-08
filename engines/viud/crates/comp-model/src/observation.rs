@@ -69,8 +69,12 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 3] =
-    ["corner.input", "chrome.action.hover", "record.state"];
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 4] = [
+    "corner.input",
+    "chrome.action.hover",
+    "record.state",
+    "agent.stopped",
+];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
     format!("{service}.{suffix}")
@@ -395,6 +399,9 @@ impl TopicMessage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObservationRecord {
+    AgentStopped {
+        event_seq: u64,
+    },
     RecordState {
         state: Value,
         event_seq: u64,
@@ -510,6 +517,7 @@ pub enum ObservationRecord {
 impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
+            Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
             | Self::CornerInput { event_seq, .. } => *event_seq,
@@ -534,6 +542,7 @@ impl ObservationRecord {
     /// the outbox numbers each one as it is offered (`offer_next`).
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
+            Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
             | Self::CornerInput { event_seq, .. } => *event_seq = seq,
@@ -557,6 +566,7 @@ impl ObservationRecord {
 
     pub fn topic_suffix(&self) -> &'static str {
         match self {
+            Self::AgentStopped { .. } => "agent.stopped",
             Self::RecordState { .. } => "record.state",
             Self::ChromeHover { .. } => "chrome.action.hover",
             Self::CornerInput { .. } => "corner.input",
@@ -585,6 +595,7 @@ impl ObservationRecord {
         message.set("command", self.topic_suffix());
         message.set("event_seq", &self.event_seq().to_string());
         message.body = match self {
+            Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),
             Self::RecordState { state, event_seq } => { let mut body = state.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::ChromeHover { hover, event_seq } => json!({"version":1,"hover":hover,"event_seq":event_seq}).to_string(),
             Self::CornerInput { output, corner, phase, button, consumed, event_seq } => json!({"version":1,"output":output,"corner":corner.name(),"phase":phase,"button":button,"consumed":consumed,"event_seq":event_seq}).to_string(),

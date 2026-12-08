@@ -56,14 +56,10 @@ where
     // While a touch sequence owns the active output the shared cursor "disappears"
     // — it reappears where it was once a pointer device is used again.
     if state.inner.saved_cursor.is_some() {
-        elements.extend(agent_arrow(state, renderer));
         return elements;
     }
 
     let Some(pointer) = state.state.seat.seat.get_pointer() else {
-        if state.inner.comp.injection.backend == world::comp::injection::BackendInput::Headless {
-            elements.extend(agent_arrow(state, renderer));
-        }
         return elements;
     };
     // The sprite belongs where the user's HAND is — which, under a displacing
@@ -216,48 +212,88 @@ where
         elements.push(el);
     }
 
-    elements.extend(agent_arrow(state, renderer));
     elements
 }
 
-/// The agent seat's pointer, so a human sees where an agent points: its own
-/// amber arrow at the agent's location (the same space as the human's
-/// `current_location()`). The caller pushes it after the human cursor, so it
-/// draws behind it (first-pushed is front-most); `Kind::Unspecified` keeps it
-/// off the one hardware cursor plane. Gone once the agent seat is cleared.
-/// Drawn during a touch sequence too: touch hides the human sprite only.
-///
-/// Limit: projected through the pane the HUMAN cursor is in, like the whole
-/// cursor layer, which is also drawn only on the human cursor's output. Right
-/// on one output with one pane; with split panes or a second output an agent
-/// elsewhere is drawn through the wrong camera, or not at all. A per-point
-/// pane lookup is the fix (motion plan follow-up).
-fn agent_arrow<R>(state: &mut Loop, renderer: &mut R) -> Option<PointerRenderElement<R>>
+/// Compositor-owned agent artwork, output-local and above every client band.
+pub fn agent_arrow<R>(state: &mut Loop, renderer: &mut R) -> Vec<PointerRenderElement<R>>
 where
     R: smithay::backend::renderer::Renderer + ImportAll + ImportMem,
     R::TextureId: Texture + Clone + Send + 'static,
 {
-    let (x, y) = state.inner.comp.injection.agent_pointer?;
-    let size_context = state.focus_pane_context();
-    let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
-    let cursor = theme.agent_arrow(size_context.scale);
-    let at: Point<i32, Physical> = Transform::from(((x, y, 0.0, 0.0), size_context)).into();
-    let ratio = f64::from(theme.base_size()) / f64::from(cursor.nominal.max(1));
-    let pixels = (f64::from(cursor.size.w), f64::from(cursor.size.h));
-    let src = Rectangle::<f64, Logical>::from_size(pixels.into());
-    let logical = Size::<i32, Logical>::from((
-        (pixels.0 * ratio).round().max(1.0) as i32,
-        (pixels.1 * ratio).round().max(1.0) as i32,
+    let mut elements = Vec::new();
+    if world::comp::session_lock::active(state) {
+        return elements;
+    }
+    let Some((x, y)) = state.inner.comp.injection.agent_pointer else {
+        return elements;
+    };
+    let space = &state.inner.space_state().state;
+    let Some((output, geometry)) = space.outputs().find_map(|output| {
+        let geometry = space.output_geometry(output)?;
+        let local = (x - geometry.loc.x as f64, y - geometry.loc.y as f64);
+        ((0.0..geometry.size.w as f64).contains(&local.0)
+            && (0.0..geometry.size.h as f64).contains(&local.1))
+        .then(|| (output.clone(), geometry))
+    }) else {
+        return elements;
+    };
+    if state
+        .inner
+        .render_output
+        .as_deref()
+        .is_some_and(|key| key != world::state::output_key(&output))
+    {
+        return elements;
+    }
+    let scale = output.current_scale().fractional_scale();
+    let at = Point::<f64, Physical>::from((
+        (x - geometry.loc.x as f64) * scale,
+        (y - geometry.loc.y as f64) * scale,
     ));
-    MemoryRenderBufferRenderElement::from_buffer(
-        renderer,
-        at.to_f64(),
-        &cursor.frames[0].buffer,
-        None,
-        Some(src),
-        Some(logical),
-        Kind::Unspecified,
-    )
-    .ok()
-    .map(PointerRenderElement::from)
+    let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
+    let cursor = theme.agent_arrow(scale);
+    let (tag, tag_size) = theme.agent_tag(scale);
+    // Buffers contain physical-density pixels; Smithay scales the logical
+    // destination once more when composing the output. Sample the full buffer.
+    let logical_size = |size: Size<i32, Physical>| {
+        Size::<i32, Logical>::from((
+            (f64::from(size.w) / scale).round().max(1.0) as i32,
+            (f64::from(size.h) / scale).round().max(1.0) as i32,
+        ))
+    };
+    let tag_logical = logical_size(tag_size);
+    let tag_width = f64::from(tag_logical.w) * scale;
+    let tag_height = f64::from(tag_logical.h) * scale;
+    let mut tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
+    if let Some(mode) = output.current_mode() {
+        if tag_at.x + tag_width > f64::from(mode.size.w) {
+            tag_at.x = at.x - tag_width - 4.0 * scale;
+        }
+        tag_at.x = tag_at
+            .x
+            .clamp(0.0, (f64::from(mode.size.w) - tag_width).max(0.0));
+        tag_at.y = tag_at
+            .y
+            .clamp(0.0, (f64::from(mode.size.h) - tag_height).max(0.0));
+    }
+    for (buffer, location, pixels) in [
+        (&cursor.frames[0].buffer, at, cursor.size),
+        (&tag, tag_at, tag_size),
+    ] {
+        let src =
+            Rectangle::<f64, Logical>::from_size((f64::from(pixels.w), f64::from(pixels.h)).into());
+        if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            location,
+            buffer,
+            None,
+            Some(src),
+            Some(logical_size(pixels)),
+            Kind::Unspecified,
+        ) {
+            elements.push(PointerRenderElement::from(element));
+        }
+    }
+    elements
 }

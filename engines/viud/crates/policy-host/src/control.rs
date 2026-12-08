@@ -2216,7 +2216,8 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::CycleWindow { reverse } => cycle_window(lp, reverse),
             // Run where they were decided (`world::comp::bindings::key`).
-            BindingAction::Screenshot(_)
+            BindingAction::StopAgent
+            | BindingAction::Screenshot(_)
             | BindingAction::ToggleInterception
             | BindingAction::SwitchVt(_)
             | BindingAction::ExitNestedCompositor

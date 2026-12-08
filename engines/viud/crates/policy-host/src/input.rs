@@ -9,7 +9,7 @@
 //!   already applied the raise policy.
 //! - AGENT seat (`agent`): events go straight to that seat's own
 //!   smithay handles, hit-tested by the engine's `surface_under_filtered` in host-Space
-//!   coordinates. The agent pointer is invisible and has no cursor; its
+//!   coordinates. The agent pointer has compositor-owned cursor artwork; its
 //!   position is what injection last put there. Refusals are policy
 //!   `agent`'s, fed the facts read here.
 //!   Clients opt in through settingsd's `agent_seat.*`; changes apply the next
@@ -2001,6 +2001,9 @@ pub(crate) fn project_seats(lp: &Loop) -> BTreeMap<&'static str, SeatSnapshot> {
         Some((
             kind.name(),
             SeatSnapshot {
+                colour: (kind == SeatKind::Agent)
+                    .then_some(world::seat::pointer::texture::pointer_load::AGENT_COLOUR),
+                label: (kind == SeatKind::Agent).then_some("Agent"),
                 name,
                 keyboard_focus: focus(
                     seat.get_keyboard()

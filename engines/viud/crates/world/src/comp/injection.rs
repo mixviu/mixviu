@@ -8,7 +8,7 @@
 //! - each seat's injected holds, owned by the single command (`None`) or the
 //!   sequence run that pressed them, so `release_all` and an aborted run let
 //!   go of what injection pressed and nothing a person holds;
-//! - where the agent pointer is (the agent seat has no cursor of its own:
+//! - where the agent pointer is (compositor-owned cursor:
 //!   its position exists only because injection put it there);
 //! - each seat's last input and which seat moved last (`input.seats.*`,
 //!   `input.last_origin`);

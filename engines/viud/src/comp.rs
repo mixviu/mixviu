@@ -360,6 +360,25 @@ impl OneShot {
 }
 
 impl Bus {
+    fn stop_agent(&mut self, lp: &mut Loop) {
+        if !std::mem::take(&mut lp.inner.comp.bindings.stop_agent) {
+            return;
+        }
+        self.context.clear_agent();
+        self.sequences.clear_agent(lp);
+        let mut remaining = Vec::with_capacity(self.motions.len());
+        for run in std::mem::take(&mut self.motions) {
+            if matches!(run.kind, MotionKind::Pointer { .. }) {
+                run.reply.send(motion_cancelled("agent_stopped"));
+            } else {
+                remaining.push(run);
+            }
+        }
+        self.motions = remaining;
+        policy_host::input::clear_agent(lp);
+        self.producer
+            .offer_next(|event_seq| ObservationRecord::AgentStopped { event_seq });
+    }
     /// Prepare the port, register its wake source on the loop and start the
     /// worker thread. The broker connection is the worker's: a missing noded
     /// is retried with backoff and never blocks the compositor.
@@ -533,6 +552,7 @@ impl Bus {
             self.sequences.clear_agent(lp);
             policy_host::input::clear_agent(lp);
         }
+        self.stop_agent(lp);
         self.paused = paused;
         // Sequence runs a delay timer or a yield made ready.
         self.sequences.service(lp, &self.handle);
@@ -591,6 +611,7 @@ impl Bus {
         // input in this dispatch, or by a `comp.input.*` key the port just ran
         // (after it, so an injected chord lands in this pass, not the next).
         policy_host::control::apply_bindings(lp);
+        self.stop_agent(lp);
         // The user keys' commands for other services, fire-and-forget, with the
         // row's args as the body (inputd's rule).
         for fire in lp.inner.comp.bindings.take_bus_fires() {
