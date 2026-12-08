@@ -141,7 +141,9 @@ fn parse_name(value: &str) -> Vec<serde_json::Value> {
         .into_iter()
         .zip(NAME_KINDS)
         .flat_map(|(field, kind)| {
-            split_escaped(field, ',').into_iter().filter(|s| !s.is_empty())
+            split_escaped(field, ',')
+                .into_iter()
+                .filter(|s| !s.is_empty())
                 .map(move |s| serde_json::json!({"kind": kind, "value": unesc(s)}))
         })
         .collect()
@@ -149,10 +151,21 @@ fn parse_name(value: &str) -> Vec<serde_json::Value> {
 
 fn structured_name(data: &serde_json::Value) -> Option<String> {
     let components = data["name"]["components"].as_array()?;
-    Some(NAME_KINDS.into_iter().map(|kind| {
-        components.iter().filter(|c| c["kind"] == kind)
-            .filter_map(|c| c["value"].as_str()).map(esc).collect::<Vec<_>>().join(",")
-    }).collect::<Vec<_>>().join(";"))
+    Some(
+        NAME_KINDS
+            .into_iter()
+            .map(|kind| {
+                components
+                    .iter()
+                    .filter(|c| c["kind"] == kind)
+                    .filter_map(|c| c["value"].as_str())
+                    .map(esc)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
 }
 
 /// Synchronise N after a structured name edit, preserving unrelated properties.
@@ -171,7 +184,10 @@ pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
                 written = true;
             }
         } else {
-            if prop.eq_ignore_ascii_case("END") && !written && let Some(value) = &name {
+            if prop.eq_ignore_ascii_case("END")
+                && !written
+                && let Some(value) = &name
+            {
                 out.push(format!("N:{value}"));
                 written = true;
             }
