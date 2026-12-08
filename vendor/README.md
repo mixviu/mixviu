@@ -5,15 +5,17 @@ upstream base, not a claim that the local copy is unchanged. Each crate link
 opens its manifest; each patch record gives the evidence for the summary.
 For Microsoft Edit, the repository and revision come from its provenance
 record because the extracted manifests do not declare a repository.
-An exit path marked **not recorded** has no recorded condition for removing
-the vendored copy. It does not mean the copy must stay forever.
+The exit column concerns removing the vendored copy, not removing the whole
+dependency. A vendored-copy exit path marked **not recorded** has no recorded
+condition for removing the vendored copy. It does not mean the copy must
+stay forever.
 
 The root [Cargo.toml](../Cargo.toml) selects most copies through
 `[patch.crates-io]`. Rio VT and teletypewriter use the Rio Git-source patch.
 Smithay and Microsoft Edit are path dependencies. Vendoring does not grant
 a foreign-code exemption: see the [foreign-code policy](../docs/development/foreign-code.md).
 
-| Crate | Upstream | Upstream version/revision | Why vendored | Local changes | Exit path |
+| Crate | Upstream | Upstream version/revision | Why vendored | Local changes | Vendored-copy exit path |
 |---|---|---|---|---|---|
 | [calloop](calloop/Cargo.toml) | [Smithay/calloop](https://github.com/Smithay/calloop) | 0.14.5 | Stop composed channels waking each other on unrelated tokens. | Token-matched re-ping and regression test; [patch record](calloop/PATCHES.md). | Upstream channel fix that stops re-pinging on tokens it does not own. |
 | [dirs-sys](dirs-sys/Cargo.toml) | [dirs-dev/dirs-sys-rs](https://github.com/dirs-dev/dirs-sys-rs) | 0.5.0; `8bcd4aa2c35990d57a2cff2953793525fc42709c` | Remove the MPL-2.0 option-ext dependency to meet the permissive-licence policy. | Standard Option comparison, dependency removal, SPDX headers and isolated workspace; [patch record](dirs-sys/PATCHES.md). | Upstream equivalent dependency removal. |
@@ -25,7 +27,7 @@ a foreign-code exemption: see the [foreign-code policy](../docs/development/fore
 | [opus-pure](opus-pure/Cargo.toml) | [stephenberry/opus-pure](https://github.com/stephenberry/opus-pure) | 0.2.3 | Repair a CELT pitch boundary that corrupts the packet entropy stream. | Clamp refined pitch period to 1022 before prefilter use; [patch record](opus-pure/PATCHES.md). | Pinned upstream release with the repair passes the regression and media mastering/oracle tests. |
 | [pipewire](pipewire/Cargo.toml) | [pipewire/pipewire-rs](https://gitlab.freedesktop.org/pipewire/pipewire-rs) | 0.10.1 | Let producers stamp PTS and sequence metadata on dequeued buffers. | Add `Buffer::find_meta_mut`; [patch record](pipewire/PATCHES.md). | **not recorded** |
 | [rio-vt](rio-vt/Cargo.toml) | [raphamorim/rio](https://github.com/raphamorim/rio) | 0.5.27; `932c1a7d9e07b4db5924f7a0dd689e823c3a1442` | Preserve prompt-cell provenance and repair terminal clear/reflow behaviour. | OSC 133 prompt flag, ED1 first-row fix, widening reflow correction and explicit manifest inheritance; [patch record](rio-vt/PATCHES.md). | Fixed upstream revision with equivalent cell provenance; repeat conformance and matched native captures. |
-| [smithay](smithay/Cargo.toml) | [Smithay/smithay](https://github.com/Smithay/smithay) | 0.7.0; measured base `7ddcd1736b47255ac209ddbc7c477fe69b4a9807` | Retain inherited compositor fixes and expose compositor protocol/render/input hooks. | Xwayland, DRM, selection, popup, shell validation, idle, transform and seat hooks; [patch record](smithay/PATCHES.md) and [path history](https://github.com/mixviu/mixviu/commits/main/vendor/smithay). | **not recorded** |
+| [smithay](smithay/Cargo.toml) | [Smithay/smithay](https://github.com/Smithay/smithay) | 0.7.0; base `7ddcd1736b47255ac209ddbc7c477fe69b4a9807`, recovered by minimum source diff ([method](smithay/PATCHES.md#upstream-base-7ddcd1736b47255ac209ddbc7c477fe69b4a9807)) | Retain inherited compositor fixes and expose compositor protocol/render/input hooks. | Xwayland, DRM, selection, popup, shell validation, idle, transform and seat hooks; [patch record](smithay/PATCHES.md) and [path history](https://github.com/mixviu/mixviu/commits/main/vendor/smithay). | **not recorded** |
 | [teletypewriter](teletypewriter/Cargo.toml) | [raphamorim/rio](https://github.com/raphamorim/rio) | 0.5.27; `932c1a7d9e07b4db5924f7a0dd689e823c3a1442` | Keep Term's sealed-descriptor handoff in the real PTY child launch path. | Child-only descriptor mapping, exit-status/login-argv handling and module layout; [patch record](teletypewriter/PATCHES.md). | **not recorded** |
 | [tungstenite-0.26.2](tungstenite-0.26.2/Cargo.toml) | [snapview/tungstenite-rs](https://github.com/snapview/tungstenite-rs) | 0.26.2 | Keep WebSocket payloads and handshake headers out of transport logs. | Metadata-only frame/message/close/handshake diagnostics and regression coverage; [patch record](tungstenite-0.26.2/PATCHES.md), [shared audit](tungstenite-audit.md). | Upstream payload-free logging, then rerun regressions and remove the patch. |
 | [tungstenite-0.29.0](tungstenite-0.29.0/Cargo.toml) | [snapview/tungstenite-rs](https://github.com/snapview/tungstenite-rs) | 0.29.0 | Cover the same logging issue in Axum's WebSocket server dependency. | Same payload-free diagnostics and regression coverage; [patch record](tungstenite-0.29.0/PATCHES.md), [shared audit](tungstenite-audit.md). | Upstream payload-free logging, then rerun regressions and remove the patch. |

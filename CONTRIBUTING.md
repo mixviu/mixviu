@@ -80,7 +80,7 @@ recipe. Each is a local command; no maintainer infrastructure is required.
   unknown sources). Known advisories in `deny.toml` are debt that only
   shrinks.
 
-See the [foreign-code policy and vendor index](docs/development/foreign-code.md) before adding dependencies.
+See the [foreign-code policy](docs/development/foreign-code.md) and [vendor index](vendor/README.md) before adding dependencies.
 
 ## Licence
 
