@@ -169,8 +169,8 @@ end
 -- Where entries, icons and MIME types are linked. With no root override this
 -- is the session's own data home (XDG_DATA_HOME when absolute), because that
 -- is where the desktop's application registry looks; a desk whose session
--- data home is not ~/.local/share otherwise never sees the app (desk12,
--- 2026-12-08). With an explicit root (a container view), <root>/share.
+-- data home is not ~/.local/share otherwise never sees the app (found on the
+-- staging desk, 2026-12-08). With an explicit root (a container view), <root>/share.
 fn _default_share($over, $root)
   if $over.root != nil or env("MIX_RELEASESD_ROOT") != "" then return $root .. "/share" end
   $x = env("XDG_DATA_HOME")
