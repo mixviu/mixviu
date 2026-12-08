@@ -3484,6 +3484,7 @@ impl<U: EventListener> Handler for Crosswords<U> {
     }
 
     fn set_prompt_zone(&mut self, active: bool) {
+        use crate::crosswords::style::StyleFlags;
         self.grid.update_template_style(|s| s.flags.set(StyleFlags::PROMPT, active));
     }
 
