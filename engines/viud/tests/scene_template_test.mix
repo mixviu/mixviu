@@ -459,14 +459,14 @@ $brand_snap = {windows: [], ws_count: 1, ws_current: 1, tray: [], notes_count: 0
 $brand_panel = $models.panel($brand_snap, {themed: $with_brand, plain: {}, windows: {}}, 0)
 check($brand_panel.launcher.icon == $brand and $brand_panel.launcher.has_icon, "panel launcher prefers dev.mixos over start-here")
 $brand_top = $models.topbar_apps($with_brand)
-check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Apps", "top bar apps button shows dev.mixos and keeps its label")
+check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Launch", "top bar apps button shows dev.mixos and keeps its label")
 $no_brand = themed_all()
 $no_brand["dev.mixos"] = ""
 check($models.panel($brand_snap, {themed: $no_brand, plain: {}, windows: {}}, 0).launcher.icon == $no_brand["start-here-kde"], "panel launcher falls back to start-here-kde")
 check($models.topbar_apps($no_brand).icon == $no_brand["start-here-kde"], "top bar apps button falls back like the panel")
 check($models.topbar_apps({"start-here": $partial.themed["start-here"]}).icon == $partial.themed["start-here"], "top bar apps button falls back to start-here")
 $bare = $models.topbar_apps({})
-check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Apps", "top bar apps button without any icon shows its label")
+check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Launch", "top bar apps button without any icon shows its label")
 check(deep_eq(sort(keys($bare)), sort(keys(json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model")).apps))), "top bar apps model has the keys its scene declares")
 
 -- Top bar power: the countdown and a refusal show on the bar, not only in the tip.
@@ -709,7 +709,7 @@ for each $id, $node in fence($panel_source)
     $tipped = $tipped + 1
   end
 end
-check($tipped == 9, "launcher, pager, tasks, tray, notes, volume, network, settings and clock have tips (" .. to_string($tipped) .. ")")
+check($tipped == 10, "launcher, pager, tasks, tray, notes, volume, network, apps, settings and clock have tips (" .. to_string($tipped) .. ")")
 
 -- ── the network popup: read-only links, addresses, route and DNS ─────────
 $net_lib = require($root .. "/share/scenes/lib/network.mix")
@@ -992,7 +992,8 @@ $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
 check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
 check(fence($panel_source).st_settings.on_click == "settings", "Settings button dispatches settings")
-check(fence($panel_source).status.children[3] == "st_settings", "Settings is the last status applet")
+check(fence($panel_source).status.children[4] == "st_settings" and fence($panel_source).status.children[3] == "st_apps", "Apps then Settings close the status applets")
+check(fence($panel_source).st_apps.on_click == "apps_panel", "Apps button dispatches apps_panel")
 check($models.panel({open:{settings:true}}, {}, 0).settings.background == "panel.selected" and $models.panel({}, {}, 0).settings.background == nil, "Settings tints only while open")
 check($models.panel({}, {}, 0).settings.icon == "icon:settings" and $models.panel({}, {}, 0).settings.tip.title == "Settings", "Settings has an embedded icon and tooltip")
 check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Settings handler uses the loader")
