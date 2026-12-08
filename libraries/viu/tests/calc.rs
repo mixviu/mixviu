@@ -1098,7 +1098,10 @@ fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
             let hover = colour("hover");
             let pressed = colour("accent_button");
             let pressed_ink = colour("accent_button_text");
-            assert!(ratio(pressed_ink, colour("accent_button_hover")) >= 4.5, "{scheme}/{mode} accent hover label");
+            assert!(
+                ratio(pressed_ink, colour("accent_button_hover")) >= 4.5,
+                "{scheme}/{mode} accent hover label"
+            );
             eprintln!(
                 "CALC_CONTRAST {scheme}/{mode} border={} label={} hover_label={} pressed_label={} hover={} pressed_hover={}",
                 ratio(edge, bg),
