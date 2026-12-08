@@ -469,6 +469,14 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
+    if let Some(activated) = request["outline_activation"].as_bool() {
+        // Deliberately disagree with primary keyboard focus. This fixture
+        // proves chrome never treats a client protocol hint as authority.
+        window.set_activated(activated);
+        protocols::window::shell::send_pending(&window);
+        std::fs::write(path.with_extension("ack"), b"{}").unwrap();
+        return;
+    }
     if request["observe"] == true
         || request["activate"] == true
         || request["client_fullscreen"] == true
