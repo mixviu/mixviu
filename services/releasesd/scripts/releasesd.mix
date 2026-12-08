@@ -58,7 +58,8 @@ end
 fn answer($f, $changes)
   $held = []
   try
-    $C.catalogue = $r.load_catalogue($C.catalogue_path)
+    -- The user's catalogue over the shipped ones, re-read on every request.
+    $C.catalogue = $r.merge_catalogues($r.load_catalogue($C.catalogue_path), $r.load_system($C.system_dir))
     if $changes != false then
       -- Root is refused inside acquire, before any lock file is touched.
       $locks = $r.acquire($C, $changes, 600)
