@@ -59,7 +59,10 @@ mod tests {
                 let backdrop = design::surface::shared(&theme.dictionary().colours, mode).1;
                 let on_panel = design::roles::ratio(border, panel);
                 let on_backdrop = design::roles::ratio(border, backdrop);
-                println!("PANEL_EDGE {scheme:?} {mode:?} border={:?} panel={on_panel:.6} backdrop={on_backdrop:.6}", border.to_srgba8());
+                println!(
+                    "PANEL_EDGE {scheme:?} {mode:?} border={:?} panel={on_panel:.6} backdrop={on_backdrop:.6}",
+                    border.to_srgba8()
+                );
                 assert!((2.50..=2.52).contains(&on_panel));
                 assert!((2.50..=2.52).contains(&on_backdrop));
             }
