@@ -4864,9 +4864,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-tzdb"
-version = "0.1.10"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+checksum = "fa8377070c6bae868759445e5a77f66d84f0b72f3a054bfb00e6d038b8282da7"
 
 [[package]]
 name = "jiff-tzdb-platform"
@@ -5104,7 +5104,7 @@ dependencies = [
  "paths",
  "proptest",
  "pulldown-cmark",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rand 0.9.5",
  "regex",
  "reqwest",
@@ -5176,7 +5176,7 @@ dependencies = [
  "motion",
  "paths",
  "png 0.18.1",
- "quick-xml",
+ "quick-xml 0.41.0",
  "raw-window-handle",
  "regex",
  "reqwest",
@@ -5573,6 +5573,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailcraft-dav"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-link",
+ "mailcraft-model",
+ "mailcraft-names",
+ "quick-xml 0.42.0",
+]
+
+[[package]]
 name = "mailcraft-html"
 version = "0.16.0"
 source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
@@ -5721,6 +5732,7 @@ dependencies = [
  "mail-auth",
  "mail-builder",
  "mail-parser",
+ "mailcraft-dav",
  "mailcraft-jmap",
  "mailcraft-jmap-types",
  "maild-auth",
@@ -5730,7 +5742,7 @@ dependencies = [
  "mimalloc",
  "paths",
  "props",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest",
@@ -8062,6 +8074,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -11613,7 +11634,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
