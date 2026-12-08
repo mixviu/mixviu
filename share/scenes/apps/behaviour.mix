@@ -157,7 +157,13 @@ on activate async
   $r.respond(activate($r.item_id($event)))
 end
 on quoin-apps async
+  schedule()
   $r.respond($r.popup($ctx, "toggle"))
+end
+-- The list is re-read on demand: install state lives in releasesd, which
+-- publishes no change events yet (lab finding).
+on quoin-apps.refresh async
+  $r.respond($r.refresh_result(fn() = refresh()))
 end
 on quoin-apps.state
   reply(0, json_encode(model()))
