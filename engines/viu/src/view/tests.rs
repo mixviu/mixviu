@@ -25,7 +25,10 @@ fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
         let mut events = Vec::new();
         for frame in 0..4 {
             let mut raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(440., 900.))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440., 900.),
+                )),
                 ..Default::default()
             };
             raw.events.push(egui::Event::PointerMoved(pos));
@@ -40,9 +43,22 @@ fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
             ctx.run_ui(raw, |ui| {
                 let mut messages = Vec::new();
                 native.show(ui, &mut messages);
-                events.extend(messages.iter().filter_map(event_of).map(|(t, c, b)| (t.to_owned(), c.to_owned(), b)));
-            }).drop_without_applying_deltas();
-            pos = native.layout.placed.iter().find(|p| p.id == id).expect("tile laid out").rect.center();
+                events.extend(
+                    messages
+                        .iter()
+                        .filter_map(event_of)
+                        .map(|(t, c, b)| (t.to_owned(), c.to_owned(), b)),
+                );
+            })
+            .drop_without_applying_deltas();
+            pos = native
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == id)
+                .expect("tile laid out")
+                .rect
+                .center();
         }
         assert_eq!(events.len(), 1, "{name}: {events:?}");
         assert_eq!(events[0].0, "scene-quoin-settings");
