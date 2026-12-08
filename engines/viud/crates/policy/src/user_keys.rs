@@ -234,7 +234,12 @@ fn recovery_rows() -> Vec<PhysicalBinding> {
     inputd_core::default_keymap()
         .physical
         .into_iter()
-        .filter(|row| matches!(row.action.as_str(), "comp.window.exit_fullscreen" | "sound.execute"))
+        .filter(|row| {
+            matches!(
+                row.action.as_str(),
+                "comp.window.exit_fullscreen" | "sound.execute"
+            )
+        })
         .collect()
 }
 

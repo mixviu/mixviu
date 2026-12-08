@@ -42,7 +42,6 @@ pub fn input_received<I: InputBackend>(
     false
 }
 
-
 /// One bindable shortcut: a stable id (referenced by keybinding.json + the
 /// settings Keys tab), a human label, the built-in default combo, and the action.
 struct Bind {

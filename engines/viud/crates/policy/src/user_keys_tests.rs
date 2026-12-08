@@ -15,7 +15,9 @@ fn audio_keys_share_grab_commands_without_a_grab_and_survive_reload() {
     let grab = Resolver::new(inputd_core::default_keymap());
     let mut layer = UserKeys::default();
     for reload in [false, true] {
-        if reload { layer.replace(workspace_rows()); }
+        if reload {
+            layer.replace(workspace_rows());
+        }
         for code in [115, 114, 113] {
             let expected = grab.resolve(code, SideModifiers::NONE, Edge::Press);
             let press = layer.edge(xkb(code), true, false);
@@ -29,7 +31,10 @@ fn audio_keys_share_grab_commands_without_a_grab_and_survive_reload() {
                 assert_eq!(fire.body["id"], "toggle_mute");
                 assert!(press.repeat.is_none());
             } else {
-                assert_eq!(fire.body["params"]["delta"], if code == 115 { 5 } else { -5 });
+                assert_eq!(
+                    fire.body["params"]["delta"],
+                    if code == 115 { 5 } else { -5 }
+                );
                 let token = press.repeat.unwrap();
                 assert_eq!(layer.repeat(token), Some(fire));
             }
