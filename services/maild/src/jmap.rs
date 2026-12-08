@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod contact;
+pub mod contact_card;
 pub mod email;
 pub mod mailbox;
 mod mutation;
@@ -113,6 +114,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_MAIL.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -134,6 +136,10 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_CONTACTS.into(),
+        serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}),
+    );
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -149,7 +155,8 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     let mut primary = HashMap::new();
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
-    primary.insert(CAPABILITY_PIM.into(), acct);
+    primary.insert(CAPABILITY_PIM.into(), acct.clone());
+    primary.insert(CAPABILITY_CONTACTS.into(), acct);
 
     let state_val = session_state(&username, &accounts, &capabilities);
 
@@ -272,8 +279,14 @@ pub async fn api(
                 // Identity / Calendar / Contact /...) still flow
                 // through `db::changelog` until their own migration
                 // tasks land.
-                if method.ends_with("/set") || method.ends_with("/import") {
-                    let object_type = method.split('/').next().unwrap_or("");
+                if method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy"
+                {
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     let new_state_opt: Option<String> = if object_type == "Email" {
                         let ms = state.mailstore.clone();
                         match tokio::task::spawn_blocking(move || ms.email_state(account_id)).await
@@ -290,6 +303,17 @@ pub async fn api(
                         let _ = state.state_tx.send(StateChange {
                             account_id,
                             object_type: object_type.to_string(),
+                            new_state,
+                        });
+                    }
+                    if method == "AddressBook/set"
+                        && let Ok(new_state) =
+                            db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
+                                .await
+                    {
+                        let _ = state.state_tx.send(StateChange {
+                            account_id,
+                            object_type: "ContactCard".into(),
                             new_state,
                         });
                     }
@@ -398,10 +422,16 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact::get(db, account_id, args).await,
+        "AddressBook/get" => contact_card::call(db, mailstore, account_id, method, args).await,
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact::set(db, account_id, args).await,
-        "AddressBook/changes" => contact::changes(db, account_id, args).await,
+        "AddressBook/set" => contact_card::call(db, mailstore, account_id, method, args).await,
+        "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
+        "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
+        "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => contact_card::call(db, mailstore, account_id, method, args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,

@@ -225,7 +225,7 @@ pub fn inspect(
     selected: Option<&str>,
     body_values: bool,
 ) -> Result<Inspection, Error> {
-    inspect_projected(data, selected, body_values, |_| ()).map(|(inspection, ())| inspection)
+    inspect_projected(data, selected, body_values, |_, _| ()).map(|(inspection, ())| inspection)
 }
 
 /// Project owned metadata from the same parsed message, on the bounded MIME stack.
@@ -233,7 +233,7 @@ pub(crate) fn inspect_projected<T: Send>(
     data: &[u8],
     selected: Option<&str>,
     body_values: bool,
-    project: impl FnOnce(&Message<'_>) -> T + Send,
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T + Send,
 ) -> Result<(Inspection, T), Error> {
     if data.len() > MAX_MESSAGE {
         return Err(Error::TooLarge("raw message exceeds 64 MiB"));
@@ -601,7 +601,7 @@ fn inspect_inner<T>(
     data: &[u8],
     selected: Option<&str>,
     body_values: bool,
-    project: impl FnOnce(&Message<'_>) -> T,
+    project: impl FnOnce(&Message<'_>, &Inspection) -> T,
 ) -> Result<(Inspection, T), Error> {
     let message = MessageParser::default()
         .parse(data)
@@ -623,7 +623,8 @@ fn inspect_inner<T>(
     if selected.is_some() && walker.result.extracted.is_none() {
         return Err(Error::NotFound);
     }
-    Ok((walker.result, project(&message)))
+    let projection = project(&message, &walker.result);
+    Ok((walker.result, projection))
 }
 
 fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {
