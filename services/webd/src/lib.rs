@@ -11769,7 +11769,7 @@ mod jmap_proxy_tests {
     async fn rfc_download_streams_before_eof_with_query_intact() {
         use futures_util::StreamExt;
         let (base, cap) = stub_maild().await;
-        let uri = "/jmap/download/42/Gabc?name=caf%C3%A9%20%26.txt&accept=text%2Fplain";
+        let uri = "/jmap/download/42/Gabc?name=dir%2Fcaf%C3%A9%20%26%2Etxt&accept=text%2Fplain";
         let req = axum::http::Request::builder()
             .uri(uri)
             .body(Body::empty())
@@ -11909,22 +11909,40 @@ mod jmap_proxy_tests {
     /// document today's proxy behaviour; cookie authentication is separate work.
     #[tokio::test]
     async fn browser_blob_link_cookie_is_not_upstream_authority() {
-        let app = Router::new().route("/jmap/blob/{id}", get(|headers: HeaderMap| async move {
-            assert!(!headers.contains_key("cookie"));
-            if headers.contains_key("authorization") {
-                StatusCode::OK
-            } else {
-                StatusCode::UNAUTHORIZED
-            }
-        }));
+        let app = Router::new().route(
+            "/jmap/blob/{id}",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("cookie"));
+                if headers.contains_key("authorization") {
+                    StatusCode::OK
+                } else {
+                    StatusCode::UNAUTHORIZED
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
-        for (auth, expected) in [(None, StatusCode::UNAUTHORIZED), (Some("Bearer token"), StatusCode::OK)] {
-            let mut req = axum::http::Request::builder().uri("/jmap/blob/id")
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        for (auth, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer token"), StatusCode::OK),
+        ] {
+            let mut req = axum::http::Request::builder()
+                .uri("/jmap/blob/id")
                 .header("cookie", "mixos_session=sealed-session");
-            if let Some(auth) = auth { req = req.header("authorization", auth); }
-            let resp = proxy_jmap(&reqwest::Client::new(), &base, req.body(Body::empty()).unwrap(), JMAP_BLOB_UPLOAD_CAP).await.unwrap();
+            if let Some(auth) = auth {
+                req = req.header("authorization", auth);
+            }
+            let resp = proxy_jmap(
+                &reqwest::Client::new(),
+                &base,
+                req.body(Body::empty()).unwrap(),
+                JMAP_BLOB_UPLOAD_CAP,
+            )
+            .await
+            .unwrap();
             assert_eq!(resp.status(), expected);
         }
     }

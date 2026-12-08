@@ -18,7 +18,7 @@
 -- Email/query returns a full `total`; Email/get does NOT preserve
 -- query order, so results are reordered to the query's id order (newest first).
 
--- esc'd bare address string, "" when absent.
+-- Address rendering accepts both legacy strings and JMAP objects/lists.
 include (mix_path("prefix") .. "/vhosts/shared/widgets/datatable.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/admin_resource.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/forms.mix")
@@ -78,7 +78,7 @@ function m_subj_html($e)
   return $subj
 end
 
--- First recipient of a `to` array (bare strings), "" when absent.
+-- First recipient of a `to` list, "" when absent.
 function m_to_first($e)
   $to = $e["to"]
   if $to == nil or length($to) == 0 then
@@ -88,7 +88,7 @@ function m_to_first($e)
   return esc(mail_address_text($to))
 end
 
--- Join a `to` array (bare strings) for the detail header.
+-- Join a `to` list for the detail header.
 function m_to_join($e)
   return esc(mail_address_text($e["to"]))
 end
@@ -1486,7 +1486,7 @@ end
 -- Reply-All recipient split → {to, cc}. Candidates = the sender, then the original To, then
 -- the original Cc — deduped case-insensitively on the email key, MINUS the user's own identity.
 -- The FIRST candidate is the reply target (To); the rest become Cc (a comma-joined string, the
--- compose Cc field format). maild projects to/cc as arrays of bare address strings. When the
+-- compose Cc field format). Both address strings and objects are accepted. When the
 -- sender IS the user (a Reply All from Sent), the sender drops out and the first original
 -- recipient becomes To — so the user never addresses themselves (Codex). {to:""} only when
 -- there is no other party at all (e.g. a self-only message); the caller then keeps the

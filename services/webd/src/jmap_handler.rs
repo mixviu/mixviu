@@ -201,7 +201,9 @@ impl JmapHandler for WebdJmapHandler {
                     // Clear stale state on a malformed bootstrap rather than
                     // uploading under an earlier account by accident.
                     *self.upload_account.borrow_mut() = triple[1]["accountId"]
-                        .as_str().filter(|id| !id.is_empty()).map(str::to_owned);
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned);
                 }
             }
             // Hand back the methodResponses as a Value::List of
@@ -230,12 +232,18 @@ impl JmapHandler for WebdJmapHandler {
             }
             // Compose and billing already bootstrap with Mailbox/get. Reuse
             // its accountId without another upstream request or a Mix API change.
-            let account = self.upload_account.borrow().clone()
-                .ok_or_else(|| rt_err("jmap upload: Mailbox/get missing accountId; bootstrap before upload"))?;
-            let mut url = reqwest::Url::parse(&format!("{}/jmap/upload/", self.upstream.trim_end_matches('/')))
-                .map_err(|e| rt_err(format!("jmap upload URL failed: {e}")))?;
-            url.path_segments_mut().map_err(|_| rt_err("jmap upload URL has no path"))?
-                .pop_if_empty().push(&account);
+            let account = self.upload_account.borrow().clone().ok_or_else(|| {
+                rt_err("jmap upload: Mailbox/get missing accountId; bootstrap before upload")
+            })?;
+            let mut url = reqwest::Url::parse(&format!(
+                "{}/jmap/upload/",
+                self.upstream.trim_end_matches('/')
+            ))
+            .map_err(|e| rt_err(format!("jmap upload URL failed: {e}")))?;
+            url.path_segments_mut()
+                .map_err(|_| rt_err("jmap upload URL has no path"))?
+                .pop_if_empty()
+                .push(&account);
             let mut req = self
                 .client
                 .post(url)
@@ -417,7 +425,9 @@ mod tests {
             method: "Mailbox/get".into(),
             args: Value::map(mix::IndexMap::new()),
             call_id: "b".into(),
-        }]).await.expect("existing bootstrap succeeds");
+        }])
+        .await
+        .expect("existing bootstrap succeeds");
         let out = h
             .upload(b"From: a@b\r\n\r\nhi", "message/rfc822")
             .await
@@ -458,7 +468,7 @@ mod tests {
         // A 401 (missing/expired session) is a transport error (an Err),
         // surfaced by the SSR handler as a login redirect.
         let app = Router::new().route(
-            "/jmap/upload/_",
+            "/jmap/upload/42",
             post(|| async { StatusCode::UNAUTHORIZED }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -467,7 +477,7 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let h = WebdJmapHandler::new(reqwest::Client::new(), format!("http://{addr}"), None);
-        *h.upload_account.borrow_mut() = Some("_".into());
+        *h.upload_account.borrow_mut() = Some("42".into());
         let err = h
             .upload(b"x", "message/rfc822")
             .await
@@ -479,7 +489,8 @@ mod tests {
     async fn upload_requires_bootstrap_account_and_drops_stale_account() {
         let (base, _) = stub_ok(serde_json::json!({
             "methodResponses": [["Mailbox/get", {"list": []}, "b"]]
-        })).await;
+        }))
+        .await;
         let h = WebdJmapHandler::new(reqwest::Client::new(), base, None);
         let err = h.upload(b"raw", "message/rfc822").await.unwrap_err();
         assert!(err.to_string().contains("Mailbox/get missing accountId"));
@@ -488,7 +499,9 @@ mod tests {
             method: "Mailbox/get".into(),
             args: Value::map(mix::IndexMap::new()),
             call_id: "b".into(),
-        }]).await.unwrap();
+        }])
+        .await
+        .unwrap();
         let err = h.upload(b"raw", "message/rfc822").await.unwrap_err();
         assert!(err.to_string().contains("Mailbox/get missing accountId"));
     }

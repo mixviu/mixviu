@@ -17,6 +17,8 @@ $src = { "from": [{ name: "Sender", email: "sender@example.com" }], "to": ["self
 check_address(m_who_text($src, "inbox"), '"Sender" <sender@example.com>')
 check_address(m_who_text($src, "sent"), "self@example.com")
 check_address(m_to_first($src), "self@example.com")
+check_address(m_addr({name: "A & B", email: "ab@example.com"}), '&quot;A &amp; B&quot; &lt;ab@example.com&gt;')
+check_address(m_to_join({"to": [{name: "Other", email: "other@example.com"}]}), '&quot;Other&quot; &lt;other@example.com&gt;')
 check_address(m_addr_list_plain($src["to"]), 'self@example.com, "Other" <other@example.com>')
 check_address(m_reply_prefill($src)["to"], "reply@example.com")
 $ra = m_replyall_recipients($src, "self@example.com")
@@ -29,6 +31,11 @@ check_address($ra.cc, '"Other" <other@example.com>, third@example.com')
 $src["from"] = nil
 $src.sender = {email: "fallback@example.com"}
 check_address(m_reply_prefill($src)["to"], "fallback@example.com")
+$read = {id: "E1", subject: "test", "from": [{name: "From", email: "from@example.com"}], "to": [{email: "to@example.com"}], textBody: [], bodyValues: {}}
+$spec = m_read_spec($read, "inbox", "Inbox")
+check_address($spec.meta[0].value, '"From" <from@example.com>')
+check_address($spec.meta[1].value, "to@example.com")
+check_address(m_forward_prefill($read).body, "\n\n---------- Forwarded message ---------\nFrom: \"From\" <from@example.com>\nDate: \nSubject: test\nTo: to@example.com\n\n")
 for $field in ["from", "to", "cc", "bcc", "replyTo", "sender"]
   $value = {}
   $value[$field] = [{email: "address@example.com"}]
