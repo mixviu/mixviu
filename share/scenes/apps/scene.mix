@@ -1,0 +1,23 @@
+---
+scene: 1
+name: quoin-apps
+citizen: scene-quoin-apps
+window: {"edge":"right","kind":"edge","title":"Apps"}
+model: {"count":"","query":"","rows":[],"status":"Loading…"}
+---
+```mix
+root: {"background":"panel.background","children":["head","search","status","list"],"fill":true,"gap":10,"padding":16,"widget":"column"}
+head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":8,"widget":"row"}
+head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Apps","widget":"text"}
+head_fill: {"widget":"spacer"}
+head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"}
+search: {"on_change":"filter","placeholder":"Search apps…","value":"= $model.query","widget":"field","width":380}
+status: {"color":"panel.muted","elide":true,"size":11,"text":"= $model.status","widget":"text"}
+list: {"fill":true,"gap":2,"on_click":"activate","row":"app_row","row_height":52,"rows":"= $model.rows","widget":"list"}
+app_row: {"align":"center","children":["app_icon","app_col","app_badge"],"gap":12,"height":52,"hover":"panel.hover","padding":8,"radius":8,"widget":"row"}
+app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
+app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
+app_name: {"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[0]","widget":"text"}
+app_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[1]","widget":"text"}
+app_badge: {"bold":true,"color":"panel.foreground","size":11,"text":"= $item.cells[3]","widget":"text"}
+```

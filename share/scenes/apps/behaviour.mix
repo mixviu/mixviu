@@ -1,0 +1,178 @@
+-- version: 0.1.0
+-- LAB (discovery-first, 2026-12-08; never lands as is): the Apps panel.
+-- One list over two owners: MixViu's own apps from the registry (apps.list,
+-- entries under the MixViu prefix) and the Craft apps releasesd follows
+-- (releases.list, shipped catalogue). Running state is the registry's
+-- apps.running, which reads viud's window snapshot. A click launches an
+-- installed app (apps.launch) or installs a catalogue app for this user
+-- (releases.install). The panel holds no state of its own beyond the view.
+$LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
+$r = require($LIB .. "/runtime.mix")
+$ctx = $r.scene_context("quoin-apps")
+$APPS = env("APPS_SERVICE", "apps")
+$REL = env("RELEASES_SERVICE", "releases")
+$MIX_APPS = env("MIX_PREFIX", "/opt/mix") .. "/share/applications/"
+$state = {query: "", entries: [], icons: {}, busy: "", note: "", sequence: 0, queued: false, ready: false}
+
+fn running_ids()
+  $out = $r.call($APPS, "apps.running", {})
+  $ids = []
+  if $out.ok and type($out.value) == "list" then
+    for each $row in $out.value
+      if type($row) == "map" and type($row.id) == "string" then push($ids, $row.id) end
+    end
+  end
+  return $ids
+end
+
+-- The desktop entry releasesd made for a catalogue app: its Exec is the
+-- absolute path into <root>/opt/<app>/current/.
+fn entry_for($apps, $name)
+  for each $a in $apps
+    if contains($a.exec ?? "", "/opt/" .. $name .. "/current/") then return $a end
+  end
+  return nil
+end
+
+fn icon_path($name)
+  if $name == nil or $name == "" then return "" end
+  if not has_key($state.icons, $name) then
+    $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48})
+    $state.icons[$name] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+  end
+  return $state.icons[$name]
+end
+
+fn collect()
+  $listed = $r.call($APPS, "apps.list", {})
+  if not $listed.ok then return $listed end
+  $apps = $listed.value
+  $running = running_ids()
+  $entries = []
+  for each $a in $apps
+    if starts_with($a.path ?? "", $MIX_APPS) then
+      $sub = $a.generic_name ?? ""
+      if $sub == "" then $sub = $a.comment ?? "" end
+      push($entries, {id: "launch:" .. $a.id, title: $a.name ?? $a.id, sub: "MixViu" .. ($sub != "" ? " · " .. $sub : ""),
+        icon: icon_path($a.icon), badge: contains($running, $a.id) ? "Running" : "", group: 0})
+    end
+  end
+  $note = ""
+  $rel = $r.call($REL, "releases.list", {})
+  if not $rel.ok then
+    $note = "Craft apps unavailable: releasesd is not answering"
+  elif type($rel.value) == "list" then
+    for each $row in $rel.value
+      if $row.category != "creative" then continue end
+      $e = entry_for($apps, $row.app)
+      $title = $row.title ?? $row.app
+      if $row.installed != nil and $e != nil then
+        $badge = contains($running, $e.id) ? "Running" : ($row.status == "update" ? "Update " .. ($row.latest ?? "") : "")
+        push($entries, {id: "launch:" .. $e.id, title: $title, sub: "Craft app · " .. $row.installed, icon: icon_path($e.icon), badge: $badge, group: 1})
+      else
+        $badge = if $state.busy == $row.app then "Installing…" else "Install" end
+        push($entries, {id: "install:" .. $row.app, title: $title, sub: "Craft app · " .. ($row.latest != nil ? "latest " .. $row.latest : "from " .. $row.repo), icon: "icon:package", badge: $badge, group: 2})
+      end
+    end
+  end
+  $entries = sort_by($entries, fn($e) = to_string($e.group) .. lower($e.title))
+  return {ok: true, rc: 0, value: {entries: $entries, note: $note}}
+end
+
+fn model()
+  $q = lower($state.query)
+  $rows = []
+  for each $e in $state.entries
+    if $q == "" or contains(lower($e.title), $q) or contains(lower($e.sub), $q) then
+      push($rows, {id: $e.id, cells: [$e.title, $e.sub, $e.icon, $e.badge]})
+    end
+  end
+  $status = $state.note
+  if $state.busy != "" then $status = "Installing " .. $state.busy .. " for this user…" end
+  if $status == "" then $status = "Click an app to open it; click Install to add a Craft app" end
+  return {query: $state.query, count: to_string(length($rows)) .. " apps", rows: $rows, status: $status}
+end
+
+fn schedule()
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  $state.sequence = $state.sequence + 1
+  if $state.ready and not $state.queued then
+    $state.queued = true
+    try
+      emit $ctx.citizen refresh
+    catch $message, $error
+      $state.queued = false
+      raise($error.code, $message, $error.details)
+    end
+  end
+end
+
+fn refresh()
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  $got = collect()
+  if not $got.ok then return $got end
+  $state.entries = $got.value.entries
+  $state.note = $got.value.note
+  return $r.publish_model($ctx, model())
+end
+
+fn activate($id)
+  if type($id) != "string" then return $r.failure("invalid_args", "no row id") end
+  if starts_with($id, "launch:") then
+    $out = $r.call($APPS, "apps.launch", {id: slice($id, 7)})
+    if not $out.ok then return $out end
+    schedule()
+    return {ok: true, rc: 0, value: {launched: slice($id, 7)}}
+  end
+  if starts_with($id, "install:") then
+    $app = slice($id, 8)
+    if $state.busy != "" then return $r.failure("busy", "Already installing " .. $state.busy) end
+    $state.busy = $app
+    $r.publish_model($ctx, model())
+    -- Download, verify and unpack happen before releasesd replies.
+    send $REL releases.install body=json_encode({app: $app}) timeout=1800
+    $code = $rc
+    $body = $result
+    $state.busy = ""
+    $state.note = if $code == 0 then "Installed " .. $app else "Install of " .. $app .. " failed: " .. slice(to_string($body), 0, 160) end
+    schedule()
+    return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {installed: $app, rc: $code}}
+  end
+  return $r.failure("invalid_args", "unknown row id " .. $id)
+end
+
+on refresh async
+  $state.queued = false
+  $r.respond($r.refresh_result(fn() = refresh()))
+end
+on filter
+  $a = $r.event_args($event)
+  if type($a.value) != "string" then $r.respond($r.failure("invalid_args", "value must be a string")); return end
+  $state.query = slice($a.value, 0, 128)
+  $r.publish_model($ctx, model())
+  reply(0, "{}")
+end
+on activate async
+  $r.respond(activate($r.item_id($event)))
+end
+on quoin-apps async
+  $r.respond($r.popup($ctx, "toggle"))
+end
+on quoin-apps.state
+  reply(0, json_encode(model()))
+end
+on apps.changed
+  $state.icons = {}
+  schedule()
+end
+on bus.connected
+  $state.ready = false
+  $ready = $r.ready($ctx)
+  $state.ready = $ready.ok
+  schedule()
+end
+subscribe($APPS .. ".changed")
+$ready = $r.ready($ctx)
+$state.ready = $ready.ok
+if $state.ready then schedule() end
