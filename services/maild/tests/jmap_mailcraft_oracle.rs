@@ -135,7 +135,7 @@ fn messages() -> Vec<Vec<u8>> {
         plain("unicode", "=?UTF-8?B?Wm/DqyBQYXJr?= <zoe@example.com>"),
         format!("From: Zoe Park <zoe@example.com>\r\nTo: Alice <{ALICE}>\r\nSubject: attachment\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=oracle\r\n\r\n--oracle\r\nContent-Type: text/plain\r\n\r\nAttachment preview.\r\n--oracle\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nYXR0YWNobWVudCBieXRlcwo=\r\n--oracle--\r\n").into_bytes(),
         // A broken Date and an invalid transfer encoding must not poison a sync.
-        format!("From: Zoe Park <zoe@example.com>\r\nSubject: malformed\r\nDate: broken\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: unknown\r\n\r\nMalformed preview.\r\n").into_bytes(),
+        b"From: Zoe Park <zoe@example.com>\r\nSubject: malformed\r\nDate: broken\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: unknown\r\n\r\nMalformed preview.\r\n".to_vec(),
     ]
 }
 
