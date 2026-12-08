@@ -291,6 +291,7 @@ $loader.upgrade = fn($s,$retry=false) = held_upgrade($s,$retry)
   check($r.gamma.upgrade.context.rc == 10 and not contains(read_file($tmp .. "/scenes/gamma/scene.mix"), "BROKEN"), "validation refusal is terminal")
   check(call("fakeshell", "fake.state").value.scenes.beta != nil and call("fakeshell", "shell.scene.patch", {scene:"beta"}).rc == 0, "other scene remains mounted and responsive after failed upgrade")
   check(contains(read_file($tmp .. "/scenes.log"), '"rc":10'), "boot failure logged")
+  check(call("scenes", "scenes.disable", {name:"beta"}).rc == 0, "return to disabled scenes for offline reload scenario")
   -- Passive reload with disabled scenes succeeds while the host is absent;
   -- lifecycle.commit must re-arm upgrade work in the new generation.
   stop($children.host)
