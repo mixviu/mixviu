@@ -272,18 +272,31 @@ mod reach_tests {
         let response = auth::challenge();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(response.headers()["dav"], DAV_COMPLIANCE);
-        assert_eq!(response.headers()["www-authenticate"], "Basic realm=\"maild\"");
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            "Basic realm=\"maild\""
+        );
     }
 
     #[test]
     fn sync_tokens_emit_new_namespace_and_accept_both() {
         assert_eq!(sync_token_string("42"), "https://mixviu.ai/ns/sync/42");
-        for token in ["https://mixviu.ai/ns/sync/42", "https://mixos.invalid/ns/sync/42", "42"] {
+        for token in [
+            "https://mixviu.ai/ns/sync/42",
+            "https://mixos.invalid/ns/sync/42",
+            "42",
+        ] {
             assert_eq!(parse_sync_token(Some(token)), Some(42));
         }
         assert_eq!(parse_sync_token(None), Some(0));
         assert_eq!(parse_sync_token(Some("")), Some(0));
-        assert_eq!(parse_sync_token(Some("https://example.com/ns/sync/42")), None);
-        assert_eq!(parse_sync_token(Some("https://mixviu.ai/ns/sync/bad")), None);
+        assert_eq!(
+            parse_sync_token(Some("https://example.com/ns/sync/42")),
+            None
+        );
+        assert_eq!(
+            parse_sync_token(Some("https://mixviu.ai/ns/sync/bad")),
+            None
+        );
     }
 }

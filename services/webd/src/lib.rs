@@ -3407,10 +3407,11 @@ async fn proxy_maild(
     // maild 404s it), as it did before this change.
     use axum::http::Method;
     let is_upload = dav || (method == Method::POST && path.starts_with("/jmap/upload/"));
-    let stream_response = dav || method == Method::GET
-        && (path.starts_with("/jmap/blob/")
-            || path.starts_with("/jmap/download/")
-            || path == "/jmap/eventsource");
+    let stream_response = dav
+        || method == Method::GET
+            && (path.starts_with("/jmap/blob/")
+                || path.starts_with("/jmap/download/")
+                || path == "/jmap/eventsource");
 
     // Headers the request itself nominates hop-by-hop via `Connection`.
     let req_conn_skip = connection_nominated(&headers);
@@ -3451,7 +3452,8 @@ async fn proxy_maild(
         let protocol = if dav { "dav" } else { "jmap" };
         let mut total: u64 = 0;
         let capped = req.into_body().into_data_stream().map(move |res| {
-            let chunk = res.map_err(|e| std::io::Error::other(format!("{protocol} upload read: {e}")))?;
+            let chunk =
+                res.map_err(|e| std::io::Error::other(format!("{protocol} upload read: {e}")))?;
             total += chunk.len() as u64;
             if total > upload_cap {
                 return Err(std::io::Error::other(format!(
@@ -11605,8 +11607,12 @@ mod dav_proxy_tests {
             if !parts.headers.contains_key("authorization") {
                 return (
                     StatusCode::UNAUTHORIZED,
-                    [("dav", "1, 3, calendar-access, addressbook"), ("www-authenticate", "Basic realm=\"maild\"")],
-                ).into_response();
+                    [
+                        ("dav", "1, 3, calendar-access, addressbook"),
+                        ("www-authenticate", "Basic realm=\"maild\""),
+                    ],
+                )
+                    .into_response();
             }
             assert_eq!(parts.headers["authorization"], "Basic dXNlcjpwYXNz");
             assert!(!parts.headers.contains_key("cookie"));
@@ -11623,8 +11629,14 @@ mod dav_proxy_tests {
                 assert_eq!(incoming.next().await.unwrap().unwrap(), "<propfind/>");
                 let stream = futures_util::stream::once(async {
                     Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"<multistatus/>"))
-                }).chain(futures_util::stream::pending());
-                return (StatusCode::MULTI_STATUS, [("content-type", "application/xml"), ("etag", "\"v1\"")], Body::from_stream(stream)).into_response();
+                })
+                .chain(futures_util::stream::pending());
+                return (
+                    StatusCode::MULTI_STATUS,
+                    [("content-type", "application/xml"), ("etag", "\"v1\"")],
+                    Body::from_stream(stream),
+                )
+                    .into_response();
             }
             if parts.method == axum::http::Method::PUT {
                 assert_eq!(parts.headers["if-match"], "\"old\"");
@@ -11635,16 +11647,24 @@ mod dav_proxy_tests {
                 assert_eq!(axum::body::to_bytes(body, 1024).await.unwrap(), "calendar");
                 return (StatusCode::PRECONDITION_FAILED, "stale etag").into_response();
             }
-            (StatusCode::METHOD_NOT_ALLOWED, [("allow", "OPTIONS, PROPFIND, REPORT, GET, PUT, DELETE")]).into_response()
+            (
+                StatusCode::METHOD_NOT_ALLOWED,
+                [("allow", "OPTIONS, PROPFIND, REPORT, GET, PUT, DELETE")],
+            )
+                .into_response()
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
         (format!("http://{address}"), task)
     }
 
     fn request(method: &str, path: &str) -> axum::http::request::Builder {
-        axum::http::Request::builder().method(method).uri(path)
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
             .header("authorization", "Basic dXNlcjpwYXNz")
             .header("host", "mail.example.com:443")
             .header("cookie", "session=private")
@@ -11659,16 +11679,28 @@ mod dav_proxy_tests {
         let (base, task) = stub().await;
         let stream = futures_util::stream::once(async {
             Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"<propfind/>"))
-        }).chain(futures_util::stream::pending());
-        let req = request("PROPFIND", "/dav/1/?name=a%2Fb").header("depth", "1")
-            .body(Body::from_stream(stream)).unwrap();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(2),
-            proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)).await.unwrap().unwrap();
+        })
+        .chain(futures_util::stream::pending());
+        let req = request("PROPFIND", "/dav/1/?name=a%2Fb")
+            .header("depth", "1")
+            .body(Body::from_stream(stream))
+            .unwrap();
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(response.status(), StatusCode::MULTI_STATUS);
         assert_eq!(response.headers()["etag"], "\"v1\"");
         assert_eq!(response.headers()["content-type"], "application/xml");
         let mut body = response.into_body().into_data_stream();
-        let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), body.next()).await.unwrap().unwrap().unwrap();
+        let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(chunk, "<multistatus/>");
         task.abort();
     }
@@ -11677,32 +11709,67 @@ mod dav_proxy_tests {
     async fn put_preconditions_and_412_pass_through() {
         let (base, task) = stub().await;
         let req = request("PUT", "/dav/1/item.ics")
-            .header("if-match", "\"old\"").header("if-none-match", "\"other\"")
-            .header("destination", "/dav/1/new.ics").header("overwrite", "F")
-            .header("content-type", "text/calendar").body(Body::from("calendar")).unwrap();
-        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true).await.unwrap();
+            .header("if-match", "\"old\"")
+            .header("if-none-match", "\"other\"")
+            .header("destination", "/dav/1/new.ics")
+            .header("overwrite", "F")
+            .header("content-type", "text/calendar")
+            .body(Body::from("calendar"))
+            .unwrap();
+        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
-        assert_eq!(axum::body::to_bytes(response.into_body(), 1024).await.unwrap(), "stale etag");
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap(),
+            "stale etag"
+        );
         task.abort();
     }
 
     #[tokio::test]
     async fn challenge_discovery_and_unsupported_methods_pass_through() {
         let (base, task) = stub().await;
-        let req = axum::http::Request::builder().method("PROPFIND").uri("/dav/").body(Body::empty()).unwrap();
-        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true).await.unwrap();
+        let req = axum::http::Request::builder()
+            .method("PROPFIND")
+            .uri("/dav/")
+            .body(Body::empty())
+            .unwrap();
+        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(response.headers()["dav"], "1, 3, calendar-access, addressbook");
-        assert_eq!(response.headers()["www-authenticate"], "Basic realm=\"maild\"");
+        assert_eq!(
+            response.headers()["dav"],
+            "1, 3, calendar-access, addressbook"
+        );
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            "Basic realm=\"maild\""
+        );
         for path in ["/.well-known/caldav", "/.well-known/carddav"] {
             let req = request("GET", path).body(Body::empty()).unwrap();
-            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true).await.unwrap();
+            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
             assert_eq!(response.headers()["location"], "/dav/");
         }
-        for method in ["OPTIONS", "REPORT", "GET", "DELETE", "PROPPATCH", "MKCALENDAR", "MKCOL"] {
+        for method in [
+            "OPTIONS",
+            "REPORT",
+            "GET",
+            "DELETE",
+            "PROPPATCH",
+            "MKCALENDAR",
+            "MKCOL",
+        ] {
             let req = request(method, "/dav/").body(Body::empty()).unwrap();
-            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true).await.unwrap();
+            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
             assert!(response.headers().contains_key("allow"));
         }
@@ -11711,9 +11778,22 @@ mod dav_proxy_tests {
 
     #[tokio::test]
     async fn unsafe_paths_rejected_before_contacting_upstream() {
-        for path in ["/dav/1/a%2Fb", "/dav/1/a%2fb", "/dav/../jmap", "/dav/%2E%2E/jmap"] {
+        for path in [
+            "/dav/1/a%2Fb",
+            "/dav/1/a%2fb",
+            "/dav/../jmap",
+            "/dav/%2E%2E/jmap",
+        ] {
             let req = request("PROPFIND", path).body(Body::empty()).unwrap();
-            let response = proxy_maild(&client(), "http://127.0.0.1:1", req, JMAP_BLOB_UPLOAD_CAP, true).await.unwrap();
+            let response = proxy_maild(
+                &client(),
+                "http://127.0.0.1:1",
+                req,
+                JMAP_BLOB_UPLOAD_CAP,
+                true,
+            )
+            .await
+            .unwrap();
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         }
     }
