@@ -565,7 +565,11 @@ where
     // visible frame, never changes client geometry or intercepts input, and
     // shares the content clip's radius. Nine small slices stay cached at idle.
     {
-        let border = theme.palette.window_border;
+        let border = if state.focused {
+            theme.palette.window_border
+        } else {
+            theme.palette.window_border_inactive
+        };
         let b = s;
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
         let rr = radius.ceil().max(b.ceil()) as i32;
