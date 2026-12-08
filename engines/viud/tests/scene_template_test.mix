@@ -587,10 +587,8 @@ check($taskbar.workspace_index({index: 0}) == nil and $taskbar.workspace_index({
 check($taskbar.tray_key($runtime.event_args(click("tray", $changed.tray[1])).item) == "i3", "tray click resolves the adapter key")
 check($taskbar.tray_key({key: ""}) == nil, "empty tray key refused")
 remove_dir($tmp)
--- Stage B settings.appearance. The snapshot/model fixtures are shared with
--- Quoin's Rust test (settings.rs), which checks shell.settings.get and the
--- built-in fallback model against the same two files, so this Mix model
--- builder and the fallback cannot drift apart.
+-- Native settings.appearance. Keep the pinned input snapshot readable while
+-- checking the current model, direct settingsd writes and deferred controls.
 $directory = $root .. "/share/scenes/settings"
 $metadata = data_parse(read_file($directory .. "/template.conf.mix"))
 check($metadata.name == "quoin-settings" and $metadata.behaviour == "behaviour.mix", "strict metadata: settings")

@@ -11,7 +11,10 @@ pub fn shared(colours: &ResolvedColours, mode: Mode) -> (&str, LinearRgba, Linea
     // Historical sources have no marker and retain the original selection.
     if colours.primitives.contains_key("desktop.control.ink") {
         let background = colours.primitives["palette.background.1"].rendered();
-        let foreground = readable(background, colours.primitives["palette.foreground.default"].rendered());
+        let foreground = readable(
+            background,
+            colours.primitives["palette.foreground.default"].rendered(),
+        );
         return ("base", background, foreground);
     }
     let luminance = |c: LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
