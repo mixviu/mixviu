@@ -7,7 +7,8 @@ use super::*;
 fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
     let mut values = settings::registry::Values::from([
         ("appearance.mode".into(), json!(mode)),
-        ("appearance.scheme".into(), json!("breeze")),
+        // S6 replaced the legacy scheme names; exercise a current registry value.
+                ("appearance.scheme".into(), json!("mono")),
     ]);
     // Stored values are canonical: dark is represented by an absent key.
     if mode == "dark" {
