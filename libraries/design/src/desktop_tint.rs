@@ -28,7 +28,11 @@ pub fn context(
     if is_family(context.scheme) {
         let baseline = crate::compile_design_context(document, context.clone());
         if let crate::DesignCompileResult::Success(compiled) = baseline {
-            let family = seeds(compiled.candidate.dictionary(), context.mode, context.scheme);
+            let family = seeds(
+                compiled.candidate.dictionary(),
+                context.mode,
+                context.scheme,
+            );
             (context.accent, context.tints) = crate::seeds::tint_batch(&family);
         }
     }
@@ -40,11 +44,15 @@ pub fn context(
 /// than the almost-black authored endpoint. Mono remains achromatic.
 pub fn seeds(dictionary: &ResolvedDictionary, mode: Mode, scheme: Scheme) -> Seeds {
     let p = &dictionary.colours.primitives;
-    let neutral = crate::desktop_palette::family_colour(scheme, p[if mode == Mode::Dark {
-        "palette.background.elevated"
-    } else {
-        "palette.background.2"
-    }], true);
+    let neutral = crate::desktop_palette::family_colour(
+        scheme,
+        p[if mode == Mode::Dark {
+            "palette.background.elevated"
+        } else {
+            "palette.background.2"
+        }],
+        true,
+    );
     let accent = crate::desktop_palette::family_colour(scheme, p["palette.accent.default"], false);
     let (l, c, h) = linear_srgb_to_oklch(neutral);
     // Interpolate the dark neutral ramp at the legacy #203040 swatch's
@@ -358,10 +366,19 @@ mod tests {
                     let accent = live.accent.resolve(mode).unwrap().to_linear();
                     let background_lch = linear_srgb_to_oklch(bg);
                     let accent_lch = linear_srgb_to_oklch(accent);
-                    println!("FAMILY_OKLCH {scheme:?} {mode:?} {contrast:?} background={background_lch:?} accent={accent_lch:?}");
+                    println!(
+                        "FAMILY_OKLCH {scheme:?} {mode:?} {contrast:?} background={background_lch:?} accent={accent_lch:?}"
+                    );
                     if matches!(scheme, Scheme::Crimson | Scheme::Sunset) {
-                        let target = if scheme == Scheme::Crimson { 350.0 } else { 35.0 };
-                        assert!((background_lch.2 - target).abs() < 3.0, "visible family background hue");
+                        let target = if scheme == Scheme::Crimson {
+                            350.0
+                        } else {
+                            35.0
+                        };
+                        assert!(
+                            (background_lch.2 - target).abs() < 3.0,
+                            "visible family background hue"
+                        );
                         assert!((accent_lch.2 - target).abs() < 3.0, "family accent hue");
                         assert!(background_lch.1 >= 0.045, "visible on a dim monitor");
                     }
