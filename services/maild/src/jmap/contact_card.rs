@@ -383,7 +383,7 @@ fn query(c: &Connection, a: i32, args: &Value) -> Result<Value> {
         .map(|v| v["id"].clone())
         .collect();
     Ok(
-        json!({"accountId":a.to_string(),"queryState":state(c,a,"ContactCard")?,"canCalculateChanges":false,"position":pos,"ids":ids,"total":total}),
+        json!({"accountId":a.to_string(),"queryState":state(c,a,"ContactCard")?,"canCalculateChanges":true,"position":pos,"ids":ids,"total":total}),
     )
 }
 
@@ -457,43 +457,78 @@ fn validate(v: &Value, books: bool) -> std::result::Result<(), String> {
             return Err("addressBookIds".into());
         }
         davproto::validate_raw_keys(v).map_err(|_| "vCard".to_owned())?;
-        if v.get("media").is_some_and(|v|!v.is_object()) {
+        if v.get("media").is_some_and(|v| !v.is_object()) {
             return Err("media".into());
         }
     }
     Ok(())
 }
 fn image_type(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {Some("image/png")}
-    else if bytes.starts_with(b"\xff\xd8\xff") {Some("image/jpeg")}
-    else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {Some("image/gif")}
-    else if bytes.starts_with(b"RIFF") && bytes.get(8..12)==Some(b"WEBP") {Some("image/webp")}
-    else {None}
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
-fn resolve_media(c: &Connection, a: i32, v: &mut Value, blob_dir: &std::path::Path) -> std::result::Result<(), String> {
-    let Some(media)=v.get_mut("media").and_then(Value::as_object_mut) else {return Ok(());};
-    for (key,m) in media {
-        let field=format!("media/{key}");
-        if !m.is_object() {return Err(field);}
-        if let Some(id)=m.get("blobId") {
-            let id=id.as_str().ok_or_else(||field.clone())?;
+fn resolve_media(
+    c: &Connection,
+    a: i32,
+    v: &mut Value,
+    blob_dir: &std::path::Path,
+) -> std::result::Result<(), String> {
+    let Some(media) = v.get_mut("media").and_then(Value::as_object_mut) else {
+        return Ok(());
+    };
+    for (key, m) in media {
+        let field = format!("media/{key}");
+        if !m.is_object() {
+            return Err(field);
+        }
+        if let Some(id) = m.get("blobId") {
+            let id = id.as_str().ok_or_else(|| field.clone())?;
             // Uploads bind both their UUID and CAS hash to the owning account.
-            let hash: String=c.query_row("SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",params![a,id],|r|r.get(0)).map_err(|_|field.clone())?;
-            if hash.len()!=64 || !hash.bytes().all(|c|c.is_ascii_hexdigit()) {return Err(field);}
-            let path=blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
-            let data=std::fs::read(path).map_err(|_|field.clone())?;
-            let ty=image_type(&data).ok_or_else(||field.clone())?;
-            m["mediaType"]=ty.into();
-            m["uri"]=format!("data:{ty};base64,{}",base64::engine::general_purpose::STANDARD.encode(data)).into();
-        } else if m["kind"]=="photo" {
-            let uri=m["uri"].as_str().ok_or_else(||field.clone())?;
-            if let Some(data)=uri.strip_prefix("data:") {
-                let (header,body)=data.split_once(',').ok_or_else(||field.clone())?;
-                if !header.ends_with(";base64") {return Err(field);}
-                let bytes=base64::engine::general_purpose::STANDARD.decode(body).map_err(|_|field.clone())?;
-                let ty=image_type(&bytes).ok_or_else(||field.clone())?;
-                m["mediaType"]=ty.into();
-            } else if !m["mediaType"].as_str().is_some_and(|t|["image/png","image/jpeg","image/gif","image/webp"].contains(&t)) {return Err(field);}
+            let hash: String = c
+                .query_row(
+                    "SELECT hash FROM blobs WHERE account_id=?1 AND (id=?2 OR hash=?2) LIMIT 1",
+                    params![a, id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| field.clone())?;
+            if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err(field);
+            }
+            let path = blob_dir.join(&hash[..2]).join(&hash[2..4]).join(&hash);
+            let data = std::fs::read(path).map_err(|_| field.clone())?;
+            let ty = image_type(&data).ok_or_else(|| field.clone())?;
+            m["mediaType"] = ty.into();
+            m["uri"] = format!(
+                "data:{ty};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data)
+            )
+            .into();
+        } else if m["kind"] == "photo" {
+            let uri = m["uri"].as_str().ok_or_else(|| field.clone())?;
+            if let Some(data) = uri.strip_prefix("data:") {
+                let (header, body) = data.split_once(',').ok_or_else(|| field.clone())?;
+                if !header.ends_with(";base64") {
+                    return Err(field);
+                }
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .map_err(|_| field.clone())?;
+                let ty = image_type(&bytes).ok_or_else(|| field.clone())?;
+                m["mediaType"] = ty.into();
+            } else if !m["mediaType"].as_str().is_some_and(|t| {
+                ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&t)
+            }) {
+                return Err(field);
+            }
         }
     }
     Ok(())
@@ -520,7 +555,13 @@ fn delete_card(c: &Connection, a: i32, v: &Value) -> Result<()> {
     )?;
     record(c, a, "ContactCard", id, "destroyed")
 }
-fn set(c: &Connection, a: i32, args: &Value, books: bool, blob_dir: &std::path::Path) -> Result<Value> {
+fn set(
+    c: &Connection,
+    a: i32,
+    args: &Value,
+    books: bool,
+    blob_dir: &std::path::Path,
+) -> Result<Value> {
     let kind = if books { "AddressBook" } else { "ContactCard" };
     let old = state(c, a, kind)?;
     if args
@@ -733,6 +774,29 @@ fn set(c: &Connection, a: i32, args: &Value, books: bool, blob_dir: &std::path::
     r["newState"] = state(c, a, kind)?.into();
     Ok(r)
 }
+fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
+    let since=args["sinceQueryState"].as_str().and_then(|s|s.parse::<i64>().ok()).filter(|n|*n>=0).ok_or_else(||error("cannotCalculateChanges","sinceQueryState"))?;
+    let valid:bool=c.query_row("SELECT ?1=0 OR EXISTS(SELECT 1 FROM changelog WHERE account_id=?2 AND object_type='ContactCard' AND id=?1)",params![since,a],|r|r.get(0))?;
+    if !valid {return Err(error("cannotCalculateChanges","sinceQueryState"));}
+    let mut q=args.clone();
+    for key in ["position","anchor","anchorOffset","limit"] {q.as_object_mut().unwrap().remove(key);}
+    let result=query(c,a,&q)?;
+    let mut stmt=c.prepare("SELECT object_id,change_type FROM changelog WHERE account_id=?1 AND object_type='ContactCard' AND id>?2 ORDER BY id")?;
+    let events=stmt.query_map(params![a,since],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
+    let mut changed=std::collections::BTreeMap::new();
+    for event in events {let (id,kind)=event?; changed.entry(id).or_insert(kind=="created");}
+    // RFC 8620 §5.6 permits conservative removal for mutable filters and
+    // sorts. Reinsert every changed live match at its current absolute index.
+    let removed:Vec<_>=changed.iter().filter(|(_,created)|!**created).map(|(id,_)|id.clone()).collect();
+    let added:Vec<_>=result["ids"].as_array().unwrap().iter().enumerate().filter(|(_,id)|changed.contains_key(id.as_str().unwrap())).map(|(index,id)|json!({"id":id,"index":index})).collect();
+    if let Some(max)=args.get("maxChanges").filter(|v|!v.is_null()) {
+        let max=max.as_u64().filter(|n|*n>0).ok_or_else(||error("invalidArguments","maxChanges"))?;
+        if (removed.len()+added.len()) as u64>max {return Err(error("tooManyChanges","maxChanges"));}
+    }
+    let mut r=json!({"accountId":a.to_string(),"oldQueryState":args["sinceQueryState"],"newQueryState":result["queryState"],"removed":removed,"added":added});
+    if args["calculateTotal"]==true {r["total"]=result["total"].clone();}
+    Ok(r)
+}
 fn primary<'a>(v: &'a Value, field: &str, key: &str) -> Option<&'a str> {
     v[field].as_object()?.values().next()?[key].as_str()
 }
@@ -747,13 +811,12 @@ pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
                 return Err(error("invalidArguments", key));
             }
         }
-        if let Some(entries) = args.get("create").filter(|v| !v.is_null()) {
-            if !entries
+        if let Some(entries) = args.get("create").filter(|v| !v.is_null())
+            && !entries
                 .as_object()
                 .is_some_and(|m| m.values().all(Value::is_object))
             {
                 return Err(error("invalidArguments", "create"));
-            }
         }
     }
     let conn = db.conn.clone();
@@ -767,13 +830,7 @@ pub async fn call(db: &Db, a: i32, method: &str, args: Value) -> Result<Value> {
             "get" => get(&tx, a, &args, books),
             "query" => query(&tx, a, &args),
             "set" => set(&tx, a, &args, books, &blob_dir),
-            "queryChanges" => {
-                query(&tx, a, &args)?;
-                Err(error(
-                    "cannotCalculateChanges",
-                    "ContactCard/query advertises canCalculateChanges=false",
-                ))
-            }
+            "queryChanges" => query_changes(&tx, a, &args),
             "copy" => copy(&tx, a, &args, &blob_dir),
             _ => Err(error("unknownMethod", &method)),
         }?;

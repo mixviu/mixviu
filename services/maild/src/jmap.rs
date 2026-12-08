@@ -114,6 +114,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     capabilities.insert(CAPABILITY_MAIL.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
     account_caps.insert(
@@ -135,6 +136,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
         }),
     );
     account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}));
 
     let mut accounts = HashMap::new();
     accounts.insert(
@@ -150,7 +152,8 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     let mut primary = HashMap::new();
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
-    primary.insert(CAPABILITY_PIM.into(), acct);
+    primary.insert(CAPABILITY_PIM.into(), acct.clone());
+    primary.insert(CAPABILITY_CONTACTS.into(), acct);
 
     let state_val = session_state(&username, &accounts, &capabilities);
 
@@ -273,7 +276,7 @@ pub async fn api(
                 // Identity / Calendar / Contact /...) still flow
                 // through `db::changelog` until their own migration
                 // tasks land.
-                if method.ends_with("/set") || method.ends_with("/import") {
+                if method.ends_with("/set") || method.ends_with("/import") || method == "ContactCard/copy" {
                     let object_type = match method.split('/').next().unwrap_or("") {
                         "Contact" => "ContactCard",
                         kind => kind,
@@ -296,6 +299,11 @@ pub async fn api(
                             object_type: object_type.to_string(),
                             new_state,
                         });
+                    }
+                    if method == "AddressBook/set"
+                        && let Ok(new_state) = db::changelog::current_state(&state.db.conn, account_id, "ContactCard").await
+                    {
+                        let _ = state.state_tx.send(StateChange {account_id, object_type: "ContactCard".into(), new_state});
                     }
                 }
                 responses.push(MethodResponse(method.clone(), value, call_id.clone()));

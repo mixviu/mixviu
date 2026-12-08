@@ -92,9 +92,10 @@ async fn session_and_download_contract() {
     );
     for level in [&s["capabilities"], caps] {
         assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
-        assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
+    assert_eq!(s["capabilities"]["urn:ietf:params:jmap:contacts"], json!({}));
+    assert_eq!(caps["urn:ietf:params:jmap:contacts"], json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}));
     assert!(
         s["downloadUrl"]
             .as_str()
