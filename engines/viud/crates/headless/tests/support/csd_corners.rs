@@ -270,9 +270,9 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             }
         }
     }
-    assert_eq!(
-        &single[(y * w + x) * 3..][..3],
-        &[18, 20, 25],
+    // #549: transparent client corners expose the compositor shadow.
+    assert!(
+        super::osd::close_pixel(&single[(y * w + x) * 3..][..3], [15, 17, 21]),
         "viu must supply transparent rounded corners in the single-mask reference"
     );
     assert!(

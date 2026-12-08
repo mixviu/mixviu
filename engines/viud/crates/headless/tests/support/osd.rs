@@ -443,6 +443,9 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
     let row = bus.window(&mut pattern);
     bus.call("comp.window.fullscreen", target(&row));
     pump_patterns(&mut [&mut pattern]);
+    let callback = pattern.state.callbacks;
+    pattern.commit(true);
+    pattern.wait_callback(callback);
     let (width, _, before) = ppm(&bus, &process, "remap-before", None);
     for margin in [32, 64] {
         call(
@@ -489,6 +492,9 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     // This fixture must actually be fullscreen for output pixels to equal it.
     bus.call("comp.window.fullscreen", target(&row));
     pump_patterns(&mut [&mut pattern]);
+    let callback = pattern.state.callbacks;
+    pattern.commit(true);
+    pattern.wait_callback(callback);
     bus.call(
         "comp.window.place",
         place_args(&row, json!({"z":2147483647})),

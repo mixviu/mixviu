@@ -576,6 +576,9 @@ where
             theme.palette.window_border_inactive
         };
         let b = s;
+        // A client supplying its own rounded alpha still gets a rounded
+        // compositor outline; disabling the content clip must not square it.
+        let radius = if state.maximized { 0.0 } else { deco.metrics.corner_radius * s };
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
         let rr = radius.ceil().max(b.ceil()) as i32;
         let colour = [border.r, border.g, border.b, border.a];
