@@ -282,8 +282,12 @@ mod tests {
             assert_eq!(updated.theme.scheme().name(), scheme);
             assert_eq!(
                 updated.theme.accent().unwrap().to_srgba8(),
-                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
-                    .to_srgba8()
+                design::desktop_palette::family_colour(
+                    Scheme::from_name(scheme).unwrap(),
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                )
+                .to_srgba8()
             );
         }
         for style in ChromeStyle::ALL {

@@ -74,6 +74,10 @@ pub struct Pair {
 /// `ring` (focus).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Palette {
+    /// Opaque 2.5:1 outline against the shared window/backdrop surface.
+    pub window_border: Srgba,
+    /// Opaque half-intensity outline with a 1.5:1 shared-surface floor.
+    pub window_border_inactive: Srgba,
     pub base: Pair,
     pub secondary: Pair,
     pub primary: Pair,
@@ -103,6 +107,20 @@ impl Palette {
         let non_text = |name: &str| colours.non_text.get(name).map(|c| srgba(c.value));
         let base = pair("base").unwrap_or_default();
         Palette {
+            window_border: srgba(design::roles::window_border(
+                dictionary,
+                match dictionary_mode(dictionary) {
+                    crate::layout::Mode::Light => design::Mode::Light,
+                    crate::layout::Mode::Dark => design::Mode::Dark,
+                },
+            )),
+            window_border_inactive: srgba(design::roles::window_border_inactive(
+                dictionary,
+                match dictionary_mode(dictionary) {
+                    crate::layout::Mode::Light => design::Mode::Light,
+                    crate::layout::Mode::Dark => design::Mode::Dark,
+                },
+            )),
             base,
             secondary: pair("secondary").unwrap_or(base),
             primary: pair("primary").unwrap_or(base),
@@ -396,6 +414,55 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_edges_clear_the_shared_surface_in_all_six_modes() {
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = theme::theme::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let d = theme.dictionary();
+                let (_, background, _) = design::surface::shared(&d.colours, mode);
+                let border = design::roles::window_border(d, mode);
+                let ratio = design::roles::ratio(border, background);
+                assert!(ratio >= 2.5, "{scheme:?}/{mode:?}: {ratio}");
+                let inactive = design::roles::window_border_inactive(d, mode);
+                let inactive_ratio = design::roles::ratio(inactive, background);
+                let half_ratio =
+                    design::roles::ratio(design::roles::gamma(background, border, 0.5), background);
+                assert!(inactive_ratio >= 1.5 && inactive_ratio < ratio);
+                if half_ratio >= 1.5 {
+                    assert_eq!(inactive, design::roles::gamma(background, border, 0.5));
+                }
+                for style in ChromeStyle::ALL {
+                    let chrome = ChromeTheme::from_read(
+                        style,
+                        d,
+                        DecoFontFamily::SystemUi,
+                        DecoFontWeight(400),
+                        14.0,
+                    );
+                    assert_eq!(chrome.palette.window_border.a, 1.0);
+                    assert_eq!(chrome.palette.window_border_inactive, srgba(inactive));
+                }
+                println!(
+                    "WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6} inactive={:?} inactive_contrast={inactive_ratio:.6} half_contrast={half_ratio:.6}",
+                    border.to_srgba8(),
+                    background.to_srgba8(),
+                    inactive.to_srgba8()
+                );
+            }
+        }
+    }
     use super::*;
 
     #[test]

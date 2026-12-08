@@ -15,9 +15,9 @@ pub struct ShadowSpec {
 impl ShadowSpec {
     pub fn for_style(style: WindowStyle) -> Self {
         let (softness, offset_y, alpha_focused, alpha_unfocused) = match style {
-            WindowStyle::Mac => (40.0, 12.0, 0.45, 0.22),
-            WindowStyle::Win11 => (22.0, 6.0, 0.30, 0.15),
-            WindowStyle::Mixos => (28.0, 8.0, 0.35, 0.18),
+            WindowStyle::Mac => (32.0, 12.0, 0.35, 0.25),
+            WindowStyle::Win11 => (18.0, 6.0, 0.35, 0.25),
+            WindowStyle::Mixos => (22.0, 8.0, 0.35, 0.25),
         };
         Self {
             softness,

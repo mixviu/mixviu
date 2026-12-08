@@ -227,6 +227,27 @@ pub struct Roles {
     pub status_fallbacks: Vec<&'static str>,
 }
 
+/// Window outlines must survive identical window/backdrop surfaces on dim
+/// displays. Resolve an opaque neutral role at 2.5:1, after sRGB quantisation.
+pub fn window_border(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
+    let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
+    (0..=1000)
+        .map(|i| gamma(surface, ink, i as f32 / 1000.0))
+        .find(|c| ratio(*c, surface) >= 2.5)
+        .unwrap_or(ink)
+}
+
+/// Inactive outlines start halfway from the surface to the approved active
+/// outline. Walk only as far as needed to retain 1.5:1 on quantised output.
+pub fn window_border_inactive(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
+    let (_, surface, _) = crate::surface::shared(&d.colours, mode);
+    let active = window_border(d, mode);
+    (500..=1000)
+        .map(|i| gamma(surface, active, i as f32 / 1000.0))
+        .find(|c| ratio(*c, surface) >= 1.5)
+        .unwrap_or(active)
+}
+
 impl Roles {
     pub fn resolve(
         d: &crate::ResolvedDictionary,
@@ -348,6 +369,11 @@ impl Roles {
             ("pressed", fixed(pressed)),
             ("raised", fixed(raised)),
             ("border", border),
+            ("window.border", fixed(window_border(d, mode))),
+            (
+                "window.border.inactive",
+                fixed(window_border_inactive(d, mode)),
+            ),
             ("accent", primary),
             ("accent.hover", primary_hover),
             ("accent.soft", fixed(soft)),
