@@ -61,7 +61,9 @@ fn validate_filter(f:&Value) -> Result<()> {
         if !matches!(op.as_str(),Some("AND"|"OR"|"NOT")) || m.keys().any(|k|k!="operator"&&k!="conditions") { return Err(error("invalidArguments","filter/operator")); }
         let cs=m.get("conditions").and_then(Value::as_array).ok_or_else(||error("invalidArguments","filter/conditions"))?;
         for f in cs {validate_filter(f)?;}
-    } else { for (k,v) in m { if !FILTERS.contains(&k.as_str()) {return Err(error("unsupportedFilter",k));} if !v.is_string() {return Err(error("invalidArguments",k));} } }
+    } else { for (k,v) in m { if !FILTERS.contains(&k.as_str()) {return Err(error("unsupportedFilter",k));} if !v.is_string() {return Err(error("invalidArguments",k));}
+        if (k.ends_with("Before")||k.ends_with("After")) && datetime::DateTime::parse_from_rfc3339(v.as_str().unwrap()).is_err() {return Err(error("invalidArguments",k));}
+    } }
     Ok(())
 }
 fn strings(v:&Value,out:&mut Vec<String>) {
@@ -253,6 +255,13 @@ fn set(c:&Connection,a:i32,args:&Value,books:bool)->Result<Value> {
 fn primary<'a>(v:&'a Value,field:&str,key:&str)->Option<&'a str>{v[field].as_object()?.values().next()?[key].as_str()}
 
 pub async fn call(db:&Db,a:i32,method:&str,args:Value)->Result<Value> {
+    if !args.is_object() {return Err(error("invalidArguments","arguments"));}
+    if method.ends_with("/copy") {
+        for key in ["fromAccountId","accountId"] { if !args[key].is_string() {return Err(error("invalidArguments",key));} }
+        if let Some(entries)=args.get("create").filter(|v|!v.is_null()) {
+            if !entries.as_object().is_some_and(|m|m.values().all(Value::is_object)) {return Err(error("invalidArguments","create"));}
+        }
+    }
     let conn=db.conn.clone(); let method=method.to_owned();
     tokio::task::spawn_blocking(move || {
         let c=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
@@ -262,7 +271,7 @@ pub async fn call(db:&Db,a:i32,method:&str,args:Value)->Result<Value> {
             "get"=>get(&tx,a,&args,books),
             "query"=>query(&tx,a,&args),
             "set"=>set(&tx,a,&args,books),
-            "queryChanges"=>Err(error("cannotCalculateChanges","ContactCard/query advertises canCalculateChanges=false")),
+            "queryChanges"=>{query(&tx,a,&args)?;Err(error("cannotCalculateChanges","ContactCard/query advertises canCalculateChanges=false"))},
             "copy"=>copy(&tx,a,&args),
             _=>Err(error("unknownMethod",&method)),
         }?;
@@ -279,6 +288,10 @@ fn copy(c:&Connection,a:i32,args:&Value)->Result<Value> {
     let all=rows(c,a,false)?;
     if let Some(entries)=args["create"].as_object(){for (key,p) in entries {
         if let Some(v)=all.iter().find(|v|v["id"]==p["id"]) {
+            if p.get("uid").is_none() || p["uid"]==v["uid"] {
+                errors[key]=json!({"type":"alreadyExists","existingId":v["id"]});
+                continue;
+            }
             let mut v=v.clone();v.as_object_mut().unwrap().remove("id");
             let mut p=p.clone();p.as_object_mut().unwrap().remove("id");
             if let Err(field)=patch(&mut v,&p){errors[key]=json!({"type":"invalidProperties","properties":[field]});}else{creates[key]=v;}
@@ -293,6 +306,19 @@ pub async fn changes(db:&Db,a:i32,kind:&str,args:Value)->Result<Value> {
     let since=args["sinceState"].as_str().and_then(|s|s.parse::<i64>().ok()).ok_or_else(||error("cannotCalculateChanges","sinceState"))?;
     if !db::changelog::is_valid_state(&db.conn,a,kind,since).await? {return Err(error("cannotCalculateChanges","sinceState"));}
     let max=args.get("maxChanges").filter(|v|!v.is_null()).map(|v|v.as_i64().filter(|n|*n>0).ok_or_else(||error("invalidArguments","maxChanges"))).transpose()?.unwrap_or(500);
-    let r=db::changelog::changes_since(&db.conn,a,kind,since,max.min(i64::MAX-1)).await?;
-    Ok(json!({"accountId":a.to_string(),"oldState":since.to_string(),"newState":r.new_state,"hasMoreChanges":r.has_more_changes,"created":r.created,"updated":r.updated,"destroyed":r.destroyed}))
+    let conn=db.conn.clone();let kind=kind.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let c=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
+        let mut stmt=c.prepare("SELECT id,object_id,change_type FROM changelog WHERE account_id=?1 AND object_type=?2 AND id>?3 ORDER BY id LIMIT ?4")?;
+        let mut rows=stmt.query_map(params![a,kind,since,max.min(i64::MAX-1)+1],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let more=rows.len() as i64>max;rows.truncate(max as usize);
+        let new=rows.last().map(|r|r.0).unwrap_or(since);
+        let mut changes=std::collections::BTreeMap::<String,(bool,String)>::new();
+        for (_,id,change) in rows {
+            let e=changes.entry(id).or_insert((change=="created",change.clone()));e.1=change;
+        }
+        let mut created=Vec::new();let mut updated=Vec::new();let mut destroyed=Vec::new();
+        for (id,(is_new,last)) in changes {match (is_new,last.as_str()) {(true,"destroyed")=>(),(true,_)=>created.push(id),(false,"destroyed")=>destroyed.push(id),_=>updated.push(id)}}
+        Ok(json!({"accountId":a.to_string(),"oldState":since.to_string(),"newState":new.to_string(),"hasMoreChanges":more,"created":created,"updated":updated,"destroyed":destroyed}))
+    }).await?
 }
