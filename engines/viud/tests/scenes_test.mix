@@ -1766,6 +1766,12 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $cached = $l.upgrade($cached)
   check(len(filter(calls("check"), fn($r) = $r.body.path == $cache_helper)) == 1, "one helper check across multiple upgrade stages")
   check($cached.library_checked[$cache_helper] == hash_sha256(read_file($cache_helper)), "upgrade returns the successful library cache")
+  $cached.library_checked = {}
+  $host_state.load_error = "cache-one"
+  write_file($log, "")
+  $cached = $l.upgrade($cached)
+  check($cached.upgrades["cache-one"] != nil and len(filter(calls("check"), fn($r) = $r.body.path == $cache_helper)) == 1, "refused scene retains successful helper checks for the next stage")
+  $host_state.load_error = nil
   write_file($cache_helper, "-- changed shared helper\n")
   write_file($log, "")
   $cached = $l.upgrade($cached)
