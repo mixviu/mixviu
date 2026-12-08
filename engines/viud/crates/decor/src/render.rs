@@ -535,7 +535,7 @@ where
     }
     // The frame, rounded all the way round unless maximised: the content is cut
     // to it (phase 2, `clip::Clipped`), the titlebar band rounds its top.
-    let radius = if state.maximized {
+    let radius = if state.maximized || (!ssd && !theme.clip_floating) {
         0.0
     } else {
         deco.metrics.corner_radius * s
@@ -564,7 +564,7 @@ where
     // A compositor-owned outline for SSD and CSD alike. It sits inside the
     // visible frame, never changes client geometry or intercepts input, and
     // shares the content clip's radius. Nine small slices stay cached at idle.
-    if !state.maximized {
+    {
         let border = theme.palette.window_border;
         let b = s.max(1.0);
         let radius = radius.min(frame_w as f32 / 2.0).min(frame_h as f32 / 2.0);
