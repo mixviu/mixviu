@@ -39,7 +39,14 @@ pub(crate) fn inner_edge(edge: &str, rect: egui::Rect) -> (egui::Rect, egui::Rec
 mod tests {
     #[test]
     fn inner_border_contrast_in_all_twelve_scheme_modes() {
-        for scheme in design::Scheme::ALL {
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
             for mode in [design::Mode::Dark, design::Mode::Light] {
                 let theme = toolkit::Theme::for_context(design::DesignContext {
                     scheme,
