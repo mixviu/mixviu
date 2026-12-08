@@ -17,7 +17,7 @@ pub(super) struct Monitor {
     escaped: bool,
     discarding: bool,
     objects: BTreeMap<u64, (&'static str, u64)>,
-    defaults: BTreeMap<(u64, String), Value>,
+    defaults: BTreeMap<(u64, String), u64>,
 }
 
 impl Monitor {
@@ -115,7 +115,7 @@ impl Monitor {
                                 return None;
                             }
                             relevant = true;
-                            self.defaults.insert((id, key.to_owned()), entry["value"].clone());
+                            self.defaults.insert((id, key.to_owned()), fingerprint(&entry["value"]));
                         }
                     }
                     if !relevant { return None; }
@@ -135,9 +135,7 @@ impl Monitor {
                     info
                 }
             };
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            state.to_string().hash(&mut hash);
-            let fingerprint = hash.finish();
+            let fingerprint = fingerprint(&state);
             if self.objects.get(&id) == Some(&(facility, fingerprint)) {
                 return None;
             }
@@ -157,6 +155,12 @@ impl Monitor {
         let key = index.map_or_else(|| facility.to_owned(), |i| format!("{facility}#{i}"));
         Some((key, json!({"facility":facility,"kind":kind,"index":index})))
     }
+}
+
+fn fingerprint(value: &Value) -> u64 {
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut hash);
+    hash.finish()
 }
 
 fn facility(object: &Value) -> Option<&'static str> {
@@ -243,5 +247,11 @@ mod tests {
                 .iter()
                 .any(|(_, v)| v["facility"] == "server" && v["index"].is_null())
         );
+        let irrelevant = json!([{ "id":2,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},
+            "metadata":[{"key":"default.configured.audio.sink","value":{"name":"virtual"}}]}]);
+        assert!(m.push(irrelevant.to_string().as_bytes(), &f).0.is_empty());
+        let repeated = json!([{ "id":2,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},
+            "metadata":[{"key":"default.audio.sink","value":{"name":"virtual"}}]}]);
+        assert!(m.push(repeated.to_string().as_bytes(), &f).0.is_empty());
     }
 }
