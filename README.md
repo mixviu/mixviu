@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://mixviu.ai">mixviu.ai</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/bus-contract.md">Bus contract</a> ·
   <a href="docs/mix/README.md">The Mix language</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -64,7 +65,9 @@ send monitor monitor.execute body={id: "file.refresh"}  -- do one of them
 The command palette, the menus, Ctrl+R and an agent all reach `file.refresh`
 the same way. A disabled action says why, so an agent can explain it to you.
 MCP is offered only as an edge adapter ([`mix-mcp`](services/mix-mcp)). It
-exposes a few generic tools and never bypasses the Bus.
+exposes a few generic tools and never bypasses the Bus. The rules for
+applications and callers are published as the versioned
+[Bus application contract](docs/bus-contract.md).
 
 ### The Bus is the beating heart
 
@@ -280,4 +283,5 @@ MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE) and
 [REUSE.toml](REUSE.toml). Imported source keeps its attribution
 ([provenance](provenance/README.md)). The cyclops mascot and other brand art
-are in [`share/brand`](share/brand/README.md).
+are in [`share/brand`](share/brand/README.md). The licences cover the code,
+not the name: see [NAMING.md](NAMING.md) for how to use "MixViu".

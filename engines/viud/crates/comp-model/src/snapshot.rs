@@ -481,6 +481,8 @@ pub struct HostInputSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SeatSnapshot {
+    pub colour: Option<&'static str>,
+    pub label: Option<&'static str>,
     /// The advertised `wl_seat` name (`surfaces::SeatKind::seat_name`).
     pub name: &'static str,
     pub keyboard_focus: Option<SeatFocusSnapshot>,
@@ -1381,6 +1383,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         [L("input"), L("seats"), K, L("name")],
         String,
         "Advertised wl_seat name"
+    ),
+    volatile!(
+        [L("input"), L("seats"), K, L("colour")],
+        String,
+        "Compositor-assigned cursor colour, or null for the human theme"
+    ),
+    volatile!(
+        [L("input"), L("seats"), K, L("label")],
+        String,
+        "Compositor-owned participant label, or null for the human theme"
     ),
     volatile!(
         [L("input"), L("seats"), K, L("keyboard_focus")],

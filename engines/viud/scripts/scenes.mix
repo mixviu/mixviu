@@ -180,9 +180,9 @@ fn schedule_upgrade($s, $immediate = false)
   $s = $loader.prune_upgrades($s)
   $pending = $loader.upgrade_pending($s)
   if (len($pending) == 0 and not $s.upgrade_boot) or $s.upgrade_armed then return $s end
-  -- An absent host owes a registration event, not a timed poll. Boot gets
-  -- one deferred pass to discover work without blocking service startup.
-  if not $s.upgrade_boot and not $s.host_live then return $s end
+  -- services() rescans and mounts accepted scenes before marking the host
+  -- live. An absent host owes a registration event, never boot staging.
+  if not $s.host_live then return $s end
   -- upgrade_pending already admits only host availability failures. A live
   -- registry snapshot may race a disconnect/not-found reply; retry all of
   -- those, until a departure snapshot switches us to registration waiting.
@@ -223,7 +223,7 @@ on scenes.upgrade.retry
   -- A backoff restart can launch a child after this task was armed.
   -- Recheck at completion; confirmation/model/exit will re-arm the work.
   if boot_waiting($state) then return end
-  if not $state.upgrade_boot and not $state.host_live then return end
+  if not $state.host_live then return end
   $upgrade_flight.active = true
   $seq = $state.upgrade_seq
   $flight_generation = $upgrade_flight.generation

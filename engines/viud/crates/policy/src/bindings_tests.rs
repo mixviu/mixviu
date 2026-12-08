@@ -5,6 +5,34 @@
 use super::*;
 
 #[test]
+fn stop_agent_is_reserved_in_every_profile_and_swallows_its_release() {
+    for profile in [
+        BindingProfile::Nested,
+        BindingProfile::KmsLive,
+        BindingProfile::Headless,
+    ] {
+        let mut state = BindingState::for_profile(profile, false);
+        let modifiers = Modifiers {
+            ctrl: true,
+            logo: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            state.dispatch(9, true, Some(keysym::ESCAPE), &modifiers),
+            KeyDisposition::Act(BindingAction::StopAgent)
+        );
+        assert_eq!(
+            state.dispatch(9, true, Some(keysym::ESCAPE), &modifiers),
+            KeyDisposition::SwallowRelease
+        );
+        assert_eq!(
+            state.dispatch(9, false, Some(keysym::ESCAPE), &Modifiers::default()),
+            KeyDisposition::SwallowRelease
+        );
+    }
+}
+
+#[test]
 fn placement_chords_are_super_only_and_keep_release_ownership() {
     use comp_model::request::TileDirection;
     for profile in [
@@ -399,9 +427,9 @@ fn chords_and_ids_are_unique_and_spelled_as_comp_spells_them() {
         assert_eq!(
             bindings.iter().filter(|binding| binding.reserved).count(),
             match profile {
-                BindingProfile::Nested => 1,
-                BindingProfile::KmsLive => 12,
-                BindingProfile::Headless => 0,
+                BindingProfile::Nested => 2,
+                BindingProfile::KmsLive => 13,
+                BindingProfile::Headless => 1,
             }
         );
     }

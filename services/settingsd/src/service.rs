@@ -823,6 +823,7 @@ async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
     match authority.role {
         Role::Authority(_) => {
             ctx.publish(authority).await;
+            theming_notice(authority, ctx).await;
             ctx.mirrors.forget_acks();
             ctx.push_due(authority).await;
         }
@@ -838,6 +839,38 @@ async fn connected(authority: &mut Authority, ctx: &mut Ctx) {
                 ctx.publish(authority).await;
             }
         }
+    }
+}
+
+/// A delivered notice has its own durable marker; it never changes the
+/// accepted profile or its source bytes. Failed delivery retries on reconnect.
+async fn theming_notice(authority: &Authority, ctx: &Ctx) {
+    const MARKER: &str = "theming-v1-notified";
+    let migrated = authority.accepted.receipts.iter().any(|receipt| {
+        let mut parts = receipt.operation_id.split('-');
+        parts.next() == Some("registry") && parts.next().is_some() && parts.next() == Some("7")
+    });
+    if !migrated || ctx.root.join(MARKER).exists() {
+        return;
+    }
+    let body = json!({
+        "app":"Preferences", "source":"settingsd", "summary":"Appearance is now Mono",
+        "body":"The MixViu form keeps the previous Adwaita surface and layout. Its blue selection, focus rings, primary buttons, links and panel chips are now Mono’s neutral grey. Pick Ocean for blue with a lightly tinted surface. There is no Mono plus blue option.",
+    });
+    match tokio::time::timeout(
+        Duration::from_secs(2),
+        ctx.client.call("notify", "notify.send", body),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {
+            if let Role::Authority(store) = &authority.role
+                && let Err(error) = store.replace(MARKER, b"1\n")
+            {
+                tracing::warn!(%error, "cannot retain theming notice delivery");
+            }
+        }
+        _ => tracing::warn!("theming notice delivery pending"),
     }
 }
 

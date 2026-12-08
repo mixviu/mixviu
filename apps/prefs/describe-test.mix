@@ -15,7 +15,60 @@ $unavailable=$actions.described_surface({catalog:[]},$available)
 $arg=$unavailable.commands[0].args.caption_side
 if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
 $n=require("navigation.mix");$core=require("core.mix")
+$registry=require("catalog.mix")
 $state=$core.initial("example");$state.catalog=$catalog
+$appearance=$pages.page_view($state,"appearance")
+$experimental=$pages.page_view($state,"appearance_experimental")
+if not all($experimental.sections[0].rows,fn($r)=$registry.definition($state,$r.key).tier=="experimental") or len($experimental.sections[0].rows)==0 then raise("TIER","Experimental page must draw its registry tier") end
+if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode","Density","Font","Text size"]) then raise("MAIN_ROWS","Appearance must have the five ordered main rows") end
+$grid=$pages.browser_row($state,$appearance,$appearance.sections[0].rows[0])
+if $grid.presentation!="colour-grid" or not deep_eq(map($grid.choices,fn($c)=$c.label),["Ocean","Crimson","Stone","Forest","Sunset","Mono"]) then raise("COLOUR_GRID","The six named colours must be the first Appearance control, in column order") end
+if not deep_eq($grid.grid,{chip:{height:12,width:12},item:{height:28,padding:5,radius:6,outline_width:1},name:{size:12},layout:{columns:2,gap:6},column:{rows:3,gap:4}}) then raise("COLOUR_GRID","Match the right-hand Settings panel's chip, item, name, gap and selected outline sizes") end
+-- Mark deferred DCS transitions until the carousel. Reduced motion is a
+-- separate working accessibility control and remains in Advanced.
+for $section in concat($appearance.sections,$experimental.sections)
+  for $row in $section.rows
+    if contains(["slide","fade","motion"],lower($row.id)) then raise("DCS_DEFERRED","Appearance must not expose a slide/fade control") end
+  end
+end
+$w=$state;$w.role="authority";$w.stale=false;$w.incarnation="theme-grid";$w.revision="1"
+for $choice in $grid.choices
+  $write=$core.admitted($w,"appearance.scheme",$choice.value)
+  if not deep_eq($write.changes,{"appearance.scheme":$choice.value}) then raise("COLOUR_GRID","Every tile writes appearance.scheme directly") end
+end
+for $drawer in $appearance.drawers
+  $tier=if $drawer.id=="font" then "main" else $drawer.id end
+  for $section in $drawer.sections
+    for $row in $section.rows
+      $advanced=$drawer.id=="advanced" and contains(["appearance.contrast","accessibility.reduced_motion"],$row.key)
+      if $look.definition($catalog,"form").path==$row.key or (not $advanced and $registry.definition($state,$row.key).tier!=$tier) then raise("TIER","Drawer membership must follow registry tiers and the Advanced accessibility placement") end
+    end
+  end
+end
+$advanced=filter($appearance.drawers,fn($d)=$d.id=="advanced")[0]
+if not deep_eq(map($advanced.sections[0].rows,fn($r)=$r.key),["appearance.roundness","appearance.contrast","accessibility.reduced_motion"]) then raise("ADVANCED","Only functional accessibility controls belong in Advanced") end
+if any($n.pages,fn($p)=contains(["accessibility","magnifier","osk"],$p.id) or $p.parent=="accessibility") then raise("SIDEBAR","Accessibility pages must not be listed") end
+$alias=$pages.open_page($state,"accessibility",nil)
+if $alias.nav.page!="appearance" or $alias.nav.drawer!="advanced" then raise("ALIAS","accessibility must open Appearance Advanced") end
+if not any($n.search_view($state,"accessibility").hits,fn($h)=$h.page=="appearance" and $h.row=="roundness") then raise("ALIAS","Accessibility search must resolve to Advanced") end
+$search=$state;$search.nav.query="Reduce motion"
+$groups=$pages.search_groups($search)
+if not any($groups,fn($g)=$g.page=="appearance" and any($g.sections,fn($sec)=any($sec.rows,fn($r)=$r.key=="accessibility.reduced_motion"))) then raise("SEARCH","Generated Advanced rows must render in search results") end
+for $query in ["contrast","Reduce motion"]
+  if not any($n.search_view($state,$query).hits,fn($h)=$h.page=="appearance" and contains(["contrast","reduced_motion"],$h.row)) then raise("SEARCH","Working Advanced controls must be searchable") end
+end
+for $p in $n.pages
+  for $sec in $n.row_sections($look.page($state,$p))
+    for $r in $sec.rows
+      if starts_with($r.key ?? "","accessibility.") and not contains(["accessibility.text_scale","accessibility.reduced_motion"],$r.key) then raise("READER","No placeholder accessibility controls") end
+    end
+  end
+end
+$retiered=$state
+for $i=0 to len($retiered.catalog)-1
+  if $retiered.catalog[$i].path=="appearance.density" then $retiered.catalog[$i].tier="internal" end
+end
+if any($pages.page_view($retiered,"appearance").sections[0].rows,fn($r)=$r.id=="density") then raise("TIER","An internal key must leave the main page") end
 $registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
 -- Capture overrides win when present; missing captures retain the leaf default.
 $fixture={catalog:[{path:"example.<name>",default:false,default_by:{chosen:true},domain:{default:"domain"}}]}
@@ -96,9 +149,11 @@ for $c in $modes
 end
 $mode_rows=[]
 for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,filter($sec.rows,fn($r)=$r.key=="appearance.mode")) end
-if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
-$accent=$n.choice_definition($state,"appearance.accent")
-if $accent.kind!="colour_or" or not deep_eq(map($pages.accent_choices($state,"appearance.accent"),fn($c)=$c.value),$accent.words) then raise("ACCENT","Accent membership must come from colour_or.words") end
+if len($mode_rows)!=1 or $mode_rows[0].control.control!="choice" then raise("PREVIEWS","Automatic mode must have exactly one control") end
+$scheme=$n.choice_definition($state,"appearance.scheme")
+if not deep_eq($scheme.variants,["ocean","crimson","stone","forest","sunset","mono"]) then raise("COLOUR","Six colour families must come from the registry") end
+$form=$n.choice_definition($state,"appearance.form")
+if not deep_eq($form.variants,["mixviu"]) or $form.tier!="internal" then raise("FORM","The single form has no UI choice") end
 $bottom="shell.panels.bottom.edge"
 $state.catalog_all=$catalog
 $bottom_checked=false
@@ -128,7 +183,6 @@ for $axis in keys($look.paths)
   if $axis=="density" and type($expected)=="string" then $expected=if $expected=="compact" then 0.85 elif $expected=="spacious" then 1.2 else 1 end end
   if not deep_eq($current[$axis],$expected) then raise("DEFAULT",$axis.." differs from describe") end
   $expected=$meta.variants ?? $meta.known_values ?? []
-  if $axis=="style" then $expected=concat(["own"],$expected) end
   if not deep_eq($look.options($catalog,$axis),$expected) then raise("OPTIONS",$axis.." differs from describe") end
 end
 if not contains($look.options($catalog,"mode"),"auto") then raise("MODE","Automatic mode missing") end
@@ -141,10 +195,8 @@ end
 $choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
 if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
 if not any($pages.mode_choices({catalog:$catalog},"appearance.mode"),fn($c)=$c.value=="future-mode" and $c.colour=="#888888") then raise("PREVIEWS","Future modes need a defined neutral swatch") end
-$future_accent={path:"appearance.accent",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
-if $pages.accent_choices({catalog:[$future_accent]},"appearance.accent")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
 $l=$look.initial();$l.catalog=$catalog
 $l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
-$l=$look.edit($l,{mode:"future-mode",style:"own"})
-if $l.edited.mode!="future-mode" or $l.edited.style!=nil then raise("CHOOSE","Registry value or scheme style lost") end
+$l=$look.edit($l,{mode:"future-mode",form:"mixviu"})
+if $l.edited.mode!="future-mode" or $look.shown($l).form!="mixviu" then raise("CHOOSE","Registry value or scheme style lost") end
 print("prefs describe: defaults, options, auto, unknown label and choice pass")

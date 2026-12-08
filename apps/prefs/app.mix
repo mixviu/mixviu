@@ -716,13 +716,13 @@ on prefs.intent
         end
         publish_prefs($state);reply(0,"{}");return
       end
-      $p=$nav.page($a.value.page ?? $state.nav.page);$row_id=$a.value.row
+      $p=$pages.page_definition($state,$a.value.page ?? $state.nav.page);$row_id=$a.value.row
       if $a.action=="activate" and $a.value.page!=nil then $state.nav.page=$p.id end
       if starts_with($row_id,"pick:") then $row_id=substr($row_id,5) end
       $r=$pages.row_for($p,$row_id)
       $why=$pages.row_blocked($state,$p,$r)
       if $why!=nil then raise("FAILED",$why) end
-      if $a.action=="activate" and contains(["accent","colour"],$r.control.control) then $state.nav.drawer=$r.id
+      if $a.action=="activate" and $r.control.control=="colour" then $state.nav.drawer=$r.id
       elif $a.action=="activate" and $r.control.control=="pick" then $state.nav.drawer=$r.id
       elif $a.action=="activate" and $r.control.control=="drawer" then $state.nav.drawer=$r.control.drawer
       elif $a.action=="activate" and $r.control.control=="ordered" then $state.nav.drawer=$r.control.add
@@ -735,7 +735,7 @@ on prefs.intent
         $v=$a.value.value
         if $r.control.control=="flag" then $v=if $v then $r.control.on else $r.control.off end
         elif $r.control.control=="auto_mode" then $v=if $v then "auto" else "dark" end
-        elif $r.control.control=="hint_accent" then $v=if $v then "accent" else "#63cddd" end end
+        end
         if $r.control.control=="append" then
           $list=$pages.stored($state,$r.key) ?? []
           if not contains($list,$v) then $v=concat($list,[$v]) else $v=$list end

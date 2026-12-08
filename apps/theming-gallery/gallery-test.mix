@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $c=require("core.mix")
 $tiles=$c.tiles()
-if len($tiles)!=12 or len(unique(map($tiles,fn($t)=$t.label)))!=12 then raise("TILES","expected twelve distinct labelled tiles") end
-for $i=0 to 11
+if len($tiles)!=36 or len(unique(map($tiles,fn($t)=$t.label)))!=36 then raise("TILES","expected thirty-six distinct labelled tiles") end
+for $i=0 to 35
   if not deep_eq($c.tile($i),$tiles[$i]) then raise("ORDER","capture ordering differs") end
 end
-for $index in [-1,12,0.5,"0",nil]
+for $index in [-1,36,0.5,"0",nil]
   $refused=false
   try $c.tile($index) catch $e $refused=true end
   if not $refused then raise("ADMISSION","invalid tile accepted") end
@@ -15,4 +15,4 @@ for $path in [nil,"relative.png","/tmp/sheet.jpg"]
   try $c.destination($path) catch $e $refused=true end
   if not $refused then raise("ADMISSION","invalid destination accepted") end
 end
-print("theming-gallery: twelve tiles, ordering and argument refusals pass")
+print("theming-gallery: thirty-six tiles, ordering and argument refusals pass")

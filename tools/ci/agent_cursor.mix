@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC entry point for the compositor seat-cursor capture fixtures.
+fn checked($argv)
+  print(join($argv, " "))
+  $r = run_argv($argv, {timeout:1800, stdout:"inherit", stderr:"inherit"})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+$packages = ["-p","viud","-p","comp-model","-p","policy","-p","policy-host","-p","world","-p","seat","-p","frames","-p","headless","-p","dispatcher"]
+$features = ["--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures"]
+$mode = args()[0] ?? "test"
+if $mode == "fmt" then
+  checked(["cargo","fmt","--all"])
+  checked(["git","diff"])
+  checked(["git","checkout","-q","--","."])
+elif $mode == "clippy" then
+  checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
+elif $mode == "test" or $mode == "verify" then
+  if $mode == "verify" then
+    checked(["cargo","fmt","--all"])
+    checked(["git","diff"])
+    checked(["git","checkout","-q","--","."])
+    checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
+  end
+  -- Catch schema and binding faults before the GPU fixture binaries are built.
+  checked(["cargo","test","--release","--locked","--no-default-features","-p","comp-model","-p","policy","--lib"])
+  export MIX_TEST_REQUIRE_RECORD="1"
+  export MIX_TEST_MIX_EXE=realpath(".") .. "/target/release/mix"
+  export MIX_TEST_VIUD_EXE=realpath(".") .. "/target/release/viud"
+  export MIX_TEST_VIU_EXE=realpath(".") .. "/target/release/viu"
+  checked(["cargo","build","--release","--locked","-p","mix"])
+  -- The live CSD capture fixture launches the settingsd personality of mixd.
+  checked(["cargo","build","--release","--locked","-p","mixd","--no-default-features","--features","mixd/settingsd"])
+  checked(["cargo","build","--release","--locked","-p","noded","-p","testkit","--bins"])
+  checked(["cargo","build","--release","--locked","-p","viu","--bin","viu"])
+  $suite = concat(["cargo","test","--release","--locked","--all-targets","--no-fail-fast"], concat($packages, concat($features,["--","--test-threads=1"])))
+  print(join($suite, " "))
+  $result = run_argv($suite, {timeout:1800, stdout:"inherit", stderr:"inherit"})
+  checked(["cargo","test","--release","--locked","-p","headless","--features","headless/compositor-fixtures","--test","input","stop_binding_releases_agent_holds_and_preserves_human_pointer","--","--ignored","--exact","--test-threads=1"])
+  checked(["cargo","test","--release","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","pattern_mixed_cursor_captures_and_presentation_ledger","--","--ignored","--exact","--test-threads=1"])
+  if not $result.ok then exit($result.exit_code ?? 124) end
+else
+  raise("CURSOR_CHECK", "expected fmt, clippy, test or verify")
+end

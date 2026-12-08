@@ -416,7 +416,7 @@ mod tests {
                 custom_source,
                 ..
             }) => {
-                assert_eq!(look.appearance.scheme, "studio");
+                assert_eq!(look.appearance.scheme, "mono");
                 // The resolved mode is the view's, as settingsd resolves it.
                 assert_eq!(look.mode().0.name(), "dark");
                 assert_eq!(look.framing.decorations, "ssd");

@@ -30,9 +30,64 @@ pub struct CursorThemeCache {
     cache: Mutex<HashMap<String, Option<Arc<Cursor>>>>,
     builtin: Mutex<HashMap<u32, Arc<Cursor>>>,
     agent: Mutex<HashMap<u32, Arc<Cursor>>>,
+    tags: Mutex<HashMap<u32, (MemoryRenderBuffer, Size<i32, Physical>)>>,
 }
 
 impl CursorThemeCache {
+    pub fn agent_tag(&self, scale: f64) -> (MemoryRenderBuffer, Size<i32, Physical>) {
+        let key = (scale.clamp(0.1, 16.0) * 1000.0).round() as u32;
+        let scale = key as f32 / 1000.0;
+        self.tags
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| {
+                let mask = decor::text::title_mask(
+                    "Agent",
+                    &decor::layout::DecoFontFamily::SystemUi,
+                    12.0,
+                    600,
+                    120.0 * scale,
+                    scale,
+                )
+                .expect("embedded agent label font");
+                let pad = (4.0 * scale).ceil() as u32;
+                let width = mask.width + 2 * pad;
+                let height = mask.height + 2 * pad;
+                let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+                for y in 0..height {
+                    for x in 0..width {
+                        let alpha = if x >= pad
+                            && y >= pad
+                            && x < pad + mask.width
+                            && y < pad + mask.height
+                        {
+                            mask.at(x - pad, y - pad)
+                        } else {
+                            0
+                        };
+                        let blend = |c: u8| {
+                            ((u32::from(c) * u32::from(alpha) + 16 * (255 - u32::from(alpha)))
+                                / 255) as u8
+                        };
+                        bytes.extend_from_slice(&[blend(0xF8), blend(0xBD), blend(0x38), 255]);
+                    }
+                }
+                let (format, _) = render_gles::format::answer::constant(
+                    render_gles::format::answer::Consumer::CursorImage,
+                );
+                let buffer = MemoryRenderBuffer::from_slice(
+                    &bytes,
+                    format,
+                    (width as i32, height as i32),
+                    1,
+                    Transform::Normal,
+                    None,
+                );
+                (buffer, Size::from((width as i32, height as i32)))
+            })
+            .clone()
+    }
     pub fn new(theme_name: &str, size: u32) -> Self {
         let theme = CursorTheme::load(theme_name);
 
@@ -50,6 +105,7 @@ impl CursorThemeCache {
             cache: Mutex::new(HashMap::new()),
             builtin: Mutex::new(HashMap::new()),
             agent: Mutex::new(HashMap::new()),
+            tags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -80,7 +136,7 @@ impl CursorThemeCache {
     }
 
     /// The agent seat's arrow for an output at `scale`: the built-in shape
-    /// with an amber fill, so a human tells it from their own cursor at a
+    /// with an cyan fill, so a human tells it from their own cursor at a
     /// glance. Never from the theme, so it cannot match a theme's own arrow.
     /// One buffer per size, like the fallback, so its renderer identity holds.
     pub fn agent_arrow(&self, scale: f64) -> Arc<Cursor> {
@@ -214,11 +270,13 @@ fn arrow_pixels(size: u32) -> Vec<u8> {
 
 /// The fallback arrow's fill: white.
 const ARROW_FILL: [u8; 4] = [255, 255, 255, 255];
-/// The agent arrow's fill, amber (#FF9F1C), in the renderer's ARGB8888 byte
+/// The agent arrow's fill, cyan (#38BDF8), in the renderer's ARGB8888 byte
 /// order (B, G, R, A).
-const AGENT_FILL: [u8; 4] = [0x1C, 0x9F, 0xFF, 255];
+pub const SEAT_PALETTE: [&str; 3] = ["#38BDF8", "#A78BFA", "#34D399"];
+pub const AGENT_COLOUR: &str = SEAT_PALETTE[0];
+const AGENT_FILL: [u8; 4] = [0xF8, 0xBD, 0x38, 255];
 
-/// Opaque and amber pixel counts from the same sprite data used for rendering.
+/// Opaque and cyan pixel counts from the same sprite data used for rendering.
 pub fn agent_arrow_pixel_counts(size: u32) -> (usize, usize) {
     let pixels = arrow_pixels_filled(size, AGENT_FILL);
     let opaque = pixels
@@ -463,7 +521,7 @@ mod tests {
         }
         let fixture = ThemeFixture::new();
         assert_eq!(fixture.cache(0).get("default").unwrap().size, (1, 1).into());
-        // The agent arrow: the same shape with an amber fill, never white.
+        // The agent arrow: the same shape with an cyan fill, never white.
         let agent = arrow_pixels_filled(24, AGENT_FILL);
         assert!(agent.chunks_exact(4).any(|p| p == AGENT_FILL));
         assert!(!agent.chunks_exact(4).any(|p| p == ARROW_FILL));
