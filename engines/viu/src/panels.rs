@@ -38,6 +38,28 @@ pub(crate) fn inner_edge(edge: &str, rect: egui::Rect) -> (egui::Rect, egui::Rec
 #[cfg(test)]
 mod tests {
     #[test]
+    fn inner_border_contrast_in_all_twelve_scheme_modes() {
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Dark, design::Mode::Light] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let border = design::roles::window_border(theme.dictionary(), mode);
+                let panel = crate::appearance::page(&theme, false).base.surface;
+                let panel = design::roles::from_bytes(crate::view::colour(panel).to_array());
+                let backdrop = design::surface::shared(&theme.dictionary().colours, mode).1;
+                let on_panel = design::roles::ratio(border, panel);
+                let on_backdrop = design::roles::ratio(border, backdrop);
+                println!("PANEL_EDGE {scheme:?} {mode:?} border={:?} panel={on_panel:.6} backdrop={on_backdrop:.6}", border.to_srgba8());
+                assert!((2.50..=2.52).contains(&on_panel));
+                assert!((2.50..=2.52).contains(&on_backdrop));
+            }
+        }
+    }
+
+    #[test]
     fn inner_edges_reserve_exactly_one_logical_pixel_without_content_overlap() {
         let rect = egui::Rect::from_min_size(egui::pos2(7.0, 11.0), egui::vec2(400.0, 80.0));
         for edge in ["top", "bottom", "left", "right"] {
