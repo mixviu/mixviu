@@ -133,7 +133,8 @@ fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
                     context.scheme,
                     authored.candidate.dictionary().colours.primitives["palette.accent.default"],
                     false,
-                ).to_srgba8(),
+                )
+                .to_srgba8(),
                 "{values:?}"
             );
             for each in ["dark", "light"] {
