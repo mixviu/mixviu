@@ -870,7 +870,7 @@ fn settings($snap)
   end
   $sizes = {}
   for each $edge in ["top", "bottom", "left", "right"]
-    $sizes[$edge] = to_string(round($snap.sizes[$edge])) .. ($snap.units[$edge] ?? " px")
+    $sizes[$edge] = to_string(round($snap.sizes[$edge])) .. (($snap.units ?? {})[$edge] ?? " px")
   end
   return {schemes: $schemes, sizes: $sizes}
 end
