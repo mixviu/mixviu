@@ -845,9 +845,7 @@ fn volume($snap, $ui = nil)
     stream: vol_control($stream, $stream != nil ? $stream.name : "")}
 end
 
--- Settings/Appearance from Quoin's shell.settings.get snapshot (or the
--- shell.settings.changed notice carrying the same fields). Marks mirror the
--- configured motion, fade included, exactly as Quoin's built-in fallback.
+-- Settings/Appearance from native settingsd, with per-family previews.
 fn settings_valid($snap)
   if type($snap) != "map" or type($snap.scheme) != "string" or type($snap.schemes) != "list" then return false end
   if type($snap.sizes) != "map" then return false end
