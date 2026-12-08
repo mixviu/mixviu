@@ -14,14 +14,23 @@ pub fn family_colour(scheme: Scheme, colour: LinearRgba, neutral: bool) -> Linea
     let (l, c, _) = linear_srgb_to_oklch(colour);
     let c = if neutral { c.max(0.055) } else { c };
     let [red, green, blue] = gamut_map_oklch(l, c, hue, 64);
-    LinearRgba { red, green, blue, alpha: colour.alpha }
+    LinearRgba {
+        red,
+        green,
+        blue,
+        alpha: colour.alpha,
+    }
 }
 
 /// Strong neutral label ink, chosen against the actual quantised tile fill.
 pub fn tile_ink(fill: LinearRgba) -> LinearRgba {
-    let dark = crate::roles::from_bytes([17, 17, 17, 255]);
-    let light = crate::roles::from_bytes([250, 250, 250, 255]);
-    if crate::roles::ratio(dark, fill) >= crate::roles::ratio(light, fill) { dark } else { light }
+    let dark = crate::roles::from_bytes([0, 0, 0, 255]);
+    let light = crate::roles::from_bytes([255, 255, 255, 255]);
+    if crate::roles::ratio(dark, fill) >= crate::roles::ratio(light, fill) {
+        dark
+    } else {
+        light
+    }
 }
 
 #[cfg(test)]
