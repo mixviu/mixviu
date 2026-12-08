@@ -278,8 +278,9 @@ async fn query_changes_copy_and_state_coalescing() {
     let copy = f
         .call(
             "ContactCard/copy",
-            json!({"fromAccountId":"1","create":{"new":{"id":id,"uid":"copy"}}}),
+            json!({"fromAccountId":"1","onSuccessDestroyOriginal":true,"create":{"new":{"id":id,"uid":"copy"}}}),
         )
         .await;
     assert!(copy["created"]["new"]["id"].is_string(), "{copy}");
+    assert_eq!(f.call("ContactCard/get", json!({"ids":[id]})).await["notFound"], json!([id]));
 }

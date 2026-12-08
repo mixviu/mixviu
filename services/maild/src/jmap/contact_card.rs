@@ -867,39 +867,6 @@ fn set(
     Ok(r)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rfc_filter_fields_match_values_not_metadata() {
-        let card = json!({"name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"given","value":"Joseph"},{"kind":"surname","value":"Bloggs"},{"kind":"surname2","value":"Smith"}]},"nicknames":{"n":{"name":"Jo"}},"organizations":{"o":{"name":"Example"}},"emails":{"e":{"@type":"EmailAddress","address":"joe@example.com","label":"Work"}},"phones":{"p":{"number":"123456","label":"Mobile"}},"onlineServices":{"s":{"service":"Chat","uri":"https://example.com/joe","user":"joeb","label":"Personal"}},"addresses":{"a":{"full":"Main Street","components":[{"kind":"locality","value":"Brisbane"}]}},"notes":{"n":{"note":"School friend"}},"created":"2024-01-01T00:00:00.500Z","updated":"2024-01-02T00:00:00Z"});
-        for (key, value) in [
-            ("name", "Joe Bloggs"),
-            ("name/given", "Joseph"),
-            ("name/surname", "Bloggs"),
-            ("name/surname2", "Smith"),
-            ("nickname", "Jo"),
-            ("organization", "Example"),
-            ("email", "work"),
-            ("phone", "123"),
-            ("onlineService", "joeb"),
-            ("address", "Brisbane"),
-            ("note", "school friend"),
-            ("createdAfter", "2024-01-01T00:00:00Z"),
-            ("updatedBefore", "2024-01-03T00:00:00Z"),
-        ] {
-            let f = json!({key:value});
-            validate_filter(&f).unwrap();
-            assert!(matches(&card, &f), "{f}");
-        }
-        assert!(!matches(&card, &json!({"email":"EmailAddress"})));
-        assert!(!matches(&card, &json!({"name":"given"})));
-        assert!(!matches(
-            &card,
-            &json!({"createdBefore":"2024-01-01T00:00:00Z"})
-        ));
-    }
-}
 fn query_changes(c: &Connection, a: i32, args: &Value) -> Result<Value> {
     let since = args["sinceQueryState"]
         .as_str()
@@ -1097,4 +1064,38 @@ pub async fn changes(db: &Db, a: i32, kind: &str, args: Value) -> Result<Value> 
         for (id,(is_new,last)) in changes {match (is_new,last.as_str()) {(true,"destroyed")=>(),(true,_)=>created.push(id),(false,"destroyed")=>destroyed.push(id),_=>updated.push(id)}}
         Ok(json!({"accountId":a.to_string(),"oldState":since.to_string(),"newState":new.to_string(),"hasMoreChanges":more,"created":created,"updated":updated,"destroyed":destroyed}))
     }).await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rfc_filter_fields_match_values_not_metadata() {
+        let card = json!({"name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"given","value":"Joseph"},{"kind":"surname","value":"Bloggs"},{"kind":"surname2","value":"Smith"}]},"nicknames":{"n":{"name":"Jo"}},"organizations":{"o":{"name":"Example"}},"emails":{"e":{"@type":"EmailAddress","address":"joe@example.com","label":"Work"}},"phones":{"p":{"number":"123456","label":"Mobile"}},"onlineServices":{"s":{"service":"Chat","uri":"https://example.com/joe","user":"joeb","label":"Personal"}},"addresses":{"a":{"full":"Main Street","components":[{"kind":"locality","value":"Brisbane"}]}},"notes":{"n":{"note":"School friend"}},"created":"2024-01-01T00:00:00.500Z","updated":"2024-01-02T00:00:00Z"});
+        for (key, value) in [
+            ("name", "Joe Bloggs"),
+            ("name/given", "Joseph"),
+            ("name/surname", "Bloggs"),
+            ("name/surname2", "Smith"),
+            ("nickname", "Jo"),
+            ("organization", "Example"),
+            ("email", "work"),
+            ("phone", "123"),
+            ("onlineService", "joeb"),
+            ("address", "Brisbane"),
+            ("note", "school friend"),
+            ("createdAfter", "2024-01-01T00:00:00Z"),
+            ("updatedBefore", "2024-01-03T00:00:00Z"),
+        ] {
+            let f = json!({key:value});
+            validate_filter(&f).unwrap();
+            assert!(matches(&card, &f), "{f}");
+        }
+        assert!(!matches(&card, &json!({"email":"EmailAddress"})));
+        assert!(!matches(&card, &json!({"name":"given"})));
+        assert!(!matches(
+            &card,
+            &json!({"createdBefore":"2024-01-01T00:00:00Z"})
+        ));
+    }
 }
