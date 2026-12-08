@@ -33,7 +33,7 @@ Metadata/index allocation is O(input length); packet payloads are never copied.
 Implementation references: [RFC 9559](https://www.rfc-editor.org/rfc/rfc9559),
 [Matroska codec mappings](https://www.matroska.org/technical/codec_specs.html),
 and [AV1 configuration record](https://aomediacodec.github.io/av1-isobmff/).
-No filmcraft-matroska or matroska-demuxer code was read or copied; no dependency
+No other project's Matroska demuxer code was read or copied; no dependency
 or associated foreign licence is introduced.
 
 `tests/fixtures/sine.webm` is generated demo audio, owned by this project and
