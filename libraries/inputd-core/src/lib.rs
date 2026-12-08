@@ -262,7 +262,26 @@ pub const SCENE_EDITOR_CHORDS: [SideModifiers; 2] = [
     },
 ];
 
-/// Shipped recovery bindings: scene editor (Ctrl+Alt+P) and fullscreen exit
+/// Canonical audio keys, shared by inputd's grab and viud's native interceptor.
+pub fn audio_keymap() -> Vec<PhysicalBinding> {
+    [(115, "step_volume", Some(5)), (114, "step_volume", Some(-5)), (113, "toggle_mute", None)]
+        .into_iter()
+        .map(|(code, action, delta)| {
+            let mut params = serde_json::json!({"target":"out"});
+            if let Some(delta) = delta { params["delta"] = delta.into(); }
+            PhysicalBinding {
+                stroke: PhysicalStroke { code, modifiers: SideModifiers::NONE },
+                action: ActionId::from_static("sound.execute"),
+                args: Some(serde_json::json!({"id":action,"params":params})),
+                service: Some("sound".into()),
+                scope: BindingScope::default(),
+                repeat: if delta.is_some() { RepeatPolicy::Allow } else { RepeatPolicy::Ignore },
+                passthrough: false,
+            }
+        }).collect()
+}
+
+/// Shipped recovery bindings: scene editor (Ctrl+Alt+P), audio and fullscreen exit
 /// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
 /// keys. A held recovery chord fires once and never reaches the client.
 pub fn default_keymap() -> InputKeymap {
@@ -310,6 +329,7 @@ pub fn default_keymap() -> InputKeymap {
                     passthrough: false,
                 }),
             )
+            .chain(audio_keymap())
             .collect(),
     }
 }
