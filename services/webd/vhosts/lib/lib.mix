@@ -209,11 +209,17 @@ end
 -- Resolve cms author_id from the email From (sender-locked to the owner). Strips a
 -- `Name <addr>` wrapper, matches the address against users.username; nil if absent
 -- (the public render then shows an empty byline rather than failing).
+include "email_address.mix"
+
 function cms_author_for_from($from)
   if $from == nil then
     return nil
   end
-  $s = "" .. $from
+  if type($from) == "list" then
+    if length($from) == 0 then return nil end
+    $from = $from[0]
+  end
+  $s = mail_address_text($from)
   $lt = pos("<", $s)
   if $lt > 0 then
     $gt = pos(">", $s)
