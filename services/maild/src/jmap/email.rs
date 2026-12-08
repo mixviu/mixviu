@@ -180,7 +180,10 @@ fn apply_email_properties(
         }
         // A valid RFC property may be unavailable for this message (e.g.
         // unreadable MIME); retain the requested key with a null value.
-        out.insert(p.clone(), map.get(p).cloned().unwrap_or(serde_json::Value::Null));
+        out.insert(
+            p.clone(),
+            map.get(p).cloned().unwrap_or(serde_json::Value::Null),
+        );
     }
     serde_json::Value::Object(out)
 }
@@ -445,8 +448,19 @@ fn body_structure(
     let ct = part.content_type();
     let multipart = matches!(part.body, PartType::Multipart(_));
     let inspected = parts.get(path.as_str());
-    let mime = ct.map(|ct| format!("{}/{}", ct.c_type, ct.c_subtype.as_deref().unwrap_or("octet-stream")))
-        .unwrap_or_else(|| inspected.map_or("text/plain", |p| p.mime.as_str()).to_owned())
+    let mime = ct
+        .map(|ct| {
+            format!(
+                "{}/{}",
+                ct.c_type,
+                ct.c_subtype.as_deref().unwrap_or("octet-stream")
+            )
+        })
+        .unwrap_or_else(|| {
+            inspected
+                .map_or("text/plain", |p| p.mime.as_str())
+                .to_owned()
+        })
         .to_ascii_lowercase();
     let headers: Vec<_> = part.headers.iter().map(|h| {
         let field = &message.raw_message[h.offset_field as usize..h.offset_end as usize];
@@ -457,22 +471,45 @@ fn body_structure(
         })
     }).collect();
     let charset = if mime.starts_with("text/") || ct.is_none() {
-        Some(ct.and_then(|ct| ct.attribute("charset")).unwrap_or("us-ascii"))
-    } else { None };
+        Some(
+            ct.and_then(|ct| ct.attribute("charset"))
+                .unwrap_or("us-ascii"),
+        )
+    } else {
+        None
+    };
     let language = match part.content_language() {
         HeaderValue::Text(s) => Some(vec![s.as_ref()]),
         HeaderValue::TextList(list) => Some(list.iter().map(|s| s.as_ref()).collect()),
         _ => None,
     };
     let children = match &part.body {
-        PartType::Multipart(children) => Some(children.iter().enumerate().map(|(n, child)| {
-            body_structure(message, *child, format!("{path}.{}", n + 1), item, hash, parts)
-        }).collect::<Vec<_>>()),
+        PartType::Multipart(children) => Some(
+            children
+                .iter()
+                .enumerate()
+                .map(|(n, child)| {
+                    body_structure(
+                        message,
+                        *child,
+                        format!("{path}.{}", n + 1),
+                        item,
+                        hash,
+                        parts,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
         _ => None,
     };
-    let blob = inspected.filter(|p| !p.undecodable).map(|_| crate::attachments::PartBlobId {
-        item, message_hash: *hash, part: path.clone(),
-    }.to_string());
+    let blob = inspected.filter(|p| !p.undecodable).map(|_| {
+        crate::attachments::PartBlobId {
+            item,
+            message_hash: *hash,
+            part: path.clone(),
+        }
+        .to_string()
+    });
     let mut value = serde_json::json!({
         "partId": if multipart { None } else { Some(path) },
         "blobId": if multipart { None } else { blob },
@@ -487,7 +524,9 @@ fn body_structure(
         "location": part.content_location(),
         "subParts": children,
     });
-    if inspected.is_some_and(|p| p.undecodable) { value["undecodable"] = serde_json::json!(true); }
+    if inspected.is_some_and(|p| p.undecodable) {
+        value["undecodable"] = serde_json::json!(true);
+    }
     value
 }
 
@@ -775,10 +814,13 @@ pub async fn get(
                     |message, inspection| {
                         let mut projection = header_projection(&data, message, include_headers);
                         if include_structure {
-                            let parts = inspection.parts.iter().map(|p| (p.path.as_str(), p)).collect();
-                            projection["bodyStructure"] = body_structure(
-                                message, 0, "1".into(), item, &hash, &parts,
-                            );
+                            let parts = inspection
+                                .parts
+                                .iter()
+                                .map(|p| (p.path.as_str(), p))
+                                .collect();
+                            projection["bodyStructure"] =
+                                body_structure(message, 0, "1".into(), item, &hash, &parts);
                         }
                         projection
                     },
@@ -3962,19 +4004,17 @@ mod tests {
     }
 
     #[test]
-    fn apply_email_properties_unknown_field_is_silently_dropped() {
-        // RFC 8620 §5.1: server returns properties it knows about;
-        // unknown names are dropped (not an error). Clients can
-        // request optimistically without per-server feature
-        // detection.
+    fn apply_email_properties_unavailable_valid_field_is_null() {
+        // Argument validation rejects unknown names before this projection.
+        // Valid fields unavailable on a row retain their requested keys.
         let v = record_to_jmap(&sample_record());
-        let props = vec!["subject".to_string(), "nosuchfield".to_string()];
+        let props = vec!["subject".to_string(), "bodyStructure".to_string()];
         let filtered = apply_email_properties(v, Some(&props));
         let obj = filtered.as_object().unwrap();
         assert!(obj.contains_key("id"));
         assert!(obj.contains_key("subject"));
-        assert!(!obj.contains_key("nosuchfield"));
-        assert_eq!(obj.len(), 2);
+        assert_eq!(obj.get("bodyStructure"), Some(&serde_json::Value::Null));
+        assert_eq!(obj.len(), 3);
     }
 
     // ---------- Email/query argument parsing ----------

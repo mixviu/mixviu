@@ -752,7 +752,11 @@ async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messag
                 "preview",
                 "hasAttachment",
                 "headers",
-                "bodyStructure", "bodyValues", "textBody", "htmlBody", "attachments"
+                "bodyStructure",
+                "bodyValues",
+                "textBody",
+                "htmlBody",
+                "attachments"
             ]),
         ] {
             let got = jmap::email::get(
@@ -781,8 +785,18 @@ async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messag
                 assert!(row.get("headers").is_none());
             } else {
                 assert_eq!(row["headers"], json!([]));
-                for property in ["bodyStructure", "bodyValues", "textBody", "htmlBody", "attachments"] {
-                    assert_eq!(row.as_object().unwrap().get(property), Some(&Value::Null), "{property}");
+                for property in [
+                    "bodyStructure",
+                    "bodyValues",
+                    "textBody",
+                    "htmlBody",
+                    "attachments",
+                ] {
+                    assert_eq!(
+                        row.as_object().unwrap().get(property),
+                        Some(&Value::Null),
+                        "{property}"
+                    );
                 }
             }
             assert_eq!(got["list"][0]["id"], good1.0.to_string());

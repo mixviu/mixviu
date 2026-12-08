@@ -260,20 +260,57 @@ async fn mailbox_names_enforce_advertised_octet_limit() {
 async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() {
     let f = Fixture::new().await;
     // RFC 8621 sections 4.1.1, 4.1.3 and 4.1.4: all fixed Email properties.
-    let properties = ["id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
-        "headers", "messageId", "inReplyTo", "references", "sender", "from", "to", "cc", "bcc",
-        "replyTo", "subject", "sentAt", "bodyStructure", "bodyValues", "textBody", "htmlBody",
-        "attachments", "hasAttachment", "preview"];
+    let properties = [
+        "id",
+        "blobId",
+        "threadId",
+        "mailboxIds",
+        "keywords",
+        "size",
+        "receivedAt",
+        "headers",
+        "messageId",
+        "inReplyTo",
+        "references",
+        "sender",
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "replyTo",
+        "subject",
+        "sentAt",
+        "bodyStructure",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "hasAttachment",
+        "preview",
+    ];
     let raw = "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nSubject: tree\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Language: en\r\nContent-Location: https://example.com/plain\r\n\r\nhello\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>hello</p>\r\n--alt--\r\n--outer\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=forward.eml\r\n\r\nFrom: nested@example.com\r\nSubject: nested\r\n\r\ninside\r\n--outer--\r\n";
     let blob = f.upload_message(raw).await;
-    let imported = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
     let id = &imported["created"]["a"]["id"];
     assert!(id.is_string(), "{imported}");
-    let got = f.call("Email/get", json!({"ids":[id],"properties":properties,
-        "fetchTextBodyValues":true,"fetchHTMLBodyValues":true})).await;
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":properties,
+        "fetchTextBodyValues":true,"fetchHTMLBodyValues":true}),
+        )
+        .await;
     let row = &got["list"][0];
     for property in properties {
-        assert!(row.as_object().unwrap().contains_key(property), "missing {property}: {row}");
+        assert!(
+            row.as_object().unwrap().contains_key(property),
+            "missing {property}: {row}"
+        );
     }
     let tree = &row["bodyStructure"];
     assert_eq!(tree["type"], "multipart/mixed");
@@ -295,16 +332,40 @@ async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() 
     assert_eq!(html["partId"], row["htmlBody"][0]["partId"]);
     for part in [plain, html] {
         assert!(row["bodyValues"][part["partId"].as_str().unwrap()]["value"].is_string());
-        for field in ["partId", "blobId", "size", "headers", "name", "type", "charset", "disposition", "cid", "language", "location", "subParts"] {
-            assert!(part.as_object().unwrap().contains_key(field), "missing {field}");
+        for field in [
+            "partId",
+            "blobId",
+            "size",
+            "headers",
+            "name",
+            "type",
+            "charset",
+            "disposition",
+            "cid",
+            "language",
+            "location",
+            "subParts",
+        ] {
+            assert!(
+                part.as_object().unwrap().contains_key(field),
+                "missing {field}"
+            );
         }
     }
     let embedded = &tree["subParts"][1];
     assert_eq!(embedded["type"], "message/rfc822");
-    assert!(embedded["subParts"].is_null(), "embedded message must remain opaque");
+    assert!(
+        embedded["subParts"].is_null(),
+        "embedded message must remain opaque"
+    );
     assert_eq!(embedded["blobId"], row["attachments"][0]["blobId"]);
     assert_eq!(row["hasAttachment"], true);
-    let only_tree = f.call("Email/get", json!({"ids":[id],"properties":["id","bodyStructure"]})).await;
+    let only_tree = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":["id","bodyStructure"]}),
+        )
+        .await;
     assert_eq!(only_tree["list"][0].as_object().unwrap().len(), 2);
     assert_eq!(only_tree["list"][0]["bodyStructure"], *tree);
 }
