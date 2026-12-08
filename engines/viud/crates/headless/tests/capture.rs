@@ -54,7 +54,10 @@ fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     let ar = bus.window_for("outline-a", &mut [&mut a, &mut b]);
     let br = bus.window_for("outline-b", &mut [&mut a, &mut b]);
     for (row, x) in [(&ar, 100), (&br, 500)] {
-        bus.call("comp.window.place", place_args(row, json!({"x":x,"y":100,"width":500,"height":400})));
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":x,"y":100,"width":500,"height":400})),
+        );
     }
     pump_patterns(&mut [&mut a, &mut b]);
     let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
@@ -66,12 +69,27 @@ fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
         bus.call("comp.window.focus", target(row));
         pump_patterns(&mut [&mut a, &mut b]);
         let state = bus.call("comp.windows.list", json!({}));
-        let focused = state["windows"].as_array().unwrap().iter().find(|w| w["focused"] == true).unwrap();
+        let focused = state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["focused"] == true)
+            .unwrap();
         assert_eq!(focused["id"], row["id"]);
         let (width, _, pixels) = ppm(&bus, &process, "outline-focus", None);
         for (window, x) in [(&ar, 100usize), (&br, 999usize)] {
-            let expected = if window["id"] == focused["id"] { full } else { inactive };
-            assert_eq!(&pixels[(250 * width + x) * 3..][..3], expected, "recorded focus {} window {}", focused["id"], window["id"]);
+            let expected = if window["id"] == focused["id"] {
+                full
+            } else {
+                inactive
+            };
+            assert_eq!(
+                &pixels[(250 * width + x) * 3..][..3],
+                expected,
+                "recorded focus {} window {}",
+                focused["id"],
+                window["id"]
+            );
         }
     }
 }
