@@ -2558,7 +2558,10 @@ fn create_with_theme(
                 },
                 // No running instance took the files (see the activation
                 // above), so this new one opens them once it is registered.
-                startup_calls: match (&bundle.manifest.open, bundle.launch_plan["paths"].as_array()) {
+                startup_calls: match (
+                    &bundle.manifest.open,
+                    bundle.launch_plan["paths"].as_array(),
+                ) {
                     (Some(open), Some(paths)) if !paths.is_empty() => {
                         vec![json!({"command": open, "body": {"paths": paths}})]
                     }

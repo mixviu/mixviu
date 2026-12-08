@@ -142,7 +142,7 @@ use crate::{
         pointer::{ClickGrab, GrabStartData as PointerGrabStartData, PointerGrab},
         touch::{GrabStartData as TouchGrabStartData, TouchDownGrab},
     },
-    utils::{user_data::UserDataMap, Serial},
+    utils::{Serial, user_data::UserDataMap},
 };
 
 pub mod dnd;

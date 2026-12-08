@@ -408,16 +408,30 @@ mod tests {
             "/work/dir/--odd"
         ]);
         assert_eq!(plan["paths"], paths);
-        assert_eq!(plan["activation"][0], serde_json::json!({"command":"ed.open","body":{"paths":paths}}));
-        assert_eq!(plan["activation"][1], serde_json::json!({"command":"ed.show","body":{}}));
+        assert_eq!(
+            plan["activation"][0],
+            serde_json::json!({"command":"ed.open","body":{"paths":paths}})
+        );
+        assert_eq!(
+            plan["activation"][1],
+            serde_json::json!({"command":"ed.show","body":{}})
+        );
     }
     #[test]
     fn open_plan_without_files_only_activates_and_refuses_unknown_options() {
         let cwd = std::path::Path::new("/w");
         let plan = super::open_plan("ed.open", Some("ed.show"), &[], cwd, "/h").unwrap();
         assert_eq!(plan["paths"], serde_json::json!([]));
-        assert_eq!(plan["activation"], serde_json::json!([{"command":"ed.show","body":{}}]));
-        assert!(super::open_plan("ed.open", None, &[], cwd, "/h").unwrap().get("activation").is_none());
+        assert_eq!(
+            plan["activation"],
+            serde_json::json!([{"command":"ed.show","body":{}}])
+        );
+        assert!(
+            super::open_plan("ed.open", None, &[], cwd, "/h")
+                .unwrap()
+                .get("activation")
+                .is_none()
+        );
         assert!(super::open_plan("ed.open", None, &["--bad".into()], cwd, "/h").is_err());
     }
     #[test]

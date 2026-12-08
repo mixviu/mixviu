@@ -1,16 +1,16 @@
-use std::sync::{atomic::Ordering, Arc};
+use std::sync::{Arc, atomic::Ordering};
 
 use portable_atomic::AtomicF64;
 use wayland_server::{
+    Client, DisplayHandle, Resource,
     backend::ClientId,
     protocol::wl_touch::{self, WlTouch},
-    Client, DisplayHandle, Resource,
 };
 
 use super::SeatHandler;
+use crate::wayland::Dispatch2;
 use crate::wayland::compositor::CompositorHandler;
 use crate::wayland::seat::wl_surface::WlSurface;
-use crate::wayland::Dispatch2;
 use crate::{input::touch::TouchHandle, wayland::seat::WaylandFocus};
 use crate::{
     input::touch::TouchTarget,
@@ -18,8 +18,8 @@ use crate::{
 };
 use crate::{
     input::{
-        touch::{DownEvent, FrameMarker, MotionEvent, OrientationEvent, ShapeEvent, UpEvent},
         Seat,
+        touch::{DownEvent, FrameMarker, MotionEvent, OrientationEvent, ShapeEvent, UpEvent},
     },
     utils::iter::new_locked_obj_iter_from_vec,
 };
