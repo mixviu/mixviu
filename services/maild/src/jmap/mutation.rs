@@ -212,7 +212,9 @@ pub(super) async fn call(
         let mut next = invoke(state, account, method, call).await?;
         if let Some(updates) = next["updated"].as_object().cloned() {
             for (id, properties) in updates {
-                if let Some(created) = response["created"].as_object_mut().and_then(|entries|entries.values_mut().find(|v|v["id"]==id))
+                if let Some(created) = response["created"]
+                    .as_object_mut()
+                    .and_then(|entries| entries.values_mut().find(|v| v["id"] == id))
                     && let Some(properties) = properties.as_object()
                 {
                     created.as_object_mut().unwrap().extend(properties.clone());
