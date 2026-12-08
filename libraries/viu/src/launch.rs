@@ -78,6 +78,52 @@ fn application_plan(bundle: &Bundle, args: &[String]) -> Result<serde_json::Valu
     Ok(plan)
 }
 
+/// The standard `APP [--] [FILE...]` plan for a bundle that names an `open`
+/// command. Paths are made absolute here, against the caller's directory,
+/// because a running instance that receives them has its own.
+fn open_plan(
+    open: &str,
+    activation: Option<&str>,
+    args: &[String],
+    cwd: &Path,
+    home: &str,
+) -> Result<serde_json::Value, String> {
+    let mut paths = Vec::new();
+    let mut only_paths = false;
+    for arg in args {
+        if !only_paths && arg == "--" {
+            only_paths = true;
+        } else if !only_paths && arg.starts_with("--") {
+            return Err(format!("unknown option {arg} (usage: [--] [FILE...])"));
+        } else {
+            let path = if arg == "~" {
+                home.to_owned()
+            } else if let Some(rest) = arg.strip_prefix("~/") {
+                format!("{}/{rest}", home.trim_end_matches('/'))
+            } else {
+                arg.clone()
+            };
+            paths.push(if path.starts_with('/') {
+                path
+            } else {
+                cwd.join(&path).to_string_lossy().into_owned()
+            });
+        }
+    }
+    let mut operations = Vec::new();
+    if !paths.is_empty() {
+        operations.push(serde_json::json!({"command": open, "body": {"paths": paths}}));
+    }
+    if let Some(command) = activation {
+        operations.push(serde_json::json!({"command": command, "body": {}}));
+    }
+    let mut plan = serde_json::json!({"paths": paths});
+    if !operations.is_empty() {
+        plan["activation"] = serde_json::json!(operations);
+    }
+    Ok(plan)
+}
+
 fn mix_json(value: &impl serde::Serialize) -> String {
     serde_json::to_string(&serde_json::to_string(value).unwrap())
         .unwrap()
@@ -250,14 +296,23 @@ pub fn load(root: &Path, args: &[String]) -> Result<Bundle, String> {
     if let Some(index) = options.separator {
         policy_args.insert(index, "--".into());
     }
-    let plan = policy(
-        &bundle,
-        if bundle.manifest.launch_model {
-            &policy_args
-        } else {
-            &options.args
-        },
-    )?;
+    let plan = match (&bundle.manifest.open, &bundle.manifest.launch) {
+        (Some(open), None) => open_plan(
+            open,
+            bundle.manifest.activation.as_deref(),
+            &policy_args,
+            &std::env::current_dir().map_err(|e| e.to_string())?,
+            &std::env::var("HOME").unwrap_or_else(|_| "/".into()),
+        )?,
+        _ => policy(
+            &bundle,
+            if bundle.manifest.launch_model {
+                &policy_args
+            } else {
+                &options.args
+            },
+        )?,
+    };
     if let Some(args) = plan["args"].as_array() {
         bundle = Bundle::load(
             root,
@@ -339,6 +394,31 @@ mod tests {
         assert_eq!(bundle.manifest.title, "Term");
         assert!(bundle.program.source.contains("mixviu.term"));
         assert!(!bundle.startup.unwrap().source.contains("--service"));
+    }
+    #[test]
+    fn open_plan_makes_paths_absolute_and_orders_open_before_activation() {
+        let cwd = std::path::Path::new("/work/dir");
+        let args = ["a.txt", "~/b.md:12:3", "~", "/etc/hosts", "--", "--odd"].map(String::from);
+        let plan = super::open_plan("ed.open", Some("ed.show"), &args, cwd, "/home/user").unwrap();
+        let paths = serde_json::json!([
+            "/work/dir/a.txt",
+            "/home/user/b.md:12:3",
+            "/home/user",
+            "/etc/hosts",
+            "/work/dir/--odd"
+        ]);
+        assert_eq!(plan["paths"], paths);
+        assert_eq!(plan["activation"][0], serde_json::json!({"command":"ed.open","body":{"paths":paths}}));
+        assert_eq!(plan["activation"][1], serde_json::json!({"command":"ed.show","body":{}}));
+    }
+    #[test]
+    fn open_plan_without_files_only_activates_and_refuses_unknown_options() {
+        let cwd = std::path::Path::new("/w");
+        let plan = super::open_plan("ed.open", Some("ed.show"), &[], cwd, "/h").unwrap();
+        assert_eq!(plan["paths"], serde_json::json!([]));
+        assert_eq!(plan["activation"], serde_json::json!([{"command":"ed.show","body":{}}]));
+        assert!(super::open_plan("ed.open", None, &[], cwd, "/h").unwrap().get("activation").is_none());
+        assert!(super::open_plan("ed.open", None, &["--bad".into()], cwd, "/h").is_err());
     }
     #[test]
     fn workshop_launch_policy_is_mix_owned_and_forwards_macro_before_activation() {
