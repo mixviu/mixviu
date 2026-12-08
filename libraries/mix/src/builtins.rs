@@ -10461,7 +10461,13 @@ fn run_pipeline_processes(
             timed_out = true;
             break;
         }
-        exit_wake.wait(children.iter().filter(|runtime| runtime.status.is_none()).map(|runtime| runtime.child.id()), deadline);
+        exit_wake.wait(
+            children
+                .iter()
+                .filter(|runtime| runtime.status.is_none())
+                .map(|runtime| runtime.child.id()),
+            deadline,
+        );
     }
 
     if interrupted {
@@ -10488,7 +10494,13 @@ fn run_pipeline_processes(
             if all_done {
                 break;
             }
-            exit_wake.wait(children.iter().filter(|runtime| runtime.status.is_none()).map(|runtime| runtime.child.id()), Some(grace_deadline));
+            exit_wake.wait(
+                children
+                    .iter()
+                    .filter(|runtime| runtime.status.is_none())
+                    .map(|runtime| runtime.child.id()),
+                Some(grace_deadline),
+            );
         }
         #[cfg(unix)]
         signal_pipeline_groups_for_runtime(&mut children, libc::SIGKILL);
@@ -11105,13 +11117,15 @@ struct ProcessExitWake {
 impl ProcessExitWake {
     fn new(pids: impl Iterator<Item = u32>) -> Self {
         #[cfg(target_os = "linux")]
-        let fds = pids.filter_map(|pid| {
-            use std::os::fd::FromRawFd;
-            // SAFETY: pidfd_open takes scalar arguments and returns a new,
-            // close-on-exec descriptor, owned exclusively by this instance.
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-            (fd >= 0).then(|| (pid, unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }))
-        }).collect();
+        let fds = pids
+            .filter_map(|pid| {
+                use std::os::fd::FromRawFd;
+                // SAFETY: pidfd_open takes scalar arguments and returns a new,
+                // close-on-exec descriptor, owned exclusively by this instance.
+                let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+                (fd >= 0).then(|| (pid, unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) }))
+            })
+            .collect();
         #[cfg(not(target_os = "linux"))]
         let _ = pids;
         Self {
@@ -11128,14 +11142,32 @@ impl ProcessExitWake {
         {
             use std::os::fd::AsRawFd;
             let active: Vec<_> = active.collect();
-            let mut polls: Vec<_> = self.fds.iter().filter(|(pid, _)| active.contains(pid))
-                .map(|(_, fd)| libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+            let mut polls: Vec<_> = self
+                .fds
+                .iter()
+                .filter(|(pid, _)| active.contains(pid))
+                .map(|(_, fd)| libc::pollfd {
+                    fd: fd.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                })
+                .collect();
             if !polls.is_empty() && polls.len() == active.len() {
-                let wait = remaining.unwrap_or(Duration::from_millis(50)).min(Duration::from_millis(50));
+                let wait = remaining
+                    .unwrap_or(Duration::from_millis(50))
+                    .min(Duration::from_millis(50));
                 // SAFETY: polls is a live, writable pollfd array. An interrupt
                 // or error returns to the lifecycle checks before waiting again.
-                let rc = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, wait.as_millis() as i32) };
-                if rc >= 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                let rc = unsafe {
+                    libc::poll(
+                        polls.as_mut_ptr(),
+                        polls.len() as libc::nfds_t,
+                        wait.as_millis() as i32,
+                    )
+                };
+                if rc >= 0
+                    || std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
                     return;
                 }
             }
@@ -34015,13 +34047,23 @@ mod ssh_helpers_tests {
         let mut samples = Vec::new();
         for _ in 0..50 {
             let start = std::time::Instant::now();
-            let result = super::builtin_run_argv(vec![Value::list(vec![Value::String("/usr/bin/true".into())])]).unwrap().unwrap();
-            let Value::Map(result) = result else { panic!("expected process result") };
+            let result = super::builtin_run_argv(vec![Value::list(vec![Value::String(
+                "/usr/bin/true".into(),
+            )])])
+            .unwrap()
+            .unwrap();
+            let Value::Map(result) = result else {
+                panic!("expected process result")
+            };
             assert_eq!(result.get("ok"), Some(&Value::Bool(true)));
             samples.push(start.elapsed());
         }
         samples.sort();
-        assert!(samples[25] < std::time::Duration::from_millis(20), "median: {:?}", samples[25]);
+        assert!(
+            samples[25] < std::time::Duration::from_millis(20),
+            "median: {:?}",
+            samples[25]
+        );
     }
 
     fn sh(script: &str) -> Vec<String> {
