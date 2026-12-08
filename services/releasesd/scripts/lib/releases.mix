@@ -1063,9 +1063,19 @@ fn rows($ctx, $apps)
   return map($apps, fn($a) = row($ctx, $a))
 end
 
+-- One app's failure (a repo with no matching release, a refused request) is
+-- recorded in its own state and shown in its row; it never stops the rest.
 fn check($ctx, $apps)
   for $a in $apps
-    check_app($ctx, $a)
+    try
+      check_app($ctx, $a)
+    catch $m, $e
+      $sp = $ctx.state_dir .. "/" .. $a.name .. ".json"
+      $st = _json_or($sp, {})
+      $st.error = ($e.code ?? "FAILED") .. ": " .. $m
+      $st.checked = now_iso()
+      write_atomic($sp, json_encode($st))
+    end
   end
   return rows($ctx, $apps)
 end
