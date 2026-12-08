@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+#[path = "support/contact_card_contract.rs"]
+mod contact_card_contract;
+
 struct Fixture {
     _dir: tempfile::TempDir,
     built: BuiltMaild,

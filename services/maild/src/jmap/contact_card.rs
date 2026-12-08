@@ -30,7 +30,7 @@ fn rows(c: &Connection, a: i32, books: bool) -> Result<Vec<Value>> {
             let raw:String=r.get(3)?;
             let mut v:Value=serde_json::from_str(&raw).unwrap_or(json!({}));
             // Storage-only vCard preservation data must never escape on this surface.
-            v.as_object_mut().unwrap().retain(|k,_| CARD.contains(&k.as_str()) || k.contains(':'));
+            v.as_object_mut().unwrap().retain(|k,_| k != davproto::vcard::RAW_VCARD_KEY && (CARD.contains(&k.as_str()) || k.contains(':')));
             v["id"]=r.get::<_,String>(0)?.into();
             v["uid"]=r.get::<_,String>(2)?.into();
             v["addressBookIds"]=json!({r.get::<_,String>(1)?:true});
@@ -204,13 +204,20 @@ fn set(c:&Connection,a:i32,args:&Value,books:bool)->Result<Value> {
                 if duplicate {fail(&mut r,errors,key,"invalidProperties","uid");continue;}
                 if op=="update"&&current.unwrap()["uid"]!=v["uid"] {fail(&mut r,errors,key,"invalidProperties","uid");continue;}
                 let mut data=v.clone();
+                if op=="update" {
+                    let raw:String=c.query_row("SELECT data FROM contacts WHERE account_id=?1 AND id=?2",params![a,id],|r|r.get(0))?;
+                    let old:Value=serde_json::from_str(&raw)?;
+                    if let Some(raw)=davproto::vcard::raw_vcard(&old)? {
+                        data[davproto::vcard::RAW_VCARD_KEY]=davproto::vcard::patch_vcf(raw,v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name"),primary(&v,"phones","number")).into();
+                    }
+                }
                 data.as_object_mut().unwrap().remove("id");data.as_object_mut().unwrap().remove("addressBookIds");
                 c.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data,full_name,email,company) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(id) DO UPDATE SET addressbook_id=excluded.addressbook_id,data=excluded.data,full_name=excluded.full_name,email=excluded.email,company=excluded.company,updated_at=datetime('now')",params![id,a,book,uid,data.to_string(),v["name"]["full"].as_str(),primary(&v,"emails","address"),primary(&v,"organizations","name")])
             };
             match result { Ok(_)=>{
                 record(c,a,kind,&id,if op=="create"{"created"}else{"updated"})?;
                 v["id"]=id.clone().into();
-                r[bucket][key]=if op=="create"{json!({"id":id,"uid":v["uid"]})}else{Value::Null};
+                r[bucket][key]=if op=="create"{if books {json!({"id":id})}else{json!({"id":id,"uid":v["uid"]})}}else{Value::Null};
                 all.retain(|v|v["id"]!=id);all.push(v);
             },Err(e)=>fail(&mut r,errors,key,"invalidProperties",&e.to_string()) }
         } }
