@@ -1497,7 +1497,7 @@ mod system_mail {
             .pop_if_empty().push(account);
         let resp = node
             .http_client
-            .post(&url)
+            .post(url)
             .header(reqwest::header::CONTENT_TYPE, "message/rfc822")
             .header(reqwest::header::AUTHORIZATION, auth)
             .body(bytes.to_vec())
