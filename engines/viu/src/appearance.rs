@@ -149,7 +149,7 @@ mod tests {
                     authored.candidate.dictionary().colours.primitives["palette.accent.default"],
                     false,
                 )
-                    .to_srgba8()
+                .to_srgba8()
             );
         }
     }

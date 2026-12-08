@@ -277,7 +277,10 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                 for role in source
                     .split(['"', '\''])
                     .map(|s| s.trim_end_matches('\\'))
-                    .filter(|s| s.starts_with("panel.") && !matches!(*s, "panel.accent." | "panel.accent-ink."))
+                    .filter(|s| {
+                        s.starts_with("panel.")
+                            && !matches!(*s, "panel.accent." | "panel.accent-ink.")
+                    })
                 {
                     assert!(
                         scene_colour(&theme, role).is_some(),
@@ -399,17 +402,25 @@ fn panel_and_editor_share_the_declared_live_or_historical_extreme_surface() {
             assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
             let luminance =
                 |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
-            if theme.dictionary().colours.primitives.contains_key("desktop.control.ink") {
-                assert_eq!(bg.to_srgba8(), theme.dictionary().colours.primitives["palette.background.1"].to_srgba8());
+            if theme
+                .dictionary()
+                .colours
+                .primitives
+                .contains_key("desktop.control.ink")
+            {
+                assert_eq!(
+                    bg.to_srgba8(),
+                    theme.dictionary().colours.primitives["palette.background.1"].to_srgba8()
+                );
             } else {
-            for pair in theme.dictionary().colours.pairs.values() {
-                let other = pair.rendered_surface.rendered();
-                if mode == design::Mode::Dark {
-                    assert!(luminance(bg) <= luminance(other) + 1e-6);
-                } else if other.to_srgba8() != [255; 4] {
-                    assert!(luminance(bg) + 1e-6 >= luminance(other));
+                for pair in theme.dictionary().colours.pairs.values() {
+                    let other = pair.rendered_surface.rendered();
+                    if mode == design::Mode::Dark {
+                        assert!(luminance(bg) <= luminance(other) + 1e-6);
+                    } else if other.to_srgba8() != [255; 4] {
+                        assert!(luminance(bg) + 1e-6 >= luminance(other));
+                    }
                 }
-            }
             }
             println!(
                 "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
