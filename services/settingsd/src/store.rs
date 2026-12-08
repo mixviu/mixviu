@@ -152,7 +152,8 @@ impl Accepted {
             incarnation: uuid::Uuid::now_v7().to_string(),
             revision: Revision(1),
             design_revision: Revision(1),
-            values: canonical(values),
+            values: registry::apply(&Values::new(), &canonical(values), &[])
+                .map_err(|e| anyhow::anyhow!("invalid initial values: {e:?}"))?,
             embedded_source: settings::EMBEDDED_DEFAULT_SOURCE.into(),
             effective_digest: String::new(),
             receipts: Vec::new(),
@@ -206,7 +207,7 @@ impl Accepted {
                 &table,
             )
             .map_err(anyhow::Error::msg)?;
-            crate::design_transition::compile(
+            crate::design_transition::compile_historical(
                 &registry::transitions::historical(&self.values, &steps),
                 &self.embedded_source,
             )
@@ -432,6 +433,17 @@ pub fn canonical(values: Values) -> Values {
         .into_iter()
         .map(|(path, value)| {
             if !has_number(&value) {
+                return (path, value);
+            }
+            // Strict-data numbers must regain their historical wire type
+            // before checking an older seal, even after the key is retired.
+            if path == "appearance.frosted.thickness" {
+                return (path, integral(value));
+            }
+            if path == "appearance.frosted.opacity" {
+                let value = value
+                    .as_f64()
+                    .map_or(value.clone(), |n| serde_json::json!(n));
                 return (path, value);
             }
             let domain = registry::lookup(&path)

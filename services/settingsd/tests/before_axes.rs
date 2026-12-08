@@ -77,6 +77,11 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
         "the new keys take their defaults"
     );
     assert_eq!(data.values["appearance.roundness"], "square", "plain (F2)");
+    assert_eq!(
+        data.effective().unwrap()["desktop"].roundness,
+        "square",
+        "the fixture's legacy plain style keeps its effective roundness"
+    );
     assert_eq!(data.format, FORMAT);
     assert!(!data.values.contains_key("window.style"));
     assert_eq!(
@@ -108,7 +113,9 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
         expected_incarnation: authority.accepted.incarnation.clone(),
         expected_revision: authority.accepted.revision,
         operation_id: "after-axes".into(),
-        changes: BTreeMap::from([("appearance.style".into(), json!("classic"))]),
+        // `round` is the registry default and is therefore elided. Choose a
+        // different non-default value to prove the upgraded store keeps edits.
+        changes: BTreeMap::from([("appearance.roundness".into(), json!("slightly_round"))]),
         reset: vec![],
         request_digest: None,
     };
@@ -118,7 +125,11 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
     );
     drop(authority);
     let (_, reopened) = Store::open(dir.path(), &binding()).unwrap();
-    assert_eq!(reopened.values["appearance.style"], "classic");
+    assert_eq!(reopened.values["appearance.roundness"], "slightly_round");
+    assert_eq!(
+        reopened.effective().unwrap()["desktop"].roundness,
+        "slightly_round"
+    );
 }
 
 /// The email group is authored and omitted at its defaults, so it needs no

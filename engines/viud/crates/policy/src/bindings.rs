@@ -213,6 +213,8 @@ pub enum BindingAction {
     ExitNestedCompositor,
     /// Turn normal interception off or back on. Always reserved.
     ToggleInterception,
+    /// Release and cancel agent input without affecting the human seat.
+    StopAgent,
     /// Switch to one Linux VT (kms-live).
     SwitchVt(u8),
     /// The opt-in F9 Bus key.
@@ -307,6 +309,7 @@ impl BindingAction {
             Self::CycleWindow { reverse: false } => "CycleWindowForward",
             Self::CycleWindow { reverse: true } => "CycleWindowBackward",
             Self::ExitNestedCompositor => "ExitNestedCompositor",
+            Self::StopAgent => "StopAgent",
             Self::ToggleInterception => "ToggleInterception",
             Self::SwitchVt(_) => "SwitchVt",
             Self::SendBusKey => "SendBusKey",
@@ -487,6 +490,19 @@ fn workspace_bindings() -> impl Iterator<Item = Binding> {
         })
 }
 
+fn stop_agent_binding() -> Binding {
+    Binding {
+        reserved: true,
+        ..binding(
+            "stop-agent",
+            keysym::ESCAPE,
+            "Escape",
+            ModifierSet::logo().with_ctrl(),
+            BindingAction::StopAgent,
+        )
+    }
+}
+
 /// Print Screen, in both profiles, as GNOME and KDE place it: Print
 /// selects a region, Shift+Print takes the whole output, Alt+Print the
 /// focused window. The matcher sees the level-0 symbol, so Alt+Print reads
@@ -611,6 +627,7 @@ impl BindingTable {
                 )
             },
         ];
+        bindings.push(stop_agent_binding());
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);
         bindings.extend(screenshot_bindings());
@@ -638,6 +655,7 @@ impl BindingTable {
             .collect();
         bindings.push(restore_minimized());
         bindings.extend([cycle_window(false), cycle_window(true)]);
+        bindings.push(stop_agent_binding());
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);
         bindings.extend(screenshot_bindings());
@@ -832,7 +850,7 @@ impl BindingState {
         if locked && !matches!(action, BindingAction::SwitchVt(_)) {
             return KeyDisposition::Forward;
         }
-        if action == BindingAction::SendBusKey {
+        if matches!(action, BindingAction::SendBusKey | BindingAction::StopAgent) {
             self.bus_key_pressed = Some(keycode);
         }
         self.intercepted.insert(keycode);

@@ -382,14 +382,45 @@ output, thumbnail and recording paths use the same rule.
 
 ### Agent pointer resting state
 
+Human-seat events pause agent input to their receiving surface for 500 ms.
+The recipient is recorded after grab and popup routing; an unrelated keyboard
+or pointer focus does not pause. Refused agent calls report `human_input` with
+`yield_ms: 500`. Cleanup releases, pointer-off and Stop remain available.
+
+Shell layers, including their popups and subsurfaces, accept agent-seat input
+without an executable opt-in. App windows still require `agent_seat.*` sharing.
+
+Agent keys, motion and buttons select their seat explicitly in the engine's
+binding, corner, focus and grab handlers. Each seat owns its pressed state and
+corner dwell; configuration is shared. Bindings can fire without an app focus,
+while text still needs an eligible keyboard target. Targeted calls honour
+`raise` on the admitted window and retain the invoking seat's focus.
+
+`corner.input`, `corner.entered`, `corner.left`, `corner.clicked` and
+`corner.clicked.v2` include `seat: "human"|"agent"`. A corner pin request keeps
+that seat through the shell's mode report and the compositor's delayed panel
+focus. Neither a corner click nor a binding substitutes the human seat handle.
+
+Relative pointer motion uses the device extent policy and configured monitor
+teleport layout. Each seat retains its own zone, including repeated placements
+of one monitor. No neighbour means clamp; the agent stays on its last logical
+pixel so its labelled cursor remains visible. Extent previews precede sharing
+and 500 ms yield checks; refused moves update neither seat's zone. Crossing or
+clamping is an ordering barrier for relative-motion coalescing. Camera edge-pan
+is disabled for both seats while the engine's camera is fixed at identity;
+the saved edge-pan preference does not enable camera movement.
+
 The agent pointer starts off, without an arrow or surface hover.
 `comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
 sends a surface leave and redraws without the arrow. Repeating it succeeds.
 It preserves keyboard focus, pressed keys and the running input sequence.
 An explicit off dismisses agent popup grabs with `xdg_popup.popup_done`,
 removes both grab halves and returns keyboard focus to the parent window.
-Agent-seat Wayland drag-and-drop is refused before a grab starts; the source
-receives `cancelled`, so there is no agent drag for off to terminate.
+Wayland drag-and-drop uses the invoking seat's source, targets and grab. App
+windows at both ends must offer the agent seat. Pointer-off, `clear_agent` and
+the human Stop key cancel an agent drag before releasing its buttons; they
+never turn cancellation into a drop or cancel the human seat's drag. Drag
+icons follow their own seat's pointer and receive that output's frame callbacks.
 The optional `seat` argument accepts only `agent`; other fields are refused.
 `comp.actions` derives discovery rows from the command catalogue and includes
 the closed argument schema for this command.

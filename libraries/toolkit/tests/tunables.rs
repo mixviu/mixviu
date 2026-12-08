@@ -27,12 +27,19 @@ fn gallery(ui: &mut Ui, text: &mut String) {
 }
 
 fn theme() -> Theme {
-    Theme::for_context(design::DesignContext {
-        scheme: design::Scheme::Ocean,
-        style: Some(design::Style::Plain),
-        mode: design::Mode::Dark,
-        ..Default::default()
-    })
+    // These snapshots isolate installed style tunables on the authored Plain
+    // palette; the live desktop projection is covered by the panel snapshots.
+    Theme::from_source_in(
+        "historical-tunables",
+        design::EMBEDDED_DEFAULT_SOURCE,
+        design::DesignContext {
+            scheme: design::Scheme::Ocean,
+            style: Some(design::Style::Plain),
+            mode: design::Mode::Dark,
+            ..Default::default()
+        },
+    )
+    .unwrap()
 }
 
 #[test]
@@ -233,12 +240,17 @@ fn field_focus_width_is_drawn_from_the_installed_style() {
                 "field_focus_width".into(),
                 design::StyleValueSource::Number(width),
             );
-            let theme = Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Ocean,
-                style: Some(style),
-                mode: design::Mode::Light,
-                ..Default::default()
-            })
+            let theme = Theme::from_source_in(
+                "historical-focus-width",
+                design::EMBEDDED_DEFAULT_SOURCE,
+                design::DesignContext {
+                    scheme: design::Scheme::Ocean,
+                    style: Some(style),
+                    mode: design::Mode::Light,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
             .with_overlay(overlay)
             .unwrap();
             let mut h = test_harness::configure(Harness::builder())

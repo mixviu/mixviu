@@ -70,6 +70,7 @@ pub const RELEASESD_CATALOGUE: &str = "MIX_RELEASESD_CATALOGUE";
 pub const RELEASESD_ROOT: &str = "MIX_RELEASESD_ROOT";
 pub const RELEASESD_SHARE: &str = "MIX_RELEASESD_SHARE";
 pub const RELEASESD_STATE: &str = "MIX_RELEASESD_STATE";
+pub const RELEASESD_SYSTEM: &str = "MIX_RELEASESD_SYSTEM";
 pub const RELEASESD_VIEW: &str = "MIX_RELEASESD_VIEW";
 pub const REMOTE_BIN: &str = "MIX_REMOTE_BIN";
 pub const REMOTE_EXE: &str = "MIX_REMOTE_EXE";
@@ -159,6 +160,7 @@ pub const PIPEWIRE_RUNTIME_DIR: &str = "PIPEWIRE_RUNTIME_DIR";
 pub const STATE_DIRECTORY: &str = "STATE_DIRECTORY";
 pub const LOGS_DIRECTORY: &str = "LOGS_DIRECTORY";
 pub const XDG_RUNTIME_DIR: &str = "XDG_RUNTIME_DIR";
+pub const TERM_PROGRAM: &str = "TERM_PROGRAM";
 
 /// Names reserved for tests.
 pub mod test {

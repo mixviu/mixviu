@@ -55,6 +55,27 @@ check("ron empty wings", $ron.encode($ron.some($ron.tuple([[], []]))) == "Some((
 $plan = $map.plan({}, "dark", $pal)
 $D = "com.system76.CosmicTheme.Dark/v2/"
 $L = "com.system76.CosmicTheme.Light/v2/"
+-- Retired profile keys and an old palette's frosted projection cannot tune
+-- the COSMIC target; the six old keys all use the fixed export defaults.
+$old_values = {"appearance.frosted.thickness":13,"appearance.frosted.opacity":1,
+  "appearance.frosted.panel":true,"appearance.frosted.applets":true,
+  "appearance.frosted.system":true,"appearance.frosted.windows":true}
+$old_palette = $pal
+for $mode in ["dark","light"]
+  $old_palette[$mode].cosmic.theme.frosted.strength="ExtremelyHigh2"
+  $old_palette[$mode].cosmic.theme.frosted.windows=true
+  $old_palette[$mode].cosmic.theme.frosted.system_interface=true
+  $old_palette[$mode].cosmic.theme.frosted.panel=true
+  $old_palette[$mode].cosmic.theme.frosted.applets=true
+end
+$fixed = $map.plan($old_values,"dark",$old_palette)
+for $prefix in [$D,$L,"com.system76.CosmicTheme.Dark.Builder/v2/","com.system76.CosmicTheme.Light.Builder/v2/"]
+  check("fixed frosted strength "..$prefix,file_of($fixed,$prefix.."frosted")=="Medium")
+  for $flag in ["windows","system_interface","panel","applets"]
+    check("fixed frosted flag "..$prefix..$flag,file_of($fixed,$prefix.."frosted_"..$flag)=="false")
+  end
+  check("fixed frosted alpha map "..$prefix,file_of($fixed,$prefix.."alpha_map")==file_of($plan,$prefix.."alpha_map"))
+end
 check("dark background component (spec 2 §4.5, fresh 1.10.0 write)",
   has($plan, $D .. "background", "base: \"#2E2E2EFF\"") and has($plan, $D .. "background", "hover: \"#434343FF\"")
   and has($plan, $D .. "background", "pressed: \"#585858FF\"") and has($plan, $D .. "background", "divider: \"#C0C0C033\""))

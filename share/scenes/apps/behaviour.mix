@@ -14,7 +14,7 @@ $r = require($LIB .. "/runtime.mix")
 $ctx = $r.scene_context("quoin-apps")
 $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
-$MIX_APPS = env("MIX_PREFIX", "/opt/mix") .. "/share/applications/"
+$mix_apps_dir = env("MIX_PREFIX", "/opt/mix") .. "/share/applications/"
 $state = {query: "", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "",
   open: false, sequence: 0, queued: false, ready: false}
 
@@ -55,7 +55,7 @@ fn collect()
   $running = running_ids()
   $entries = []
   for each $a in $apps
-    if starts_with($a.path ?? "", $MIX_APPS) then
+    if starts_with($a.path ?? "", $mix_apps_dir) then
       $sub = $a.generic_name ?? ""
       if $sub == "" then $sub = $a.comment ?? "" end
       push($entries, {key: "mixviu:" .. $a.id, kind: "mixviu", title: $a.name ?? $a.id, sub: "MixViu" .. ($sub != "" ? " · " .. $sub : ""),

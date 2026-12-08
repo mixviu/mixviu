@@ -327,6 +327,7 @@ impl Terminal {
         }
         bytes.push_str("\x1b[J");
         let (_, styles) = super::render::prompt_parts(prompt);
+        bytes.push_str("\x1b]133;A\x07");
         let mut styles = styles.into_iter().peekable();
         let mut prompt_done = false;
         let mut position = Position {
@@ -348,6 +349,7 @@ impl Terminal {
                     bytes.push_str(&style);
                 }
                 bytes.push_str("\x1b[0m");
+                bytes.push_str("\x1b]133;B\x07");
                 prompt_done = true;
             }
             while position.row < run.position.row {
@@ -364,6 +366,12 @@ impl Terminal {
         while position.row + 1 < bottom {
             bytes.push_str("\r\n");
             position.row += 1;
+        }
+        if !prompt_done {
+            for (_, style) in styles.by_ref() {
+                bytes.push_str(&style);
+            }
+            bytes.push_str("\x1b]133;B\x07");
         }
         bytes.push_str("\x1b[0m");
         // CR cancels pending autowrap before positioning, including exact fits.

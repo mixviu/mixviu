@@ -227,6 +227,7 @@ mesh = { path = "libraries/mesh" }
 mesh-trust = { path = "libraries/mesh-trust" }
 
 [patch.crates-io]
+wayland-backend = { path = "vendor/wayland-backend" }
 opus-pure = { path = "vendor/opus-pure" }
 tungstenite_026 = { package = "tungstenite", path = "vendor/tungstenite-0.26.2" }
 tungstenite_029 = { package = "tungstenite", path = "vendor/tungstenite-0.29.0" }

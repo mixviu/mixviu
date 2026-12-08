@@ -16,6 +16,20 @@ use that value for its authored frame. See [term-runtime.md](term-runtime.md).
 Mix publishes through the existing `viu-local scenes.model` protocol.
 Callbacks, model publication and Bus replies use the existing bounded worker.
 
+**Opening files from the command line.** A bundle that opens files names its
+open command as `host.open` (it must take `{paths:[...]}`) and usually its
+raise command as `host.activation`, e.g. ced:
+`"open":"ced.open","activation":"ced.show"`. viu then owns the standard
+`APP [--] [FILE...]` command line, so the app writes no launch code: each
+FILE is made absolute against the caller's directory (`~` and `~/` expand;
+`FILE:LINE[:COL]` suffixes pass through for the app to read), `--` ends
+option parsing, and any other `--option` is refused. If the app is already
+running, viu sends `open` then `activation` to it and exits; otherwise the new
+instance receives the same `open` call from itself as soon as it is
+registered on the Bus, as an ordinary request. The absolute paths are also in
+`$app_launch.paths`. A bundle with its own `host.launch` program keeps full
+control and `host.open` is not used.
+
 Optional `host.startup` names a bundle-relative Mix script evaluated before
 native Bus, PTY, window and persistent runtime owners start. It receives the
 same `$app_args` and truthful `viu_context()` build metadata. Return

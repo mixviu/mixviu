@@ -43,6 +43,24 @@ impl View for Look {
 }
 
 impl Look {
+    /// Historical seal verification only; never use for current settings reads.
+    #[doc(hidden)]
+    pub fn historical(values: &crate::registry::Values) -> Self {
+        let mut values = values.clone();
+        for (key, value) in [
+            ("appearance.scheme", serde_json::json!("mixos")),
+            ("appearance.accent", serde_json::json!("auto")),
+            ("appearance.frosted.thickness", serde_json::json!(6)),
+            ("appearance.frosted.opacity", serde_json::json!(0.5)),
+        ] {
+            values.entry(key.into()).or_insert(value);
+        }
+        let reader = Reader::new(&values);
+        let mut look = Self::read(&reader);
+        look.appearance = Appearance::historical(&reader);
+        look
+    }
+
     /// The desktop's resolved mode, never `auto`, with the key that decided
     /// it ([`effective_mode`]). The values are validated, so a name outside
     /// the registry cannot reach here; it reads as `auto` with no daylight.

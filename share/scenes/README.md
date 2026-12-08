@@ -34,11 +34,11 @@ at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`
-installs under that name and keeps the page. Its behaviour does not own any
-state: it reads `shell.settings.get`, wakes on `shell.settings.changed` and
-forwards clicks to Quoin's `shell.settings.*` commands. Quoin also builds its
-built-in fallback page from this `scene.mix` at compile time, so edit the
-node block here and nowhere else. The template mounts on the right edge; edit
+installs under that name and keeps the page. Its behaviour reads
+`settings.get`, follows settingsd's look and panel notices, and writes
+`appearance.scheme` through fenced `settings.apply`, just like Preferences.
+Tiles preview their own family accent with measured neutral label ink.
+DCS slide/fade controls are deferred until the carousel. The template mounts on the right edge; edit
 `window.edge` if your configuration declares the page elsewhere.
 
 ## Gallery metadata

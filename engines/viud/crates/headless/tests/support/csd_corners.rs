@@ -55,7 +55,8 @@ pub(super) fn settings(bus: &Bus) -> Child {
             },
             settings::registry::Values::from([
                 ("appearance.mode".into(), json!("light")),
-                ("appearance.scheme".into(), json!("breeze")),
+                // S6 replaced the legacy scheme names; exercise a current registry value.
+                ("appearance.scheme".into(), json!("mono")),
             ]),
         )
         .unwrap(),
