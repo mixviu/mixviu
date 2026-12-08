@@ -2951,7 +2951,7 @@ fn real_main() -> i32 {
 
 #[cfg(test)]
 mod trailing_flag_tests {
-    use super::{trailing_flag_args, KNOWN_MIX_FLAGS};
+    use super::{KNOWN_MIX_FLAGS, trailing_flag_args};
 
     #[test]
     fn script_version_flag_opt_out_only_suppresses_version_flags() {
@@ -2969,7 +2969,10 @@ mod trailing_flag_tests {
     #[test]
     fn without_opt_out_all_known_flags_warn() {
         let args: Vec<String> = KNOWN_MIX_FLAGS.iter().map(|a| (*a).to_owned()).collect();
-        assert_eq!(trailing_flag_args(&args, false).collect::<Vec<_>>(), KNOWN_MIX_FLAGS);
+        assert_eq!(
+            trailing_flag_args(&args, false).collect::<Vec<_>>(),
+            KNOWN_MIX_FLAGS
+        );
     }
 
     #[test]
