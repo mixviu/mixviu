@@ -108,8 +108,8 @@ impl Palette {
             window_border: srgba(design::roles::window_border(
                 dictionary,
                 match dictionary_mode(dictionary) {
-                    Mode::Light => design::Mode::Light,
-                    Mode::Dark => design::Mode::Dark,
+                    crate::layout::Mode::Light => design::Mode::Light,
+                    crate::layout::Mode::Dark => design::Mode::Dark,
                 },
             )),
             base,
