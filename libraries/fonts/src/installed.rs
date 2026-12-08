@@ -3,7 +3,7 @@
 //! happens on one worker. Poll between frames; never wait for discovery.
 //!
 //! No files are mapped, including system fonts, until package replacement has
-//! been proved safe on desk12. Explicit reads also avoid fontdb feature
+//! been proved safe on the staging desk. Explicit reads also avoid fontdb feature
 //! unification enabling mmap behind this module's back.
 use std::{
     collections::{BTreeMap, BTreeSet},
