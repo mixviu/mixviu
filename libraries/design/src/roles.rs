@@ -237,15 +237,12 @@ pub fn window_border(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
         .unwrap_or(ink)
 }
 
-/// Inactive outlines start halfway from the surface to the approved active
-/// outline. Walk only as far as needed to retain 1.5:1 on quantised output.
+/// Inactive outlines retain one quarter of the active outline's sRGB step.
+/// The active outline remains unchanged; no inactive 1.5:1 floor applies.
 pub fn window_border_inactive(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
     let (_, surface, _) = crate::surface::shared(&d.colours, mode);
     let active = window_border(d, mode);
-    (500..=1000)
-        .map(|i| gamma(surface, active, i as f32 / 1000.0))
-        .find(|c| ratio(*c, surface) >= 1.5)
-        .unwrap_or(active)
+    gamma(surface, active, 0.25)
 }
 
 impl Roles {
