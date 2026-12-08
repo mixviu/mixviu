@@ -14,10 +14,22 @@ pub(crate) fn inner_edge(edge: &str, rect: egui::Rect) -> (egui::Rect, egui::Rec
     let mut content = rect;
     let mut border = rect;
     match edge {
-        "top" => { content.max.y -= 1.0; border.min.y = content.max.y; }
-        "bottom" => { content.min.y += 1.0; border.max.y = content.min.y; }
-        "left" => { content.max.x -= 1.0; border.min.x = content.max.x; }
-        "right" => { content.min.x += 1.0; border.max.x = content.min.x; }
+        "top" => {
+            content.max.y -= 1.0;
+            border.min.y = content.max.y;
+        }
+        "bottom" => {
+            content.min.y += 1.0;
+            border.max.y = content.min.y;
+        }
+        "left" => {
+            content.max.x -= 1.0;
+            border.min.x = content.max.x;
+        }
+        "right" => {
+            content.min.x += 1.0;
+            border.max.x = content.min.x;
+        }
         _ => unreachable!("panel edge"),
     }
     (content, border)

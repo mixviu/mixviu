@@ -495,7 +495,9 @@ impl LayerProgram for Program {
                 state.content(&output, &self.edge),
                 state.look.clone(),
                 state.look_revision,
-                state.panels.get(&(output.clone(), self.edge.clone()))
+                state
+                    .panels
+                    .get(&(output.clone(), self.edge.clone()))
                     .is_some_and(|panel| {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
@@ -535,7 +537,11 @@ impl LayerProgram for Program {
             design::surface::shared(&theme.dictionary().colours, theme.mode()).1
         };
         let [r, g, b, a] = strip.to_srgba8();
-        ui.painter().rect_filled(border_rect, 0.0, egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+        ui.painter().rect_filled(
+            border_rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+        );
         let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
         content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
         entry.1.show(&mut content_ui, &mut messages);
