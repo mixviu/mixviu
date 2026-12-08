@@ -3,6 +3,43 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $registry=require("catalog.mix")
+-- Control templates carry presentation only. The registry owns membership,
+-- tiers, options and numeric bounds; an internal or single-value enum has no UI.
+fn tier_rows($s,$rows,$tier)
+  return filter($rows,fn($r)=($registry.definition($s,$r.key).tier==$tier) and len($registry.definition($s,$r.key).variants ?? [nil,nil])>1)
+end
+fn page($s,$p)
+  if $p.id=="appearance_experimental" then
+    $p.sections[0].rows=tier_controls($s,"experimental")
+    return $p
+  end
+  if $p.id!="appearance" then return $p end
+  for $i=0 to len($p.drawers)-1
+    $d=$p.drawers[$i]
+    if $d.id=="font" then
+      $p.drawers[$i].sections[0].rows=tier_rows($s,$d.sections[0].rows,"main")
+      continue
+    end
+    $p.drawers[$i].sections[0].rows=tier_controls($s,$d.id)
+  end
+  $p.sections[0].rows=filter($p.sections[0].rows,fn($r)=$r.id=="font" or len(tier_rows($s,[$r],"main"))==1)
+  return $p
+end
+fn tier_controls($s,$tier)
+  $rows=[]
+  for $meta in $s.catalog ?? []
+    -- The registry's accessibility tier is presented under Advanced. Only
+    -- reduced_motion has a native behaviour reader beyond the settings view;
+    -- text_scale is already the main-page Text size row. See #531's audit.
+    $accessibility=$tier=="advanced" and ($meta.path=="appearance.contrast" or $meta.path=="accessibility.reduced_motion")
+    if not $accessibility and ($meta.tier!=$tier or not starts_with($meta.path,"appearance.")) then continue end
+    if $meta.kind=="enum" and len($meta.variants ?? [])<2 then continue end
+    $id=replace(replace($meta.path,"appearance.",""),"accessibility.","")
+    $control=if $meta.kind=="enum" then {control:"choice",style:"dropdown"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
+    push($rows,{id:$id,key:$meta.path,title:replace($id,"_"," "),backend:nil,control:$control})
+  end
+  return if $tier=="advanced" then sort_by($rows,fn($r)=if $r.key=="appearance.roundness" then 0 elif $r.key=="appearance.contrast" then 1 else 2 end) else $rows end
+end
 $paths={scheme:"appearance.scheme",form:"appearance.form",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
 fn definition($catalog,$axis)
   return $registry.definition({catalog:$catalog},$paths[$axis])
