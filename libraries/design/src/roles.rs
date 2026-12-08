@@ -796,6 +796,36 @@ fn text_hue_at(hue: usize, dark: bool, step: usize) -> SrgbColour {
     SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap()
 }
 
+/// `term.prompt`: strong selected accent, at least 4.5:1 on the text surface.
+/// Solve to 5.5:1 on sRGB8 output, retaining the accent hue and chroma while
+/// moving lightness towards the stronger endpoint. Mono stays neutral.
+pub fn term_prompt(accent: SrgbColour, surface: SrgbColour) -> SrgbColour {
+    use crate::colour_model::derivation::linear_srgb_to_oklch;
+    let (l, c, h) = linear_srgb_to_oklch(accent.to_linear());
+    let endpoint = if crate::colour_model::relative_luminance(surface.to_linear()) < 0.18 {
+        1.0
+    } else {
+        0.0
+    };
+    let mut solved = accent;
+    for step in 0..=1000 {
+        let lightness = l + (endpoint - l) * step as f64 / 1000.0;
+        let rgb = gamut_map_oklch(lightness, c, h, 24);
+        let colour = SrgbColour::from_linear(crate::LinearRgba {
+            red: rgb[0],
+            green: rgb[1],
+            blue: rgb[2],
+            alpha: 1.0,
+        });
+        let [r, g, b, _] = colour.to_srgba8();
+        solved = SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap();
+        if contrast_ratio(solved.to_linear(), surface.to_linear()) >= 5.5 {
+            break;
+        }
+    }
+    solved
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextHues {
     pub normal: [SrgbColour; 6],
@@ -920,6 +950,20 @@ mod text_hue_tests {
                 let bg = SrgbColour::from_linear(
                     result.candidate.dictionary().colours.primitives["palette.background.1"],
                 );
+                let accent = crate::resolved_accent(&result.candidate).unwrap();
+                let (_, prompt_surface, _) =
+                    crate::surface::shared(&result.candidate.dictionary().colours, mode);
+                let prompt_surface = SrgbColour::from_linear(prompt_surface);
+                let prompt = term_prompt(accent, prompt_surface);
+                let ratio = contrast_ratio(prompt.to_linear(), prompt_surface.to_linear());
+                println!(
+                    "TERM_PROMPT {} {} {} {} {ratio:.3}",
+                    scheme.name(),
+                    mode.name(),
+                    prompt.to_hex(),
+                    prompt_surface.to_hex()
+                );
+                assert!(ratio >= 4.5, "{scheme:?} {mode:?}: prompt {ratio}");
                 let hues = text_hues(bg);
                 let ansi = hues.ansi(bg);
                 let grey = |slot: usize| {

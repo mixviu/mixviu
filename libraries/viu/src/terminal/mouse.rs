@@ -238,6 +238,7 @@ mod tests {
                 grid,
                 captured_offset: Mutex::new(0),
                 default_colours: Mutex::new(None),
+                prompt_colour: Mutex::new(None),
                 captured_colours: Mutex::new(None),
                 damage: Mutex::new(rx),
                 captured_cursor: Mutex::new(None),
