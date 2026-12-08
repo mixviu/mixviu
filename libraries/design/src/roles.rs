@@ -370,7 +370,10 @@ impl Roles {
             ("raised", fixed(raised)),
             ("border", border),
             ("window.border", fixed(window_border(d, mode))),
-            ("window.border.inactive", fixed(window_border_inactive(d, mode))),
+            (
+                "window.border.inactive",
+                fixed(window_border_inactive(d, mode)),
+            ),
             ("accent", primary),
             ("accent.hover", primary_hover),
             ("accent.soft", fixed(soft)),

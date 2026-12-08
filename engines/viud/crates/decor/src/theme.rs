@@ -437,10 +437,8 @@ mod tests {
                 assert!(ratio >= 2.5, "{scheme:?}/{mode:?}: {ratio}");
                 let inactive = design::roles::window_border_inactive(d, mode);
                 let inactive_ratio = design::roles::ratio(inactive, background);
-                let half_ratio = design::roles::ratio(
-                    design::roles::gamma(background, border, 0.5),
-                    background,
-                );
+                let half_ratio =
+                    design::roles::ratio(design::roles::gamma(background, border, 0.5), background);
                 assert!(inactive_ratio >= 1.5 && inactive_ratio < ratio);
                 if half_ratio >= 1.5 {
                     assert_eq!(inactive, design::roles::gamma(background, border, 0.5));
