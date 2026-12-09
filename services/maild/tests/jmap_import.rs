@@ -185,11 +185,12 @@ async fn push_smtp_imap_jmap_states_and_no_duplicates() {
 
 #[tokio::test]
 async fn push_imap_wire_append_copy_move_expunge() {
+    use rustls::pki_types::pem::PemObject;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let f = Fixture::configured(true).await;
     let mut roots = rustls::RootCertStore::empty();
     let pem = std::fs::read(f._dir.path().join("cert.pem")).unwrap();
-    for cert in rustls_pemfile::certs(&mut &pem[..]) {
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(&pem) {
         roots.add(cert.unwrap()).unwrap();
     }
     let config = rustls::ClientConfig::builder()
