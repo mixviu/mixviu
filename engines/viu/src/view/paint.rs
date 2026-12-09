@@ -150,7 +150,13 @@ fn route_of(scene: &SceneUi, placed: &Placed, node: &Node) -> Arc<Route> {
         Source::Tree => Arc::new(Route::new(tree, &placed.id, node)),
         Source::Row { list, item } => {
             let list_node = tree.nodes.get(list).unwrap_or(node);
-            let mut route = Route::new(tree, list, list_node);
+            // A control inside a row owns its explicit actions. Only the
+            // row's passive content inherits the list's activation route.
+            let mut route = if node.ports.contains_key("on_click") {
+                Route::new(tree, &placed.id, node)
+            } else {
+                Route::new(tree, list, list_node)
+            };
             route.item = crate::templates::rows(list_node)
                 .iter()
                 .find(|row| row["id"].as_str() == Some(item.as_str()))

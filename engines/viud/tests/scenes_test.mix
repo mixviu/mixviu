@@ -1752,6 +1752,30 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   write_file($ut .. "/alpha/settings.conf.mix", "{value:1}\n")
   mkdir($ut .. "/alpha/assets")
   write_file($ut .. "/alpha/assets/icon", "icon")
+  -- Cache must cross stage's copied state, including a reset's second stage.
+  mkdir($ut .. "/lib")
+  $cache_helper = $ut .. "/lib/cache.mix"
+  write_file($cache_helper, "-- shared helper\n")
+  $cached = se_fresh("upgrade-cache", $ut)
+  for $name in ["cache-one", "cache-two"]
+    $cached = $l.request($cached, "install", {template:"alpha", name:$name})
+    check($cached.rc == 0, "cache fixture installs " .. $name)
+  end
+  $cached.library_checked = {}
+  write_file($log, "")
+  $cached = $l.upgrade($cached)
+  check(len(filter(calls("check"), fn($r) = $r.body.path == $cache_helper)) == 1, "one helper check across multiple upgrade stages")
+  check($cached.library_checked[$cache_helper] == hash_sha256(read_file($cache_helper)), "upgrade returns the successful library cache")
+  $cached.library_checked = {}
+  $host_state.load_error = "cache-one"
+  write_file($log, "")
+  $cached = $l.upgrade($cached)
+  check($cached.upgrades["cache-one"] != nil and len(filter(calls("check"), fn($r) = $r.body.path == $cache_helper)) == 1, "refused scene retains successful helper checks for the next stage")
+  $host_state.load_error = nil
+  write_file($cache_helper, "-- changed shared helper\n")
+  write_file($log, "")
+  $cached = $l.upgrade($cached)
+  check(len(filter(calls("check"), fn($r) = $r.body.path == $cache_helper)) == 1, "changed helper is checked once on the next pass")
   $removed = se_fresh("upgrade-removed", $ut)
   $removed = $l.request($removed, "install", {template:"alpha"})
   $removed.upgrades = {alpha:{retryable:true}}

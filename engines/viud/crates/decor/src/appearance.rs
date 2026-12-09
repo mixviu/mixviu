@@ -263,7 +263,7 @@ mod tests {
             .unwrap();
             let updated = build(&snapshot).unwrap();
             // The seal retains the authored interpretation; live tinting
-            // takes the family's accent seed rather than its old soft fill.
+            // takes the corrected live family seed rather than the sealed hue.
             let document = design::parse_design_source(
                 design::SourceIdentity::new("family-accent-input"),
                 settings::EMBEDDED_DEFAULT_SOURCE,

@@ -418,6 +418,10 @@ impl WireTrait for Orchestrator {
             .map(|m| m.to_world(local))
     }
 
+    fn apply_agent_pointer(&mut self, storage_point: Point<f64, Logical>) {
+        self.comp.injection.agent_pointer = Some((storage_point.x, storage_point.y));
+    }
+
     fn apply_pointer(&mut self, storage_point: Point<f64, Logical>) {
         // Read the hosted space's output geometry, then drop the borrow before
         // mutating camera/pointer (both live in the same world storage).

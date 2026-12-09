@@ -58,6 +58,11 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
     }
     let mode = std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
         .unwrap_or_default();
+    // Advertise real human devices without manufacturing input or clearing the
+    // agent pointer; multi-seat shell fixtures drive the production policy.
+    if mode == "seat-devices" {
+        return;
+    }
     if mode == "fractional-park" {
         if PREVIOUS.with_borrow(|last| *last == mode) {
             return;

@@ -34,6 +34,7 @@
 //!     "contact": "tl" | null,       // the hotspot the pointer is in
 //!     "engaged": "tl" | null,       // dwelled or pushed into
 //!     "owned_buttons": [272]        // presses taken on a corner
+//!     "agent": {output, contact, engaged, owned_buttons} | null,
 //!   },
 //!   "input": {"agent_pointer": [x, y] | null,  // injection, host Space
 //!             "bindings": {"fired": n, "last": "WorkspaceJump" | null}},  // chords
@@ -363,6 +364,12 @@ fn corners(lp: &Loop) -> Value {
         "contact": corners.contact().map(|corner| corner.name()),
         "engaged": corners.engaged().map(|corner| corner.name()),
         "owned_buttons": corners.owned_buttons(),
+        "agent": corners.for_seat(surfaces::SeatKind::Agent).map(|agent| json!({
+            "output": agent.output().map(output_key),
+            "contact": agent.contact().map(|corner| corner.name()),
+            "engaged": agent.engaged().map(|corner| corner.name()),
+            "owned_buttons": agent.owned_buttons(),
+        })),
     })
 }
 
