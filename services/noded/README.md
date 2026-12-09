@@ -266,7 +266,7 @@ uninstalled.
 The fixture needs Linux subordinate UID/GID mappings and native `unshare`,
 `chroot`, `mount`, `ip`, `readelf`, `ldconfig` and `pidwait` facilities; unsupported
 namespace policy is a fixture environment failure, not a noded regression.
-# Fixed registration owners
+## Fixed registration owners
 
 The startup node config may bind fixed legacy names to operating-system accounts:
 
@@ -288,4 +288,3 @@ or its effective UID, or writable by group or others (including a writable
 POSIX ACL mask). Protect the config's parent directories from replacement too.
 Refusals carry only configured name, kernel UID/PID and transport in Bus history
 and a warning in the journal, including with `--no-log`.
-

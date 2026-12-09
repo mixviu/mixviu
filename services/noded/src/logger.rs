@@ -993,7 +993,8 @@ mod tests {
     fn registration_refusal_persists_only_owner_metadata() {
         let tmp = Temp::new();
         let now = at("2026-11-29T00:00:00Z");
-        let mut history = History::open(&tmp.0, "example".into(), HistoryConfig::default(), now).unwrap();
+        let mut history =
+            History::open(&tmp.0, "example".into(), HistoryConfig::default(), now).unwrap();
         let mut event = sample("2026-11-29T00:00:00Z", 0);
         let fields = json!({"name":"maild", "uid":1235, "pid":77, "transport":"unix"});
         event.registration_refusal = Some(serde_json::from_value(fields.clone()).unwrap());

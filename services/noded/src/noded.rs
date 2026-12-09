@@ -4356,7 +4356,12 @@ fn name_owner_refusal(
             }
             (Some(*uid), Some(*pid), "unix")
         }
-        _ => (None, None, "non-unix"),
+        _ => (None, None, match &peer.transport {
+            Some(TransportIdentity::LegacyTcp { .. }) => "tcp-websocket",
+            Some(TransportIdentity::Mesh { .. }) => "mesh-websocket",
+            Some(TransportIdentity::MeshTls { .. }) => "mesh-tls",
+            _ => "non-unix",
+        }),
     };
     Some(RegistrationRefusal {
         name: name.into(),
@@ -10434,7 +10439,7 @@ pub(crate) mod tests {
             };
             let (tx, mut rx) = mpsc::channel(16);
             let mut prior = None;
-            for target in ["prior", name] {
+            for target in [name, "prior", name, name] {
                 let request = BusMessage::new()
                     .with_header("command", "noded.register")
                     .with_header("from", target)

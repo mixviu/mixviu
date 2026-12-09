@@ -139,7 +139,8 @@ async fn async_main() -> Result<()> {
 
     // Load node.conf.mix, then apply CLI overrides
     let config_path = config::node::NodeConfigSearch::capture()
-        .path()?.ok_or_else(|| anyhow::anyhow!("node config not found"))?;
+        .path()?
+        .ok_or_else(|| anyhow::anyhow!("node config not found"))?;
     let mut config_file = std::fs::File::open(&config_path)?;
     let mut config_source = String::new();
     std::io::Read::read_to_string(&mut config_file, &mut config_source)?;
@@ -309,11 +310,29 @@ mod name_owner_config_tests {
     #[test]
     fn refuses_group_and_other_writable_config() {
         use std::os::unix::fs::PermissionsExt;
-        let path = std::env::temp_dir().join(format!("noded-name-owners-{}-{}", std::process::id(), rand::random::<u64>()));
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        for (mode, accepted) in [(0o600, true), (0o644, true), (0o620, false), (0o602, false), (0o666, false)] {
-            file.set_permissions(std::fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(super::check_name_owners_config(&path, &file.metadata().unwrap()).is_ok(), accepted);
+        let path = std::env::temp_dir().join(format!(
+            "noded-name-owners-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        for (mode, accepted) in [
+            (0o600, true),
+            (0o644, true),
+            (0o620, false),
+            (0o602, false),
+            (0o666, false),
+        ] {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))
+                .unwrap();
+            assert_eq!(
+                super::check_name_owners_config(&path, &file.metadata().unwrap()).is_ok(),
+                accepted
+            );
         }
         std::fs::remove_file(path).unwrap();
     }
