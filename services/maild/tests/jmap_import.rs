@@ -184,6 +184,73 @@ async fn push_smtp_imap_jmap_states_and_no_duplicates() {
 }
 
 #[tokio::test]
+async fn push_imap_wire_append_copy_move_expunge() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let f = Fixture::configured(true).await;
+    let mut roots = rustls::RootCertStore::empty();
+    let pem = std::fs::read(f._dir.path().join("cert.pem")).unwrap();
+    for cert in rustls_pemfile::certs(&mut &pem[..]) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+    let tcp = tokio::net::TcpStream::connect(f.built.imap_handle.imaps_addrs[0]).await.unwrap();
+    let tls = connector.connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap();
+    let mut io = BufReader::new(tls);
+    async fn line<R: tokio::io::AsyncRead + Unpin>(io: &mut BufReader<R>) -> String {
+        let mut line = String::new();
+        assert!(tokio::time::timeout(Duration::from_secs(5), io.read_line(&mut line)).await.unwrap().unwrap() > 0);
+        line
+    }
+    async fn command<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(io: &mut BufReader<S>, command: &str) {
+        io.get_mut().write_all(format!("a {command}\r\n").as_bytes()).await.unwrap();
+        loop {
+            let response = line(io).await;
+            if response.starts_with("a ") {
+                assert!(response.starts_with("a OK"), "{command}: {response}");
+                break;
+            }
+        }
+    }
+    assert!(line(&mut io).await.starts_with("* OK"));
+    command(&mut io, "LOGIN alice@example.com password").await;
+    command(&mut io, "SELECT INBOX").await;
+    let mut events = f.events("types=*&ping=0").await;
+    let body = "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
+    io.get_mut().write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes()).await.unwrap();
+    assert!(line(&mut io).await.starts_with('+'));
+    io.get_mut().write_all(format!("{body}\r\n").as_bytes()).await.unwrap();
+    loop {
+        let response = line(&mut io).await;
+        if response.starts_with("a ") { assert!(response.starts_with("a OK"), "{response}"); break; }
+    }
+    let changed = events.state().await;
+    assert_eq!(changed["EmailDelivery"], f.call("Email/get", json!({})).await["state"]);
+    assert_eq!(changed["Email"], changed["EmailDelivery"]);
+    events.quiet().await;
+    for cmd in ["COPY 1 Archive", "MOVE 1 Archive"] {
+        command(&mut io, cmd).await;
+        let changed = events.state().await;
+        assert!(changed.get("EmailDelivery").is_none(), "{cmd}");
+        assert_eq!(changed["Email"], f.call("Email/get", json!({})).await["state"]);
+        assert_eq!(changed["Mailbox"], f.call("Mailbox/get", json!({})).await["state"]);
+        events.quiet().await;
+    }
+    command(&mut io, "SELECT Archive").await;
+    command(&mut io, "STORE 1 +FLAGS (\\Deleted)").await;
+    events.state().await;
+    events.quiet().await;
+    command(&mut io, "EXPUNGE").await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    assert_eq!(changed["Email"], f.call("Email/get", json!({})).await["state"]);
+    assert_eq!(changed["Mailbox"], f.call("Mailbox/get", json!({})).await["state"]);
+    events.quiet().await;
+    command(&mut io, "LOGOUT").await;
+    f.built.imap_handle.shutdown().await;
+}
+
+#[tokio::test]
 async fn push_burst_filter_close_and_account_isolation() {
     let f = Fixture::new().await;
     let mut events = f.events("types=*&ping=0").await;
@@ -828,8 +895,18 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::configured(false).await
+    }
+
+    async fn configured(imap: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = |name| dir.path().join(name).to_str().unwrap().to_owned();
+        if imap {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let key = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            std::fs::write(path("cert.pem"), key.cert.pem()).unwrap();
+            std::fs::write(path("key.pem"), key.key_pair.serialize_pem()).unwrap();
+        }
         let cfg = Config {
             database_path: path("mail.db"),
             blob_dir: path("blobs"),
@@ -837,6 +914,9 @@ impl Fixture {
             spam_db_dir: Some(path("spam")),
             rule_stats_dir: Some(path("rules")),
             smtp_inbound: Some(maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            imap_imaps: imap.then(|| maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            tls_cert: imap.then(|| path("cert.pem")),
+            tls_key: imap.then(|| path("key.pem")),
             ..Default::default()
         };
         let built = build_runtime(

@@ -42,6 +42,36 @@ use mds::container::UPLOAD_STAGING_NAME;
 
 const TEST_ACCOUNT: AccountId = 1;
 
+#[test]
+fn mail_commit_survives_failed_snapshots_and_poisoned_push_lock() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let mailbox = mk_container(&mds, &set, "Inbox", None);
+    let channels = crate::jmap::StateChannels::default();
+    let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+    store.set_push_sender(channels);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = store.push.write().unwrap();
+        panic!("force poison");
+    }));
+    mds.with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    }).unwrap();
+    let (hash, _) = put_blob(&mds, b"From: alice@example.com\r\n\r\nCommitted");
+    let (item, _) = store.create_email(TEST_ACCOUNT, mailbox, hash, sample_envelope(), &[], Flags(0), Tags::default(), 0).unwrap();
+    let change = changes.try_recv().unwrap();
+    for kind in ["Email", "Mailbox", "Thread", "EmailDelivery"] {
+        assert_eq!(change.changed.get(kind).map(String::as_str), Some(""));
+    }
+    mds.with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    }).unwrap();
+    assert!(store.get_email(TEST_ACCOUNT, item).unwrap().is_some());
+    assert!(changes.try_recv().is_err());
+}
+
 fn open_mailstore() -> (TempDir, Arc<SqliteCasMds>, SqliteMailStore) {
     let d = TempDir::new().unwrap();
     let mds = Arc::new(SqliteCasMds::open(d.path()).unwrap());

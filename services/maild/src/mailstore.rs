@@ -1675,7 +1675,7 @@ impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
-        *self.push.write().unwrap() = Some(sender);
+        *self.push.write().unwrap_or_else(crate::jmap::recover_push_lock) = Some(sender);
     }
 
     fn push_states(
@@ -1685,7 +1685,7 @@ impl SqliteMailStore {
         after: (u64, String),
         delivery: bool,
     ) {
-        let push = self.push.read().unwrap();
+        let push = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock);
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
         if before.0 != after.0 {
@@ -1724,6 +1724,8 @@ impl SqliteMailStore {
 
     // New mail mutators must use this wrapper (or with_keyword_write for
     // MDS-owned keyword transactions); direct MDS writes will not push.
+    // Deliberate exceptions: upload-staging create_blob_ref, import_legacy_ref
+    // and the expiry sweep mutate hidden items, so must not send visible push.
     fn with_mail_tx<R>(
         &self,
         account: AccountId,
@@ -1732,12 +1734,26 @@ impl SqliteMailStore {
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
         let (result, before, after) = self.mds.with_set_tx(set, |tx| {
-            let before = Self::mail_states(tx)?;
+            let before = Self::mail_states(tx);
             let result = f(tx)?;
-            let after = Self::mail_states(tx)?;
+            let after = Self::mail_states(tx);
             Ok((result, before, after))
         })?;
-        self.push_states(account, before, after, delivery);
+        match (before, after) {
+            (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery),
+            (before, after) => {
+                tracing::warn!(account_id = account, ?before, ?after, "push mail state snapshot failed");
+                // A failed snapshot cannot prove which tokens stayed unchanged.
+                let mut kinds = vec!["Email", "Mailbox", "Thread"];
+                if delivery { kinds.push("EmailDelivery"); }
+                if let Some(sender) = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock).as_ref() {
+                    let _ = sender.send(crate::jmap::StateChange {
+                        account_id: account,
+                        changed: kinds.into_iter().map(|kind| (kind.into(), String::new())).collect(),
+                    });
+                }
+            }
+        }
         Ok(result)
     }
 
@@ -1766,7 +1782,7 @@ impl SqliteMailStore {
                 "push keyword state read failed"
             );
         }
-        if let Some(sender) = self.push.read().unwrap().as_ref() {
+        if let Some(sender) = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock).as_ref() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
                 changed: ["Email", "Mailbox", "Thread"]
