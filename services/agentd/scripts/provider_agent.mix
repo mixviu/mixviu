@@ -2,6 +2,7 @@
 -- version: 0.1.0
 -- ACP ingress forwards to a native Bus citizen, as acp.mix does.
 $g = getopt(args(), {provider: {arg: true}, tools: {arg: true}})
+$http = require("lib/provider_http.mix")
 if not contains(["anthropic", "openai", "gemini"], $g.opts.provider) or len($g.errors) > 0 then die("--provider anthropic|openai|gemini [--tools none]") end
 if env("PROVIDER_MODEL") == "" or env("PROVIDER_BASE_URL") == "" then die("PROVIDER_MODEL and PROVIDER_BASE_URL are required") end
 $name = "provider-" .. slice(replace(uuid(), "-", ""), 0, 16)
@@ -20,7 +21,7 @@ try
     if $line == nil then break end
     if len($line) > 1048576 then die("ACP input exceeds 1 MiB") end
     try
-      $frame = json_parse($line)
+      $frame = json_parse($http.scrub($line))
       send $name provider.input body=json_encode({frame: $frame}) timeout=5
       if $rc != 0 then die("provider citizen unavailable") end
     catch $message

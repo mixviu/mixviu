@@ -22,7 +22,8 @@ on proc.line
     if $m.params.update.sessionUpdate == "usage_update" then $S.usage = concat($S.usage, [$m.params.update._meta.providerUsage]) end
   elif $m.method == "fs/read_text_file" then
     $S.reads = $S.reads + 1
-    input({id: $m.id, result: {content: "file contents test-api-secret"}})
+    if $case == "cancel_loop" then input({method: "session/cancel", params: {sessionId: $S.sid}})
+    else input({id: $m.id, result: {content: "file contents test-api-secret"}}) end
   elif $m.method == "session/request_permission" then
     $S.permissions = $S.permissions + 1
     input({id: $m.id, result: {outcome: {outcome: "selected", optionId: if $case == "execute" then "allow" else "deny" end}}})
@@ -48,7 +49,7 @@ on proc.line
     if $case == "cancel" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
   elif $m.id == 4 then
     if $m.result.stopReason != "end_turn" then print(json_encode($m)) end
-    if $case == "cancel" then check("cancel", $m.result.stopReason == "cancelled")
+    if $case == "cancel" or $case == "cancel_loop" then check("cancel", $m.result.stopReason == "cancelled")
     elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
     elif $case == "limit" then check("model call limit", $m.result.stopReason == "max_turn_requests")
     elif $case == "tokens" then check("token limit", $m.result.stopReason == "max_tokens")
@@ -62,6 +63,7 @@ on proc.line
       if $case == "tool" then check("file round trip", $S.reads == 1) end
       if $case == "deny" then check("write and run refused", $S.permissions == 2 and $S.reads == 0) end
       if $case == "execute" then check("write edit and terminal", $S.permissions == 4 and $S.reads == 1) end
+      if $case == "notools" then check("unsolicited tool refused", $S.permissions == 0 and $S.reads == 0) end
     end
     exit(0)
   elif $m.error != nil then check("unexpected error", false) end
@@ -69,6 +71,8 @@ end
 on proc.watch_exited
   check("agent stays alive", false)
 end
-$S.watch = process_watch([$mix, dirname(script_path()) .. "/../../scripts/provider_agent.mix", "--provider", $shape],
+$argv = [$mix, dirname(script_path()) .. "/../../scripts/provider_agent.mix", "--provider", $shape]
+if $case == "notools" then $argv = concat($argv, ["--tools", "none"]) end
+$S.watch = process_watch($argv,
   {stdin: "pipe", stderr: "lines", overflow: "block", max_line: 8388608})
 input({id: 1, method: "initialize", params: {protocolVersion: 1}})

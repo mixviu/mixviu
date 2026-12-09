@@ -8,7 +8,9 @@ fn hook($name, $record)
   $wire = json_encode($record)
   if scrub($wire) != $wire then return false end
   try
-    $r = run_argv(json_parse(env($name)), {stdin: $wire, timeout: 5, max_output: 1024})
+    $argv = json_parse(env($name))
+    if scrub(json_encode($argv)) != json_encode($argv) then return false end
+    $r = run_argv($argv, {stdin: $wire, timeout: 5, max_output: 1024})
     return $r.ok
   catch $message
     return false

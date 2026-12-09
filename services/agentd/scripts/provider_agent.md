@@ -73,6 +73,6 @@ diagnostics and hook output are discarded.
 Phase 1 (text/configuration/accounting) and phase 2 (bounded tools) are delivered.
 Phase 3 MCP discovery and Bus tool calls are deferred: `mcpServers` currently
 supplies no model tools. There is no resume or durable conversation storage.
-The existing `tools/mix_services_test.mix` agentd glob selects all five
+The existing `tools/mix_services_test.mix` agentd glob selects all six
 `provider_*_test.mix` scripts automatically. Tests use owned loopback `http_recv`
 POST fixtures and a private noded broker; `http_serve` only supports GET/HEAD.

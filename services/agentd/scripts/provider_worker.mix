@@ -38,6 +38,10 @@ fn finish($sid, $reason)
     update($sid, {sessionUpdate: "usage_update", _meta: {providerUsage: $usage}})
   end
   if $s.terminal != nil then client($sid, "terminal/release", {terminalId: $s.terminal}, "cleanup") end
+  if len($s.queue ?? []) > 0 then
+    update($sid, {sessionUpdate: "tool_call_update", toolCallId: $s.queue[0].id, status: "failed",
+      content: [{type: "content", content: {type: "text", text: "Turn stopped: " .. $reason}}]})
+  end
   $unused = cancel_timer($s.timer)
   if $s.tool_timer != nil then $unused = cancel_timer($s.tool_timer) end
   -- Invalid ACP stop enums would poison agentd's turn. Detail travels in _meta.
@@ -117,7 +121,14 @@ fn client_reply($m)
   $sid = $p.sid
   $s = $S.sessions[$sid]
   if $s.prompt == nil or $p.stage == "cleanup" then return nil end
-  if $m.error != nil then tool_done($sid, "ACP client refused " .. $p.stage, true); return nil end
+  if $m.error != nil then
+    if $s.terminal != nil then
+      client($sid, "terminal/release", {terminalId: $s.terminal}, "cleanup")
+      $S.sessions[$sid].terminal = nil
+    end
+    tool_done($sid, "ACP client refused " .. $p.stage, true)
+    return nil
+  end
   $r = $m.result
   $c = $s.queue[0]
   if $p.stage == "permission" then
@@ -211,7 +222,7 @@ on provider.input
       end
       $s.history = concat($s.history, [{role: "user", text: $text}])
       $s.prompt = $m.id
-      $s.calls = 0; $s.tokens = 0; $s.usage = []; $s.watch = nil; $s.terminal = nil; $s.tool_timer = nil
+      $s.calls = 0; $s.tokens = 0; $s.usage = []; $s.queue = []; $s.watch = nil; $s.terminal = nil; $s.tool_timer = nil
       $s.max_calls = max(1, min(64, to_number(env("PROVIDER_MAX_CALLS", "8"))))
       $s.max_tokens = max(1, to_number(env("PROVIDER_MAX_TOKENS", "32768")))
       $s.output_limit = max(1, min(1048576, to_number(env("PROVIDER_TOOL_OUTPUT_BYTES", "16384"))))
