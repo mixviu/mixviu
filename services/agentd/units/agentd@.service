@@ -6,6 +6,7 @@ Description=MixViu agent sessions (ACP) for session %i
 # with the system broker noded@%i is masked. notifyd asks the human.
 After=noded@%i.service noded.service notifyd@%i.service
 PartOf=session@%i.target
+ConditionPathExists=%E/mix/agentd/%H.conf.mix
 
 [Service]
 Type=simple
@@ -14,6 +15,12 @@ Type=simple
 # it). As for notifyd, the desk session user is mixos.
 User=mixos
 EnvironmentFile=@{etc}/session/%i.env
+Environment=MIX_AGENTD_CONF=%E/mix/agentd/%H.conf.mix
+Environment=MIX_AGENTD_DB=%S/mix/agentd-%H/sessions.db
+ExecStartPre=/usr/bin/mkdir -p %S/mix/agentd-%H
+ExecStartPre=/usr/bin/test ! -L %S/mix/agentd-%H
+ExecStartPre=/usr/bin/test -O %S/mix/agentd-%H
+ExecStartPre=/usr/bin/chmod 0700 %S/mix/agentd-%H
 ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/agentd/agentd.mix --name agent
 # Agents are children of agentd; stopping the unit ends every session.
 KillMode=control-group

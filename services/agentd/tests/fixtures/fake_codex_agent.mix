@@ -70,7 +70,10 @@ loop
     answer($m.id, {turn: {id: $turn, status: "inProgress"}})
     $text = ""
     for each $b in $m.params.input if $b.type == "text" then $text = $text .. $b.text end end
-    if $text == "PERMISSION" then
+    if $text == "CONFIG" then
+      deltas($turn, "config", "config:" .. to_string($m.params.model) .. ":" .. to_string($m.params.effort))
+      complete($turn, "completed", nil)
+    elif $text == "PERMISSION" then
       note("item/started", {threadId: $thread, turnId: $turn, item: {type: "commandExecution", id: "cmd-1", command: "ls", cwd: "/x", status: "inProgress"}})
       out({id: 50, method: "item/commandExecution/requestApproval", params: {threadId: $thread, turnId: $turn, itemId: "cmd-1", command: "ls", startedAtMs: 1}})
       $decision = nil

@@ -90,6 +90,11 @@ fn exercise($name, $allow)
   sleep(0.5)
   $set_errors = filter(agent("agent.session.read", {session: $s, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "set")
   check($name .. ": the configured mode is applied without error", len($set_errors) == 0)
+  agent("agent.session.set", {session: $s, option: "model", value: "test-model"})
+  agent("agent.session.set", {session: $s, option: if $name == "codex" then "reasoning_effort" else "effort" end, value: "high"})
+  agent("agent.session.prompt", {session: $s, content: "CONFIG"})
+  check($name .. ": model and effort reach the peer before its first turn", saw($u($s), "agent_message_chunk config:test-model:high"))
+  sleep(0.3)
   agent("agent.session.prompt", {session: $s, content: "hello"})
   check($name .. ": text streams back", saw($u($s), "agent_message_chunk echo:hello"))
   check($name .. ": the turn ends with end_turn", saw($u($s), "stop end_turn"))
@@ -117,6 +122,19 @@ $e = $dcx.egress($st0, {jsonrpc: "2.0", id: 7, method: "session/new", params: {c
 check("codex: an http MCP server is refused, not dropped", len($e.lines) == 0 and len($e.inject) == 1 and contains(to_string($e.inject[0].error.message), "web"))
 $dcl = require("../scripts/lib/driver_claude.mix")
 check("claude: the CLI is told to ask the host for permissions", contains($dcl.argv({argv: ["claude"]}, nil).argv, "--permission-prompt-tool"))
+for each $driver in [$dcx, $dcl]
+  $state = $driver.argv({argv: ["fake"]}, nil).state
+  for each $p in [{configId: "unknown", value: "x"}, {configId: "model", value: ""}, {configId: "model", value: 7}, {configId: "effort", value: " "}]
+    $bad = $driver.egress($state, {id: 9, method: "session/set_config_option", params: $p})
+    check("native: invalid config refused " .. json_encode($p), len($bad.lines) == 0 and $bad.inject[0].error.code == -32602)
+  end
+end
+$alias = $dcx.egress($st0, {id: 10, method: "session/set_config_option", params: {configId: "effort", value: "low"}})
+check("codex: effort alias stores the turn effort and replies with ACP configOptions", $alias.state.effort == "low" and type($alias.inject[0].result.configOptions) == "list")
+$pending = $dcl.egress($dcl.argv({argv: ["claude"]}, nil).state, {id: 11, method: "session/set_config_option", params: {configId: "model", value: "REJECT"}})
+check("claude: config success waits for the native acknowledgement", len($pending.inject) == 0 and len($pending.lines) == 1)
+$refused = $dcl.ingress($pending.state, json_encode({type: "control_response", response: {subtype: "error", request_id: "agentd-1", error: "model refused"}}))
+check("claude: native config refusal is an ACP error, not method-not-found", $refused.msgs[0].id == 11 and $refused.msgs[0].error.code == -32603 and contains($refused.msgs[0].error.message, "model refused"))
 
 $bus = nil
 mkdir($tmp .. "/ws", {parents: true})
@@ -189,6 +207,16 @@ try
   sleep(0.5)
   agent("agent.session.prompt", {session: $sc, content: "SID"})
   check("claude: the resumed agent runs with --resume on the same session", saw("updated " .. $sc .. " ", "sid:" .. $first_sid .. ":resumed"))
+  sleep(0.3)
+  agent("agent.session.prompt", {session: $sc, content: "CONFIG"})
+  sleep(0.5)
+  check("claude: resume restores model and effort", count_lines("updated " .. $sc .. " ") > 0 and len(filter(events(), fn($l) = starts_with($l, "updated " .. $sc .. " ") and contains($l, "config:test-model:high"))) == 2)
+  for each $option in ["model", "effort"]
+    agent("agent.session.set", {session: $sc, option: $option, value: "REJECT"})
+  end
+  sleep(0.5)
+  $refusals = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "set" and contains(json_encode($e.error), "config option refused"))
+  check("claude: native model and effort refusals reach the log", len($refusals) == 2)
 
   -- A session whose MCP servers failed to start (reported inside a success)
   -- never becomes ready, and a prompt queued behind it never runs.
@@ -265,6 +293,10 @@ try
   sleep(0.5)
   agent("agent.session.prompt", {session: $sx, content: "THREAD"})
   check("codex: the resumed agent continues the same thread", saw("updated " .. $sx .. " ", "thread:" .. $thread .. ":resumed"))
+  sleep(0.3)
+  agent("agent.session.prompt", {session: $sx, content: "CONFIG"})
+  sleep(0.5)
+  check("codex: resume restores model and effort", len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, "config:test-model:high"))) == 2)
 finally
   for each $p in $pids
     try

@@ -49,7 +49,9 @@
 -- Claude Code binary, run in stream-JSON mode) or codex (argv is the codex
 -- binary, run as app-server). The native drivers translate to ACP at the
 -- pipe (lib/driver_<name>.mix), so desks need no JavaScript runtime; extra
--- CLI flags (a model, say) go in argv. mode is the claude permission mode,
+-- CLI flags go in argv; model and effort are session config options.
+-- The units require a host conf (%E/mix/agentd/%H.conf.mix) and a separate
+-- host log (%S/mix/agentd-%H/sessions.db). mode is the claude permission mode,
 -- or codex read-only | auto | full-access.
 -- Log: $MIX_AGENTD_DB, else <var>/agentd/sessions.db (lib/log.mix). Every
 -- event and acting command is written there before it is published or run.

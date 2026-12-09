@@ -29,6 +29,8 @@ for $i = 0 to len($a) - 2
   end
 end
 $servers = {}
+$model = nil
+$effort = nil
 $mcp_broken = len($a) > 0 and $a[0] == "mcp-broken"
 
 fn out($m) print(json_encode($m)) end
@@ -48,6 +50,12 @@ loop
   $m = next_line()
   if $m.type == "control_request" then
     $r = $m.request
+    if ($r.subtype == "set_model" and $r.model == "REJECT") or ($r.subtype == "apply_flag_settings" and $r.settings.effortLevel == "REJECT") then
+      out({type: "control_response", response: {subtype: "error", request_id: $m.request_id, error: "config option refused"}})
+      continue
+    end
+    if $r.subtype == "set_model" then $model = $r.model end
+    if $r.subtype == "apply_flag_settings" then $effort = $r.settings.effortLevel end
     if $r.subtype == "mcp_set_servers" then $servers = $r.servers end
     if $r.subtype == "set_permission_mode" and $r.mode == "REJECT" then
       out({type: "control_response", response: {subtype: "error", request_id: $m.request_id, error: "unknown permission mode REJECT"}})
@@ -64,7 +72,10 @@ loop
   elif $m.type == "user" then
     $text = ""
     for each $b in $m.message.content if $b.type == "text" then $text = $text .. $b.text end end
-    if $text == "PERMISSION" and not $asks_host then
+    if $text == "CONFIG" then
+      say("config:" .. to_string($model) .. ":" .. to_string($effort))
+      finish("success")
+    elif $text == "PERMISSION" and not $asks_host then
       -- The real CLI, without --permission-prompt-tool stdio, denies on its own.
       out({type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: "tu-perm", session_id: $sid})
       say("perm:denied-by-cli")
