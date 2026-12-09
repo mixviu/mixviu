@@ -38,7 +38,7 @@ end
 fn request($target, $inventory, $genesis, $mix_bin, $prefix)
   $target = $targets.checked_target($target)
   $native = $targets.checked_native($target,{node:$target.node,mix_bin:$mix_bin,prefix:$prefix})
-  if $target.kind != "desk" or $target.admission == nil then fail("desk target lacks explicit policy") end
+  if not contains(["desk","desk-server"],$target.kind) or $target.admission == nil then fail("desk target lacks explicit policy") end
   $member = member_named($inventory,$target.node)
   $d2_keys = []
   for $credential in ($member.credentials ?? [])
