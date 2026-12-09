@@ -20,6 +20,7 @@ use icalendar::{
 /// model survive); JSCalendar objects created via JMAP have no such key
 /// and are emitted from their fields.
 pub const RAW_ICAL_KEY: &str = "mix:rawICalendar";
+/// Previous storage spelling, accepted by readers during the rename.
 pub const LEGACY_ICAL_KEY: &str = "mixos:rawICalendar";
 
 /// Retired wire key, used only to reject data that needs migration.

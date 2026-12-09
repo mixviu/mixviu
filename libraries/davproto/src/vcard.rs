@@ -14,6 +14,7 @@
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
 /// created contacts have no such key and emit from their fields.
 pub const RAW_VCARD_KEY: &str = "mix:rawVCard";
+/// Previous storage spelling, accepted by readers during the rename.
 pub const LEGACY_VCARD_KEY: &str = "mixos:rawVCard";
 
 /// Retired wire key, used only to reject data that needs migration.

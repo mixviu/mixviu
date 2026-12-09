@@ -1,0 +1,5 @@
+-- version: 0.1.0
+-- Recognise both generations of this generator's installed hook.
+fn owned($text)
+  return contains($text, "-- mix site gate") or contains($text, "-- mixos site gate")
+end

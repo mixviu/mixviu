@@ -53,6 +53,7 @@ $SHIP_KINDS = ["app", "service", "cli"]              -- kinds that declare insta
 $RESERVED = ["docs", "v"]                            -- never a component name
 $MAIN_NOTE = "This page describes the current `main` branch of MixViu."
 $HOOK_MARK = "-- mix site gate"
+$hook_marker = require("hook-marker.mix")
 $GEN_ICONS = ["file-text"]      -- icons this script itself emits
 
 $argv = args()
@@ -74,7 +75,7 @@ $repo = dirname($root)
 if $install then
   $hooks = trim(run_argv_must(["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"], {cwd: $repo}))
   $hook = $hooks .. "/pre-commit.pre-hygiene"
-  if is_file($hook) and not contains(read_file($hook), $HOOK_MARK) then
+  if is_file($hook) and not $hook_marker.owned(read_file($hook)) then
     print("refusing: " .. $hook .. " exists and is not the mix site gate")
     exit(2)
   end
