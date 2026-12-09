@@ -1668,7 +1668,7 @@ pub trait MailStore: Send + Sync {
 /// SQLite-backed `MailStore` over `mds::SqliteCasMds`.
 pub struct SqliteMailStore {
     mds: Arc<SqliteCasMds>,
-    push: std::sync::RwLock<Option<tokio::sync::broadcast::Sender<crate::jmap::StateChange>>>,
+    push: std::sync::RwLock<Option<crate::jmap::StateChannels>>,
 }
 
 impl SqliteMailStore {
@@ -1676,7 +1676,7 @@ impl SqliteMailStore {
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(
         &self,
-        sender: tokio::sync::broadcast::Sender<crate::jmap::StateChange>,
+        sender: crate::jmap::StateChannels,
     ) {
         *self.push.write().unwrap() = Some(sender);
     }
@@ -1714,6 +1714,19 @@ impl SqliteMailStore {
         }
     }
 
+    /// The one Email/Mailbox token encoding, shared by readers and writers.
+    /// Keep the lifecycle half above its pruning floor even with no live rows.
+    fn mail_states(tx: &mds::SqliteSetTx<'_>) -> mds::Result<(u64, String)> {
+        tx.tx().query_row(
+            "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
+            [tx.set().0.to_string()],
+            |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) },
+        ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
+            .map_err(|e| mds::Error::Other(format!("mail state snapshot: {e}")))
+    }
+
+    // New mail mutators must use this wrapper (or with_keyword_write for
+    // MDS-owned keyword transactions); direct MDS writes will not push.
     fn with_mail_tx<R>(
         &self,
         account: AccountId,
@@ -1721,17 +1734,10 @@ impl SqliteMailStore {
         set: &SetId,
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
-        fn snapshot(tx: &mds::SqliteSetTx<'_>) -> mds::Result<(u64, String)> {
-            tx.tx().query_row(
-                "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state",
-                [], |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) }
-            ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
-                .map_err(|e| mds::Error::Other(format!("push state snapshot: {e}")))
-        }
         let (result, before, after) = self.mds.with_set_tx(set, |tx| {
-            let before = snapshot(tx)?;
+            let before = Self::mail_states(tx)?;
             let result = f(tx)?;
-            let after = snapshot(tx)?;
+            let after = Self::mail_states(tx)?;
             Ok((result, before, after))
         })?;
         self.push_states(account, before, after, delivery);
@@ -1742,6 +1748,9 @@ impl SqliteMailStore {
     // SqliteSetTx equivalent. Observe its committed state with the same
     // comparison, without turning a post-commit notification error into a
     // failed write response.
+    // The before/after state reads are non-atomic. Concurrent commits can
+    // cause spurious pushes; a failed after read leaves the committed change
+    // unannounced, with the read failure logged below.
     fn with_keyword_write<R>(
         &self,
         account: AccountId,
@@ -4926,18 +4935,7 @@ impl MailStore for SqliteMailStore {
 
     fn email_state(&self, account: AccountId) -> Result<u64> {
         let set = account_id_to_setid(account);
-        let result = self.mds.with_set_tx(&set, |tx| {
-            let head: Option<i64> = tx
-                .tx()
-                .query_row(
-                    "SELECT set_change_seq FROM set_state WHERE set_id = ?1",
-                    params![set.0.to_string()],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| mds::Error::Other(format!("read set_state head: {e}")))?;
-            Ok(head.map(|v| v as u64).unwrap_or(0))
-        });
+        let result = self.mds.with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.0));
 
         match result {
             Ok(seq) => Ok(seq),
@@ -4953,49 +4951,10 @@ impl MailStore for SqliteMailStore {
 
     fn mailbox_state(&self, account: AccountId) -> Result<String> {
         let set = account_id_to_setid(account);
-        let result = self.mds.with_set_tx(&set, |tx| {
-            let lifecycle_max: Option<i64> = tx
-                .tx()
-                .query_row(
-                    "SELECT MAX(container_change_set_seq) FROM container_change_set",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| mds::Error::Other(format!("read container_change_set head: {e}")))?
-                .flatten();
-            // Pull the lifecycle floor alongside the set_change head;
-            // after `prune_changelog(ContainerChangeSet, 0)` deletes
-            // every lifecycle row, `MAX(container_change_set_seq)`
-            // collapses to NULL while `container_change_set_floor`
-            // retains the previous max. The state token must remain
-            // monotonic — emitting `0` after a full prune would issue
-            // a token below the floor and the next
-            // `Mailbox/changes(sinceState=…)` would reject it as
-            // stale. Lift the lifecycle half to `max(MAX, floor)` so
-            // the issued token always sits at or above the floor.
-            let row: Option<(i64, i64)> = tx
-                .tx()
-                .query_row(
-                    "SELECT set_change_seq, container_change_set_floor \
-                     FROM set_state WHERE set_id = ?1",
-                    params![set.0.to_string()],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-                )
-                .optional()
-                .map_err(|e| {
-                    mds::Error::Other(format!("read set_state head/lifecycle-floor: {e}"))
-                })?;
-            let (set_change, lifecycle_floor) = row.unwrap_or((0, 0));
-            let lifecycle = lifecycle_max
-                .map(|v| v as u64)
-                .unwrap_or(0)
-                .max(lifecycle_floor as u64);
-            Ok((lifecycle, set_change as u64))
-        });
+        let result = self.mds.with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.1));
 
         match result {
-            Ok((l, s)) => Ok(format!("{l}:{s}")),
+            Ok(state) => Ok(state),
             // Unprovisioned account: mirror email_state's zero-baseline.
             // Both halves collapse to 0, giving a "0:0" token that
             // mailbox_changes accepts as a valid prior state.

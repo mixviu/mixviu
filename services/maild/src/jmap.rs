@@ -46,6 +46,43 @@ impl StateChange {
     }
 }
 
+/// Account-local push fanout. Unobserved writes never allocate a channel.
+/// Subscribing prunes entries whose last receiver has gone away.
+#[derive(Clone)]
+pub struct StateChannels {
+    senders: Arc<std::sync::Mutex<HashMap<i32, tokio::sync::broadcast::Sender<StateChange>>>>,
+    capacity: usize,
+}
+
+impl Default for StateChannels {
+    fn default() -> Self {
+        Self::with_capacity(64)
+    }
+}
+
+impl StateChannels {
+    fn with_capacity(capacity: usize) -> Self {
+        Self { senders: Arc::default(), capacity }
+    }
+
+    pub fn subscribe(&self, account: i32) -> tokio::sync::broadcast::Receiver<StateChange> {
+        let mut senders = self.senders.lock().unwrap();
+        senders.retain(|_, sender| sender.receiver_count() != 0);
+        senders.entry(account).or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0).subscribe()
+    }
+
+    pub fn send(&self, change: StateChange) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
+        let mut senders = self.senders.lock().unwrap();
+        let account = change.account_id;
+        let Some(sender) = senders.get(&account) else { return Ok(0) };
+        if sender.receiver_count() == 0 {
+            senders.remove(&account);
+            return Ok(0);
+        }
+        sender.send(change)
+    }
+}
+
 /// Shared application state.
 #[derive(Clone)]
 pub struct AppState {
@@ -53,7 +90,7 @@ pub struct AppState {
     pub base_url: String,
     pub jmap_origins: Vec<String>,
     pub classifier: Arc<maild_bayesian::DefaultClassifier>,
-    pub state_tx: tokio::sync::broadcast::Sender<StateChange>,
+    pub state_tx: StateChannels,
     /// MailStore adapter over `mds`. Wired in Phase A
     /// ( of the JMAP→MDS migration plan); `Mailbox/get`
     /// is the first JMAP reader to consume it. Subsequent
@@ -894,14 +931,8 @@ pub async fn eventsource(
 
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
-    let type_filter: Option<Vec<String>> = params.types.filter(|t| t != "*").map(|t| {
-        t.split(',')
-            .map(str::trim)
-            .filter(|s| push_type(s))
-            .map(str::to_owned)
-            .collect()
-    });
-    let rx = state.state_tx.subscribe();
+    let type_filter = push_filter(params.types.as_deref());
+    let rx = state.state_tx.subscribe(account_id);
     Sse::new(state_stream(
         state,
         account_id,
@@ -947,6 +978,19 @@ const PUSH_TYPES: &[&str] = &[
 fn push_type(kind: &str) -> bool {
     PUSH_TYPES.contains(&kind)
 }
+
+fn push_filter(requested: Option<&str>) -> Option<Vec<String>> {
+    requested.filter(|types| *types != "*").map(|types| {
+        let mut known = Vec::new();
+        for kind in types.split(',').map(str::trim) {
+            if push_type(kind) && !known.iter().any(|s| s == kind) {
+                known.push(kind.to_owned());
+                if known.len() == 16 { break; }
+            }
+        }
+        known
+    })
+}
 impl Drop for StreamHistory {
     fn drop(&mut self) {
         tracing::debug!(account_id = self.account, types = ?self.types, ping = self.ping,
@@ -977,6 +1021,7 @@ fn state_stream(
         let mut pending = HashMap::<String, String>::new();
         let mut deadline = None;
         let mut sequence = 0u64;
+        let mut delivery_high_water = 0u64;
         let mut ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
         loop {
             let far = tokio::time::Instant::now() + std::time::Duration::from_secs(86400);
@@ -985,16 +1030,23 @@ fn state_stream(
                 biased;
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
+                    pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
+                    if pending.is_empty() { continue; }
                     if pending.contains_key("Email") || pending.contains_key("Mailbox") {
                         // Same state sources as /get and /changes; refresh after
                         // coalescing so out-of-order post-commit senders cannot regress.
                         let ms = state.mailstore.clone();
+                        let read_email = pending.contains_key("Email");
+                        let read_mailbox = pending.contains_key("Mailbox");
                         match tokio::task::spawn_blocking(move || {
-                            Ok::<_, anyhow::Error>((ms.email_state(account_id)?, ms.mailbox_state(account_id)?))
+                            Ok::<_, anyhow::Error>((
+                                if read_email { Some(ms.email_state(account_id)?) } else { None },
+                                if read_mailbox { Some(ms.mailbox_state(account_id)?) } else { None },
+                            ))
                         }).await {
                             Ok(Ok((email, mailbox))) => {
-                                if pending.contains_key("Email") { pending.insert("Email".into(), email.to_string()); }
-                                if pending.contains_key("Mailbox") { pending.insert("Mailbox".into(), mailbox); }
+                                if let Some(email) = email { pending.insert("Email".into(), email.to_string()); }
+                                if let Some(mailbox) = mailbox { pending.insert("Mailbox".into(), mailbox); }
                             }
                             error => {
                                 pending.remove("Email");
@@ -1013,7 +1065,11 @@ fn state_stream(
                             }
                         }
                     }
-                    pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
+                    if let Some(delivery) = pending.get("EmailDelivery") {
+                        let value = delivery.parse::<u64>().unwrap_or(0);
+                        if value <= delivery_high_water { pending.remove("EmailDelivery"); }
+                        else { delivery_high_water = value; }
+                    }
                     if pending.is_empty() { continue; }
                     sequence += 1;
                     let data = serde_json::json!({
@@ -1025,6 +1081,11 @@ fn state_stream(
                     yield Ok(Event::default().event("state")
                         .id(format!("{account_id}-{sequence}")).data(data.to_string()));
                     if close_after_state { break; }
+                }
+                _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
+                    history.pings += 1;
+                    ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
+                    yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
                 }
                 result = rx.recv() => {
                     match result {
@@ -1058,11 +1119,6 @@ fn state_stream(
                         Err(_) => break,
                     }
                 }
-                _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
-                    history.pings += 1;
-                    ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
-                    yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
-                }
             }
         }
     }
@@ -1073,8 +1129,84 @@ mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
 
+    #[test]
+    fn account_channels_are_lazy_and_prune_empty_entries() {
+        let channels = StateChannels::default();
+        channels.send(StateChange::single(2, "Email".into(), "1".into())).unwrap();
+        assert!(channels.senders.lock().unwrap().is_empty());
+        let first = channels.subscribe(1);
+        let second = channels.subscribe(1);
+        drop(first);
+        let other = channels.subscribe(2);
+        assert_eq!(channels.senders.lock().unwrap().len(), 2);
+        drop(second);
+        drop(other);
+        let _third = channels.subscribe(3);
+        assert_eq!(channels.senders.lock().unwrap().len(), 1);
+        assert_eq!(channels.capacity, 64);
+    }
+
+    #[test]
+    fn push_types_are_known_unique_and_capped() {
+        let input = format!("{},Unknown,Mailbox,Mailbox", "Email,".repeat(1000));
+        assert_eq!(push_filter(Some(&input)), Some(vec!["Email".into(), "Mailbox".into()]));
+        let all = push_filter(Some(&PUSH_TYPES.join(","))).unwrap();
+        assert!(all.len() <= 16);
+        assert!(all.iter().all(|kind| push_type(kind)));
+        assert_eq!(push_filter(Some("*")), None);
+    }
+
     #[tokio::test]
-    async fn lag_recovers_current_account_states_without_inventing_delivery() {
+    async fn foreign_burst_cannot_wake_lag_or_delay_account_ping() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state.clone();
+        let mut a = state.state_tx.subscribe(1);
+        let mut b = state.state_tx.subscribe(2);
+        tokio::time::pause();
+        for _ in 0..1000 {
+            state.state_tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+        }
+        assert!(matches!(a.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(matches!(b.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
+        let stream = state_stream(state, 1, a, None, 30, false);
+        tokio::pin!(stream);
+        let started = tokio::time::Instant::now();
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(29), stream.next()).await.is_err());
+        // B remains busy at A's ping deadline, without waking A's receiver.
+        for _ in 0..1000 {
+            built.app_state.state_tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+        }
+        let event = stream.next().await.unwrap().unwrap();
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
+        let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event))).into_response().into_body();
+        let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), "event: ping\ndata: {\"interval\":30}\n\n");
+    }
+
+    #[tokio::test]
+    async fn delivery_high_water_survives_flushes() {
+        let (_dir, built) = push_test_runtime().await;
+        let state = built.app_state.clone();
+        let rx = state.state_tx.subscribe(1);
+        let stream = state_stream(state.clone(), 1, rx, Some(vec!["EmailDelivery".into()]), 0, false);
+        tokio::pin!(stream);
+        for value in ["6", "5", "7"] {
+            state.state_tx.send(StateChange::single(1, "EmailDelivery".into(), value.into())).unwrap();
+            if value == "5" {
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await.is_err());
+            } else {
+                let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap().unwrap().unwrap();
+                let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event))).into_response().into_body();
+                let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+                let wire = std::str::from_utf8(&bytes).unwrap();
+                let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+                let data: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(data["changed"]["1"]["EmailDelivery"], value);
+            }
+        }
+    }
+
+    async fn push_test_runtime() -> (tempfile::TempDir, crate::runtime::BuiltMaild) {
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(
@@ -1095,6 +1227,12 @@ mod push_tests {
         )
         .await
         .unwrap();
+        (dir, built)
+    }
+
+    #[tokio::test]
+    async fn lag_recovers_current_account_states_without_inventing_delivery() {
+        let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
         state.db.conn.lock().unwrap().execute_batch(
             "INSERT INTO accounts (id, email, password) VALUES (1, 'a@example.org', 'unused'), (2, 'b@example.org', 'unused')",
@@ -1154,17 +1292,18 @@ mod push_tests {
         .await
         .unwrap();
 
-        // Exercise both wildcard and restricted streams. Only foreign-account
-        // notifications survive; recovery must not depend on another A change.
+        // Exercise both wildcard and restricted streams. Overflow A's own
+        // channel: other accounts cannot cause this stream to lag.
         for filter in [
             None,
             Some(vec!["Email".into(), "Mailbox".into(), "Contact".into()]),
         ] {
-            let (tx, rx) = tokio::sync::broadcast::channel(2);
+            let tx = StateChannels::with_capacity(2);
+            let rx = tx.subscribe(1);
             tx.send(StateChange::single(1, "Email".into(), "lost".into()))
                 .unwrap();
             for _ in 0..3 {
-                tx.send(StateChange::single(2, "Email".into(), "foreign".into()))
+                tx.send(StateChange::single(1, "Email".into(), "queued".into()))
                     .unwrap();
             }
             assert!(rx.len() > 2, "the stream must encounter Lagged");
@@ -1213,32 +1352,13 @@ mod push_tests {
         assert_eq!(ping_interval(Some(999)), 300);
         assert_eq!(ping_interval(Some(0)), 0);
         assert_eq!(ping_interval(None), 0);
-        let dir = tempfile::tempdir().unwrap();
-        let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
-        let built = crate::runtime::build_runtime(
-            &crate::config::Config {
-                database_path: path("db"),
-                blob_dir: path("blobs"),
-                mds_dir: path("mds"),
-                spam_db_dir: Some(path("spam")),
-                rule_stats_dir: Some(path("rules")),
-                smtp_inbound: None,
-                ..Default::default()
-            },
-            crate::runtime::RuntimeOpts {
-                enable_bus: false,
-                disable_outbound_delivery: true,
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
+        let (_dir, built) = push_test_runtime().await;
         tokio::time::pause();
         let state = built.app_state.clone();
         let stream = state_stream(
             state.clone(),
             1,
-            state.state_tx.subscribe(),
+            state.state_tx.subscribe(1),
             None,
             ping_interval(Some(5)),
             false,
@@ -1260,7 +1380,7 @@ mod push_tests {
             let disabled = state_stream(
                 state.clone(),
                 1,
-                state.state_tx.subscribe(),
+                state.state_tx.subscribe(1),
                 None,
                 ping_interval(ping),
                 false,
