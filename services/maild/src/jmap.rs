@@ -1096,6 +1096,9 @@ mod push_tests {
         .await
         .unwrap();
         let state = built.app_state.clone();
+        state.db.conn.lock().unwrap().execute_batch(
+            "INSERT INTO accounts (id, email, password) VALUES (1, 'a@example.org', 'unused'), (2, 'b@example.org', 'unused')",
+        ).unwrap();
         let ms = &state.mailstore;
         let mailbox = ms
             .create_mailbox(
