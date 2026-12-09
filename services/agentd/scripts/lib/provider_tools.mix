@@ -13,6 +13,13 @@ fn bounded($value, $limit)
   $key = env("PROVIDER_API_KEY")
   $text = to_string($value)
   if $key != "" then $text = replace($text, $key, "[redacted]") end
-  if len($text) > $limit then return slice($text, 0, $limit) .. "\n[truncated]" end
+  $bytes = string_to_bytes($text)
+  if bytes_len($bytes) > $limit then
+    $marker = if $limit < 12 then slice("...", 0, $limit) else "\n[truncated]" end
+    $end = max(0, $limit - len($marker))
+    loop
+      try return bytes_to_string(slice($bytes, 0, $end)) .. $marker catch $message $end = max(0, $end - 1) end
+    end
+  end
   return $text
 end

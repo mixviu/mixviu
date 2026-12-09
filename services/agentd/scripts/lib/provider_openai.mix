@@ -25,6 +25,6 @@ fn response($r)
     push($calls, {id: $c.id, name: $c["function"].name, input: json_parse($c["function"].arguments)})
   end
   return {text: $m.content ?? "", calls: $calls, input_tokens: $r.usage.prompt_tokens ?? 0,
-    output_tokens: $r.usage.completion_tokens ?? 0, cached_tokens: $r.usage.prompt_tokens_details.cached_tokens ?? 0,
+    output_tokens: $r.usage.completion_tokens ?? 0, cached_tokens: ($r.usage.prompt_tokens_details ?? {}).cached_tokens ?? 0,
     exhausted: $r.choices[0].finish_reason == "length"}
 end

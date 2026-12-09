@@ -25,7 +25,16 @@ on proc.line
     input({id: $m.id, result: {content: "file contents test-api-secret"}})
   elif $m.method == "session/request_permission" then
     $S.permissions = $S.permissions + 1
-    input({id: $m.id, result: {outcome: {outcome: "selected", optionId: "deny"}}})
+    input({id: $m.id, result: {outcome: {outcome: "selected", optionId: if $case == "execute" then "allow" else "deny" end}}})
+  elif $m.method == "fs/write_text_file" then
+    check("write was permitted", $case == "execute" and $S.permissions > 0)
+    input({id: $m.id, result: {}})
+  elif $m.method == "terminal/create" then
+    check("terminal was permitted", $case == "execute" and $S.permissions > 0)
+    input({id: $m.id, result: {terminalId: "t1"}})
+  elif $m.method == "terminal/wait_for_exit" then input({id: $m.id, result: {exitCode: 0}})
+  elif $m.method == "terminal/output" then input({id: $m.id, result: {output: "command output", exitStatus: {exitCode: 0}}})
+  elif $m.method == "terminal/release" then input({id: $m.id, result: {}})
   elif $m.method != nil then check("no unapproved effects", false)
   elif $m.id == 1 then
     check("initialize", $m.result.protocolVersion == 1)
@@ -38,11 +47,13 @@ on proc.line
     input({id: 4, method: "session/prompt", params: {sessionId: $S.sid, prompt: [{type: "text", text: "test"}]}})
     if $case == "cancel" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
   elif $m.id == 4 then
+    if $m.result.stopReason != "end_turn" then print(json_encode($m)) end
     if $case == "cancel" then check("cancel", $m.result.stopReason == "cancelled")
     elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
     elif $case == "limit" then check("model call limit", $m.result.stopReason == "max_turn_requests")
     elif $case == "tokens" then check("token limit", $m.result.stopReason == "max_tokens")
     elif $case == "wall" then check("wall limit", $m.result._meta.providerStopReason == "wall_clock_limit")
+    elif $case == "toolcount" then check("tool call count limit", $m.result._meta.providerStopReason == "tool_call_limit")
     elif $case == "ambiguous" then check("no ambiguous retry", $m.result._meta.providerStopReason == "http_503")
     else
       check("completed", $m.result.stopReason == "end_turn")
@@ -50,6 +61,7 @@ on proc.line
       check("usage", len($S.usage) > 0 and $S.usage[0].input_tokens == 10)
       if $case == "tool" then check("file round trip", $S.reads == 1) end
       if $case == "deny" then check("write and run refused", $S.permissions == 2 and $S.reads == 0) end
+      if $case == "execute" then check("write edit and terminal", $S.permissions == 4 and $S.reads == 1) end
     end
     exit(0)
   elif $m.error != nil then check("unexpected error", false) end

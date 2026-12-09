@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
 $http = require("lib/provider_http.mix")
 $tools = require("lib/provider_tools.mix")
 $mix = realpath("/proc/self/exe")
@@ -27,8 +28,14 @@ fn finish($sid, $reason)
   $s = $S.sessions[$sid]
   if $s.prompt == nil then return nil end
   if $s.watch != nil then
-    process_unwatch($s.watch)
+    $unused = process_unwatch($s.watch)
     $S.watches = delete($S.watches, $s.watch)
+    -- A cancelled send may still be billed. Never invent a successful zero.
+    $usage = {provider: env("PROVIDER_SHAPE"), model: $s.model, input_tokens: 0, output_tokens: 0,
+      duration_ms: (monotonic() - $s.call_started) * 1000, status: "interrupted_usage_unknown"}
+    $hook_ok = $http.hook("PROVIDER_USAGE_HOOK", $usage)
+    $s.usage = concat($s.usage, [$usage])
+    update($sid, {sessionUpdate: "usage_update", _meta: {providerUsage: $usage}})
   end
   if $s.terminal != nil then client($sid, "terminal/release", {terminalId: $s.terminal}, "cleanup") end
   $unused = cancel_timer($s.timer)
@@ -59,6 +66,7 @@ fn model_call($sid)
   $watch = process_watch([$mix, $here .. "/provider_call.mix"], {stdin: "pipe", stderr: "null", max_line: 8388608, overflow: "block"})
   $S.watches[$watch] = $sid
   $S.sessions[$sid].watch = $watch
+  $S.sessions[$sid].call_started = monotonic()
   $ok = process_write($watch, json_encode({provider: env("PROVIDER_SHAPE"), model: $s.model, effort: $s.effort,
     history: $s.history, tools: if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then [] else $tools.definitions() end,
     cap: min(4096, $s.max_tokens - $s.tokens), timeout: 30}) .. "\n")
@@ -145,6 +153,7 @@ on proc.line
     $S.sessions[$sid].watch = nil
     $S.watches = delete($S.watches, $event.args.watch)
     if $r.usage != nil then
+      if $r.usage.status != "budget" and not $http.hook("PROVIDER_USAGE_HOOK", $r.usage) then $r.stop = "usage_hook_failed" end
       $S.sessions[$sid].usage = concat($s.usage, [$r.usage])
       $S.sessions[$sid].tokens = $s.tokens + $r.usage.input_tokens + $r.usage.output_tokens
       update($sid, {sessionUpdate: "usage_update", _meta: {providerUsage: $r.usage}})
