@@ -5183,14 +5183,6 @@ async fn handle_noded_command(
             } else {
                 Origin::Client
             };
-            if is_reserved_service_name(&from)
-                && !matches!(origin, Origin::Logger | Origin::Monitor | Origin::Bridge)
-            {
-                let resp = reserved_name_refusal(respond("10"));
-                let _ = tx.try_send(resp.to_wire());
-                return;
-            }
-
             if let Some(refusal) = name_owner_refusal(&state.name_owners, &from, connection) {
                 // No caller payload or claimed provenance enters the audit event.
                 tracing::warn!(event = "registration.refused", name = %refusal.name,
@@ -5210,6 +5202,14 @@ async fn handle_noded_command(
                     .with_registration_refusal(&refusal),
                 );
                 let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
+                return;
+            }
+
+            if is_reserved_service_name(&from)
+                && !matches!(origin, Origin::Logger | Origin::Monitor | Origin::Bridge)
+            {
+                let resp = reserved_name_refusal(respond("10"));
+                let _ = tx.try_send(resp.to_wire());
                 return;
             }
 

@@ -305,6 +305,25 @@ fn check_name_owners_config(path: &std::path::Path, metadata: &std::fs::Metadata
     Ok(())
 }
 
+async fn stop_logger(mut handle: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
+        .await
+        .is_err()
+    {
+        tracing::warn!("History shutdown exceeded 2 seconds; aborting logger");
+        handle.abort();
+    }
+}
+
+async fn shutdown_signal() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("install SIGTERM handler");
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        _ = terminate.recv() => {},
+    }
+}
+
 #[cfg(test)]
 mod name_owner_config_tests {
     #[test]
@@ -338,21 +357,3 @@ mod name_owner_config_tests {
     }
 }
 
-async fn stop_logger(mut handle: tokio::task::JoinHandle<()>) {
-    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
-        .await
-        .is_err()
-    {
-        tracing::warn!("History shutdown exceeded 2 seconds; aborting logger");
-        handle.abort();
-    }
-}
-
-async fn shutdown_signal() {
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .expect("install SIGTERM handler");
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {},
-        _ = terminate.recv() => {},
-    }
-}
