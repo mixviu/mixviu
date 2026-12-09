@@ -34,6 +34,7 @@ fn finish($sid, $reason)
     $usage = {provider: env("PROVIDER_SHAPE"), model: $s.model, input_tokens: 0, output_tokens: 0,
       duration_ms: (monotonic() - $s.call_started) * 1000, status: "interrupted_usage_unknown"}
     $hook_ok = $http.hook("PROVIDER_USAGE_HOOK", $usage)
+    if not $hook_ok then update($sid, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "Usage hook failed; interrupted usage may be unrecorded."}}) end
     $s.usage = concat($s.usage, [$usage])
     update($sid, {sessionUpdate: "usage_update", _meta: {providerUsage: $usage}})
   end

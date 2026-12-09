@@ -48,7 +48,7 @@ fn call_model($q)
       {timeout: $q.timeout, idle_timeout: $q.timeout, max_redirects: 0})
     -- Never replay an ambiguous transport failure, or any received 5xx body.
     $quota = contains(lower($r.body ?? ""), "quota") or contains(lower($r.body ?? ""), "insufficient")
-    $retry = ($r.status == 429 and not $quota) or ($r.status >= 500 and $r.status <= 599 and ($r.body ?? "") == "") or ($r.status == 0 and $r.os_errno == 111)
+    $retry = ($r.status == 429 and not $quota) or ($r.status >= 500 and $r.status <= 599 and ($r.body ?? "") == "") or ($r.status == 0 and $r["os_errno"] == 111)
     if not $retry or $attempt == 2 then break end
     $delay = 0.1 * ($attempt + 1)
     try $delay = retry_delay($r.headers["retry-after"][0], $delay) catch $msg end

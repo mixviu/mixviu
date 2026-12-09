@@ -13,6 +13,7 @@ try
   for $i = 1 to 50
     send $name INFO timeout=0.2
     if $rc == 0 then $up = true; break end
+    if not process_alive($child) then break end
     sleep(0.02)
   end
   if not $up then die("provider citizen failed to start") end
