@@ -71,7 +71,7 @@ $icons = {
 }
 $INDEX_DIRS = ["scalable/apps", "symbolic/apps"]
 -- The mascot is pinned: a changed file must change this hash on purpose.
-$PINNED = {"logos/alien-cyclops.svg": "1a71179b840af4820057d4f23389e1f64ae772dd5c37c18f78bc6bac81c5dae9"}
+$PINNED = {"logos/alien-cyclops.svg": "f034dad45735711bd60239477347b884dcdb223c0b01a40fd03c03d0ff60adf2"}
 $hicolor_src = read_file($brand .. "/hicolor-index.theme")
 $mix_src = read_file($brand .. "/../icons/index.theme")
 check_index("hicolor-index.theme", $hicolor_src, $INDEX_DIRS)
