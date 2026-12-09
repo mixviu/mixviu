@@ -84,7 +84,11 @@ fn mail_commit_survives_failed_snapshots_and_poisoned_push_lock() {
     })
     .unwrap();
     assert_eq!(
-        store.get_email(TEST_ACCOUNT, item).unwrap().envelope.subject,
+        store
+            .get_email(TEST_ACCOUNT, item)
+            .unwrap()
+            .envelope
+            .subject,
         "lunch?"
     );
     assert!(changes.try_recv().is_err());
