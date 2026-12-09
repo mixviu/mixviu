@@ -53,7 +53,10 @@ fn wire_schedule($command,$args,$event,$purpose)
     $request_policy.check_request($command,$args)
   end
   if len(keys($wire_pending))>=512 then return wire_refuse("BUSY","Too many requests pending") end
-  if $command=="email.account.connect" then $wire_generations[$id]=($wire_generations[$id] ?? 0)+1;$wire_sessions=delete($wire_sessions,$id) end
+  if $command=="email.account.connect" then
+    $wire_generations[$id]=($wire_generations[$id] ?? 0)+1;$wire_sessions=delete($wire_sessions,$id)
+    if $id==$active then push_reset($id,time()) end
+  end
   $token=if $event!=nil then $event.headers["viu-call"] else nil end
   if $token!=nil and not viu_reply("hold",$token,{}) then return wire_refuse("BUSY","Request receipt unavailable") end
   $wire_sequence=$wire_sequence+1;$job="email-wire-"..to_string($wire_sequence)
@@ -79,6 +82,7 @@ fn wire_pump()
     if $job.purpose=="settings" and any(keys($wire_running),fn($id)=($wire_pending[$id] ?? {}).purpose=="settings") then return end
     if not wire_current($job) then
       $wire_waiting=slice($wire_waiting,1);$wire_pending=delete($wire_pending,$id)
+      if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       if $job.purpose=="bulk-ids" then selection_cancel($job.account) end
       if $job.purpose=="preview" then preview_completed($job,{rc:10,body:{message:"The account changed"}}) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"STALE_CONNECTION",message:"The account reconnected while this was pending; try again"}}) end
@@ -93,9 +97,12 @@ fn wire_pump()
       $accepted=false
     end
     $wire_waiting=slice($wire_waiting,1)
-    if $accepted then $wire_running[$id]=true
+    if $accepted then
+      $wire_running[$id]=true
+      if $job.args._push_epoch!=nil then push_started($job.args._push_epoch) end
     else
       $wire_pending=delete($wire_pending,$id)
+      if $job.args._push_epoch!=nil then push_finished($job.args._push_epoch) end
       if $job.token!=nil then viu_reply("finish",$job.token,{rc:10,body:{error_code:"SERVER",message:"Mail worker unavailable"}}) end
     end
   end
@@ -159,6 +166,11 @@ fn wire_session($update)
   composer_reconcile()
 end
 fn wire_completed($d)
+  $push_job=$wire_pending[$d.tag.owner.id]
+  wire_apply_completed($d)
+  if $push_job.args._push_epoch!=nil then push_finished($push_job.args._push_epoch) end
+end
+fn wire_apply_completed($d)
   global $wire_pending,$wire_sessions,$wire_views,$wire_data,$entries,$session,$boxes,$box,$rows,$total,$offset,$selected,$message,$reader,$account,$mailbox,$connected,$revision,$status,$mail_emails,$mail_selection,$mail_focus,$reader_markdown,$reader_detected,$reader_auto,$wire_running,$mail_form,$mail_everything
   $id=$d.tag.owner.id;$job=$wire_pending[$id]
   if $job==nil then wire_pump();return end

@@ -23,6 +23,7 @@ fn entry()
   raise("ACCOUNT","No configured account selected")
 end
 fn publish_email()
+  push_sync(if $fixture then nil else $active end,not $fixture and not $compose_only and $push_window_open and not $chrome.window_close and not $compose_owner_closing and $wire_sessions[$active]!=nil,time())
   $app_mode.save("email",$chrome.theme_choice.mode)
   composer_launch()
   if not $fixture then previews_sync() end
@@ -42,6 +43,7 @@ fn publish_email()
     $current=wire_entry($active);$state=$wire_views[$active] ?? {}
     $look.status=if $current==nil then "" else $current.name.." — "..(if $state.state=="ready" then "Connected" elif $state.state=="connecting" then "Connecting…" else "Not connected" end) end
     if $status!="" then $look.status=$look.status.." — "..$status end
+    if $push.state=="refused" then $look.status=$look.status.." — Live updates off: sign-in refused" end
     if $mail_settings.source=="missing" then $look.status=$look.status.." — Settings service not running: showing the saved accounts, read-only" end
   end
   $m=$frame.apply($m,$look)
@@ -81,6 +83,23 @@ fn send_request()
   return {operation_id:"email-"..fmt("%.0f",random(0,1000000000000)).."-"..fmt("%.0f",random(0,1000000000000)),account:$e.user,to:$recipients,subject:$draft.subject,text:$draft.text}
 end
 include "wire.mix"
+include "push.mix"
+$push_window_open=true
+fn push_now()
+  return time()
+end
+fn push_entry()
+  return wire_entry($push.account)
+end
+fn push_session()
+  return if $push_window_open and not $chrome.window_close and not $compose_owner_closing then $wire_sessions[$push.account] else nil end
+end
+fn push_start_catchup($epoch)
+  for $task in [["email.mailboxes","boxes",{}],["email.list","refresh-list",{mailbox:$box,offset:$offset}]]
+    $out=wire_start($task[0],merge($task[2],{account:$push.account,_push_epoch:$epoch}),nil,$task[1])
+    if $out.rc!=0 then push_finished($epoch) end
+  end
+end
 include "surface.mix"
 include "navigation.mix"
 include "selection.mix"
@@ -101,8 +120,8 @@ end
 on email.info
   $target=composer_target($event.args)
   if $target.rc!=0 then reply($target.rc,json_encode($target.body));return end
-  if not $fixture then reply(0,json_encode(composer_snapshot(surface_info(),$event.args.window)));return end
-  reply(0,json_encode({theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},fixture:$fixture,connected:$connected,busy:$busy,status:$status,accounts:map($entries,fn($e)={id:$e.id,label:$e.label,user:$e.user}),active:$active,server_accounts:if $session!=nil then $session.accounts else [] end,mailboxes:$boxes,mailbox:$box,rows:len($rows),total:$total,offset:$offset,selected:$selected,revision:$revision,draft:$draft,operation_id:if $submission!=nil then $submission.operation_id else nil end,receipt:$last_receipt}))
+  if not $fixture then reply(0,json_encode(composer_snapshot(merge(surface_info(),{push:{state:$push.state}}),$event.args.window)));return end
+  reply(0,json_encode({theme:{mode:$chrome.theme_choice.mode,effective:$chrome.theme_effective},fixture:$fixture,connected:$connected,busy:$busy,status:$status,push:{state:$push.state},accounts:map($entries,fn($e)={id:$e.id,label:$e.label,user:$e.user}),active:$active,server_accounts:if $session!=nil then $session.accounts else [] end,mailboxes:$boxes,mailbox:$box,rows:len($rows),total:$total,offset:$offset,selected:$selected,revision:$revision,draft:$draft,operation_id:if $submission!=nil then $submission.operation_id else nil end,receipt:$last_receipt}))
 end
 on email.message
   reply(0,json_encode($message))
@@ -221,6 +240,7 @@ fn apply_email($id,$origin)
   elif contains(["mail.junk","mail.not_junk"],$id) then
     return selection_act(if $id=="mail.junk" then "junk" else "not_junk" end)
   elif $id=="file.refresh" then
+    if not $fixture then push_rearm(time()) end
     if not $fixture then
       wire_start("email.mailboxes",{},nil,"boxes")
       if $box!="" then wire_start("email.list",{mailbox:$box,offset:$offset},nil,"refresh-list") end
@@ -330,6 +350,7 @@ on email.search.intent
 end
 on viu.timer
   $a=$event.args.value
+  if starts_with($a.kind ?? "","push-") then push_timer($a,time());publish_email();return end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
@@ -353,12 +374,14 @@ on email.compose.attachment.remove
   $out=composer_attachments("email.compose.attachment.remove",$event.args);publish_email();reply($out.rc,json_encode($out.body))
 end
 on viu.window.focused
+  if $event.args.window==nil and not $fixture then push_rearm(time()) end
   if $event.args.window!=nil then composer_focus($event.args.window) end
 end
 on viu.files.dropped
   mail_drop($event.args);publish_email()
 end
 on viu.window.close
+  if $event.args.window==nil then $push_window_open=false;push_reset(nil,time()) end
   composer_close($event.args.window);publish_email()
 end
 on viu.frame.close
@@ -453,6 +476,7 @@ end
 on email.refresh
   $id=$argument_policy.text($event.args,"account") ?? $active
   if wire_entry($id)==nil then reply(10,json_encode({error_code:"UNKNOWN_ACCOUNT",message:"No account "..to_string($id)}));return end
+  if $id==$active then push_rearm(time()) end
   wire_start("email.mailboxes",{account:$id},nil,"boxes")
   if $id==$active and $box!="" then wire_start("email.list",{account:$id,mailbox:$box,offset:$offset},nil,"refresh-list") end
   wire_start("email.calendars",{account:$id},nil,"parents");wire_start("email.books",{account:$id},nil,"parents")
@@ -562,4 +586,11 @@ on email.contacts.suggest
 end
 on email.print
   $r=wire_start("email.print",$event.args,$event);reply($r.rc,json_encode($r.body))
+end
+
+on viu.http.stream
+  push_event($event.args,time());publish_email()
+end
+on email.push.status
+  reply(0,json_encode(push_status()))
 end

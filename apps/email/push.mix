@@ -1,0 +1,151 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
+$email_protocol_transport={tokens:{},ambiguous:true}
+$push_protocol=require("protocol.mix")
+$push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false}
+fn push_state($state,$now)
+  global $push
+  if $push.state!=$state then $push.state=$state;$push.since=$now end
+end
+fn push_status()
+  return {account:$push.account,state:$push.state,since:$push.since,opened_at:$push.opened_at,reconnects:$push.reconnects,catchups:$push.catchups,last_error:$push.last_error}
+end
+fn push_close()
+  global $push
+  $old=$push.id;$push.id=nil
+  viu_timer("email-push-silence",nil,{})
+  viu_timer("email-push-reconnect",nil,{})
+  if $old!=nil then viu_http_stream_close($old) end
+end
+fn push_stop($state,$now)
+  push_close();push_state($state,$now)
+end
+fn push_reset($account,$now)
+  global $push
+  push_close()
+  $push.account=$account;$push.epoch=$push.epoch+1;$push.opened_at=nil
+  $push.wait=5000;$push.retry=0;$push.short=[];$push.refusals=0;$push.auth_wait=false
+  $push.phase="idle";$push.remaining=0;$push.again=false;$push.last_error=nil
+  push_state("off",$now)
+end
+fn push_silence()
+  viu_timer("email-push-silence",70000,{kind:"push-silence",id:$push.id,epoch:$push.epoch})
+end
+fn push_open($now)
+  global $push
+  if $push.account==nil or $push.id!=nil then return end
+  $s=push_session();$e=push_entry()
+  if $s==nil or $e==nil or $e.enabled==false then push_stop("off",$now);return end
+  if type(($s.raw ?? {}).eventSourceUrl)!="string" then push_stop("unsupported",$now);return end
+  $push.short=filter($push.short,fn($at)=$now-$at<3600)
+  if len($push.short)>=12 then push_stop("paused",$now);return end
+  $push.short=concat($push.short,[$now]);$push.opened_at=nil
+  try
+    $url=$push_protocol.expand_url($s.raw.eventSourceUrl,{types:"Mailbox,Email,EmailDelivery",closeafter:"no",ping:"30"})
+    $request=$push_protocol.request($e,$push_protocol.endpoint($e,$url),"GET","",$s.token)
+  catch $error
+    -- Endpoint/request validation failure is permanent; never retry a foreign origin.
+    $push.last_error=$push_protocol.redact("eventSourceUrl request refused",$e,$s)
+    push_stop("unsupported",$now);return
+  end
+  try
+    $push.id=viu_http_stream($request)
+    push_state("connecting",$now);push_silence()
+  catch $error
+    push_backoff($now,"event source connection failed")
+  end
+end
+fn push_sync($account,$enabled,$now)
+  if $push.account!=$account then push_reset($account,$now) end
+  if not $enabled then
+    if $push.state!="off" or $push.phase!="idle" then push_reset($account,$now) end
+    return
+  end
+  if $push.state=="off" then push_open($now) end
+end
+fn push_rearm($now)
+  global $push
+  if contains(["paused","refused","unsupported","off"],$push.state) then
+    $push.short=[];$push.refusals=0;$push.auth_wait=false;$push.wait=5000
+    push_open($now)
+  end
+end
+fn push_catchup()
+  global $push
+  if $push.phase=="queued" then return end
+  if $push.phase=="running" then $push.again=true;return end
+  $push.phase="queued";$push.remaining=2;$push.starting=true;$push.catchups=$push.catchups+1
+  push_start_catchup($push.epoch)
+  $push.starting=false
+  push_catchup_done()
+end
+fn push_started($epoch)
+  global $push
+  if $epoch==$push.epoch and $push.phase!="idle" then $push.phase="running" end
+end
+fn push_finished($epoch)
+  global $push
+  if $epoch!=$push.epoch or $push.phase=="idle" then return end
+  $push.remaining=$push.remaining-1
+  if not $push.starting then push_catchup_done() end
+end
+fn push_catchup_done()
+  global $push
+  if $push.remaining!=0 or $push.phase=="idle" then return end
+  $push.phase="idle"
+  if $push.auth_wait then
+    $push.auth_wait=false;push_open(push_now())
+  end
+  if $push.again then $push.again=false;push_catchup() end
+end
+fn push_backoff($now,$reason)
+  global $push
+  if $push.opened_at!=nil and $now-$push.opened_at>=300 then
+    $push.wait=5000
+    $push.short=slice($push.short,0,max(0,len($push.short)-1))
+  end
+  push_close()
+  -- Native reasons contain no server text. Redact anyway at the status boundary.
+  $push.last_error=$push_protocol.redact($reason,push_entry() ?? {},push_session() ?? {})
+  $delay=min(300000,max($push.wait,$push.retry));$push.wait=min(300000,$push.wait*2)
+  push_state("backoff",$now)
+  viu_timer("email-push-reconnect",$delay,{kind:"push-reconnect",epoch:$push.epoch})
+end
+fn push_event($event,$now)
+  global $push
+  if $push.id==nil or $event.id!=$push.id then return end
+  if contains(["open","event","alive"],$event.kind) then push_silence() end
+  if $event.kind=="open" then
+    if $event.status==401 then
+      push_close();$push.refusals=$push.refusals+1
+      if $push.refusals>1 then
+        $push.last_error="Live updates off: sign-in refused";push_stop("refused",$now)
+      else
+        push_state("connecting",$now);$push.auth_wait=true;push_catchup()
+      end
+    elif contains([403,404],$event.status) or lower(trim(split($event.content_type ?? "",";")[0]))!="text/event-stream" then
+      push_stop("unsupported",$now)
+    elif $event.status!=200 then push_backoff($now,"event source HTTP "..to_string($event.status))
+    else
+      $push.opened_at=$now;$push.last_error=nil;push_state("live",$now);push_catchup()
+    end
+  elif $event.kind=="closed" then push_backoff($now,$event.reason ?? "closed")
+  elif $event.kind=="event" then
+    if type($event.retry)=="number" and $event.retry>=0 then $push.retry=min(300000,$event.retry) end
+    if $event.event=="state" then
+      try
+        $change=json_parse($event.data)
+        if type($change.changed)=="map" and contains(keys($change.changed),(push_session() ?? {}).account) then push_catchup() end
+      catch $invalid
+        -- Malformed or unrelated notifications never change mail data.
+      end
+    end
+  end
+end
+fn push_timer($a,$now)
+  global $push
+  if $a.epoch!=$push.epoch then return end
+  if $a.kind=="push-silence" and $a.id==$push.id and $push.id!=nil then push_backoff($now,"event source silence")
+  elif $a.kind=="push-reconnect" and $push.state=="backoff" then $push.reconnects=$push.reconnects+1;push_open($now) end
+end
