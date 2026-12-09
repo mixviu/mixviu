@@ -275,6 +275,9 @@ pub struct NodedConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub account: Option<String>,
+    /// Fixed legacy service registration owners; not command authority.
+    #[serde(deserialize_with = "name_owners")]
+    pub name_owners: std::collections::BTreeMap<String, String>,
     /// BROKER-019 pending grants per Term; may lower the initial cap of 32.
     pub pending_grants_per_parent: usize,
     pub mesh_config: Option<String>,
@@ -300,6 +303,35 @@ pub enum LegacyTransport {
 #[cfg(test)]
 mod legacy_tests {
     use super::*;
+    #[test]
+    fn registration_owners_are_optional_and_validated() {
+        assert!(
+            serde_json::from_value::<NodedConfig>(serde_json::json!({}))
+                .unwrap()
+                .name_owners
+                .is_empty()
+        );
+        for owners in [
+            serde_json::json!({}),
+            serde_json::json!({"maild": "maild", "webd": "web-user"}),
+        ] {
+            let parsed: NodedConfig =
+                serde_json::from_value(serde_json::json!({"name_owners": owners})).unwrap();
+            assert_eq!(serde_json::to_value(parsed).unwrap()["name_owners"], owners);
+        }
+        for owners in [
+            serde_json::json!({"X": "maild"}),
+            serde_json::json!({"maild": ""}),
+            serde_json::json!({"maild": "bad:name"}),
+            serde_json::json!({"maild": 7}),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<NodedConfig>(serde_json::json!({"name_owners": owners}))
+                    .is_err()
+            );
+        }
+    }
     #[test]
     fn legacy_transport_is_restart_only_and_strictly_typed() {
         let absent: NodedConfig = serde_json::from_value(serde_json::json!({})).unwrap();
@@ -388,6 +420,42 @@ fn absolute_unix_socket<'de, D: serde::Deserializer<'de>>(
     Ok(path)
 }
 
+/// SPEC 10 service-name grammar, shared by configuration and registration.
+pub fn valid_service_name(name: &str) -> bool {
+    (2..=31).contains(&name.len())
+        && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn name_owners<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let owners = std::collections::BTreeMap::<String, String>::deserialize(deserializer)?;
+    for (name, account) in &owners {
+        if !valid_service_name(name) {
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid service name {name:?}"
+            )));
+        }
+        if account.is_empty()
+            || !account
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !account
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid account name {account:?}"
+            )));
+        }
+    }
+    Ok(owners)
+}
+
 fn broker_account_name<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
@@ -416,6 +484,7 @@ impl Default for NodedConfig {
             tls: NodedTls::default(),
             unix_socket: None,
             account: None,
+            name_owners: Default::default(),
             pending_grants_per_parent: 32,
             mesh_config: None,
             admission: AdmissionMode::Off,

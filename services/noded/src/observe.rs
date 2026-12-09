@@ -72,6 +72,7 @@ impl BodyMode {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Observation<'a> {
+    registration_refusal: Option<&'a crate::noded::RegistrationRefusal>,
     class: TrafficClass,
     pub direction: Direction,
     pub outcome: Outcome,
@@ -94,6 +95,7 @@ impl<'a> Observation<'a> {
     ) -> Self {
         Self {
             class: TrafficClass::command(message),
+            registration_refusal: None,
             direction,
             outcome,
             message,
@@ -114,6 +116,7 @@ impl<'a> Observation<'a> {
     ) -> Self {
         Self {
             class: TrafficClass::command(message),
+            registration_refusal: None,
             direction,
             outcome,
             message,
@@ -125,6 +128,14 @@ impl<'a> Observation<'a> {
 
     pub(crate) fn with_peer(mut self, peer: &'a str) -> Self {
         self.peer = Some(peer);
+        self
+    }
+
+    pub(crate) fn with_registration_refusal(
+        mut self,
+        refusal: &'a crate::noded::RegistrationRefusal,
+    ) -> Self {
+        self.registration_refusal = Some(refusal);
         self
     }
 
@@ -172,6 +183,8 @@ struct StartResponse<'a> {
 
 #[derive(Clone, Debug, Serialize)]
 struct EventBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    registration_refusal: Option<crate::noded::RegistrationRefusal>,
     #[serde(skip_serializing_if = "Option::is_none")]
     class: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -914,6 +927,7 @@ fn projected_metadata_event(
         ),
     };
     EventBody {
+        registration_refusal: observation.registration_refusal.cloned(),
         class: projected.as_ref().and_then(|p| {
             if p.unlisted_identity {
                 Some("unlisted-identity")
