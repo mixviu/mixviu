@@ -194,7 +194,7 @@ pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
                 .write(true)
                 .create_new(true)
                 .mode(0o600)
-                .open(path)
+                .open(&path)
                 .map_err(|_| {
                     error("Cannot create HTTP response file (an existing file is never replaced)")
                 })?;
