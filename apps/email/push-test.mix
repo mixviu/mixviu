@@ -10,11 +10,13 @@ fn publish_email()
 end
 $test_entry={url:"https://example.test",user:"person@example.test"}
 $test_session={account:"a",token:"secret-token",raw:{eventSourceUrl:"https://example.test/events?types={types}&closeafter={closeafter}&ping={ping}"}}
+-- lint: ignore MIX-W2313
 fn viu_http_stream($request)
   global $requests
   push($requests,$request)
   return "http-"..to_string(len($requests))
 end
+-- lint: ignore MIX-W2313
 fn viu_http_stream_close($id)
   global $closed
   push($closed,$id)
