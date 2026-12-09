@@ -237,6 +237,7 @@ async fn push_imap_wire_append_copy_move_expunge() {
     }
     assert!(line(&mut io).await.starts_with("* OK"));
     command(&mut io, "LOGIN alice@example.com password").await;
+    command(&mut io, "CREATE Moved").await;
     command(&mut io, "SELECT INBOX").await;
     let mut events = f.events("types=*&ping=0").await;
     let body =
@@ -264,7 +265,9 @@ async fn push_imap_wire_append_copy_move_expunge() {
     );
     assert_eq!(changed["Email"], changed["EmailDelivery"]);
     events.quiet().await;
-    for cmd in ["COPY 1 Archive", "MOVE 1 Archive"] {
+    // COPY preserves item identity; MOVE needs a destination that does not
+    // already contain that item, so exercise the two commits separately.
+    for cmd in ["COPY 1 Archive", "MOVE 1 Moved"] {
         command(&mut io, cmd).await;
         let changed = events.state().await;
         assert!(changed.get("EmailDelivery").is_none(), "{cmd}");
