@@ -329,6 +329,7 @@ async fn portal_native_stack_mapping_lifecycle_and_loss() {
             state_dir: None,
             binding,
             screencast: None,
+            notifications: None,
             filechooser: Some((bridge, outcome_rx)),
         },
         received,

@@ -18,3 +18,20 @@ Documentation: <https://mixos.dev/portald/> — source [`docs/portald/README.md`
 portald writes no toolkit files. GTK and Qt follow settingsd through
 [`services/exportd`](../exportd/gtkqt.md); with
 `appearance.export_toolkits` false the portal states no preference.
+
+## Notifications
+
+On the same session connection, portald owns `org.freedesktop.Notifications`
+and serves `/org/freedesktop/Notifications` (specification 1.2), forwarding
+Notify and CloseNotification to notifyd through the native `notify` citizen.
+An existing notification owner is logged and the portal continues.
+Capabilities are `actions` and `body`: body text passes through as given.
+The first four action pairs are retained; empty labels use the key. Positive
+timeouts are capped at 24 hours; zero and -1 use notifyd defaults.
+
+IDs are private to portald and replacement and close require the creating
+D-Bus sender. ActionInvoked and NotificationClosed are unicast to that sender.
+Mappings are removed on settlement or sender disconnect, with limits of 256
+per sender and 1024 total. notifyd failures return errors naming notifyd.
+Summary and body text are never logged. A 30-second sweep recovers missed
+outcomes and sender departures; native Bus reconnect retires old mappings.
