@@ -11,7 +11,7 @@
 //!
 //! This is HALF of a revocation: it kills the cookie path only. The
 //! maild bearer path is killed by `maild.accounts.revoke_tokens`. The
-//! unified revocation script (`_bin/revoke_account.mix` in the mixos
+//! unified revocation script (`_bin/revoke_account.mix` in the mix
 //! hub) composes both so an operator can't do half a revocation — call
 //! that, not this command alone (see the `session.rs` module doc).
 //!

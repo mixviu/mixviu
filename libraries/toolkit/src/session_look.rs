@@ -362,7 +362,7 @@ mod tests {
     fn live_corner_style_updates_fields_and_client_mask_on_the_same_context() {
         use settings::view::View;
         let ctx = egui::Context::default();
-        for scheme in ["breeze", "mixos"] {
+        for scheme in ["breeze", "mix"] {
             for roundness in ["round", "square", "round"] {
                 let values = std::collections::BTreeMap::from([
                     ("appearance.scheme".into(), scheme.into()),

@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Mix is an ARexx-inspired, Bus-native shell and scripting language, implemented in pure Rust. It is the orchestration control surface for the mixos substrate:…">
+    <meta name="description" content="Mix is an ARexx-inspired, Bus-native shell and scripting language, implemented in pure Rust. It is the orchestration control surface for the mix substrate:…">
     <!-- Favicons from share/brand: the SVG follows the visitor's light/dark preference. -->
     <link rel="icon" href="/favicon.ico?v=400d5816f3" sizes="any">
     <link rel="icon" type="image/svg+xml" href="/_web/favicon.svg?v=4eb2d64677">
@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -299,7 +299,7 @@ is silently dropped — and it lights up unchanged when a broker appears (more i
 <li><strong>A Bus citizen.</strong> <code>mix --serve service.mix</code> runs a script as a supervised, mesh-registered daemon. A script with one <code>on</code> handler is a complete service. See <a href="/mix/serve/">serving as a citizen</a>.</li>
 </ul>
 <p>Mix is <strong>pure Rust</strong> — no Lua, no embedded VM from another stack. Lexer → parser
-→ evaluator all live in the <code>mixos-lib-mix</code> crate.</p>
+→ evaluator all live in the <code>mix-lib-mix</code> crate.</p>
 <h2 id="why-it-exists">Why it exists</h2>
 <p>Controlling systems across many machines normally means stitching together a
 stack of separate tools: shell scripts, SSH, Ansible, REST/gRPC clients, message
@@ -325,14 +325,14 @@ addressable message port, and one REXX script could orchestrate across all of
 them. Mix updates that model for a WireGuard mesh and Rust-native daemons —
 every service is a Bus-addressable port, one Mix script orchestrates across the
 mesh.</p>
-<p>Mix was created inside the <strong>mixos</strong> project as its scripting language and
+<p>Mix was created inside the <strong>mix</strong> project as its scripting language and
 shell. An earlier sketch built the same role on Lua (via <code>mlua</code>); that approach
 was <strong>deprecated and fully removed</strong> once the pure-Rust interpreter reached
-parity. Mix now occupies that role exclusively across the mixos stack.</p>
+parity. Mix now occupies that role exclusively across the mix stack.</p>
 <p>It ships as two crates that version in lockstep (a third workspace member,
 <code>mix-bench</code>, is a development-only benchmark harness):</p>
 <table><thead><tr><th>Crate</th><th>What it is</th></tr></thead><tbody>
-<tr><td><strong><code>mixos-lib-mix</code></strong></td><td>The interpreter library — lexer, parser, evaluator, builtins, value model. Pure Rust, with the shared paths resolver; feature-gated capabilities (<code>json</code>, <code>regex</code>, <code>toml</code>, <code>datetime</code>, <code>url</code>, <code>crypto</code>, <code>http</code>, <code>sqlite</code>, <code>dkim</code>, <code>markdown</code>, <code>datastar</code>).</td></tr>
+<tr><td><strong><code>mix-lib-mix</code></strong></td><td>The interpreter library — lexer, parser, evaluator, builtins, value model. Pure Rust, with the shared paths resolver; feature-gated capabilities (<code>json</code>, <code>regex</code>, <code>toml</code>, <code>datetime</code>, <code>url</code>, <code>crypto</code>, <code>http</code>, <code>sqlite</code>, <code>dkim</code>, <code>markdown</code>, <code>datastar</code>).</td></tr>
 <tr><td><strong><code>mix-shell</code></strong></td><td>The shell behind the <code>mix</code> binary (built by <code>engines/mix</code>) — REPL, shell layer, Bus wiring, the <code>--serve</code> supervised-citizen runtime, and the <code>mix man</code>/<code>help</code>/<code>what</code> meta-commands.</td></tr>
 </tbody></table>
 <p>A standalone <code>mix</code> install runs as a normal scripting shell. When a Bus broker

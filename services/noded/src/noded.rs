@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! noded module — WebSocket message broker for the mixos appmesh.
+//! noded module — WebSocket message broker for the mix appmesh.
 //!
 //! Routes Bus messages between local services and bridges to remote
 //! mesh nodes over WireGuard.
@@ -1348,7 +1348,7 @@ async fn serve(
 
     let started = Instant::now();
     let started_at = datetime::Utc::now().to_rfc3339_opts(datetime::SecondsFormat::Secs, true);
-    let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| "mixos_noded=info".to_string());
+    let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| "mix_noded=info".to_string());
 
     let spec_dir_arc = spec_dir.map(Arc::new);
     let change_bus = crate::props::ChangeBus::new(broker.clone());
@@ -4193,7 +4193,7 @@ async fn dispatch_notifications(_state: &AppState, notices: &[Notification]) {
 ///   header is **removed entirely** rather than rewritten to the
 ///   synthesised `anon-*` id. Two reasons:
 ///   1. The receiving service's `PeerIdentity::service_name` is set
-///      from `IncomingCommand.from` (e.g. `mixos-maild::bus::mod`'s
+///      from `IncomingCommand.from` (e.g. `mix-maild::bus::mod`'s
 ///      `dispatch_props`); leaving an `anon-*` string there would
 ///      look like a registered service to `service_name`-keyed auth
 ///      policies and to the C10c granter's `target_peer` derivation.
@@ -6863,18 +6863,18 @@ pub(crate) mod tests {
         let b64 = base64::engine::general_purpose::STANDARD;
         assert!(load_d2_seed(std::path::Path::new("/nonexistent/d2.seed")).is_none());
         let dir = std::env::temp_dir();
-        let good = dir.join("mixos_test_d2_good.seed");
+        let good = dir.join("mix_test_d2_good.seed");
         std::fs::write(&good, b64.encode([7u8; 32])).unwrap();
         assert_eq!(
             load_d2_seed(&good),
             Some(mesh::seed::D2Seed::new([7u8; 32]))
         );
         std::fs::remove_file(&good).ok();
-        let short = dir.join("mixos_test_d2_short.seed");
+        let short = dir.join("mix_test_d2_short.seed");
         std::fs::write(&short, b64.encode([7u8; 16])).unwrap();
         assert!(load_d2_seed(&short).is_none());
         std::fs::remove_file(&short).ok();
-        let bad = dir.join("mixos_test_d2_bad.seed");
+        let bad = dir.join("mix_test_d2_bad.seed");
         std::fs::write(&bad, "!!! not base64 !!!").unwrap();
         assert!(load_d2_seed(&bad).is_none());
         std::fs::remove_file(&bad).ok();

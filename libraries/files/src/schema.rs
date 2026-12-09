@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The per-corpus `index.db` schema (design §5) as constants. The daemon
-//! (`mixos-filesd`) executes this via the mds migration discipline
+//! (`mix-filesd`) executes this via the mds migration discipline
 //! (`PRAGMA user_version` + `application_id` magic); this crate stays
 //! rusqlite-free so it remains pure-logic and `--no-default-features` testable.
 //!

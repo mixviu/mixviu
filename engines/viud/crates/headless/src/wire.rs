@@ -310,7 +310,7 @@ fn virtual_output(index: usize) -> Output {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "MixOS".into(),
+            make: "Mix".into(),
             model: "Headless".into(),
             serial_number: name,
         },

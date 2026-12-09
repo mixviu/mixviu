@@ -23,7 +23,7 @@
 //! ratify")
 //!
 //! ```text
-//! "mixos-d2-admit-v1" ‖ mesh_fqdn ‖ claimed_source_node ‖
+//! "mix-d2-admit-v1" ‖ mesh_fqdn ‖ claimed_source_node ‖
 //!     verifying_broker_node ‖ inventory_epoch ‖ session_id ‖
 //!     server_nonce ‖ client_ephemeral ‖ channel_binding_hash
 //! ```
@@ -75,13 +75,13 @@ use crate::sig::{SigError, sign_ed25519, verify_ed25519};
 
 /// Domain-separation tag for the D2 admission signature (§9a). A bump here is
 /// a `schema_version` change, never an in-payload choice.
-pub const ADMIT_DOMAIN_V1: &str = "mixos-d2-admit-v1";
+pub const ADMIT_DOMAIN_V1: &str = "mix-d2-admit-v1";
 /// The credential `kind` that authorises D2 admission (§6.1).
 pub const D2_CRED_KIND: &str = "d2";
 /// Dedicated, independently rotated TLS transport credential.
 pub const BUS_TLS_CRED_KIND: &str = "bus-tls";
 /// The credential `kind` that carries the D0 WireGuard transport key (§6.1) —
-/// the X25519 public key `mixos-wgd` derives its intended kernel peer set
+/// the X25519 public key `mix-wgd` derives its intended kernel peer set
 /// from. Consumed by the WG control plane, never by D2 admission.
 pub const WG_CRED_KIND: &str = "wg";
 
@@ -230,7 +230,7 @@ fn select_signing_pubkeys(member: &Value, current_epoch: u64, kind: &str) -> Vec
 /// (§6.1) instead of the D2 admission one.
 ///
 /// This is the single audited parse site for turning an opaque signed-inventory
-/// member record into its WireGuard public identity, so `mixos-wgd`'s
+/// member record into its WireGuard public identity, so `mix-wgd`'s
 /// derive-from-inventory path (and any future consumer, e.g. dnsd synthesising
 /// peer DNS) share one credential-selection semantics rather than each
 /// re-walking the untyped `credentials[]` JSON. A member in a **rotation
@@ -238,7 +238,7 @@ fn select_signing_pubkeys(member: &Value, current_epoch: u64, kind: &str) -> Vec
 /// as an accepted transport identity for that member at this epoch.
 ///
 /// Returns raw X25519 bytes (base64-decoded); the caller reconstructs a typed
-/// `WgPublicKey` (e.g. `mixos_wg::WgPublicKey::from_base64` after re-encoding,
+/// `WgPublicKey` (e.g. `mix_wg::WgPublicKey::from_base64` after re-encoding,
 /// or a `from_bytes` constructor). Bytes — not the base64 string — so the
 /// selection semantics are byte-identical to the d2 path and a downstream
 /// dedup/diff keys on canonical 32-byte values, not on base64 spelling.

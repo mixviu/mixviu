@@ -5,11 +5,11 @@ on job.run
   try
     $comp=$event.args.comp
     if not port_exists($comp) then $out=$show.unavailable();reply($out.rc,json_encode($out.body));return end
-    send $comp "comp.window.wait" body={match:{app_id:"dev.mixos.prefs"},until:"mapped",timeout_ms:10000} timeout=12
+    send $comp "comp.window.wait" body={match:{app_id:"dev.mix.prefs"},until:"mapped",timeout_ms:10000} timeout=12
     if $rc!=0 then raise("SHOW",to_string($result)) end
     send $comp "comp.windows.list" body={} timeout=5
     if $rc!=0 then raise("SHOW",to_string($result)) end
-    $window=filter($reply.windows,fn($w)=$w.app_id=="dev.mixos.prefs" and $w.pid==pid())[0]
+    $window=filter($reply.windows,fn($w)=$w.app_id=="dev.mix.prefs" and $w.pid==pid())[0]
     if $window==nil then raise("SHOW","window not known to viud") end
     $target={id:$window.id,generation:$window.generation}
     send $comp "comp.window.restore" body=$target timeout=5

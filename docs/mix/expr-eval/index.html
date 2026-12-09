@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -241,7 +241,7 @@
 <p>Sometimes a host doesn't want to <em>run a Mix program</em> — it wants to
 <em>evaluate one Mix expression</em>: a scene host resolving a binding like
 <code>$model.a * 2</code>, a config layer computing a default, a template filling a
-field from preset values. For that, <code>mixos-lib-mix</code> exposes
+field from preset values. For that, <code>mix-lib-mix</code> exposes
 <code>eval_expr_string</code> — a synchronous entry point that evaluates <strong>exactly
 one expression</strong> under an optional capability policy and the standard
 eval limits, rejecting everything that isn't a pure expression shape
@@ -252,7 +252,7 @@ single-expression, static deny and depth checks without evaluation. Hosts
 can reject invalid bindings at compile time without constructing an evaluator
 or running builtins. Runtime errors such as division by zero remain evaluation
 errors; this check does not predict values or enforce a host capability policy.</p>
-<pre><code class="language-rust">use mixos_lib_mix::{
+<pre><code class="language-rust">use mix_lib_mix::{
     eval_expr_string, CategoryAllowList, EvalLimits, IndexMap, Value,
 };
 

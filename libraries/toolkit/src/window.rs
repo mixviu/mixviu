@@ -10,7 +10,7 @@ mod tests {
 
     #[test]
     fn app_minima_fit_a_quarter_tile() {
-        let viewport = crate::titlebar::viewport("dev.mixos.example", "Example");
+        let viewport = crate::titlebar::viewport("dev.mix.example", "Example");
         assert_eq!(viewport.min_inner_size, Some(egui::Vec2::from(MIN_SIZE)));
         let minimum = viewport.min_inner_size.unwrap();
         assert!(minimum.x <= 640.0 && minimum.y <= 320.0);

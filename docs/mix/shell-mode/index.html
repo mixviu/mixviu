@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -321,7 +321,7 @@ known compatibility edge of whole-file-first sourcing.</p>
 <tr><td>a <code>$</code>-led line (<code>$x = 1</code>)</td><td>Mix (with a shell-chain fallback)</td></tr>
 <tr><td>a shell builtin (<code>cd</code>, <code>exit</code>, <code>which</code>, <code>mix</code>, …)</td><td>shell dispatch</td></tr>
 <tr><td>a <strong>defined <a href="/mix/functions/">function</a></strong> invoked bareword (<code>sc restart nginx</code>)</td><td>Mix — a command-style call <code>sc("restart", "nginx")</code></td></tr>
-<tr><td>a tight-hyphenated command head (<code>mixos-comp</code>, <code>systemd-nspawn</code>)</td><td>shell dispatch, even when missing from <code>$PATH</code>; a missing command reports its complete name</td></tr>
+<tr><td>a tight-hyphenated command head (<code>mix-comp</code>, <code>systemd-nspawn</code>)</td><td>shell dispatch, even when missing from <code>$PATH</code>; a missing command reports its complete name</td></tr>
 <tr><td>found on <code>$PATH</code>, or an absolute/relative path</td><td>shell dispatch</td></tr>
 <tr><td>none of the above, but parses as a Mix expression</td><td>Mix</td></tr>
 <tr><td>none of the above and a command-like head</td><td>shell dispatch (so you get the familiar <code>No such file or directory</code>, exit 127)</td></tr>

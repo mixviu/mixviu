@@ -6,7 +6,7 @@
 //!
 //! Contract: keep upstream's multi-chunk line assembly
 //! and `MAX_LINE_LEN`; newline scanning is plain byte scanning (no dependency on
-//! `mixos-edit-core`); spans are owned (`Vec<Span>`), so callers never see the
+//! `mix-edit-core`); spans are owned (`Vec<Span>`), so callers never see the
 //! vendored arena types.
 //!
 //! Adaptations from upstream, beyond the `LineSource` swap:

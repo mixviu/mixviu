@@ -114,7 +114,7 @@ impl JmapHandler for WebdJmapHandler {
             let method_calls: Vec<serde_json::Value> = calls
                 .iter()
                 .map(|c| {
-                    // Fallible since mixos-lib-mix 0.21.0: non-finite numbers
+                    // Fallible since mix-lib-mix 0.21.0: non-finite numbers
                     // have no JSON representation — a catchable jmap() error,
                     // never a silently-mangled request.
                     let args = mix_to_json(&c.args).map_err(|e| {

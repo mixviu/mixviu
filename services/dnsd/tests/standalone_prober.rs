@@ -15,7 +15,7 @@
 //! Under `cargo test -p dnsd --no-default-features` the binary
 //! exercised is the standalone build — the goal-(c) path this prober
 //! is the acceptance witness for. Post-P2-C the *default* build is the
-//! mesh citizen (the `mixos` feature is no longer empty-bodied), so
+//! mesh citizen (the `mix` feature is no longer empty-bodied), so
 //! the two builds are NOT byte-identical and the prober deliberately
 //! pins `--no-default-features`. The surviving invariant it backs is
 //! "the standalone serve path is the committed P1 source **verbatim**,

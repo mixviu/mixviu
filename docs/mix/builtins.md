@@ -7,7 +7,7 @@ a scoped line callback with early stop, independent idle and whole-call
 timeouts, and partial-byte diagnostics. The same `idle_timeout` option is
 available on `http_get`, `http_post` and `http_request`.
 
-Some builtins are feature-gated on the `mixos-lib-mix` crate (`json`, `regex`, `toml`, `yaml`, `datetime`, `url`, `crypto`, `http`, `sqlite`, `archive`, `dkim`, `markdown`, `datastar`, `xml`, `mime`) so embedders can pull only what they need — the `mix` binary turns them all on.
+Some builtins are feature-gated on the `mix-lib-mix` crate (`json`, `regex`, `toml`, `yaml`, `datetime`, `url`, `crypto`, `http`, `sqlite`, `archive`, `dkim`, `markdown`, `datastar`, `xml`, `mime`) so embedders can pull only what they need — the `mix` binary turns them all on.
 
 ## Machine-readable discovery (metadata_schema 1)
 

@@ -307,7 +307,7 @@ mod tests {
             let mut f = frame();
             f.maximised = true;
             let mut maxima = Vec::new();
-            runtime().block_on(f.restore("dev.mixos.example", |command, args| {
+            runtime().block_on(f.restore("dev.mix.example", |command, args| {
                 let reply = if command == "comp.windows.list" {
                     json!({"windows":[window()]})
                 } else if command == "comp.window.maximize" {
@@ -348,7 +348,7 @@ mod tests {
         let mut other = window();
         other["pid"] = json!(u64::from(std::process::id()) + 1);
         other["id"] = json!(99);
-        runtime().block_on(frame().restore("dev.mixos.example", |command, args| {
+        runtime().block_on(frame().restore("dev.mix.example", |command, args| {
             if command == "comp.window.wait" {
                 assert_eq!(args["match"]["pid"], std::process::id());
             }
@@ -370,7 +370,7 @@ mod tests {
         other["pid"] = json!(u64::from(std::process::id()) + 1);
         other["id"] = json!(99);
         let mut placed = false;
-        runtime().block_on(frame().restore_with_events("dev.mixos.example", |command, args| {
+        runtime().block_on(frame().restore_with_events("dev.mix.example", |command, args| {
             let reply = if command == "comp.windows.list" {
                 json!({"windows": if mapped.get() { vec![other.clone(), window()] } else { vec![other.clone()] }})
             } else if command == "comp.window.wait" && args["match"].get("pid").is_some() {
@@ -399,7 +399,7 @@ mod tests {
         }
     }
     fn window() -> Value {
-        json!({"id":7,"generation":3,"app_id":"dev.mixos.example","pid":std::process::id(),
+        json!({"id":7,"generation":3,"app_id":"dev.mix.example","pid":std::process::id(),
             "output":"o_main","workspace":2,"x":1930.0,"y":20.0,"width":920.0,"height":620.0,
             "window_x":1940.0,"window_y":30.0,"window_width":900.0,"window_height":600.0})
     }
@@ -415,7 +415,7 @@ mod tests {
             let mut frame = frame();
             frame.maximised = maximised;
             let mut calls = Vec::new();
-            runtime().block_on(frame.restore("dev.mixos.example", |command, args| {
+            runtime().block_on(frame.restore("dev.mix.example", |command, args| {
                 calls.push((command, args));
                 std::future::ready(Some(if command == "comp.windows.list" {
                     json!({"windows":[window()]})
@@ -461,7 +461,7 @@ mod tests {
                 "missing_workspace",
             ] {
                 let mut count = 0;
-                runtime().block_on(frame().restore("dev.mixos.example", |command, _| {
+                runtime().block_on(frame().restore("dev.mix.example", |command, _| {
                     let at = count;
                     count += 1;
                     std::future::ready(if at == refused {
@@ -481,13 +481,13 @@ mod tests {
     #[test]
     fn no_comp_or_no_saved_placement_makes_no_mutating_calls() {
         let mut calls = Vec::new();
-        runtime().block_on(frame().restore("dev.mixos.example", |command, _| {
+        runtime().block_on(frame().restore("dev.mix.example", |command, _| {
             calls.push(command);
             std::future::ready(None)
         }));
         assert_eq!(calls, ["comp.windows.list"]);
         calls.clear();
-        runtime().block_on(Frame::default().restore("dev.mixos.example", |command, _| {
+        runtime().block_on(Frame::default().restore("dev.mix.example", |command, _| {
             calls.push(command);
             std::future::ready(None)
         }));
@@ -506,7 +506,7 @@ mod tests {
                 let mut moves = 0;
                 let mut f = frame();
                 f.maximised = maximised;
-                runtime().block_on(f.restore("dev.mixos.example", |command, args| {
+                runtime().block_on(f.restore("dev.mix.example", |command, args| {
                     let answer = if command == "comp.windows.list" {
                         let mut w = window();
                         w["workspace"] = json!(3);
@@ -561,7 +561,7 @@ mod tests {
     fn exit_reads_geometry_in_output_local_coordinates() {
         let mut f = Frame::default();
         let mut calls = Vec::new();
-        runtime().block_on(f.capture_exit("dev.mixos.example", |command, args| {
+        runtime().block_on(f.capture_exit("dev.mix.example", |command, args| {
             calls.push((command, args));
             std::future::ready(Some(if command == "comp.windows.list" {
                 json!({"windows":[window()]})

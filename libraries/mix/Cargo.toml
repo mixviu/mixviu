@@ -207,7 +207,7 @@ serde_json.workspace = true
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "test-util", "net", "io-util"] }
 mix = { path = ".", package = "lib-mix", features = ["json", "regex", "toml", "datetime", "url", "crypto", "http", "sqlite", "tokio-sleep", "datastar", "xml", "yaml", "ws", "mime", "archive", "dns"] }
 # Property-based testing for the lexer/parser (P1 of the mix tokenizer
-# fuzz/property corpus — _doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos
+# fuzz/property corpus — _doc/planned/mix-tokenizer-fuzz-corpus.md in the mix
 # hub). Test-only; never linked into the shipped library.
 proptest = "1"
 

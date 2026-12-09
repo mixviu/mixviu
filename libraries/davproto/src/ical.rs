@@ -19,7 +19,7 @@ use icalendar::{
 /// lossless round-trip (alarms, RRULE, X-props the v1 mapper doesn't
 /// model survive); JSCalendar objects created via JMAP have no such key
 /// and are emitted from their fields.
-pub const RAW_ICAL_KEY: &str = "mixos:rawICalendar";
+pub const RAW_ICAL_KEY: &str = "mix:rawICalendar";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -82,7 +82,7 @@ pub fn event_to_ics(
 
     let mut cal = Calendar::new();
     cal.push(event);
-    cal.name("MixOS");
+    cal.name("Mix");
     Ok(cal.done().to_string())
 }
 

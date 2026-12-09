@@ -1039,7 +1039,7 @@ fn push_through_path(
 ///
 /// This is the **neutral language-level event type**. Mix is a reusable
 /// scripting language and not every host of `mix` will be
-/// `mixos-noded` — a future host could be a test harness, a standalone CLI
+/// `mix-noded` — a future host could be a test harness, a standalone CLI
 /// tool, a different message bus, or something that doesn't yet exist. The
 /// trait boundary between `lib-mix` and its event source is the interface
 /// that lets alternative hosts plug in their own event stream implementations,
@@ -1788,7 +1788,7 @@ pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// [`Evaluator::set_db_handler`].
 ///
 /// Methods are **async** (returning a [`DbFuture`]) on purpose: an
-/// in-process embedder (e.g. `mixos-webd`'s trusted handler) binds the
+/// in-process embedder (e.g. `mix-webd`'s trusted handler) binds the
 /// handler to a local `Connection` and resolves immediately, while an
 /// out-of-process worker can implement the same trait by RPC-ing the
 /// query back to its host — **the Mix script is identical either way**.
@@ -1835,7 +1835,7 @@ pub struct JmapCall {
 /// [`Evaluator::set_jmap_handler`].
 ///
 /// Async (returning a [`JmapFuture`]) for the same reason as
-/// [`DbHandler`]: an in-process embedder (e.g. `mixos-webd`) resolves it
+/// [`DbHandler`]: an in-process embedder (e.g. `mix-webd`) resolves it
 /// over its HTTP client to the vhost's configured maild upstream, while
 /// an out-of-process worker could RPC it — **the Mix script is identical
 /// either way**. Gated by [`crate::builtins::CapabilityClass::Jmap`], so
@@ -1890,7 +1890,7 @@ pub type BusCallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 ///
 /// This is deliberately NOT [`BusHandler`] (`send`/`emit`): a sandboxed web
 /// handler must not get the raw broker. Instead the embedder (e.g.
-/// `mixos-webd`) bounds **which commands** are reachable (a per-route
+/// `mix-webd`) bounds **which commands** are reachable (a per-route
 /// exact-command allowlist) and injects the **delegation envelope** (the
 /// authenticated actor, vhost, route_id, csrf flag) from TRUSTED request
 /// state — the Mix script supplies only `command` + `args` and can name no
@@ -2204,7 +2204,7 @@ pub trait BusHandler {
     /// inbound command, `id` correlates the response, `rc` is the Bus
     /// return code, `body` the payload. The host adapts these neutral
     /// parts onto its transport's correlated-response primitive (for
-    /// `mix-shell`, `mixos-lib-client::NodedClient::respond_parts`).
+    /// `mix-shell`, `mix-lib-client::NodedClient::respond_parts`).
     ///
     /// No correlation is invented here: the evaluator supplies the parts
     /// it captured from the in-flight [`IncomingEvent`]; this method only
@@ -2286,7 +2286,7 @@ pub trait BusHandler {
     /// Drop any cached broker connection so the *next* outbound call
     /// re-dials (SPEC 18 §3.3 acceptance affordance; the
     /// `bus_reconnect()` builtin routes here). A `mix --serve` citizen
-    /// recovers from a `mixos-noded` bounce on its own via the
+    /// recovers from a `mix-noded` bounce on its own via the
     /// supervised client, but a plain `mix` *driver* (the WS8 acceptance
     /// harness) caches an anonymous broker client with no re-dial — when
     /// it induces the bounce it must be able to reset its own client.
@@ -2323,7 +2323,7 @@ pub trait BusHandler {
 /// not replace the commands.
 ///
 /// The trait is intentionally `&str`/`String`-only (no `serde_json`,
-/// no `mixos_props`): the prop-tree model and JSON encoding live in
+/// no `mix_props`): the prop-tree model and JSON encoding live in
 /// the citizen layer (`mix-shell`, which owns the citizen runtime),
 /// keeping `mix` core feature-clean per the core/citizen
 /// split — the same shape as [`BusHandler`].
@@ -4685,7 +4685,7 @@ mod dirroot {
             use std::sync::atomic::{AtomicU64, Ordering};
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "mixos-dirroot-{tag}-{}-{}",
+                "mix-dirroot-{tag}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
@@ -15388,7 +15388,7 @@ impl Evaluator {
                     // bus_reconnect() — drop the cached broker client so
                     // the next send/emit re-dials (SPEC 18 §3.3
                     // acceptance affordance for a driver that induces a
-                    // `mixos-noded` bounce). DELIBERATELY does NOT
+                    // `mix-noded` bounce). DELIBERATELY does NOT
                     // hard-error when no handler is registered, unlike
                     // the siblings below: "no Bus wired" means "nothing
                     // cached to drop", which IS the requested
@@ -18505,7 +18505,7 @@ impl Evaluator {
 
     /// `require(path)` — evaluate a Mix module ONCE in a fresh, fully
     /// isolated `Scope::new()` and return its exports (Card 3; spec:
-    /// mixos `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
+    /// mix `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
     /// regenerated card3-require spec).
     ///
     /// FIX 1 (the load-bearing constraint): the module executes against

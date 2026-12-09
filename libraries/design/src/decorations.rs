@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use crate::{ActionsPlace, Decorations, RequestedDecorations};
 
 /// Desktops which keep the house title bar even with the decoration global.
-pub const CLIENT_SIDE_DESKTOPS: &[&str] = &["MixOS"];
+pub const CLIENT_SIDE_DESKTOPS: &[&str] = &["Mix"];
 
 /// Whether any desktop in the colon-separated list prefers the app title bar.
 pub fn prefers_client_side(desktops: &str) -> bool {
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn automatic_rules_use_the_actual_backend_and_desktop_list() {
-        for desktop in ["", "MixOS", "KDE", "ubuntu:GNOME"] {
+        for desktop in ["", "Mix", "KDE", "ubuntu:GNOME"] {
             for global in [None, Some(false), Some(true)] {
                 assert_eq!(
                     automatic(&facts(false, desktop, global)),
@@ -289,7 +289,7 @@ mod tests {
                 );
             }
         }
-        for desktop in ["MixOS", "foo:mixos", "KDE:MixOS"] {
+        for desktop in ["Mix", "foo:mix", "KDE:Mix"] {
             assert_eq!(
                 automatic(&facts(true, desktop, Some(true))),
                 Resolution {
@@ -373,7 +373,7 @@ mod tests {
                 reason: "choice",
             }
         );
-        for (wayland, desktops) in [(true, "MixOS"), (false, "KDE")] {
+        for (wayland, desktops) in [(true, "Mix"), (false, "KDE")] {
             let r = Resolver::new(
                 move || facts(wayland, desktops, Some(true)),
                 || None,
@@ -403,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             automatic_with_actions(
-                &facts(true, "KDE:MixOS", Some(true)),
+                &facts(true, "KDE:Mix", Some(true)),
                 ActionsPlace::Titlebar
             )
             .reason,

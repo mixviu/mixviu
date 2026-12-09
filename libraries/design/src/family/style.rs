@@ -1426,7 +1426,7 @@ mod tests {
                 Scheme::Studio => studio(),
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
-                Scheme::Adwaita | Scheme::Mixos => adwaita(),
+                Scheme::Adwaita | Scheme::Mix => adwaita(),
                 _ => adwaita(),
             };
             for mode in Mode::ALL {

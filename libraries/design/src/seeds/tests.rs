@@ -99,7 +99,7 @@ fn slow_nightly_every_scheme_mode_contrast_and_accent_compiles() {
 }
 
 #[test]
-fn tints_compile_under_mixos_and_are_ignored_by_authored_schemes() {
+fn tints_compile_under_mix_and_are_ignored_by_authored_schemes() {
     let tints = Tints {
         window_bg: Colour8::from_hex("#20252b"),
         container_bg: Colour8::from_hex("#2b3038"),
@@ -119,22 +119,22 @@ fn tints_compile_under_mixos_and_are_ignored_by_authored_schemes() {
             ..DesignContext::default()
         });
         assert_eq!(roles8(&plain), roles8(&tinted));
-        let mixos = compile(DesignContext {
-            scheme: Scheme::Mixos,
+        let mix = compile(DesignContext {
+            scheme: Scheme::Mix,
             mode,
             tints,
             ..DesignContext::default()
         });
-        assert_eq!(roles8(&mixos)["chrome"], [0x20, 0x25, 0x2b, 255]);
-        assert_eq!(roles8(&mixos)["card"], [0x2b, 0x30, 0x38, 255]);
+        assert_eq!(roles8(&mix)["chrome"], [0x20, 0x25, 0x2b, 255]);
+        assert_eq!(roles8(&mix)["card"], [0x2b, 0x30, 0x38, 255]);
     }
 }
 
 #[test]
-fn mixos_draws_the_reference_numbers() {
+fn mix_draws_the_reference_numbers() {
     // Spec §4.5's dark and light defaults, through the compile.
     let dark = roles8(&compile(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         mode: Mode::Dark,
         ..DesignContext::default()
     }));
@@ -153,7 +153,7 @@ fn mixos_draws_the_reference_numbers() {
     assert_eq!(dark["shadow"], [0, 0, 0, 0x52]);
     assert_eq!(dark["row_selected"], [0x63, 0xd0, 0xdf, 51]);
     let light = roles8(&compile(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         mode: Mode::Light,
         ..DesignContext::default()
     }));
@@ -170,13 +170,13 @@ fn a_grey_accent_takes_the_lifted_accent_text() {
     // Spec §4.5's grey accent: under 4:1 on the primary container, the
     // accent text walks the accent's ramp to #B6B6B6.
     let grey = AccentChoice::Custom(Colour8::from_hex("#7f7f7f").unwrap());
-    let mixos = roles8(&compile(DesignContext {
-        scheme: Scheme::Mixos,
+    let mix = roles8(&compile(DesignContext {
+        scheme: Scheme::Mix,
         mode: Mode::Dark,
         accent: grey,
         ..DesignContext::default()
     }));
-    assert_eq!(mixos["accent_text"], [0xb6, 0xb6, 0xb6, 255]);
+    assert_eq!(mix["accent_text"], [0xb6, 0xb6, 0xb6, 255]);
     // The same rule under an authored scheme, against its own card.
     let studio = roles8(&compile(DesignContext {
         scheme: Scheme::Studio,
@@ -256,11 +256,11 @@ fn seeds_of_takes_the_scheme_hue_and_breaks_ties_by_contrast() {
     assert_eq!(seed(Scheme::Ocean, Mode::Light), [0x00, 0x6f, 0x87, 255]);
 }
 
-/// The F4 claim for `mixos`: the seeds read back from its roles re-derive
+/// The F4 claim for `mix`: the seeds read back from its roles re-derive
 /// the same 31 roles within one 8-bit step per channel.
 #[test]
 #[ignore = "slow: nightly"]
-fn slow_nightly_seeds_of_round_trips_mixos_within_one_step() {
+fn slow_nightly_seeds_of_round_trips_mix_within_one_step() {
     let tinted = Tints {
         window_bg: Colour8::from_hex("#202020"),
         container_bg: Colour8::from_hex("#2a2a2a"),
@@ -276,7 +276,7 @@ fn slow_nightly_seeds_of_round_trips_mixos_within_one_step() {
         for contrast in Contrast::ALL {
             for (accent, tints) in &cases {
                 let context = DesignContext {
-                    scheme: Scheme::Mixos,
+                    scheme: Scheme::Mix,
                     mode,
                     contrast,
                     accent: *accent,
@@ -323,7 +323,7 @@ fn hue(colour: SrgbColour) -> f64 {
 }
 
 /// F4's report: for every authored scheme, how far the first tint moves
-/// the look, the authored roles against `mixos` from `seeds_of(roles)`,
+/// the look, the authored roles against `mix` from `seeds_of(roles)`,
 /// both sides composited over their `chrome` before measuring (Fable's
 /// ruling), so a transparent role measures as the chrome it shows. The
 /// preserved set (`chrome`, `card`, `text`, the accent hue) is reported
@@ -350,7 +350,7 @@ fn slow_nightly_role_distance_report() {
                 let seeds = seeds_of(authored.dictionary()).unwrap();
                 let (accent, tints) = tint_batch(&seeds);
                 let derived = compile(DesignContext {
-                    scheme: Scheme::Mixos,
+                    scheme: Scheme::Mix,
                     accent,
                     tints,
                     ..context
@@ -481,7 +481,7 @@ fn the_text_rank_holds_for_every_text_tint() {
         for contrast in Contrast::ALL {
             for tint in &tints {
                 let theme = derived_theme(&DesignContext {
-                    scheme: Scheme::Mixos,
+                    scheme: Scheme::Mix,
                     mode,
                     contrast,
                     tints: Tints {

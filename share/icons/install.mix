@@ -9,7 +9,7 @@
 --
 -- Default root: $MIX_SHARE (else derived share), otherwise <prefix>/share. No network is used.
 --
--- Outputs, all under <root>/icons/mixos (the theme apps.mix selects by default):
+-- Outputs, all under <root>/icons/mix (the theme apps.mix selects by default):
 --   scalable/apps/<alias>.svg, scalable/status/<alias>.svg, scalable/actions/<alias>.svg
 --       one per alias in manifest.conf.mix: its upstream SVG with stroke-width 1.5
 --   scalable/actions/window-*-symbolic.svg   original 16-unit caption glyphs, unchanged
@@ -333,7 +333,7 @@ end
 
 check_root($root)
 $icons = $root .. "/icons"
-$base = $icons .. "/mixos"
+$base = $icons .. "/mix"
 $dirs = [$root, $icons, $base, $base .. "/scalable", $base .. "/scalable/apps", $base .. "/scalable/status", $base .. "/scalable/actions"]
 for each $d in $dirs
   plain_dir($d, false)

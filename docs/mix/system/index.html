@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -1078,7 +1078,7 @@ sweep ends them. PDEATHSIG is keyed to the thread that called
 <code>spawn</code>, and the ownership registry is process-wide. So the option works
 only on a thread whose host owns it. The <code>mix</code> binary evaluates on one
 thread that lives until exit and sweeps before it ends. Elsewhere, for
-example webd, mixos-mcp or mixos-claud evaluating on pooled <code>spawn_blocking</code>
+example webd, mix-mcp or mix-claud evaluating on pooled <code>spawn_blocking</code>
 threads, <code>die_with_parent</code> raises <code>OPTION_INVALID</code>. An embedder that does
 own a long-lived evaluation thread opts in by calling
 <code>builtins::owned_spawns::enable()</code> on it. That call returns <code>false</code>, and

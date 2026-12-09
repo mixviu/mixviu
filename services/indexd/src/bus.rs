@@ -274,7 +274,7 @@ mod tests {
             client.close().await;
         });
         // The script reads MIX_* names, so it needs this tree's mix (built by
-        // `cargo test -p mix`), not the host's gold MixOS mix.
+        // `cargo test -p mix`), not the host's gold Mix mix.
         let mix = super::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
         let output = tokio::process::Command::new(mix)
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/bus_test.mix"))

@@ -63,7 +63,7 @@ is silently dropped — and it lights up unchanged when a broker appears (more i
 - **A Bus citizen.** `mix --serve service.mix` runs a script as a supervised, mesh-registered daemon. A script with one `on` handler is a complete service. See [serving as a citizen](serve.md).
 
 Mix is **pure Rust** — no Lua, no embedded VM from another stack. Lexer → parser
-→ evaluator all live in the `mixos-lib-mix` crate.
+→ evaluator all live in the `mix-lib-mix` crate.
 
 ## Why it exists
 
@@ -95,17 +95,17 @@ them. Mix updates that model for a WireGuard mesh and Rust-native daemons —
 every service is a Bus-addressable port, one Mix script orchestrates across the
 mesh.
 
-Mix was created inside the **mixos** project as its scripting language and
+Mix was created inside the **mix** project as its scripting language and
 shell. An earlier sketch built the same role on Lua (via `mlua`); that approach
 was **deprecated and fully removed** once the pure-Rust interpreter reached
-parity. Mix now occupies that role exclusively across the mixos stack.
+parity. Mix now occupies that role exclusively across the mix stack.
 
 It ships as two crates that version in lockstep (a third workspace member,
 `mix-bench`, is a development-only benchmark harness):
 
 | Crate | What it is |
 |---|---|
-| **`mixos-lib-mix`** | The interpreter library — lexer, parser, evaluator, builtins, value model. Pure Rust, with the shared paths resolver; feature-gated capabilities (`json`, `regex`, `toml`, `datetime`, `url`, `crypto`, `http`, `sqlite`, `dkim`, `markdown`, `datastar`). |
+| **`mix-lib-mix`** | The interpreter library — lexer, parser, evaluator, builtins, value model. Pure Rust, with the shared paths resolver; feature-gated capabilities (`json`, `regex`, `toml`, `datetime`, `url`, `crypto`, `http`, `sqlite`, `dkim`, `markdown`, `datastar`). |
 | **`mix-shell`** | The shell behind the `mix` binary (built by `engines/mix`) — REPL, shell layer, Bus wiring, the `--serve` supervised-citizen runtime, and the `mix man`/`help`/`what` meta-commands. |
 
 A standalone `mix` install runs as a normal scripting shell. When a Bus broker

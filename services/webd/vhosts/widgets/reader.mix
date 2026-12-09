@@ -27,7 +27,7 @@
 -- Discipline (mirrors forms.mix exactly): esc() every dynamic VALUE once; icon names + button
 -- variants pass through an allowlist (the allowlist IS the firewall, never escape-as-text);
 -- nil-guard with rd_or before any "" .. concat; NO mix-0.20 syntax (?? / ?:) — webd embeds an
--- older mixos-lib-mix. body_html / footer_html are trusted pre-built HTML (render_body sanitises
+-- older mix-lib-mix. body_html / footer_html are trusted pre-built HTML (render_body sanitises
 -- markdown); the caller is responsible for them, exactly as doc()/page() treat their body.
 
 -- nil-coalesce (forms.mix's fm_or is not in scope here; keep reader.mix self-contained).

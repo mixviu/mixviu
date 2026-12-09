@@ -1296,7 +1296,7 @@ design: {
     "background": "#0f0d0e",
     "cursor": "invert"
   },
-  "mixos.light": {
+  "mix.light": {
     "ansi": [
       "#393a3d",
       "#ff1261",
@@ -1319,7 +1319,7 @@ design: {
     "background": "#0f0d0e",
     "cursor": "invert"
   },
-  "mixos.dark": {
+  "mix.dark": {
     "ansi": [
       "#393a3d",
       "#ff1261",
@@ -1517,7 +1517,7 @@ design: {
         schemes: {
           ocean: "plain", crimson: "plain", stone: "plain", forest: "plain", sunset: "plain", mono: "plain",
           pro: "pro", studio: "studio", classic: "classic", breeze: "breeze", adwaita: "adwaita",
-          mixos: "adwaita"
+          mix: "adwaita"
         },
         styles: {
           plain: {

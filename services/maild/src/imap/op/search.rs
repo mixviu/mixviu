@@ -942,7 +942,7 @@ pub async fn handle_extended(
     };
 
     // SortKey::Seq returns ascending-by-seq, which equals
-    // ascending-by-UID for mixos mailstore membership (Seq is the
+    // ascending-by-UID for mix mailstore membership (Seq is the
     // u32 width of UID). Defensive sort + dedup here keeps MSN
     // assignment correct even if the storage backend ever returns
     // unsorted rows; matches the invariants the `SequenceMap`

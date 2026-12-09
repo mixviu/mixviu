@@ -755,7 +755,7 @@ fn run() -> Result<bool, String> {
     let xdg = wm_base.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_title(NAME.into());
-    toplevel.set_app_id("dev.mixos.PresentationProbe".into());
+    toplevel.set_app_id("dev.mix.PresentationProbe".into());
     surface.commit();
     dispatch_until(
         &mut queue,

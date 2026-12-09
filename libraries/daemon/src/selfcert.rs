@@ -26,7 +26,7 @@ use time::{Duration, OffsetDateTime};
 /// `CN=<fqdn>`, SANs `DNS:<fqdn>` + `IP:127.0.0.1`, ~10-year validity. The
 /// certificate PEM is written to `cert_path` (0644) and the private key PEM to
 /// `key_path` (0600); the caller is responsible for any further ownership
-/// change (e.g. `root:mixos-tls`).
+/// change (e.g. `root:mix-tls`).
 pub fn write_self_signed(fqdn: &str, cert_path: &Path, key_path: &Path) -> anyhow::Result<()> {
     // `new()` adds `fqdn` as a DNS SAN; add the loopback IP SAN alongside it.
     let mut params = CertificateParams::new(vec![fqdn.to_string()])?;

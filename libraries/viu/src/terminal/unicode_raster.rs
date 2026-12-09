@@ -874,7 +874,7 @@ mod tests {
             eprintln!("SKIP SF coverage probe: fontdb cannot find SF Mono");
             return;
         }
-        // An activated MixOS asset set puts its own sans/serif first in the
+        // An activated Mix asset set puts its own sans/serif first in the
         // coverage chain; this probe is about the system fallbacks alone.
         if ["sans", "serif"].iter().any(|role| {
             matches!(

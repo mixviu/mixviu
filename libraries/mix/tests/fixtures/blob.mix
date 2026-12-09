@@ -18,7 +18,7 @@
 -- user inside its unit's sandbox. PrivateTmp=yes gives it its own /tmp
 -- and /var/tmp (a caller's /tmp file is not there), ProtectHome=yes
 -- hides /home, /root and /run/user, and the file must be readable by
--- blobd — in practice group mixos-blob. Stage under a state
+-- blobd — in practice group mix-blob. Stage under a state
 -- directory such as /var/lib/<service>/ or /srv/.
 --
 -- A named instance (`blobd --name two`, service `blobd-two`) is

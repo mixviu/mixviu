@@ -377,7 +377,7 @@ fn default_theme()
   -- The self-contained image supplies its own default; explicit preferences
   -- above still win when the registry runs beside an existing desktop.
   for each $directory in icon_dirs()
-    if is_file($directory .. "/mixos/index.theme") then return "mixos" end
+    if is_file($directory .. "/mix/index.theme") then return "mix" end
   end
   if is_dir("/usr/share/icons/breeze") then return "breeze" end
   return "hicolor"
@@ -469,7 +469,7 @@ end
 fn canonical_app_id($id)
   -- The reference gallery's mixviu.gallery.<mode> is a different application.
   if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
-  if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
+  if starts_with($id, "dev.mix.") then return "dev.mix." .. substr($id, 10) end
   if starts_with($id, "mixviu.") then
     $rest = substr($id, 7)
     for $app in ["term-mix", "gallery-mix", "ced", "term", "deck", "bustap", "gallery"]
@@ -490,7 +490,7 @@ fn app_id_candidates($id)
   $out = [$key]
   if starts_with($key, "dev.mix.") then
     $rest = substr($key, 8)
-    push($out, "dev.mixos." .. $rest)
+    push($out, "dev.mix." .. $rest)
     $mixed = "mixviu." .. $rest
     if canonical_app_id($mixed) == $key then push($out, $mixed) end
     for $app in ["term", "gallery"]

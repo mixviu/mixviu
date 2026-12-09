@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -322,7 +322,7 @@ play:</p>
 </code></pre>
 <pre><code class="language-text">version:  mix 0.21.2
 home:     /home/user
-prelude:  /home/user/.mixos/crates/mixos-lib-mix/std/prelude.mix
+prelude:  /home/user/.mix/crates/mix-lib-mix/std/prelude.mix
 rc file:  /home/user/.mixrc
 os:       linux
 arch:     x86_64
@@ -439,7 +439,7 @@ be ahead of it or behind it.</p>
 <li><strong>Files on disk</strong>, for a page this binary does not carry: the installed
 share tree (<code>&lt;prefix&gt;/share/mix/man</code>), then a checkout's <code>docs/mix</code>
 (<code>$MIX_SRC</code>, else the root found above the running binary, else
-<code>~/Projects/mixos</code>).</li>
+<code>~/Projects/mix</code>).</li>
 <li><strong>The online copy</strong>, as in <code>auto</code> mode below.</li>
 </ol>
 <p>No argument reads the index (<code>README.md</code>); an unknown topic lists the available
@@ -772,7 +772,7 @@ machine-readable companion to <code>mix all</code>:</p>
 }
 </code></pre>
 <p>Finally, <code>mix claude-start</code> / <code>mix claude-stop</code> / <code>mix claude-status</code> manage
-the <code>mixos-claude</code> Bus port daemon (socket
+the <code>mix-claude</code> Bus port daemon (socket
 <code>/run/user/&lt;uid&gt;/mix/ports/claude.sock</code>): <code>start</code> spawns the binary
 (searched in <code>$MIX_SRC/target/{release,debug}/</code>, then <code>$PATH</code>), <code>stop</code>
 removes the socket, <code>status</code> probes it and flags a stale socket.</p>

@@ -92,7 +92,7 @@ on job.run
     end
     reply(0,json_encode({text:$text,hash:viu_digest("blake3",viu_maildoc("parse",$text).body),message:"Saved"}));return
   elif $job.kind=="mail-send" then
-    $answer=$app_call.viu_app_call("dev.mixos.email","email.send",{document:$a.path},10,120)
+    $answer=$app_call.viu_app_call("dev.mix.email","email.send",{document:$a.path},10,120)
     if $answer.body.error_code=="OUTCOME_UNKNOWN" then $answer.rc=10;$answer.body={error_code:"INTERNAL",message:"The mail may have been sent; "..to_string($answer.message),reason:nil} end
     if $answer.rc==0 then $answer.body={message:$answer.body.message ?? "Sent"} end
     reply($answer.rc,json_encode($answer.body));return

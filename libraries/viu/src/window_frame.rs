@@ -47,7 +47,7 @@ mod title_tests {
     fn frame_report_uses_the_window_resolution_for_each_session() {
         use design::{ActionsPlace, RequestedDecorations, decorations::*};
         for (wayland, desktop, protocol, actions) in [
-            (true, "MixOS", Some(true), ActionsPlace::Row),
+            (true, "Mix", Some(true), ActionsPlace::Row),
             (true, "KDE", Some(true), ActionsPlace::Row),
             (true, "KDE", Some(false), ActionsPlace::Row),
             (false, "KDE", None, ActionsPlace::Row),

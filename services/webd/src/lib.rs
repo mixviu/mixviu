@@ -643,11 +643,11 @@ mod schema_and_path_tests {
         // produce the same key (so the uniqueness check catches the alias) —
         // including a `..` in the non-existent tail.
         let base = std::env::temp_dir();
-        let a = base.join("mixos_dbkey_test/db.sqlite");
-        let b = base.join("mixos_dbkey_test/missing/../db.sqlite");
-        std::fs::create_dir_all(base.join("mixos_dbkey_test")).unwrap();
+        let a = base.join("mix_dbkey_test/db.sqlite");
+        let b = base.join("mix_dbkey_test/missing/../db.sqlite");
+        std::fs::create_dir_all(base.join("mix_dbkey_test")).unwrap();
         assert_eq!(canonical_db_key(&a), canonical_db_key(&b));
-        std::fs::remove_dir_all(base.join("mixos_dbkey_test")).ok();
+        std::fs::remove_dir_all(base.join("mix_dbkey_test")).ok();
     }
 }
 
@@ -4121,7 +4121,7 @@ async fn serve_static(
         // (symlinks from public/ aside; see derive_handler_root).
         let handler_root = mix_handler::derive_handler_root(&vhost.www_dir);
         // CSRF defence for state-changing SSR handler requests (Codex D8 #1,
-        // mixos-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
+        // mix-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
         // fleet regression). `SameSite=Lax` on the session cookie does NOT block a
         // same-SITE cross-ORIGIN POST — a sibling `*.registrable` vhost (or any
         // co-hosted subdomain) can auto-submit a form to this vhost and ride the
@@ -6818,7 +6818,7 @@ impl QueryRowOptional for Result<Post, rusqlite::Error> {
 /// (`vhosts_namespace.rs::spec`), so `Remove` follows the pre-get +
 /// `if_version` shape the substrate requires:
 /// substrate enforces `if_version` BEFORE row existence
-/// (`mixos-lib-props-store/src/runtime.rs`), so a naive
+/// (`mix-lib-props-store/src/runtime.rs`), so a naive
 /// delete-without-`if_version` fails for both existing AND missing
 /// rows.
 async fn run_vhost_cli(action: VhostAction) -> Result<()> {
@@ -8865,9 +8865,9 @@ mod vhost_tests {
     //! - **E**: Legacy compat + LE-only enforcement on the legacy pair.
     //!
     //! Rejection-class chains are rcgen-synthesised at test time
-    //! (same approach as `mixos-lib-daemon/tests/le_validator.rs`).
+    //! (same approach as `mix-lib-daemon/tests/le_validator.rs`).
     //! The acceptance-class chain is the real LE-issued fixture
-    //! committed under `mixos-lib-daemon/tests/fixtures/` — relative
+    //! committed under `mix-lib-daemon/tests/fixtures/` — relative
     //! `include_bytes!` keeps the fixture in one place.
     use super::*;
 
@@ -8919,7 +8919,7 @@ mod vhost_tests {
         unix(2026, time::Month::May, 15)
     }
 
-    // ── rcgen helpers (mirrors mixos-lib-daemon's helpers) ─────────
+    // ── rcgen helpers (mirrors mix-lib-daemon's helpers) ─────────
 
     fn synth_selfsigned_pem(cn: &str, sans: &[&str]) -> Vec<u8> {
         let key = KeyPair::generate().expect("rcgen keypair");
@@ -10157,8 +10157,8 @@ vhost: [
         let td = TempDir::new().unwrap();
         let www = mkdir(&td, "www");
         let pem = synth_chain_pem(
-            "MixOS Internal Root CA",
-            "MixOS Internal Issuing CA",
+            "Mix Internal Root CA",
+            "Mix Internal Issuing CA",
             "internal.example",
             &["internal.example"],
         );

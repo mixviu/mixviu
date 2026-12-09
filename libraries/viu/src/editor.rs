@@ -278,7 +278,7 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         LIGHT
             .get_or_init(|| {
                 let resolved = crate::appearance::resolve(
-                    &serde_json::json!({"scheme":"mixos","mode":"light"}),
+                    &serde_json::json!({"scheme":"mix","mode":"light"}),
                 )
                 .expect("embedded light design");
                 struct Light(std::collections::BTreeMap<String, Color32>);

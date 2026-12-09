@@ -87,7 +87,7 @@ pub fn builder(
         return builder;
     }
     let state = shared(ctx, app);
-    let app_id = format!("dev.mixos.{app}.{name}");
+    let app_id = format!("dev.mix.{app}.{name}");
     let mut windows = state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = windows.frames.entry(name.into()).or_default().clone();
     #[cfg(not(test))]
@@ -522,12 +522,12 @@ mod tests {
             .build()
             .unwrap();
         let mut calls = Vec::new();
-        runtime.block_on(frame.restore("dev.mixos.example.macro-editor", |command, args| {
+        runtime.block_on(frame.restore("dev.mix.example.macro-editor", |command, args| {
             calls.push((command, args));
             std::future::ready(Some(if command == "comp.windows.list" {
                 serde_json::json!({"windows":[
-                    {"app_id":"dev.mixos.example","pid":std::process::id(),"id":1,"generation":1},
-                    {"app_id":"dev.mixos.example.macro-editor","pid":std::process::id(),"id":2,"generation":4}
+                    {"app_id":"dev.mix.example","pid":std::process::id(),"id":1,"generation":1},
+                    {"app_id":"dev.mix.example.macro-editor","pid":std::process::id(),"id":2,"generation":4}
                 ]})
             } else { serde_json::json!({}) }))
         }));
@@ -541,7 +541,7 @@ mod tests {
         );
         calls.clear();
         runtime.block_on(
-            frame.restore("dev.mixos.example.macro-editor", |command, args| {
+            frame.restore("dev.mix.example.macro-editor", |command, args| {
                 calls.push((command, args));
                 std::future::ready(None)
             }),

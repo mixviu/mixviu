@@ -67,7 +67,7 @@ try
   $ours = filter($plan, fn($e) = contains($e.path, "/share/toolsd/units/"))
   check(len($ours) == 6, "all six toolsd templates bundled and rendered")
   for $e in $ours
-    check(not contains($e.text, "@{") and not contains($e.text, "/etc/mixos") and not contains($e.text, "=/run/toolsd"), "resolved roots " .. basename($e.path))
+    check(not contains($e.text, "@{") and not contains($e.text, "/etc/mix") and not contains($e.text, "=/run/toolsd"), "resolved roots " .. basename($e.path))
     if ends_with($e.path, "/toolsd.service") then
       check(contains($e.text, "MIX_NODED_URL=unix:///srv/fixture/run/noded/bus.sock") and not contains($e.text, "LoadCredential="), "wake socket and credential-free identity")
     elif ends_with($e.path, "/toolsd-drain.service") then

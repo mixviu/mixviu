@@ -166,4 +166,4 @@ The nested `fuzz` workspace supplies `fuzz_lex` and `fuzz_parse` libFuzzer targe
 
 ## Package limits
 
-This package defines no binary target, command-line subcommands, command-line configuration, daemon process, or standalone configuration loader. Those surfaces belong to hosts that embed `mixos_mix`.
+This package defines no binary target, command-line subcommands, command-line configuration, daemon process, or standalone configuration loader. Those surfaces belong to hosts that embed `mix_mix`.

@@ -18,7 +18,7 @@
 --     from `name` and sanitised by fm_id.
 --   * "" .. nil is the literal text "nil" in Mix — every value is nil-guarded before
 --     concat (fm_or / explicit `if == nil`).
---   * NO mix-0.20 syntax (?? / ?:): webd embeds its own mixos-lib-mix; this matches
+--   * NO mix-0.20 syntax (?? / ?:): webd embeds its own mix-lib-mix; this matches
 --     datatable.mix (which runs in webd today) for embed-version safety.
 --
 -- OPT-IN / a11y: the improved semantic markup (label[for] + input[id] + required

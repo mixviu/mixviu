@@ -9,7 +9,7 @@
 //! the round trip: a value has a format-4 home exactly when migrating the
 //! reversed record gives it back. So every key only v2 has (the accent, the
 //! tints, `wallpaper.*`, `window.gaps`), a roundness the style would not
-//! give, `mode: auto` and the derived `mixos` scheme all block.
+//! give, `mode: auto` and the derived `mix` scheme all block.
 use super::migrate;
 use crate::registry::{self, Values};
 use crate::resolve::values::effective_mode;
@@ -69,7 +69,7 @@ pub fn reverse(values: &Values) -> Reversed {
 
     let a = &mut desktop.appearance;
     a.scheme = text("appearance.scheme");
-    if a.scheme == "mixos" {
+    if a.scheme == "mix" {
         blocking.insert("appearance.scheme".to_owned());
     }
     // mixviu is the pre-S6 Adwaita token bundle, understood by format 4.

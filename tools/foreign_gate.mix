@@ -55,7 +55,7 @@ $forbid = $policy.strict_forbid ?? []
 -- the project lead, recorded so they cannot grow silently.
 $strict_exceptions = $policy.strict_exceptions ?? {}
 $forbid_so = $policy.strict_forbid_so ?? []
--- MixOS ships Linux binaries only; other targets (android, haiku, macOS)
+-- Mix ships Linux binaries only; other targets (android, haiku, macOS)
 -- never compile here.
 $TARGET = env("FOREIGN_GATE_TARGET", "x86_64-unknown-linux-gnu")
 $HELPERS = ["cc", "cmake", "bindgen", "pkg-config", "system-deps", "vcpkg", "nasm-rs"]

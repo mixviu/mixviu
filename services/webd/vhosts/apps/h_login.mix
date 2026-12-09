@@ -20,7 +20,7 @@
 -- include order: lib.mix (esc/doc/current_user/cookie_get) is loaded by the stub;
 -- this handler pulls in forms.mix (fm_*) + modals.mix (md_*) itself, as every
 -- fm_*/md_* handler does. NO mix-0.20 syntax (?? / ?:) — webd embeds its own
--- mixos-lib-mix (match forms.mix/modals.mix discipline).
+-- mix-lib-mix (match forms.mix/modals.mix discipline).
 include (mix_path("prefix") .. "/vhosts/shared/widgets/forms.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/modals.mix")
 

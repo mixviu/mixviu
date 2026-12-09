@@ -41,11 +41,11 @@ check("layout right", $T.decoration_layout({"window.caption_side": "right"}) == 
 check("layout left", $T.decoration_layout({"window.caption_side": "left"}) == "close,minimize,maximize:menu")
 check("layout without minimize", $T.decoration_layout({"window.controls.minimize": false}) == "menu:maximize,close")
 
-$have = fn($n) = contains(["breeze", "breeze-dark", "mixos"], $n)
+$have = fn($n) = contains(["breeze", "breeze-dark", "mix"], $n)
 check("dark variant when installed", $T.icon_theme({"appearance.icon_theme": "breeze"}, "dark", $have).name == "breeze-dark")
 check("plain name under light", $T.icon_theme({"appearance.icon_theme": "breeze"}, "light", $have).name == "breeze")
 $missing = $T.icon_theme({"appearance.icon_theme": "papirus"}, "dark", $have)
-check("a missing theme keeps mixos and reports it", $missing.name == "mixos" and $missing.missing)
+check("a missing theme keeps mix and reports it", $missing.name == "mix" and $missing.missing)
 check("nothing installed names nothing", $T.icon_theme({}, "dark", fn($n) = false).name == nil)
 
 $ini = "# keep me\n[Settings]\ngtk-font-name=Old 9\nother=1\n\n[Other]\ngtk-font-name=untouched\n"
@@ -70,7 +70,7 @@ check("gtk3 ini names the font, icons and adw theme", deep_eq($gtk3.pairs, [["gt
   ["gtk-font-name", "Inter 12"], ["gtk-decoration-layout", "menu:minimize,maximize,close"],
   ["gtk-icon-theme-name", "breeze-dark"], ["gtk-theme-name", "adw-gtk3-dark"]]))
 check("gtk4 ini has no gtk3 theme", not any($p.ini[1].pairs, fn($x) = $x[0] == "gtk-theme-name"))
-check("qt conf points at the mode scheme", $p.ini[2].pairs[0][1] == "/c/qt5ct/colors/MixOSDark.conf")
+check("qt conf points at the mode scheme", $p.ini[2].pairs[0][1] == "/c/qt5ct/colors/MixDark.conf")
 check("qt fonts carry family and size", $p.ini[3].pairs[0][1] == "\"Inter,12,-1,5,50,0,0,0,0,0\"" and $p.ini[3].pairs[1][1] == "\"JetBrains Mono,12,-1,5,50,0,0,0,0,0\"")
 $old = false
 try

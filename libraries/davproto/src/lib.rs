@@ -42,7 +42,7 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:event\r\n\
                    SUMMARY:Meeting\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let event = ical::parse_ics(ics).unwrap();
-        assert_eq!(event.data["mixos:rawICalendar"], ics);
+        assert_eq!(event.data["mix:rawICalendar"], ics);
         assert!(event.data.get(ical::RETIRED_ICAL_KEY).is_none());
         assert_eq!(ical::raw_ical(&event.data).unwrap(), Some(ics));
         assert_eq!(
@@ -53,7 +53,7 @@ mod tests {
         let vcf = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:contact\r\nFN:Person\r\n\
                    X-CUSTOM:preserved\r\nEND:VCARD\r\n";
         let contact = vcard::parse_vcf(vcf).unwrap();
-        assert_eq!(contact.data["mixos:rawVCard"], vcf);
+        assert_eq!(contact.data["mix:rawVCard"], vcf);
         assert!(contact.data.get(vcard::RETIRED_VCARD_KEY).is_none());
         assert_eq!(vcard::raw_vcard(&contact.data).unwrap(), Some(vcf));
         assert_eq!(

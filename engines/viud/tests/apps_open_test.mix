@@ -27,7 +27,7 @@ try
   for $id in ["one", "two", "three"]
     fixture("data/applications/" .. $id .. ".desktop", "[Desktop Entry]\nType=Application\nName=" .. $id .. "\nExec=" .. $mix .. " " .. $tmp .. "/record.mix %U\nMimeType=x-scheme-handler/https;\n")
   end
-  $entries = $a.scan_apps([$tmp .. "/data/applications"], "", "MIXOS")
+  $entries = $a.scan_apps([$tmp .. "/data/applications"], "", "MIX")
   check(deep_eq($entries[0].mime_types, ["x-scheme-handler/https"]), "MimeType retained")
   $mime = "x-scheme-handler/https"
   fixture("config/mixos-mimeapps.list", "[Default Applications]\n" .. $mime .. "=missing.desktop;two.desktop;\n")
@@ -67,7 +67,7 @@ try
   export XDG_CONFIG_DIRS=$tmp .. "/system:" .. $tmp .. "/system2"
   export XDG_DATA_HOME=$tmp .. "/data"
   export XDG_DATA_DIRS=$tmp .. "/share"
-  export XDG_CURRENT_DESKTOP="MIXOS:Other"
+  export XDG_CURRENT_DESKTOP="MIX:Other"
   $expected = []
   for $dir in [$tmp .. "/config", $tmp .. "/system", $tmp .. "/system2", $tmp .. "/data/applications", $tmp .. "/share/applications"]
     for $name in ["mixos-mimeapps.list", "other-mimeapps.list", "mimeapps.list"]
@@ -122,15 +122,15 @@ try
     fixture("data/applications/" .. $h.id .. ".desktop", "[Desktop Entry]\nType=Application\nName=" .. $h.id .. "\nExec=" .. $h.exec .. "\nMimeType=x-scheme-handler/mailto;\n")
   end
   fixture("config/mimeapps.list", "[Default Applications]\nx-scheme-handler/mailto=embedded.desktop;\n")
-  $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIXOS")
-  $terminal = $a.parse_entry($tmp .. "/data/applications/terminal.desktop", "terminal", "", "MIXOS")
+  $embedded = $a.parse_entry($tmp .. "/data/applications/embedded.desktop", "embedded", "", "MIX")
+  $terminal = $a.parse_entry($tmp .. "/data/applications/terminal.desktop", "terminal", "", "MIX")
   check($a.resolve_handler([$embedded], "x-scheme-handler/mailto", [$tmp .. "/config/mimeapps.list"]) == nil, "embedded handler never advertised")
   check($a.resolve_handler([$terminal], "x-scheme-handler/mailto", [$tmp .. "/config/mimeapps.list"]) == nil, "terminal handler never advertised")
   $bus = $pb.start({dir: $tmp .. "/bus", name: "open-" .. uuid(), noded: $noded})
   $conf = json_parse(read_file($bus.conf))
   $conf.noded.account = trim(run_argv_must(["id", "-un"]))
   write_file($bus.conf, json_encode($conf))
-  $ce = merge($pb.client_env($bus), {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off", XDG_CONFIG_HOME: $tmp .. "/config", XDG_CONFIG_DIRS: $tmp .. "/system", XDG_CURRENT_DESKTOP: "MIXOS", XDG_DATA_HOME: $tmp .. "/data", XDG_DATA_DIRS: $tmp .. "/empty"})
+  $ce = merge($pb.client_env($bus), {HOME: $tmp, PATH: "/usr/bin:/bin", MIX_STATS: "off", XDG_CONFIG_HOME: $tmp .. "/config", XDG_CONFIG_DIRS: $tmp .. "/system", XDG_CURRENT_DESKTOP: "MIX", XDG_DATA_HOME: $tmp .. "/data", XDG_DATA_DIRS: $tmp .. "/empty"})
   $script = realpath(dirname($0) .. "/../scripts/apps.mix")
   $pid = spawn([$mix, "--serve", $script, "--name", "apps"], {detach: true, clear_env: true, env: $ce, stdout: {file: $tmp .. "/log"}, stderr: "stdout"})
   export MIX_NODED_URL="unix://" .. $bus.dir .. "/run/noded/bus.sock"

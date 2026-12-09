@@ -42,7 +42,7 @@
 //!   appending until the next UTC midnight and surfaces a
 //!   `level=error` event. Subsequent `record_period` calls return
 //!   `Ok(())` without writing — the in-memory recorder remains
-//!   correct, only the disk path pauses. The `mixos_stats_budget_exceeded_total`
+//!   correct, only the disk path pauses. The `mix_stats_budget_exceeded_total`
 //!   counter wiring lives on the roll-up task (slice 4); this sink
 //!   surfaces the budget-exceeded condition via the warn/error log
 //!   stream so slice-3 standalone tests can validate it.

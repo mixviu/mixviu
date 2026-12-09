@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -248,13 +248,13 @@
         <article id="content-doc" class="prose" data-pagefind-body>
 <h1 id="capabilities--embedding">Capabilities &amp; embedding</h1>
 <p>Mix is two things at once: a <strong>standalone shell</strong> (where every builtin is allowed and the only limits are the self-protection caps) and an <strong>embeddable interpreter</strong> that daemons like <code>webd</code> and <code>maild</code> link as a library to run operator-authored scripts in-process. The second use case is why Mix has a <strong>capability model</strong>: a way to declare, per builtin, what <em>host authority</em> it exercises, so an embedder can hand a script a sandbox — "you may read the database and call JMAP, but not write files or spawn processes" — and have the evaluator enforce it before each call.</p>
-<p>This page covers the <code>CapabilityClass</code> taxonomy (the exact enum), the <code>CategoryAllowList</code> policy embedders use, how shell syntax is gated, the resource caps that bound any single run, and the in-proc-trusted vs out-of-proc-untrusted embedding model. It is accurate to the Rust source at <code>mixos-lib-mix/src/builtins.rs</code> and <code>evaluator.rs</code> as of Mix 0.21.x.</p>
+<p>This page covers the <code>CapabilityClass</code> taxonomy (the exact enum), the <code>CategoryAllowList</code> policy embedders use, how shell syntax is gated, the resource caps that bound any single run, and the in-proc-trusted vs out-of-proc-untrusted embedding model. It is accurate to the Rust source at <code>mix-lib-mix/src/builtins.rs</code> and <code>evaluator.rs</code> as of Mix 0.21.x.</p>
 <blockquote>
 <p>If you are just <strong>writing scripts for the <code>mix</code> CLI</strong>, you never see any of this — the standalone binary allows every class. The capability gate only fires when Mix is <em>embedded</em> and the embedder installs a policy. Read on if you author scripts that run inside a daemon, or if you embed Mix yourself.</p>
 </blockquote>
 <h2 id="the-nine-capability-classes">The nine capability classes</h2>
 <p>Every builtin carries exactly one <code>CapabilityClass</code>, <strong>declared at its table entry</strong> in <code>BUILTINS</code> / <code>HOFS</code> (the <code>builtin_table!</code> macro) — a single source of truth. Adding a builtin without naming its class is a <em>compile error</em>, not a silent <code>Pure</code>-default that would open a sandbox hole. (An older hand-maintained <code>match</code> failed open; the table-declared form fails closed.)</p>
-<pre><code class="language-rust">// mixos-lib-mix/src/builtins.rs
+<pre><code class="language-rust">// mix-lib-mix/src/builtins.rs
 pub enum CapabilityClass {
     Pure,     // no host authority: string/number/collection/in-memory ops
     FsRead,   // reads the filesystem
@@ -317,9 +317,9 @@ system builtins:
 <p><code>time</code> and <code>env</code> are both in the <code>system</code> doc category, but their capability classes differ (<code>Pure</code> vs <code>Env</code>). The doc category is for humans browsing; the <code>CapabilityClass</code> is for the sandbox. The three seam builtins carry their own doc categories (<code>db</code>, <code>jmap</code>, <code>bus</code>) that are deliberately <strong>absent</strong> from the <code>mix builtins</code> category list — they are embedder-only surface, so <code>mix builtins db</code> reports an unknown category — but <code>mix what db_query</code> / <code>mix what bus_call</code> still describe them.</p>
 <h2 id="categoryallowlist--the-ready-made-policy">CategoryAllowList — the ready-made policy</h2>
 <p>An embedder gates a script by installing a <code>CapabilityPolicy</code>. The shipped, batteries-included one is <code>CategoryAllowList</code>: it <strong>always allows <code>Pure</code></strong>, plus an explicit allow-set of other classes, and <strong>denies everything else</strong>.</p>
-<pre><code class="language-rust">// mixos-lib-mix/src/builtins.rs
+<pre><code class="language-rust">// mix-lib-mix/src/builtins.rs
 use std::rc::Rc;
-use mixos_lib_mix::{CategoryAllowList, CapabilityClass};
+use mix_lib_mix::{CategoryAllowList, CapabilityClass};
 
 // A CMS handler: may read files + use the mediated DB seam, nothing else.
 let policy = CategoryAllowList::new(&amp;[
@@ -411,7 +411,7 @@ Parse error at line 1:202: nesting too deep (limit 200)
 <p>What that means in practice:</p>
 <ul>
 <li>
-<p><strong>In-proc, trusted (the supported embedding).</strong> A daemon links <code>mixos-lib-mix</code> and runs <strong>operator- or agent-authored, reviewed</strong> scripts in its own process — a webd CMS handler, a maild inbound filter, a Mix citizen daemon (SPEC 18). These scripts are the <strong>same trust class as the Rust daemon itself</strong>; they run under a real SPEC-10 UID (a registered serve-mode citizen takes a 600–699 identity UID; an unregistered transient citizen inherits its supervisor's 500–599 daemon UID). The <code>CategoryAllowList</code> here is <strong>defence in depth</strong> — it stops a <em>buggy</em> trusted script from doing something surprising (a filter that accidentally calls <code>run</code>), and it makes the script's authority <strong>legible</strong> ("this handler is FsRead + Db only"). It is not, and is not claimed to be, a wall against a malicious script.</p>
+<p><strong>In-proc, trusted (the supported embedding).</strong> A daemon links <code>mix-lib-mix</code> and runs <strong>operator- or agent-authored, reviewed</strong> scripts in its own process — a webd CMS handler, a maild inbound filter, a Mix citizen daemon (SPEC 18). These scripts are the <strong>same trust class as the Rust daemon itself</strong>; they run under a real SPEC-10 UID (a registered serve-mode citizen takes a 600–699 identity UID; an unregistered transient citizen inherits its supervisor's 500–599 daemon UID). The <code>CategoryAllowList</code> here is <strong>defence in depth</strong> — it stops a <em>buggy</em> trusted script from doing something surprising (a filter that accidentally calls <code>run</code>), and it makes the script's authority <strong>legible</strong> ("this handler is FsRead + Db only"). It is not, and is not claimed to be, a wall against a malicious script.</p>
 </li>
 <li>
 <p><strong>Out-of-proc, untrusted (the only safe path for arbitrary code).</strong> Genuinely untrusted or multi-tenant Mix must run in a <strong>separate process</strong> under OS-level isolation (its own UID, namespaces, cgroups, seccomp) — the maild/webd trust-split ADR. SPEC 18 §6 is explicit: <em>no in-process untrusted eval mode is specified or permitted.</em> The capability classes still apply inside that worker as defence in depth, but the real boundary is the process and the kernel, not the <code>CapabilityPolicy</code>.</p>

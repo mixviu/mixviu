@@ -35,7 +35,7 @@ fn http($e,$url,$method,$body,$token=nil)
 end
 fn exchange($e)
   $base=rtrim($e.url,"/")
-  $issued=http($e,$base.."/auth/tokens/issue","POST",json_encode({label:"mixos-email"}))
+  $issued=http($e,$base.."/auth/tokens/issue","POST",json_encode({label:"mix-email"}))
   $token=nil
   if $issued.status==200 or $issued.status==201 then
     $t=json_parse($issued.body)

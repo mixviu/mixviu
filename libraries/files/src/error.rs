@@ -4,7 +4,7 @@
 
 use thiserror::Error;
 
-/// Errors raised by `mixos-lib-files`.
+/// Errors raised by `mix-lib-files`.
 #[derive(Debug, Error)]
 pub enum FilesError {
     /// The document has no `---`-fenced frontmatter block where one was required.

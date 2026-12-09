@@ -66,7 +66,7 @@ pub struct LogOpts {
     #[arg(long, value_enum, global = true)]
     pub log_level: Option<LogLevel>,
 
-    /// EnvFilter directive string (e.g. `mixos_maild=debug,bus=warn`).
+    /// EnvFilter directive string (e.g. `mix_maild=debug,bus=warn`).
     /// Merged with `--log-level` at parse time per `_doc/planned/logging.md` §2.
     #[arg(long, global = true)]
     pub log_filter: Option<String>,

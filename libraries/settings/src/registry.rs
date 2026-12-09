@@ -293,7 +293,7 @@ pub struct KeyDef {
     /// Visibility in Preferences; agents always see every key.
     pub tier: Option<&'static str>,
     /// No COSMIC counterpart.
-    pub mixos_only: bool,
+    pub mix_only: bool,
     /// Read only by the Mix exporters over the Bus.
     pub export_only: bool,
     /// When the value takes effect (recorded for Prefs; never refused).
@@ -316,7 +316,7 @@ impl KeyDef {
             page: None,
             since: SINCE,
             tier: None,
-            mixos_only: false,
+            mix_only: false,
             export_only: false,
             used_when: None,
             constraints: &[],
@@ -379,9 +379,9 @@ impl KeyDef {
             ..self
         }
     }
-    pub const fn mixos(self) -> Self {
+    pub const fn mix(self) -> Self {
         Self {
-            mixos_only: true,
+            mix_only: true,
             ..self
         }
     }

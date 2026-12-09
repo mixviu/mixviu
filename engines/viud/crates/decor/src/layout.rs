@@ -455,7 +455,7 @@ mod tests {
             v.push(presets::mac(mode));
             v.push(presets::win11(mode));
             for scheme in Scheme::ALL {
-                v.push(presets::mixos(scheme, mode));
+                v.push(presets::mix(scheme, mode));
             }
         }
         v

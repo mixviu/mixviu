@@ -1125,7 +1125,7 @@ end
 -- Full CommonMark + GFM via the Mix `markdown()` builtin (pulldown-cmark):
 -- headings, lists, code, tables, blockquotes, links, etc. The builtin escapes
 -- raw HTML in the source and neutralises unsafe URL schemes, so author content
--- renders safely. (Requires webd built with mixos-lib-mix's `markdown` feature.)
+-- renders safely. (Requires webd built with mix-lib-mix's `markdown` feature.)
 function render_body($raw)
   return post_figures(markdown("" .. $raw))
 end

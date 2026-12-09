@@ -387,7 +387,7 @@ mod path_tests {
         assert!(
             validate_store_entry(
                 "journal",
-                r#"{"path":"/srv/a.md","domain":"mixos","date":"2026-10-20"}"#,
+                r#"{"path":"/srv/a.md","domain":"mix","date":"2026-10-20"}"#,
                 &deployed
             )
             .is_ok()
@@ -395,7 +395,7 @@ mod path_tests {
         assert!(
             validate_store_entry(
                 "journal",
-                r#"{"path":"/srv/a.md","domain":"mixos"}"#,
+                r#"{"path":"/srv/a.md","domain":"mix"}"#,
                 &deployed
             )
             .is_err()

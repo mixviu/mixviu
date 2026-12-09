@@ -80,7 +80,7 @@ mod tests {
             "Adwaita",
             [root.join("usr/local/share"), root.join("usr/share")],
         );
-        for id in ["bssh", "bvnc", "avahi-discover", "dev.mixos.media"] {
+        for id in ["bssh", "bvnc", "avahi-discover", "dev.mix.media"] {
             let path = lookup
                 .resolve("", 32, Some(id))
                 .unwrap_or_else(|| panic!("missing {id}"));

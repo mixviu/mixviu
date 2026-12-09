@@ -17,7 +17,7 @@
 //! returns a `Counter/Gauge/Histogram::noop()` handle — the caller
 //! continues to operate on a no-op handle for the lifetime of that
 //! label-set, and the built-in
-//! `mixos_stats_cardinality_drops_total{metric=<name>}` counter is
+//! `mix_stats_cardinality_drops_total{metric=<name>}` counter is
 //! incremented so the drop is observable. New label-sets are silently
 //! dropped instead of raising because the hot path cannot tolerate
 //! `Result<Counter, _>` propagation (per §3.2 design rationale).
@@ -34,7 +34,7 @@
 //!
 //! # Recursion guard on the drops metric
 //!
-//! `mixos_stats_cardinality_drops_total` is itself a metric family
+//! `mix_stats_cardinality_drops_total` is itself a metric family
 //! tracked in the same cardinality registry. If its own cap is hit
 //! (would require >cap distinct metric names dropping in a single
 //! process, already gross misuse), `record_drop` degrades to a silent
@@ -61,7 +61,7 @@ pub const CARDINALITY_CEILING: u32 = 4096;
 /// Default per-metric cardinality cap (plan §3.3.1).
 pub const CARDINALITY_DEFAULT: u32 = 1024;
 /// Name of the built-in counter exposing cap-rejection events.
-pub const CARDINALITY_DROPS_METRIC: &str = "mixos_stats_cardinality_drops_total";
+pub const CARDINALITY_DROPS_METRIC: &str = "mix_stats_cardinality_drops_total";
 
 /// Names reserved for the built-in process gauges written by
 /// `process_gauges::update_process_gauges` into the side map
@@ -73,10 +73,10 @@ pub const CARDINALITY_DROPS_METRIC: &str = "mixos_stats_cardinality_drops_total"
 /// surface as `Key::from_name(name)` gauges, so a collision is
 /// invisible to dedup).
 pub(crate) const BUILTIN_GAUGE_RESERVED_NAMES: &[&str] = &[
-    "mixos_process_uptime_seconds",
-    "mixos_process_memory_kb",
-    "mixos_process_open_fds",
-    "mixos_process_cpu_seconds_total",
+    "mix_process_uptime_seconds",
+    "mix_process_memory_kb",
+    "mix_process_open_fds",
+    "mix_process_cpu_seconds_total",
 ];
 
 /// Per-metric operator description text (the second arg to
@@ -110,7 +110,7 @@ pub(crate) struct RecorderInner {
     /// startup", §3.4).
     pub(crate) host: String,
     /// `Instant` captured at builder time. Backs the
-    /// `mixos_process_uptime_seconds` built-in gauge (plan §3 —
+    /// `mix_process_uptime_seconds` built-in gauge (plan §3 —
     /// "every binary, free, no app code needed") via
     /// `process_gauges::update_process_gauges`. This is the
     /// recorder-active duration, not the absolute process uptime;
@@ -628,7 +628,7 @@ impl RecorderInner {
                 labels_hash = labels_hash.as_str(),
                 label_keys = ?label_keys,
                 cap = self.cap_for(dropped_metric),
-                "stats cardinality cap exhausted; new label-set dropped (further drops counted in mixos_stats_cardinality_drops_total)"
+                "stats cardinality cap exhausted; new label-set dropped (further drops counted in mix_stats_cardinality_drops_total)"
             );
         }
     }

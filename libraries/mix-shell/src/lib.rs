@@ -425,7 +425,7 @@ pub(crate) fn build_runtime() -> tokio::runtime::Runtime {
 /// killed evaluation as a successful nil.
 ///
 /// Inlined here so mix has no dependency on the cos-side
-/// `mixos-lib-daemon` crate; behaviour-parity with that crate's
+/// `mix-lib-daemon` crate; behaviour-parity with that crate's
 /// `shutdown_signal()`.
 async fn shutdown_signal() -> i32 {
     #[cfg(unix)]
@@ -696,7 +696,7 @@ fn print_help() {
 /// tests independent of their executable. An explicit override fails closed.
 fn resolve_term(
     override_bin: Option<std::ffi::OsString>,
-    mixos: Option<std::ffi::OsString>,
+    mix: Option<std::ffi::OsString>,
     installed_bin: impl FnOnce() -> std::path::PathBuf,
     mut lookup: impl FnMut(&Path) -> Option<std::path::PathBuf>,
 ) -> Result<std::path::PathBuf, String> {
@@ -708,7 +708,7 @@ fn resolve_term(
     // The Term frontend is searched in the development, installed
     // and PATH tiers. An explicit MIX_TERM_EXE still overrides them.
     for name in TERM_FRONTENDS {
-        if let Some(root) = &mixos
+        if let Some(root) = &mix
             && let Some(path) = lookup(&Path::new(root).join("bin").join(name))
         {
             return Ok(path);
@@ -1625,7 +1625,7 @@ enum ServeOutcome {
 }
 
 /// Initialize serve-mode logging via the shared `logging` core
-/// (the bus logging crate every mixos daemon now uses): native
+/// (the bus logging crate every mix daemon now uses): native
 /// **journald** with correct PRIORITY + structured fields, and an
 /// automatic **stderr fallback** when no journal socket is present
 /// (dev / non-systemd). `RUST_LOG`-overridable. Replaces the old
@@ -1641,7 +1641,7 @@ enum ServeOutcome {
 ///
 /// Returns the `LogHandle`, which the caller MUST hold for the serve
 /// lifetime — it owns the subscriber guards and the live-reload handle;
-/// dropping it flushes. (Mix has no `mixos-lib-props-store`, so the
+/// dropping it flushes. (Mix has no `mix-lib-props-store`, so the
 /// live SPEC-12 `<svc>.log` swap that webd/maild get is not wired here;
 /// `RUST_LOG` + restart is the control surface until a Mix-native Bus
 /// command drives the reload handle via props-core.)
@@ -1656,9 +1656,9 @@ fn init_serve_tracing() -> logging::LogHandle {
     //     whichever binary runs the shell;
     //   * `mix` has `[lib] name = "mix"` → the WS6
     //     §3.4 panic marker + pump lines log under `mix::…`;
-    //   * `mixos-lib-client` has `[lib] name = "::bus::native_client"` → the
+    //   * `mix-lib-client` has `[lib] name = "::bus::native_client"` → the
     //     §3.3 `supervised_reconnect` replay marker;
-    //   * `mixos-lib-bus` has `[lib] name = "::bus"`.
+    //   * `mix-lib-bus` has `[lib] name = "::bus"`.
     // Verified end-to-end against the WS8 acceptance harness — do not
     // "tidy" these back to package names. `RUST_LOG` overrides it.
     //

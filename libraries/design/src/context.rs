@@ -3,7 +3,7 @@
 /// The MixViu colour schemes: six hues, five chrome schemes whose
 /// light and dark modes step the brightness (`pro`: Pro and Pro Medium Gray;
 /// `studio`: Studio and Studio Light; `classic`: Classic in both; Breeze and
-/// Adwaita each have light and dark palettes), and `mixos`, the one derived
+/// Adwaita each have light and dark palettes), and `mix`, the one derived
 /// scheme: authored as seeds, its roles computed by [`crate::derive`]
 /// ([`crate::seeds`]). The default is `mono`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -20,7 +20,7 @@ pub enum Scheme {
     Classic,
     Breeze,
     Adwaita,
-    Mixos,
+    Mix,
 }
 
 impl Scheme {
@@ -36,10 +36,10 @@ impl Scheme {
         Self::Classic,
         Self::Breeze,
         Self::Adwaita,
-        Self::Mixos,
+        Self::Mix,
     ];
 
-    /// The schemes authored as 31 roles, every scheme but `mixos`.
+    /// The schemes authored as 31 roles, every scheme but `mix`.
     pub const AUTHORED: [Self; 11] = [
         Self::Ocean,
         Self::Crimson,
@@ -56,7 +56,7 @@ impl Scheme {
 
     /// The scheme is authored as seeds, so the tints have a slot in it.
     pub const fn is_derived(self) -> bool {
-        matches!(self, Self::Mixos)
+        matches!(self, Self::Mix)
     }
 
     /// The six hue schemes of design revision one. Tests that pin revision
@@ -75,7 +75,7 @@ impl Scheme {
     pub const fn is_chrome_scheme(self) -> bool {
         matches!(
             self,
-            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mixos
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mix
         )
     }
 
@@ -92,7 +92,7 @@ impl Scheme {
             Self::Classic => "classic",
             Self::Breeze => "breeze",
             Self::Adwaita => "adwaita",
-            Self::Mixos => "mixos",
+            Self::Mix => "mix",
         }
     }
 
@@ -189,7 +189,7 @@ impl Swatch {
 /// resolved per mode, or one opaque colour for both modes.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AccentChoice {
-    /// The scheme's authored accent; for `mixos`, the palette's blue.
+    /// The scheme's authored accent; for `mix`, the palette's blue.
     #[default]
     Auto,
     Swatch(Swatch),
@@ -468,7 +468,7 @@ macro_rules! window_styles {
             #[default]
             Mac => ("mac", "look-window-style-mac", mac_preset, Center),
             Win11 => ("win11", "look-window-style-win11", win11_preset, Left),
-            Mixos => ("mixos", "look-window-style-mixos", mixos, Center),
+            Mix => ("mix", "look-window-style-mix", mix, Center),
         }
     };
 }

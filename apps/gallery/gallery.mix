@@ -77,7 +77,7 @@ for $widget in $catalogue
     push($actions,{id:$widget.id.."."..$action,label:$widget.label..": "..$action,keys:[],enabled:true,widget:$widget.id,action:$action})
   end
 end
-$description={contract:"ctk-app-control.v0",app:"gallery",app_id:"dev.mixos.gallery",title:"Viu Widget Gallery",version:"0.1.0",widgets:$catalogue,commands:["app.describe","gallery.describe","gallery.actions","gallery.execute","gallery.state"],execute:"gallery.execute {id, value?} or {id, action, value?}",host:"viu.state / viu.ui.* / viu.capture / viu.quit"}
+$description={contract:"ctk-app-control.v0",app:"gallery",app_id:"dev.mix.gallery",title:"Viu Widget Gallery",version:"0.1.0",widgets:$catalogue,commands:["app.describe","gallery.describe","gallery.actions","gallery.execute","gallery.state"],execute:"gallery.execute {id, value?} or {id, action, value?}",host:"viu.state / viu.ui.* / viu.capture / viu.quit"}
 on gallery.execute
   $a = $event.args
   try

@@ -2,7 +2,7 @@
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- h_notes.mix — /notes markdown corpus surface (files-as-truth, filesd-backed).
 --
--- A browse / read / edit web surface over a single mixos-filesd corpus, reached
+-- A browse / read / edit web surface over a single mix-filesd corpus, reached
 -- through webd's DELEGATED bus_call seam (the route grants bus-svc:filesd-notes +
 -- the bus:filesd.* commands; webd's Rust admin gate authorizes; filesd enforces the
 -- $mixos_delegation envelope). One handler, four dispatches:

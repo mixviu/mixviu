@@ -31,7 +31,7 @@
 //!   no longer being the only (all-sessions) kill switch.
 //!
 //! A surgical "revoke account X" must hit BOTH authorities — use the
-//! unified revocation script (`_bin/revoke_account.mix` in the mixos
+//! unified revocation script (`_bin/revoke_account.mix` in the mix
 //! hub), which bumps the webd epoch and revokes the maild tokens in one
 //! operation, rather than either command alone.
 //!

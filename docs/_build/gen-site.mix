@@ -52,7 +52,7 @@ $PAGE_KINDS = ["app", "service", "cli", "lib"]       -- kinds that must have a p
 $SHIP_KINDS = ["app", "service", "cli"]              -- kinds that declare install profiles
 $RESERVED = ["docs", "v"]                            -- never a component name
 $MAIN_NOTE = "This page describes the current `main` branch of MixViu."
-$HOOK_MARK = "-- mixos site gate"
+$HOOK_MARK = "-- mix site gate"
 $GEN_ICONS = ["file-text"]      -- icons this script itself emits
 
 $argv = args()
@@ -75,7 +75,7 @@ if $install then
   $hooks = trim(run_argv_must(["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks"], {cwd: $repo}))
   $hook = $hooks .. "/pre-commit.pre-hygiene"
   if is_file($hook) and not contains(read_file($hook), $HOOK_MARK) then
-    print("refusing: " .. $hook .. " exists and is not the mixos site gate")
+    print("refusing: " .. $hook .. " exists and is not the mix site gate")
     exit(2)
   end
   $body = "#!/usr/bin/env mix\n" ..
@@ -726,7 +726,7 @@ fn head_html($canonical, $alt_href, $alt_title, $robots)
   if $robots != "" then
     push($h, "    <meta name=\"robots\" content=\"" .. $robots .. "\">")
   end
-  push($h, "    <meta name=\"mixos-build\" content=\"" .. $BUILD .. "\">")
+  push($h, "    <meta name=\"mix-build\" content=\"" .. $BUILD .. "\">")
   for each $role in $fc.preload
     push($h, "    <link rel=\"preload\" href=\"/_web/fonts/" .. $role .. ".woff2?v=" .. $font_ver[$role] .. "\" as=\"font\" type=\"font/woff2\" crossorigin>")
   end

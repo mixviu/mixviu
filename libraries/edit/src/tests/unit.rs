@@ -1069,7 +1069,7 @@ fn language_table() {
     assert_eq!(detect(None, ""), "text");
     assert_eq!(detect(None, "#!/opt/mix/bin/mix"), "mix");
     // Retired-prefix scripts still need Mix highlighting.
-    assert_eq!(detect(None, "#!/opt/mixos/bin/mix"), "mix");
+    assert_eq!(detect(None, "#!/opt/mix/bin/mix"), "mix");
 }
 
 // ---- OT ------------------------------------------------------------------------

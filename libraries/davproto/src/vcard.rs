@@ -13,7 +13,7 @@
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
 /// created contacts have no such key and emit from their fields.
-pub const RAW_VCARD_KEY: &str = "mixos:rawVCard";
+pub const RAW_VCARD_KEY: &str = "mix:rawVCard";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -393,7 +393,7 @@ mod tests {
     #[test]
     fn primary_phone_raw_fallback_exact_tel() {
         // A custom `TELX:` must not be mistaken for `TEL:`.
-        let d = serde_json::json!({"mixos:rawVCard":
+        let d = serde_json::json!({"mix:rawVCard":
             "BEGIN:VCARD\r\nFN:N\r\nTELX:nope\r\nTEL;TYPE=cell:real\r\nEND:VCARD\r\n"});
         assert_eq!(primary_phone(&d).unwrap().as_deref(), Some("real"));
     }

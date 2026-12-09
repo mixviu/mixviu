@@ -92,7 +92,7 @@ mix config
 ```text
 version:  mix 0.21.2
 home:     /home/user
-prelude:  /home/user/.mixos/crates/mixos-lib-mix/std/prelude.mix
+prelude:  /home/user/.mix/crates/mix-lib-mix/std/prelude.mix
 rc file:  /home/user/.mixrc
 os:       linux
 arch:     x86_64
@@ -244,7 +244,7 @@ Lookup order, with neither `MIX_MAN_SOURCE` nor `MIX_MAN_URL` set:
 2. **Files on disk**, for a page this binary does not carry: the installed
    share tree (`<prefix>/share/mix/man`), then a checkout's `docs/mix`
    (`$MIX_SRC`, else the root found above the running binary, else
-   `~/Projects/mixos`).
+   `~/Projects/mix`).
 3. **The online copy**, as in `auto` mode below.
 
 No argument reads the index (`README.md`); an unknown topic lists the available
@@ -710,7 +710,7 @@ mix context
 ```
 
 Finally, `mix claude-start` / `mix claude-stop` / `mix claude-status` manage
-the `mixos-claude` Bus port daemon (socket
+the `mix-claude` Bus port daemon (socket
 `/run/user/<uid>/mix/ports/claude.sock`): `start` spawns the binary
 (searched in `$MIX_SRC/target/{release,debug}/`, then `$PATH`), `stop`
 removes the socket, `status` probes it and flags a stale socket.

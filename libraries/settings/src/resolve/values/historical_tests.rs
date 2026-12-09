@@ -25,9 +25,9 @@ fn resolved(values: &Values) -> BTreeMap<String, Effective> {
 }
 
 #[test]
-fn saved_mixos_scheme_still_loads_and_applies() {
+fn saved_mix_scheme_still_loads_and_applies() {
     let record: Values =
-        serde_json::from_str(r#"{"appearance.scheme":"ocean","apps.term.scheme":"mixos"}"#)
+        serde_json::from_str(r#"{"appearance.scheme":"ocean","apps.term.scheme":"mix"}"#)
             .unwrap();
     assert!(
         registry::validate(&record).is_err(),
@@ -36,10 +36,10 @@ fn saved_mixos_scheme_still_loads_and_applies() {
     let applied = record;
     let look = Look::of(&applied);
     assert_eq!(look.appearance.scheme, "ocean");
-    assert_eq!(look.apps.0["term"].scheme.as_deref(), Some("mixos"));
+    assert_eq!(look.apps.0["term"].scheme.as_deref(), Some("mix"));
     let effective = resolved(&applied);
     assert_eq!(effective["desktop"].scheme, "ocean");
-    assert_eq!(effective["app:term"].scheme, "mixos");
+    assert_eq!(effective["app:term"].scheme, "mix");
     assert_ne!(effective["app:term"], effective["desktop"]);
 }
 
@@ -289,7 +289,7 @@ fn slow_nightly_resolve_v2_reproduces_today_s_look_for_the_same_choices() {
     let plain = Profile {
         name: "default",
         today: Desktop::default(),
-        // Today's default scheme; v2's is `mixos` (the look seam).
+        // Today's default scheme; v2's is `mix` (the look seam).
         v2: vec![("appearance.scheme", json!("studio"))],
         decided: "profile",
     };
@@ -514,26 +514,26 @@ fn a_tunable_s_number_seals_in_one_form() {
     }
 }
 
-/// The default scheme is the derived `mixos`, compiled as `design` compiles
+/// The default scheme is the derived `mix`, compiled as `design` compiles
 /// it, and it is not today's `studio`.
 #[test]
-fn the_default_scheme_is_the_derived_mixos() {
+fn the_default_scheme_is_the_derived_mix() {
     let next = resolved(&Values::new());
     let desktop = &next["desktop"];
-    assert_eq!(desktop.scheme, "mixos");
+    assert_eq!(desktop.scheme, "mix");
     let doc = crate::resolve::parsed(design::EMBEDDED_DEFAULT_SOURCE).unwrap();
-    let mixos = match design::compile_design(
+    let mix = match design::compile_design(
         &doc,
         design::DesignContext {
-            scheme: design::Scheme::Mixos,
+            scheme: design::Scheme::Mix,
             ..Default::default()
         },
     ) {
         design::DesignCompileResult::Success(success) => success.candidate,
         design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
     };
-    assert_eq!(desktop.design, mixos.read_projection());
-    assert_eq!(desktop.accent, design::resolved_accent(&mixos));
+    assert_eq!(desktop.design, mix.read_projection());
+    assert_eq!(desktop.accent, design::resolved_accent(&mix));
     let today = crate::v1::resolve(&Desktop::default()).unwrap();
     assert_ne!(desktop.design, today["desktop"].design);
 }
@@ -621,7 +621,7 @@ fn non_look_keys_leave_the_effective_map_alone() {
 
 /// Each key v1 cannot express (the accent, a tint, the roundness and a
 /// style tunable) changes the effective look of every context and its
-/// digest, each alone, under the default `mixos`; the accent also changes
+/// digest, each alone, under the default `mix`; the accent also changes
 /// the sealed accent.
 #[test]
 fn seam_keys_change_the_effective_look_and_its_digest() {

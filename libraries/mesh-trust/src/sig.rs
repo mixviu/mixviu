@@ -4,7 +4,7 @@
 //! Ed25519 signature verification + key selection (plan §6 step 3).
 //!
 //! Pure crypto + lookup. No IO, no async. The HTTPS verifier
-//! (plan §6) wires this into its pipeline; the mixos-feature
+//! (plan §6) wires this into its pipeline; the mix-feature
 //! combinator does not — it operates on a `PeerIdentity` that has
 //! already been signature-verified by the verifier.
 

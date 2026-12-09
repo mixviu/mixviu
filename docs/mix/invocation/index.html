@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -264,7 +264,7 @@ mix 0.89.1 (f886d310df76, built 2026-09-21T03:14:00Z)
 </code></pre>
 <p>The line carries the short git sha of the build, suffixed <code>-dirty</code> when the
 tree was modified at compile time, and the build time — a semver alone cannot
-tell a stale binary from a fresh one. It is the shape every mixos binary
+tell a stale binary from a fresh one. It is the shape every mix binary
 answers with, except that mix names itself <code>mix</code> rather than its crate
 <code>mix-shell</code>. <code>mix --version --json</code> gives the same provenance
 machine-readably (<code>component</code>, <code>version</code>, <code>git_sha</code>, <code>git_sha_full</code>,
@@ -371,7 +371,7 @@ last statement — it stays alive pumping events for those handlers. For the
 supervised daemon variant (broker registration, reconnect, journald logging),
 use <a href="/mix/serve/"><code>--serve</code></a>.</p>
 <h2 id="--version-for-scripts"><code>--version</code> for scripts</h2>
-<p>Every mixos binary AND every Mix script answers <code>--version</code> with build details
+<p>Every mix binary AND every Mix script answers <code>--version</code> with build details
 (Mark's rule, 2026-09-25). A script declares its version with one header line
 in its leading comment region:</p>
 <pre><code class="language-mix">#!/usr/bin/env mix
@@ -481,7 +481,7 @@ the line:</p>
 <li><strong>Starts with <code>$</code></strong> → Mix code (e.g. <code>$x = 1</code>), with a shell-chain fallback.</li>
 <li><strong>A Mix statement-keyword head</strong> (<code>print</code>, <code>if</code>, <code>for</code>, <code>send</code>, <code>function</code>, <code>try</code>, …) → Mix, also with the shell-chain fallback. <code>true</code> / <code>false</code> / <code>nil</code> are deliberately <strong>not</strong> keyword heads (since 0.21.0): a bare <code>true</code> or <code>false</code> line routes to <code>/usr/bin/{true,false}</code> so <code>false</code> exits <strong>1</strong> like every shell, and <code>nil</code> (no external binary) falls through to the Mix parse. Inside Mix source the lexer still owns all three literals (<code>$x = true</code>).</li>
 <li><strong>A shell builtin head</strong> (<code>cd</code>, <code>pushd</code>, <code>popd</code>, <code>history</code>, <code>exit</code>, <code>which</code>, <code>type</code>, <code>jobs</code>, <code>mix</code>, …) → external path.</li>
-<li><strong>A tight-hyphenated command-shaped head</strong> (<code>mixos-comp</code>, <code>systemd-nspawn</code>) → external command before Mix can parse it as subtraction, whether or not it is on <code>PATH</code>. The rule is statement-head-only and requires an ASCII letter/<code>_</code> start with only ASCII letters/digits/<code>_</code>/<code>-</code>; spaced <code>a - b</code>, sigil/numeric subtraction, and expression-position <code>print(a-b)</code> stay Mix. Scope does not affect the decision: bare <code>a</code> is the string <code>"a"</code>, not <code>$a</code>, so <code>a-b</code> remains a command when <code>$a</code> is live.</li>
+<li><strong>A tight-hyphenated command-shaped head</strong> (<code>mix-comp</code>, <code>systemd-nspawn</code>) → external command before Mix can parse it as subtraction, whether or not it is on <code>PATH</code>. The rule is statement-head-only and requires an ASCII letter/<code>_</code> start with only ASCII letters/digits/<code>_</code>/<code>-</code>; spaced <code>a - b</code>, sigil/numeric subtraction, and expression-position <code>print(a-b)</code> stay Mix. Scope does not affect the decision: bare <code>a</code> is the string <code>"a"</code>, not <code>$a</code>, so <code>a-b</code> remains a command when <code>$a</code> is live.</li>
 <li><strong>First word found on <code>PATH</code> or is a path</strong> (<code>./x</code>, <code>/bin/ls</code>) → external command (design principle: shell-first). Routing is head-first — <code>&amp;&amp;</code> / <code>||</code> / <code>;</code> never force the shell path by themselves: a Mix-keyword head with a chain stays Mix (Mix has native statement chaining), an external head parses the chain on the shell path.</li>
 <li><strong>Otherwise</strong> → parse as Mix (function call, expression). If that fails definitively, a genuinely command-like head (<code>gti status</code>) reports the familiar "command not found" and exits 127; a Mix-shaped head — a lexer failure (<code>0755</code>), an operator, a glued call/index opener (<code>print(…</code>) — surfaces the <strong>real lex/parse error</strong> and exits 1. An unknown command-like semicolon list (<code>zqxfoo; zqxbar</code>) stays on the shell path even though each bare word could parse as a discarded Mix string; this preserves the pre-0.31 shell result instead of silently succeeding. A known preserved wart is that a non-keyword alphabetic head such as <code>not $x; print(1)</code> is also shell-routed and exits 127; use a Mix keyword, sigil, or parenthesized call to make the intent explicit.</li>
 </ol>
@@ -605,7 +605,7 @@ after the script path.</p>
 <pre><code class="language-text">$ mix --no-prelude -c 'print("" .. range(1, 3))'   # range is a builtin, still works
 [1, 2, 3]
 </code></pre>
-<p>The prelude source is <code>mixos-lib-mix/std/prelude.mix</code>, compiled into the binary.
+<p>The prelude source is <code>mix-lib-mix/std/prelude.mix</code>, compiled into the binary.
 A user override at <code>&lt;base&gt;/prelude.mix</code> is honoured if it exists, where <code>&lt;base&gt;</code>
 is <code>$MIX_SRC</code> when that variable is set, otherwise <code>$MIX_ROOT</code>. (Setting
 <code>$MIX_SRC</code> <em>replaces</em> the base — <code>$MIX_ROOT/prelude.mix</code> is then not consulted.)
@@ -633,8 +633,8 @@ dispatches your <code>on &lt;cmd&gt; … end</code> handlers until SIGTERM/Ctrl-
 $ mix --serve worker.mix --name probe # explicit service name
 </code></pre>
 <p>Name derivation (SPEC 18 §3.1): <code>--name</code> wins; otherwise the default is the
-script's file <strong>stem</strong>. A leading <code>mixos-</code> is stripped from either source
-(<code>/usr/local/lib/mix/statecache.mix</code> → <code>statecache</code>, and <code>--name mixos-foo</code>
+script's file <strong>stem</strong>. A leading <code>mix-</code> is stripped from either source
+(<code>/usr/local/lib/mix/statecache.mix</code> → <code>statecache</code>, and <code>--name mix-foo</code>
 canonicalises to <code>foo</code>). An anonymous serve with no derivable name is a launch
 error — never a nameless citizen. Serve mode takes <strong>no positional script args</strong>
 (a daemon has no argv); only <code>--name</code> and <code>--no-prelude</code> may follow the script

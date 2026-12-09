@@ -52,9 +52,9 @@ fn golden(name: &str, palette: &Palette) {
 #[test]
 fn derived_palette_golden() {
     golden(
-        "mixos",
+        "mix",
         &palette_of(DesignContext {
-            scheme: Scheme::Mixos,
+            scheme: Scheme::Mix,
             ..DesignContext::default()
         }),
     );
@@ -74,7 +74,7 @@ fn authored_palette_golden() {
 #[test]
 fn derived_palette_is_the_derivation_itself() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..DesignContext::default()
     });
     for mode in [&palette.dark, &palette.light] {
@@ -116,7 +116,7 @@ fn authored_palette_is_closest_and_reports_the_axis_accent() {
 #[test]
 fn theme_palette_carries_all_32_colours_by_name() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..DesignContext::default()
     });
     let json = serde_json::to_value(&palette).unwrap();
@@ -142,7 +142,7 @@ fn theme_palette_carries_all_32_colours_by_name() {
 #[test]
 fn flat_composites_translucent_roles_over_their_surface() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..DesignContext::default()
     });
     let dark = &palette.dark;
@@ -160,7 +160,7 @@ fn geometry_reaches_the_cosmic_values() {
     let square = mode_palette(
         &document,
         &DesignContext {
-            scheme: Scheme::Mixos,
+            scheme: Scheme::Mix,
             contrast: Contrast::High,
             ..DesignContext::default()
         },

@@ -185,8 +185,8 @@ fn selfsigned_chain_rejected_at_path_validation() {
 #[test]
 fn internalca_chain_rejected_path_anchor_mismatch() {
     let pem = synth_chain_pem(
-        "MixOS Internal Root CA",
-        "MixOS Internal Issuing CA",
+        "Mix Internal Root CA",
+        "Mix Internal Issuing CA",
         "internal.example",
         &["internal.example"],
     );

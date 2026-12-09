@@ -48,7 +48,7 @@ impl Look {
     pub fn historical(values: &crate::registry::Values) -> Self {
         let mut values = values.clone();
         for (key, value) in [
-            ("appearance.scheme", serde_json::json!("mixos")),
+            ("appearance.scheme", serde_json::json!("mix")),
             ("appearance.accent", serde_json::json!("auto")),
             ("appearance.frosted.thickness", serde_json::json!(6)),
             ("appearance.frosted.opacity", serde_json::json!(0.5)),

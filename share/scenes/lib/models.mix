@@ -18,11 +18,11 @@ $PANEL_THEMED_ICONS = ["start-here-kde", "start-here", "notification-active",
   "network-wired", "user-desktop", "desktop"]
 
 -- The launcher mark both bars show, in preference order: each themed key and
--- the names the behaviour asks apps.icon for, first hit wins. dev.mixos is the
+-- the names the behaviour asks apps.icon for, first hit wins. dev.mix is the
 -- full-colour brand icon (share/brand), else the symbolic M; then the
 -- start-here fallbacks (start-here-kde is external artwork, the bare
 -- start-here the Lucide glyph catalogued as start-here-symbolic).
-$LAUNCHER_ICONS = [{key: "dev.mixos", names: ["dev.mixos", "dev.mixos-symbolic"]},
+$LAUNCHER_ICONS = [{key: "dev.mix", names: ["dev.mix", "dev.mix-symbolic"]},
   {key: "start-here-kde", names: ["start-here-kde"]},
   {key: "start-here", names: ["start-here-symbolic"]}]
 $LAUNCHER_ICON_SIZE = 48

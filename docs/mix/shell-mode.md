@@ -82,7 +82,7 @@ Each line is classified **shell-first** by its first word:
 | a `$`-led line (`$x = 1`) | Mix (with a shell-chain fallback) |
 | a shell builtin (`cd`, `exit`, `which`, `mix`, …) | shell dispatch |
 | a **defined [function](functions.md)** invoked bareword (`sc restart nginx`) | Mix — a command-style call `sc("restart", "nginx")` |
-| a tight-hyphenated command head (`mixos-comp`, `systemd-nspawn`) | shell dispatch, even when missing from `$PATH`; a missing command reports its complete name |
+| a tight-hyphenated command head (`mix-comp`, `systemd-nspawn`) | shell dispatch, even when missing from `$PATH`; a missing command reports its complete name |
 | found on `$PATH`, or an absolute/relative path | shell dispatch |
 | none of the above, but parses as a Mix expression | Mix |
 | none of the above and a command-like head | shell dispatch (so you get the familiar `No such file or directory`, exit 127) |

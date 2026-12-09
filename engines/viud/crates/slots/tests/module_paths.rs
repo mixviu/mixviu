@@ -52,7 +52,7 @@ fn concurrent_storage_retains_the_token_mutation_boundary() {
 #[test]
 fn launch_resolution_refuses_a_missing_executable() {
     use slots::library::process::child::{hygiene, spawn};
-    let command = hygiene::command("/missing-mixos-test/executable");
+    let command = hygiene::command("/missing-mix-test/executable");
     assert!(spawn::resolve(&command).is_none());
 }
 

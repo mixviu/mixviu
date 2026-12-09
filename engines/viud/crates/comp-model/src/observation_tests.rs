@@ -357,7 +357,7 @@ fn exact_topic_commands_and_flat_bodies() {
         foreign_id: Some("f_7".into()),
         window: SurfaceEdgeWindow {
             generation: 3,
-            app_id: Some("dev.mixos.Probe".into()),
+            app_id: Some("dev.mix.Probe".into()),
             title: None,
         },
         event_seq: 9,
@@ -375,7 +375,7 @@ fn exact_topic_commands_and_flat_bodies() {
             "id": 7,
             "role": "toplevel",
             "generation": 3,
-            "app_id": "dev.mixos.Probe",
+            "app_id": "dev.mix.Probe",
             "title": null,
             "foreign_id": "f_7",
             "event_seq": 9,

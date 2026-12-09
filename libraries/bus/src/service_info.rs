@@ -67,7 +67,7 @@ pub struct ServiceInfo {
     /// Registered Bus service name (the broker registry key). Required.
     pub name: String,
     /// Binary / package name when it differs from the logical service
-    /// name (e.g. `"mixos-jmap"` for service `"maild"`). Disambiguates
+    /// name (e.g. `"mix-jmap"` for service `"maild"`). Disambiguates
     /// inventory + Prometheus labels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
@@ -296,11 +296,11 @@ mod tests {
 
     #[test]
     fn object_deserialises_fully() {
-        let j = r#"{"name":"maild","binary":"mixos-jmap","version":"0.2.1",
+        let j = r#"{"name":"maild","binary":"mix-jmap","version":"0.2.1",
                     "git_sha":"abc123","pid":4242,"schema_version":1}"#;
         let s: ServiceInfo = serde_json::from_str(j).unwrap();
         assert_eq!(s.name, "maild");
-        assert_eq!(s.binary.as_deref(), Some("mixos-jmap"));
+        assert_eq!(s.binary.as_deref(), Some("mix-jmap"));
         assert_eq!(s.pid, Some(4242));
     }
 

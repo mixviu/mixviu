@@ -39,7 +39,7 @@ for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\
   else $last=nil end
 end
 $sections=[{id:"appearance",category:"appearance",page:"appearance"},{id:"text_and_fonts",category:"appearance",page:"appearance"},{id:"wallpaper",category:"appearance",page:"wallpaper"},{id:"windows",category:"desktop",page:"window_management"},{id:"apps_email",category:"apps",page:"email"},{id:"apps_term",category:"apps",page:"term"},{id:"apps_ced",category:"apps",page:"ced"},{id:"software",category:"system",page:"software"}]
-$groups=["mixos-desktop","mixos-server","creative","other"]
+$groups=["mix-desktop","mix-server","creative","other"]
 fn text_for($key)
   return $labels[$key] ?? $key
 end
@@ -129,7 +129,7 @@ fn search_view($s,$query)
 end
 fn group_of($row)
   if $row.category!=nil then return if contains($groups,$row.category) then $row.category else "other" end end
-  return if contains(["mixos-desktop","mixos-server"],$row.app) then $row.app else "other" end
+  return if contains(["mix-desktop","mix-server"],$row.app) then $row.app else "other" end
 end
 fn apps_view($s)
   return {apps:$s.apps,visible:filter($s.apps,fn($r)=$s.ui.section=="software" and group_of($r)==$s.ui.software_group),section:$s.ui.section,group:$s.ui.software_group,selected:$s.ui.selected,notes:$s.notes,notes_error:$s.notes_error,releases:$s.releases,release_status:$s.release_status,release_failed:$s.release_failed}

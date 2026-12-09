@@ -3,7 +3,7 @@
 //! Bus integration for webd.
 //!
 //! Per [`_decisions/all-daemons-bus-citizens.md`] +
-//! [`_doc/planned/mixos-webd-bus-citizenship.md`], webd is a full Bus
+//! [`_doc/planned/mix-webd-bus-citizenship.md`], webd is a full Bus
 //! citizen by default. Deps are unconditional (no feature gate — webd
 //! is the named exception). The retry-with-backoff connect shape is
 //! adopted from day one so webd never inherits the dnsd one-shot trap:
@@ -52,7 +52,7 @@ use crate::NodeState;
 /// surfaces `rc >= 10` as an error, so a smaller rc would let a
 /// typo'd / write-shaped action return `Ok(...)` and mask the failure
 /// at the caller. Same value + rationale as `maild` and
-/// `mixos-dnsd` so the mesh-wide wire contract stays uniform.
+/// `mix-dnsd` so the mesh-wide wire contract stays uniform.
 const RC_CALLER_ERROR: u8 = 10;
 
 /// Bus service name — SPEC-10 R6: the daemon name.
@@ -202,7 +202,7 @@ const HEALTHY_SESSION_THRESHOLD: Duration = Duration::from_secs(30);
 ///
 /// **Retry-with-backoff governs both initial connect and mid-life
 /// disconnect** (the dnsd-trap fix taken verbatim from
-/// [`_doc/planned/mixos-dnsd-broker-reregister.md`]). On
+/// [`_doc/planned/mix-dnsd-broker-reregister.md`]). On
 /// `incoming_async` stream end we log and fall back into the connect
 /// loop rather than exiting `run`; the daemon never gives up
 /// re-registering as long as `bus::run` is alive.

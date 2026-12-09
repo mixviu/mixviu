@@ -3591,7 +3591,7 @@ mod search_input_tests {
 
     fn light_frames(check: impl Fn(&Look, &egui::FullOutput)) {
         for scheme in [
-            design::Scheme::Mixos,
+            design::Scheme::Mix,
             design::Scheme::Ocean,
             design::Scheme::Sunset,
         ] {

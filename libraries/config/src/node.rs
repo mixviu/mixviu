@@ -1053,7 +1053,7 @@ mod transplanted_tests {
     }
 
     #[test]
-    fn build_search_paths_mixos_etc_set_isolates() {
+    fn build_search_paths_mix_etc_set_isolates() {
         // The MIX_ETC isolation case — the original Medium finding.
         // When the caller has explicitly overridden the etc dir, we
         // do NOT silently fall through to the host's <system etc>.
@@ -1267,7 +1267,7 @@ mod transplanted_tests {
         // `letsencrypt_staging` (no underscore between *lets* and
         // *encrypt*) per every reference in
         // `_doc/planned/webd-vhosts*.md`, every in-source comment in
-        // `mixos-lib-daemon::tls`, and the on-disk meta-file names
+        // `mix-lib-daemon::tls`, and the on-disk meta-file names
         // (`account.letsencrypt_prod.meta.json`) the Phase 2 plan
         // reserves. Pinned here so a future refactor that swaps
         // the per-variant `#[serde(rename = ...)]` back to a

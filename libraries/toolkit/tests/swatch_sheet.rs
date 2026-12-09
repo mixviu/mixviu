@@ -9,14 +9,14 @@
 //!
 //! - `roles-<scheme>.png`, every authored scheme: its 31 roles and a small
 //!   widget gallery, dark above light, the scheme as authored on the left
-//!   and `mixos` from `seeds_of` of those roles on the right (the first
-//!   tint's look, F4). `roles-mixos.png` shows the derived default with the
+//!   and `mix` from `seeds_of` of those roles on the right (the first
+//!   tint's look, F4). `roles-mix.png` shows the derived default with the
 //!   palette's blue on the left and the green swatch on the right;
 //!   `roles-studio-green.png` shows studio dark as authored and with the
 //!   green swatch, where only the accent roles move.
 //! - `radii.png`: each style's own radii, then round, slightly round and
 //!   square (A4), on the gallery.
-//! - `density.png`: `mixos` dark at compact, comfortable and spacious (A5).
+//! - `density.png`: `mix` dark at compact, comfortable and spacious (A5).
 
 use design::geometry::{Density, Geometry, Roundness};
 use design::{AccentChoice, DesignContext, Mode, Scheme, Style, Swatch};
@@ -136,7 +136,7 @@ fn swatch_sheets() {
             let after = Theme::for_context(DesignContext {
                 accent,
                 tints,
-                ..context(Scheme::Mixos, mode)
+                ..context(Scheme::Mix, mode)
             });
             rows.push(vec![
                 render(
@@ -148,7 +148,7 @@ fn swatch_sheets() {
                 render(
                     &after,
                     PANEL,
-                    format!("mixos from seeds_of({} {})", scheme.name(), mode.name()),
+                    format!("mix from seeds_of({} {})", scheme.name(), mode.name()),
                     true,
                 ),
             ]);
@@ -162,23 +162,23 @@ fn swatch_sheets() {
         let green = AccentChoice::Swatch(Swatch::Green);
         rows.push(vec![
             render(
-                &Theme::for_context(context(Scheme::Mixos, mode)),
+                &Theme::for_context(context(Scheme::Mix, mode)),
                 PANEL,
-                format!("mixos {} (auto: blue)", mode.name()),
+                format!("mix {} (auto: blue)", mode.name()),
                 true,
             ),
             render(
                 &Theme::for_context(DesignContext {
                     accent: green,
-                    ..context(Scheme::Mixos, mode)
+                    ..context(Scheme::Mix, mode)
                 }),
                 PANEL,
-                format!("mixos {} green", mode.name()),
+                format!("mix {} green", mode.name()),
                 true,
             ),
         ]);
     }
-    grid(&rows).save(out.join("roles-mixos.png")).unwrap();
+    grid(&rows).save(out.join("roles-mix.png")).unwrap();
 
     // An authored scheme with a chosen accent: only the four accent roles
     // move.
@@ -206,7 +206,7 @@ fn swatch_sheets() {
     let mut rows = Vec::new();
     for (style, scheme) in [
         (Style::Studio, Scheme::Studio),
-        (Style::Adwaita, Scheme::Mixos),
+        (Style::Adwaita, Scheme::Mix),
         (Style::Pro, Scheme::Pro),
         (Style::Breeze, Scheme::Breeze),
         (Style::Classic, Scheme::Classic),
@@ -240,7 +240,7 @@ fn swatch_sheets() {
     }
     grid(&rows).save(out.join("radii.png")).unwrap();
 
-    let theme = Theme::for_context(context(Scheme::Mixos, Mode::Dark));
+    let theme = Theme::for_context(context(Scheme::Mix, Mode::Dark));
     let row = Density::ALL
         .into_iter()
         .map(|density| {
@@ -253,7 +253,7 @@ fn swatch_sheets() {
                     },
                 ),
                 egui::vec2(300.0, 220.0),
-                format!("mixos {}", density.name()),
+                format!("mix {}", density.name()),
                 false,
             )
         })

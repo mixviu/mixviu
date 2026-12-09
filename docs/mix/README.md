@@ -153,7 +153,7 @@ The `mix` component is the language library
 parser, evaluator, builtin contracts and embedded handler interfaces.
 Features select the optional data, networking and cryptographic
 facilities; the interpreter's core stays independent of the Bus and
-desktop. It was transplanted from `mix` at mixos
+desktop. It was transplanted from `mix` at mix
 `e0297242305f3a3c3de09f1ca01e8faa771768da`, retaining its regression corpus
 and public language version. The shell is [mix-shell](https://mixviu.ai/mix-shell/),
 and the `mix` binary is built by [system](https://mixviu.ai/system/).
