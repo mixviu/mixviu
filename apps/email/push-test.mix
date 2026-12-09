@@ -53,6 +53,8 @@ equal($starts,1);equal($push.again,false)
 push_started($push.epoch)
 for $i=1 to 3 changed("a") end
 equal($starts,1);finish();equal($starts,2);finish();equal($starts,2)
+changed("other");equal($starts,2)
+changed("a");equal($starts,3);finish()
 $timers["email-push-silence"]={delay:1}
 push_event({id:$push.id,kind:"alive"},$clock)
 equal($timers["email-push-silence"].delay,70000)
@@ -76,6 +78,9 @@ opened(401);equal($push.auth_wait,true);equal($push.id,nil)
 $test_session.token="renewed-token";finish();equal($requests[len($requests)-1].headers.Authorization,"Bearer renewed-token")
 opened(401);equal($push.state,"refused")
 equal($push.last_error,"Live updates off: sign-in refused")
+push_rearm($clock);opened();push_started($push.epoch);opened(401)
+finish();equal($push.id,nil);equal($push.auth_wait,true)
+finish();equal($push.state,"connecting");opened(401);equal($push.state,"refused")
 push_rearm($clock);opened(404);equal($push.state,"unsupported")
 push_rearm($clock);opened(200,"text/html");equal($push.state,"unsupported")
 $test_session.raw.eventSourceUrl="https://example.test/events"

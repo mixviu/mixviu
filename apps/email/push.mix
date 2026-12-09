@@ -94,10 +94,12 @@ fn push_catchup_done()
   global $push
   if $push.remaining!=0 or $push.phase=="idle" then return end
   $push.phase="idle"
+  -- A refusal during a running catch-up must wait for its queued successor,
+  -- whose request will actually exercise the refreshed credential path.
+  if $push.again then $push.again=false;push_catchup();return end
   if $push.auth_wait then
     $push.auth_wait=false;push_open(push_now())
   end
-  if $push.again then $push.again=false;push_catchup() end
 end
 fn push_backoff($now,$reason)
   global $push
