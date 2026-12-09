@@ -260,7 +260,7 @@ try
   $calls = len(lines_of($buslog))
   check("second run writes nothing and calls nothing", $app.apply($ctx, $p, false).changed == 0 and len(lines_of($buslog)) == $calls)
   $stamp = $p
-  $stamp.files.kdeglobals.MixOS.Revision = "8"
+  $stamp.files.kdeglobals.Mix.Revision = "8"
   check("a new revision alone writes nothing", $app.apply($ctx, $stamp, false).changed == 0)
   -- A mode flip writes exactly the keys whose values differ between the plans.
   $expected = 0

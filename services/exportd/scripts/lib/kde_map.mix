@@ -209,7 +209,7 @@ fn plan($v, $pal, $fonts, $icons)
   end
   -- Reduced motion: KDE's animation speed factor, 0 = instant, 1 = normal.
   $globals["KDE"] = {AnimationDurationFactor: if $v["accessibility.reduced_motion"] == true then "0" else "1" end}
-  $globals["MixOS"] = {ExportedBy: "kde-export", Revision: to_string($v["_revision"] ?? "")}
+  $globals["Mix"] = {ExportedBy: "kde-export", Revision: to_string($v["_revision"] ?? "")}
 
   $b = buttons($v["window.caption_side"] ?? "auto", $v["window.controls.minimize"] ?? true, $v["window.controls.maximize"] ?? true)
   $density = $v["appearance.density"] ?? "comfortable"

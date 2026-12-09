@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use crate::{ActionsPlace, Decorations, RequestedDecorations};
 
 /// Desktops which keep the house title bar even with the decoration global.
-pub const CLIENT_SIDE_DESKTOPS: &[&str] = &["Mix"];
+pub const CLIENT_SIDE_DESKTOPS: &[&str] = &["Mix", "MixOS"];
 
 /// Whether any desktop in the colon-separated list prefers the app title bar.
 pub fn prefers_client_side(desktops: &str) -> bool {

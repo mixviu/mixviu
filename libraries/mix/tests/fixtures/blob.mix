@@ -608,6 +608,11 @@ if env("BLOBD_MIX_SELFTEST") != "" then
   _t(_file_header_uint($header, "x-mix-offset") == 4, "durable header integer")
   $header.headers["x-mix-offset"] = ["4", "5"]
   _t(_file_header($header, "x-mix-offset") == nil, "duplicate offset refused")
+  for $tag in ["owner", "size", "offset", "mime", "name", "expect", "upload-key", "state", "blob", "expires"]
+    $legacy = {headers: {}}
+    $legacy.headers["x-mixos-" .. $tag] = ["legacy"]
+    _t(_file_header($legacy, "x-mix-" .. $tag) == "legacy", "old blob header " .. $tag)
+  end
   $w = blob_upload_file("unused", {})
   _t(not $w.ok and $w.rc == 10, "file upload validates before Bus traffic")
   $w = blob_download_file("bad", "unused", {})

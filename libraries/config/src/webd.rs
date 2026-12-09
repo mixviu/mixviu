@@ -15,7 +15,7 @@ pub struct WebdConfig {
     pub port: u16,
     pub www_dir: String,
     /// Opt-in shared static asset installation, served under versioned
-    /// `/_mixos/assets/` URLs. Never resolved from a user's XDG overrides.
+    /// `/_mix/assets/` URLs. Never resolved from a user's XDG overrides.
     pub shared_assets_dir: Option<String>,
     /// Permit anonymous cross-origin font reads from the explicitly published sets.
     pub shared_assets_cross_origin: bool,

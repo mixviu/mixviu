@@ -517,6 +517,7 @@ fn mimeapps_paths()
     for $desktop in split(env("XDG_CURRENT_DESKTOP"), ":")
       -- Desktop names are filenames, never paths supplied by a caller.
       if re_match($desktop, "^[A-Za-z0-9_-]+$") then push($paths, $dir .. "/" .. lower($desktop) .. "-mimeapps.list") end
+      if lower($desktop) == "mix" then push($paths, $dir .. "/mixos-mimeapps.list") end
     end
     push($paths, $dir .. "/mimeapps.list")
   end

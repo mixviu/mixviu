@@ -1012,13 +1012,15 @@ end
 -- (nil when there's no flash). Strict parse: url-decode, split type|msg on the FIRST "|",
 -- whitelist the type. Called by doc().
 function flash_consume()
-  $raw = cookie_get($HEADERS, "mix_flash")
+  $cookie_name = "mix_flash"
+  if cookie_get_exact($HEADERS, $cookie_name) == "" then $cookie_name = "mixos_flash" end
+  $raw = cookie_get_exact($HEADERS, $cookie_name)
   if $raw == nil or ("" .. $raw) == "" then
     return { html: "", clear: nil }
   end
   -- A PRESENT cookie is ALWAYS cleared this render, even if malformed/empty — so an
   -- attacker-planted `mix_flash=…` can't survive every page load.
-  $clear = "mix_flash=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
+  $clear = $cookie_name .. "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
   $dec = url_decode("" .. $raw)
   $bar = pos("|", $dec)
   $ftype = "success"

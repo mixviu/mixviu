@@ -6281,6 +6281,7 @@ fn build_per_vhost_router(node: Arc<NodeState>) -> Router {
             "/_mixos/assets/{set_id}/{*path}",
             axum::routing::get(shared_assets::serve),
         )
+        .route("/_mix/assets/{set_id}/{*path}", axum::routing::get(shared_assets::serve))
         .fallback(serve_static)
         // Inner layer: records the response status against the per-vhost
         // counters. The `Extension<Arc<VhostState>>` it pulls is injected

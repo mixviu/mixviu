@@ -291,7 +291,7 @@ mod tests {
 
     fn app(root: Option<&Path>) -> Router {
         let router =
-            Router::new().route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve));
+            Router::new().route("/_mix/assets/{set_id}/{*path}", axum::routing::get(serve)).route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve));
         match root {
             Some(root) => router.layer(Extension(Arc::new(
                 Registry::load_optional(Some(root)).unwrap(),
@@ -314,7 +314,7 @@ mod tests {
             .unwrap()
             .with_cross_origin(true);
         let router = Router::new()
-            .route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve))
+            .route("/_mix/assets/{set_id}/{*path}", axum::routing::get(serve)).route("/_mixos/assets/{set_id}/{*path}", axum::routing::get(serve))
             .layer(Extension(Arc::new(registry)));
         let mut req = request(&format!("/_mixos/assets/{SET}/fonts/Test.ttf"));
         req.headers_mut().insert(
@@ -329,6 +329,15 @@ mod tests {
                 .headers()
                 .contains_key(header::ACCESS_CONTROL_ALLOW_CREDENTIALS)
         );
+    }
+
+    #[tokio::test]
+    async fn old_and_new_asset_urls_read_the_same_bytes() {
+        let temp = fixture();
+        for namespace in ["_mix", "_mixos"] {
+            let response = app(Some(temp.path())).oneshot(request(&format!("/{namespace}/assets/{SET}/fonts/Test.ttf"))).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
     }
 
     #[tokio::test]

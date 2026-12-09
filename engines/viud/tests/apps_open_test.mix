@@ -70,7 +70,7 @@ try
   export XDG_CURRENT_DESKTOP="MIX:Other"
   $expected = []
   for $dir in [$tmp .. "/config", $tmp .. "/system", $tmp .. "/system2", $tmp .. "/data/applications", $tmp .. "/share/applications"]
-    for $name in ["mixos-mimeapps.list", "other-mimeapps.list", "mimeapps.list"]
+    for $name in ["mix-mimeapps.list", "mixos-mimeapps.list", "other-mimeapps.list", "mimeapps.list"]
       push($expected, $dir .. "/" .. $name)
     end
   end
@@ -79,7 +79,7 @@ try
   export XDG_CONFIG_DIRS="/abs/xdg:relative"
   $fallback = []
   for $dir in [env("HOME") .. "/.config", "/abs/xdg", $tmp .. "/data/applications", $tmp .. "/share/applications"]
-    for $name in ["mixos-mimeapps.list", "other-mimeapps.list", "mimeapps.list"]
+    for $name in ["mix-mimeapps.list", "mixos-mimeapps.list", "other-mimeapps.list", "mimeapps.list"]
       push($fallback, $dir .. "/" .. $name)
     end
   end
