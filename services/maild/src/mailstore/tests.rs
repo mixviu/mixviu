@@ -49,6 +49,34 @@ fn open_mailstore() -> (TempDir, Arc<SqliteCasMds>, SqliteMailStore) {
     (d, mds, store)
 }
 
+#[tokio::test]
+async fn keyword_commit_announces_even_when_state_reads_fail() {
+    let (_dir, mds, store) = open_mailstore();
+    let set = provision(&store);
+    let mailbox = mk_container(&mds, &set, "Inbox", None);
+    let item = add_item_in(&mds, &set, mailbox, b"From: sender@example.org\r\n\r\nBody");
+    let channels = crate::jmap::StateChannels::default();
+    let mut changes = channels.subscribe(TEST_ACCOUNT).unwrap();
+    store.set_push_sender(channels);
+    // Keyword transactions do not touch the lifecycle table, while the
+    // shared token reader needs it. Simulate a reader failure around a
+    // successful, real membership flag commit without disabling writes.
+    mds.with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    }).unwrap();
+    store.set_keywords_in_mailbox(TEST_ACCOUNT, item, mailbox, Flags(Flags::SEEN), Tags::default()).unwrap();
+    let change = changes.try_recv().unwrap();
+    assert!(change.changed.contains_key("Email"));
+    assert!(!change.changed.contains_key("EmailDelivery"));
+    mds.with_set_tx(&set, |tx| {
+        tx.tx().execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+            .map_err(|e| mds::Error::Other(e.to_string()))
+    }).unwrap();
+    assert_ne!(store.email_state(TEST_ACCOUNT).unwrap(), 0);
+    assert_eq!(mds.item_memberships(&set, &item).unwrap()[0].1, Flags(Flags::SEEN));
+}
+
 fn provision(store: &SqliteMailStore) -> SetId {
     store.ensure_account_set(TEST_ACCOUNT).unwrap()
 }

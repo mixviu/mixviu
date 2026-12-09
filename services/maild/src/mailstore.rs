@@ -1745,28 +1745,25 @@ impl SqliteMailStore {
     // SqliteSetTx equivalent. Observe its committed state with the same
     // comparison, without turning a post-commit notification error into a
     // failed write response.
-    // The before/after state reads are non-atomic. Concurrent commits can
-    // cause spurious pushes; a failed after read leaves the committed change
-    // unannounced, with the read failure logged below.
+    // Non-atomic Email reads only suppress proven no-ops. If either read
+    // fails, announce the successful write with markers resolved at flush.
     fn with_keyword_write<R>(
         &self,
         account: AccountId,
         f: impl FnOnce() -> mds::Result<R>,
     ) -> mds::Result<R> {
-        let before = self
-            .email_state(account)
-            .and_then(|e| Ok((e, self.mailbox_state(account)?)));
+        let before = self.email_state(account);
         let result = f()?;
-        let after = self
-            .email_state(account)
-            .and_then(|e| Ok((e, self.mailbox_state(account)?)));
-        match (before, after) {
-            (Ok(before), Ok(after)) => self.push_states(account, before, after, false),
-            error => tracing::warn!(
-                account_id = account,
-                ?error,
-                "push keyword state read failed"
-            ),
+        let after = self.email_state(account);
+        if matches!((&before, &after), (Ok(a), Ok(b)) if a == b) { return Ok(result); }
+        if before.is_err() || after.is_err() {
+            tracing::warn!(account_id = account, ?before, ?after, "push keyword state read failed");
+        }
+        if let Some(sender) = self.push.read().unwrap().as_ref() {
+            let _ = sender.send(crate::jmap::StateChange {
+                account_id: account,
+                changed: ["Email", "Mailbox", "Thread"].into_iter().map(|kind| (kind.into(), String::new())).collect(),
+            });
         }
         Ok(result)
     }

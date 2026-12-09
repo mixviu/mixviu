@@ -23,6 +23,21 @@ struct Events {
     response: reqwest::Response,
     buffer: String,
 }
+
+#[tokio::test]
+async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
+    let f = Fixture::new().await;
+    let mut streams = Vec::new();
+    for _ in 0..8 { streams.push(f.events("types=*&ping=0").await); }
+    let response = f.client.get(format!("{}/jmap/eventsource?types=*&ping=0", f.url))
+        .basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["content-type"], "application/problem+json");
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:ietf:params:jmap:error:limit");
+    assert_eq!(problem["limit"], "streams");
+    assert_eq!(streams.len(), 8);
+}
 impl Events {
     async fn next(&mut self) -> Option<(String, Value)> {
         loop {
@@ -163,7 +178,7 @@ async fn push_burst_filter_close_and_account_isolation() {
     let f = Fixture::new().await;
     let mut events = f.events("types=*&ping=0").await;
     let blob = f.upload("burst").await;
-    let mut notifications = f.built.app_state.state_tx.subscribe(1);
+    let mut notifications = f.built.app_state.state_tx.subscribe(1).unwrap();
     // Hold the burst inside one coalescing window regardless of CBC speed.
     // A runnable task prevents paused time auto-advancing during HTTP I/O.
     tokio::time::pause();
