@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixviu.ai>
+// Copyright 2026 Mark Constable <mc@mixos.dev>
 use monitor::{label, shell::Shell};
 use vitals::model::APP_ID;
 

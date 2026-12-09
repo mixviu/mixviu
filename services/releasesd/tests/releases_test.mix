@@ -85,6 +85,13 @@ try
     $grouped = $r.load_catalogue($tmp .. "/category.mx")[0]
     check("catalogue: category " .. $category .. " reaches rows", $r.row($ctx, $grouped).category == $category)
   end
+  for $old_category in ["mixos-desktop", "mixos-server"]
+    $labels = {}
+    $labels[$old_category] = "Legacy group"
+    write_file($tmp .. "/legacy-category.mx", data_encode({schema:1, categories:$labels, apps:[{name:"grouped", repo:"example/grouped", category:$old_category}]}))
+    $grouped = $r.load_catalogue($tmp .. "/legacy-category.mx")[0]
+    check("catalogue: reads " .. $old_category, $grouped.category == replace($old_category, "mixos-", "mix-") and $grouped.category_label == "Legacy group")
+  end
   for $bad in ["themes", "unknown", 3, []]
     write_file($tmp .. "/badcategory.mx", data_encode({schema:1, apps:[{name:"grouped", repo:"example/grouped", category:$bad}]}))
     refuses("catalogue: invalid category " .. json_encode($bad), "CATALOGUE", fn() = $r.load_catalogue($tmp .. "/badcategory.mx"))

@@ -95,7 +95,7 @@ them. Mix updates that model for a WireGuard mesh and Rust-native daemons —
 every service is a Bus-addressable port, one Mix script orchestrates across the
 mesh.
 
-Mix was created inside the **mix** project as its scripting language and
+Mix was created inside the **MixOS** project as its scripting language and
 shell. An earlier sketch built the same role on Lua (via `mlua`); that approach
 was **deprecated and fully removed** once the pure-Rust interpreter reached
 parity. Mix now occupies that role exclusively across the mix stack.
