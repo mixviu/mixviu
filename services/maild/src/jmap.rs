@@ -74,7 +74,9 @@ impl StateChannels {
         let sender = senders
             .entry(account)
             .or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0);
-        if sender.receiver_count() >= 8 { return None; }
+        if sender.receiver_count() >= 8 {
+            return None;
+        }
         Some(sender.subscribe())
     }
 
@@ -83,16 +85,16 @@ impl StateChannels {
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
         let sender = {
-        let mut senders = self.senders.lock().unwrap();
-        let account = change.account_id;
-        let Some(sender) = senders.get(&account) else {
-            return Ok(0);
-        };
-        if sender.receiver_count() == 0 {
-            senders.remove(&account);
-            return Ok(0);
-        }
-        sender.clone()
+            let mut senders = self.senders.lock().unwrap();
+            let account = change.account_id;
+            let Some(sender) = senders.get(&account) else {
+                return Ok(0);
+            };
+            if sender.receiver_count() == 0 {
+                senders.remove(&account);
+                return Ok(0);
+            }
+            sender.clone()
         };
         sender.send(change)
     }
@@ -1166,7 +1168,9 @@ mod push_tests {
     fn stream_cap_releases_when_a_receiver_drops() {
         let channels = StateChannels::default();
         let mut receivers = Vec::new();
-        for _ in 0..8 { receivers.push(channels.subscribe(1).unwrap()); }
+        for _ in 0..8 {
+            receivers.push(channels.subscribe(1).unwrap());
+        }
         assert!(channels.subscribe(1).is_none());
         assert!(channels.subscribe(2).is_some());
         receivers.pop();
@@ -1178,15 +1182,42 @@ mod push_tests {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
         let ms = &state.mailstore;
-        let mailbox = ms.create_mailbox(1, "Inbox", None, mds::ContainerAttrs {
-            special_use: None, subscribed: true, extra: serde_json::json!({}),
-        }).unwrap();
-        let blob = ms.put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody").unwrap();
+        let mailbox = ms
+            .create_mailbox(
+                1,
+                "Inbox",
+                None,
+                mds::ContainerAttrs {
+                    special_use: None,
+                    subscribed: true,
+                    extra: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+        let blob = ms
+            .put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody")
+            .unwrap();
         let deliver = || {
-            ms.create_email(1, mailbox, blob, crate::mailstore::EmailEnvelope {
-                from: "sender@example.org".into(), to: vec![], cc: vec![], bcc: vec![], reply_to: vec![],
-                subject: "lag".into(), date: 0, message_id: None,
-            }, &[], mds::Flags(0), mds::Tags::default(), 0).unwrap();
+            ms.create_email(
+                1,
+                mailbox,
+                blob,
+                crate::mailstore::EmailEnvelope {
+                    from: "sender@example.org".into(),
+                    to: vec![],
+                    cc: vec![],
+                    bcc: vec![],
+                    reply_to: vec![],
+                    subject: "lag".into(),
+                    date: 0,
+                    message_id: None,
+                },
+                &[],
+                mds::Flags(0),
+                mds::Tags::default(),
+                0,
+            )
+            .unwrap();
         };
         deliver();
         // A two-entry channel makes later delivery notifications get skipped.
@@ -1195,28 +1226,57 @@ mod push_tests {
         let first = ms.email_state(1).unwrap().to_string();
         for filter in [None, Some(vec!["EmailDelivery".into()])] {
             let rx = channels.subscribe(1).unwrap();
-            let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
-            tokio::pin!(stream);
-            channels.send(StateChange::single(1, "EmailDelivery".into(), first.clone())).unwrap();
+            let mut stream = Box::pin(state_stream(state.clone(), 1, rx, filter.clone(), 0, true));
+            channels
+                .send(StateChange::single(
+                    1,
+                    "EmailDelivery".into(),
+                    first.clone(),
+                ))
+                .unwrap();
             // Poll until the known delivery is pending, without reaching its flush.
-            assert!(tokio::time::timeout(std::time::Duration::from_millis(10), stream.next()).await.is_err());
-            for _ in 0..4 { deliver(); }
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(10), stream.next())
+                    .await
+                    .is_err()
+            );
+            for _ in 0..4 {
+                deliver();
+            }
             // Evict every newer delivery notification, leaving only Email
             // signals in the channel and the old delivery token in pending.
             for _ in 0..2 {
-                channels.send(StateChange::single(1, "Email".into(), ms.email_state(1).unwrap().to_string())).unwrap();
+                channels
+                    .send(StateChange::single(
+                        1,
+                        "Email".into(),
+                        ms.email_state(1).unwrap().to_string(),
+                    ))
+                    .unwrap();
             }
             let body = Sse::new(stream).into_response().into_body();
-            let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(body, 8192)).await.unwrap().unwrap();
+            let bytes = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                axum::body::to_bytes(body, 8192),
+            )
+            .await
+            .unwrap()
+            .unwrap();
             let wire = std::str::from_utf8(&bytes).unwrap();
-            let data = wire.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+            let data = wire
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
             let value: serde_json::Value = serde_json::from_str(data).unwrap();
             let changed = &value["changed"]["1"];
             let current = ms.email_state(1).unwrap().to_string();
             assert_ne!(current, first);
             assert_eq!(changed["EmailDelivery"], current);
-            if filter.is_none() { assert_eq!(changed["EmailDelivery"], changed["Email"]); }
-            else { assert!(changed.get("Email").is_none()); }
+            if filter.is_none() {
+                assert_eq!(changed["EmailDelivery"], changed["Email"]);
+            } else {
+                assert!(changed.get("Email").is_none());
+            }
         }
     }
 

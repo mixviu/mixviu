@@ -1755,14 +1755,24 @@ impl SqliteMailStore {
         let before = self.email_state(account);
         let result = f()?;
         let after = self.email_state(account);
-        if matches!((&before, &after), (Ok(a), Ok(b)) if a == b) { return Ok(result); }
+        if matches!((&before, &after), (Ok(a), Ok(b)) if a == b) {
+            return Ok(result);
+        }
         if before.is_err() || after.is_err() {
-            tracing::warn!(account_id = account, ?before, ?after, "push keyword state read failed");
+            tracing::warn!(
+                account_id = account,
+                ?before,
+                ?after,
+                "push keyword state read failed"
+            );
         }
         if let Some(sender) = self.push.read().unwrap().as_ref() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
-                changed: ["Email", "Mailbox", "Thread"].into_iter().map(|kind| (kind.into(), String::new())).collect(),
+                changed: ["Email", "Mailbox", "Thread"]
+                    .into_iter()
+                    .map(|kind| (kind.into(), String::new()))
+                    .collect(),
             });
         }
         Ok(result)

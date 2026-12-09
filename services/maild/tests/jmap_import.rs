@@ -28,11 +28,21 @@ struct Events {
 async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
     let f = Fixture::new().await;
     let mut streams = Vec::new();
-    for _ in 0..8 { streams.push(f.events("types=*&ping=0").await); }
-    let response = f.client.get(format!("{}/jmap/eventsource?types=*&ping=0", f.url))
-        .basic_auth("alice@example.com", Some("password")).send().await.unwrap();
+    for _ in 0..8 {
+        streams.push(f.events("types=*&ping=0").await);
+    }
+    let response = f
+        .client
+        .get(format!("{}/jmap/eventsource?types=*&ping=0", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), 429);
-    assert_eq!(response.headers()["content-type"], "application/problem+json");
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
     let problem: Value = response.json().await.unwrap();
     assert_eq!(problem["type"], "urn:ietf:params:jmap:error:limit");
     assert_eq!(problem["limit"], "streams");

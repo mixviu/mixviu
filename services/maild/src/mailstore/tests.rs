@@ -62,19 +62,34 @@ async fn keyword_commit_announces_even_when_state_reads_fail() {
     // shared token reader needs it. Simulate a reader failure around a
     // successful, real membership flag commit without disabling writes.
     mds.with_set_tx(&set, |tx| {
-        tx.tx().execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+        tx.tx()
+            .execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
             .map_err(|e| mds::Error::Other(e.to_string()))
-    }).unwrap();
-    store.set_keywords_in_mailbox(TEST_ACCOUNT, item, mailbox, Flags(Flags::SEEN), Tags::default()).unwrap();
+    })
+    .unwrap();
+    store
+        .set_keywords_in_mailbox(
+            TEST_ACCOUNT,
+            item,
+            mailbox,
+            Flags(Flags::SEEN),
+            Tags::default(),
+        )
+        .unwrap();
     let change = changes.try_recv().unwrap();
     assert!(change.changed.contains_key("Email"));
     assert!(!change.changed.contains_key("EmailDelivery"));
     mds.with_set_tx(&set, |tx| {
-        tx.tx().execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+        tx.tx()
+            .execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
             .map_err(|e| mds::Error::Other(e.to_string()))
-    }).unwrap();
+    })
+    .unwrap();
     assert_ne!(store.email_state(TEST_ACCOUNT).unwrap(), 0);
-    assert_eq!(mds.item_memberships(&set, &item).unwrap()[0].1, Flags(Flags::SEEN));
+    assert_eq!(
+        mds.item_memberships(&set, &item).unwrap()[0].1,
+        Flags(Flags::SEEN)
+    );
 }
 
 fn provision(store: &SqliteMailStore) -> SetId {
