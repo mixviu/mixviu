@@ -27,6 +27,7 @@
 --   share/mixviu/units/               unit templates (@{prefix} placeholders)
 --   share/mixviu/{LICENSE-*,NOTICE}, share/mixviu/BUNDLE.conf.mix (manifest)
 --   bin/<app>, share/applications/<id>.desktop   one per app with a desktop entry
+--   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
 --   lib/{clipd,notifyd,exportd,dlnad}/   the Mix services
 --   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
@@ -113,6 +114,17 @@ for $f in tracked("apps")
   chmod($stage .. "/bin/" .. $app, 0o755)
 end
 if not contains($launchers, "term") then raise("LAUNCHER", "apps/term lost its desktop entry") end
+-- The desktop's default handlers (XDG_CURRENT_DESKTOP=MixViu reads
+-- <data dir>/applications/mixviu-mimeapps.list); a user's own list still wins.
+-- Every handler it names must be a desktop entry this bundle installs.
+$mimeapps = "share/applications/mixviu-mimeapps.list"
+for $l in lines(read_file($mimeapps))
+  if not contains($l, "=") then continue end
+  for $id in split(split($l, "=")[1], ";")
+    if $id != "" and not exists($stage .. "/share/applications/" .. $id) then raise("MIMEAPPS", $mimeapps .. " names " .. $id .. ", which no app installs") end
+  end
+end
+place($stage, $mimeapps, $mimeapps)
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
 print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {timeout:1800, max_output:8000000}))
 for $f in tracked("share/scenes")
