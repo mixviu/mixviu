@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Current reader ownership and a process-wide two-job download/decode budget.
 $preview_owner=nil;$preview_epoch=0;$preview_serial=0;$preview_entries={};$preview_jobs={}
@@ -20,7 +21,7 @@ fn previews_sync()
     $runtime=env("XDG_RUNTIME_DIR")
     if $runtime==nil or $runtime=="" then $preview_entries[$p.blobId]={state:"failed",reason:"No runtime directory for previews"};continue end
     $dir=path_join($runtime,"email-preview");viu_private_directory($dir)
-    $a={account:$owner.account,blob:$p.blobId,mime:lower(trim($p.type)),ticket:$ticket,epoch:$preview_epoch,source:path_join($dir,$ticket..".blob"),destination:path_join($dir,$ticket..".png")}
+    $a={account:$owner.account,blob:$p.blobId,mime:lower(trim($p.type)),name:$p.name,ticket:$ticket,epoch:$preview_epoch,source:path_join($dir,$ticket..".blob"),destination:path_join($dir,$ticket..".png")}
     $preview_jobs[$ticket]=$a;$preview_entries[$p.blobId]={state:"loading"}
     $r=wire_start("email.preview",$a,nil,"preview")
     if $r.rc!=0 then $preview_jobs=delete($preview_jobs,$ticket);$preview_entries[$p.blobId]={state:"failed",reason:$r.body.message} end
