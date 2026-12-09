@@ -866,7 +866,10 @@ fn compat_header<'a>(
     headers: &'a HeaderMap,
     name: &str,
 ) -> std::result::Result<Option<&'a axum::http::HeaderValue>, StoreError> {
-    fn single<'a>(headers: &'a HeaderMap, name: &str) -> std::result::Result<Option<&'a axum::http::HeaderValue>, StoreError> {
+    fn single<'a>(
+        headers: &'a HeaderMap,
+        name: &str,
+    ) -> std::result::Result<Option<&'a axum::http::HeaderValue>, StoreError> {
         let mut values = headers.get_all(name).iter();
         let value = values.next();
         if values.next().is_some() {
@@ -875,7 +878,9 @@ fn compat_header<'a>(
         Ok(value)
     }
     let current = single(headers, name)?;
-    let legacy = name.strip_prefix("x-mix-").map(|tail| format!("x-mixos-{tail}"));
+    let legacy = name
+        .strip_prefix("x-mix-")
+        .map(|tail| format!("x-mixos-{tail}"));
     let old = match legacy.as_deref() {
         Some(old) => single(headers, old)?,
         None => None,
@@ -883,7 +888,9 @@ fn compat_header<'a>(
     if let (Some(current), Some(old)) = (current, old)
         && current != old
     {
-        return Err(StoreError::BadRequest(format!("conflicting aliases for {name}")));
+        return Err(StoreError::BadRequest(format!(
+            "conflicting aliases for {name}"
+        )));
     }
     Ok(current.or(old))
 }

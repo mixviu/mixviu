@@ -494,7 +494,10 @@ async fn blob_upload_empty_unicode_name_commits_without_patch() {
                         head.to_ascii_lowercase()
                             .contains("x-mix-name: caf%c3%a9%2b%20%25.txt")
                     );
-                    assert!(head.to_ascii_lowercase().contains("x-mixos-name: caf%c3%a9%2b%20%25.txt"));
+                    assert!(
+                        head.to_ascii_lowercase()
+                            .contains("x-mixos-name: caf%c3%a9%2b%20%25.txt")
+                    );
                     reply(&mut socket, 201, "", &format!("{{\"upload\":\"{ID}\"}}"));
                 }
                 1 => {

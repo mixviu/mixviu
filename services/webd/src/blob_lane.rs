@@ -333,7 +333,9 @@ impl Lane {
             .header("X-Mixos-Mime", mime)
             .body(reqwest::Body::wrap_stream(body));
         if let Some(name) = name.and_then(encoded_name) {
-            request = request.header("X-Mix-Name", &name).header("X-Mixos-Name", name);
+            request = request
+                .header("X-Mix-Name", &name)
+                .header("X-Mixos-Name", name);
         }
         let response = upload_response(request.send(), receiver, self.io_timeout).await?;
         if ![200, 201].contains(&response.status().as_u16()) {

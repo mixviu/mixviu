@@ -103,7 +103,9 @@ fn metadata_headers(mut response: Response, s: &UploadSession) -> Response {
     }
     for (name, value) in headers {
         if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
-            let legacy = axum::http::HeaderName::from_bytes(name.replace("x-mix-", "x-mixos-").as_bytes()).expect("fixed header name");
+            let legacy =
+                axum::http::HeaderName::from_bytes(name.replace("x-mix-", "x-mixos-").as_bytes())
+                    .expect("fixed header name");
             response.headers_mut().insert(legacy, value.clone());
             response.headers_mut().insert(name, value);
         }
@@ -484,8 +486,20 @@ mod tests {
             409
         );
         let head = client.head(&url).send().await.unwrap();
-        for tag in ["offset", "size", "expires", "state", "owner", "mime", "upload-key"] {
-            assert_eq!(head.headers()[format!("x-mix-{tag}")], head.headers()[format!("x-mixos-{tag}")], "{tag}");
+        for tag in [
+            "offset",
+            "size",
+            "expires",
+            "state",
+            "owner",
+            "mime",
+            "upload-key",
+        ] {
+            assert_eq!(
+                head.headers()[format!("x-mix-{tag}")],
+                head.headers()[format!("x-mixos-{tag}")],
+                "{tag}"
+            );
         }
         assert_eq!(head.headers()["x-mix-offset"], "0");
         assert_eq!(head.headers()["x-mix-state"], "active");
@@ -775,7 +789,10 @@ mod legacy_headers {
                 axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
                 "123".parse().unwrap(),
             );
-            assert_eq!(text_header(&headers, &name, true).unwrap().as_deref(), Some("123"));
+            assert_eq!(
+                text_header(&headers, &name, true).unwrap().as_deref(),
+                Some("123")
+            );
             headers.insert(
                 axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
                 "456".parse().unwrap(),
@@ -784,9 +801,18 @@ mod legacy_headers {
                 text_header(&headers, &name, true).is_err(),
                 "duplicate aliases: {tag}"
             );
-            headers.insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), "123".parse().unwrap());
-            headers.append(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), "123".parse().unwrap());
-            assert!(text_header(&headers, &name, true).is_err(), "duplicate canonical field: {tag}");
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            headers.append(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            assert!(
+                text_header(&headers, &name, true).is_err(),
+                "duplicate canonical field: {tag}"
+            );
         }
         for (tag, value) in [("name", "caf%C3%A9.txt"), ("mime", "text/plain")] {
             let mut headers = HeaderMap::new();

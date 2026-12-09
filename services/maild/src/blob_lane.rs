@@ -240,7 +240,9 @@ impl Lane {
             .header("X-Mixos-Mime", mime)
             .body(reqwest::Body::wrap_stream(body));
         if let Some(name) = name.and_then(encoded_name) {
-            request = request.header("X-Mix-Name", &name).header("X-Mixos-Name", name);
+            request = request
+                .header("X-Mix-Name", &name)
+                .header("X-Mixos-Name", name);
         }
         // read_timeout starts before request upload in reqwest. A progress
         // watchdog instead bounds body backpressure and the wait for headers,
