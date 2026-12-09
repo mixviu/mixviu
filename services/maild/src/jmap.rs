@@ -938,13 +938,14 @@ fn state_stream(
                         }).await {
                             Ok(Ok((email, mailbox))) => {
                                 pending.insert("Email".into(), email.to_string());
-                                pending.insert("Mailbox".into(), mailbox);
+                                if pending.contains_key("Mailbox") { pending.insert("Mailbox".into(), mailbox); }
                             }
                             error => tracing::warn!(account_id, ?error, "EventSource mail state read failed"),
                         }
-                        if let Ok(thread) = db::changelog::current_state(&state.db.conn, account_id, "Thread").await {
-                            pending.insert("Thread".into(), thread);
-                        }
+                    }
+                    if pending.contains_key("Thread")
+                        && let Ok(thread) = db::changelog::current_state(&state.db.conn, account_id, "Thread").await {
+                        pending.insert("Thread".into(), thread);
                     }
                     pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
                     if pending.is_empty() { continue; }
@@ -962,6 +963,8 @@ fn state_stream(
                 result = rx.recv() => {
                     match result {
                         Ok(change) if change.account_id == account_id => {
+                            if !matches!(change.object_type.as_str(), "Email" | "Mailbox" | "Thread" | "EmailDelivery"
+                                | "Calendar" | "CalendarEvent" | "AddressBook" | "Contact" | "Identity" | "EmailSubmission" | "VacationResponse") { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(change.object_type.clone()).or_default();
@@ -973,9 +976,6 @@ fn state_stream(
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             tracing::warn!(account_id, skipped = n, "EventSource client lagged");
-                            // Mail state resync is safe and scoped to this account.
-                            pending.insert("Email".into(), String::new());
-                            deadline.get_or_insert(tokio::time::Instant::now());
                         }
                         Err(_) => break,
                     }

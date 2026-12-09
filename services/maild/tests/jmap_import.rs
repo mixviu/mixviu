@@ -19,6 +19,125 @@ struct Fixture {
     archive: String,
 }
 
+struct Events {
+    response: reqwest::Response,
+    buffer: String,
+}
+impl Events {
+    async fn next(&mut self) -> Option<(String, Value)> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let event = self.buffer[..end].to_owned();
+                self.buffer.drain(..end + 2);
+                let kind = event.lines().find_map(|l| l.strip_prefix("event: ")).unwrap().to_owned();
+                let data = event.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+                if kind == "state" { assert!(event.lines().any(|l| l.starts_with("id: "))); }
+                return Some((kind, serde_json::from_str(data).unwrap()));
+            }
+            let chunk = self.response.chunk().await.unwrap()?;
+            self.buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+    async fn state(&mut self) -> Value {
+        let (kind, value) = tokio::time::timeout(Duration::from_secs(5), self.next()).await.unwrap().unwrap();
+        assert_eq!(kind, "state");
+        value["changed"]["1"].clone()
+    }
+    async fn quiet(&mut self) {
+        assert!(tokio::time::timeout(Duration::from_millis(550), self.next()).await.is_err());
+    }
+}
+impl Fixture {
+    async fn events(&self, query: &str) -> Events {
+        let response = reqwest::Client::new().get(format!("{}/jmap/eventsource?{query}", self.url))
+            .basic_auth("alice@example.com", Some("password")).send().await.unwrap().error_for_status().unwrap();
+        Events { response, buffer: String::new() }
+    }
+    async fn smtp_delivery(&self) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let socket = tokio::net::TcpStream::connect(self.built.smtp_handle.inbound_addrs[0]).await.unwrap();
+        let mut io = BufReader::new(socket);
+        async fn reply(io: &mut BufReader<tokio::net::TcpStream>, code: &str) {
+            loop {
+                let mut line = String::new();
+                assert!(io.read_line(&mut line).await.unwrap() > 0);
+                assert!(line.starts_with(code), "{line}");
+                if line.as_bytes()[3] == b' ' { break; }
+            }
+        }
+        reply(&mut io, "220").await;
+        for (command, code) in [
+            ("EHLO example.org\r\n", "250"),
+            ("MAIL FROM:<sender@example.org>\r\n", "250"),
+            ("RCPT TO:<alice@example.com>\r\n", "250"),
+            ("DATA\r\n", "354"),
+            ("From: sender@example.org\r\nTo: alice@example.com\r\nSubject: push\r\nMessage-ID: <push@example.org>\r\n\r\nBody\r\n.\r\n", "250"),
+        ] {
+            io.get_mut().write_all(command.as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), reply(&mut io, code)).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn push_smtp_imap_jmap_states_and_no_duplicates() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    f.smtp_delivery().await;
+    let delivered = events.state().await;
+    let emails = f.call("Email/get", json!({})).await;
+    let mailboxes = f.call("Mailbox/get", json!({})).await;
+    assert_eq!(delivered["Email"], emails["state"]);
+    assert_eq!(delivered["EmailDelivery"], emails["state"]);
+    assert_eq!(delivered["Mailbox"], mailboxes["state"]);
+    assert_eq!(delivered["Thread"], f.call("Thread/get", json!({})).await["state"]);
+    events.quiet().await;
+    let id = emails["list"][0]["id"].as_str().unwrap();
+    // The exact per-mailbox store operation used by IMAP STORE.
+    f.built.app_state.mailstore.set_keywords_in_mailbox(1,
+        mds::ItemId(id.parse().unwrap()), mds::ContainerId(f.inbox.parse().unwrap()),
+        mds::Flags(mds::Flags::SEEN), mds::Tags::default()).unwrap();
+    let flags = events.state().await;
+    assert!(flags.get("EmailDelivery").is_none());
+    assert_eq!(flags["Email"], f.call("Email/get", json!({})).await["state"]);
+    f.call("Email/set", json!({"update": {id: {"keywords": {"$flagged":true}}}})).await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_burst_filter_close_and_account_isolation() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let blob = f.upload("burst").await;
+    let mut create = serde_json::Map::new();
+    for n in 0..100 { create.insert(format!("e{n}"), json!({"blobId": blob, "mailboxIds": {&f.inbox:true}})); }
+    let result = f.call("Email/set", json!({"create": create})).await;
+    assert_eq!(result["created"].as_object().unwrap().len(), 100);
+    let mut count = 0;
+    while let Ok(Some((kind, _))) = tokio::time::timeout(Duration::from_millis(600), events.next()).await {
+        assert_eq!(kind, "state"); count += 1;
+    }
+    eprintln!("PUSH_BURST messages=100 events={count}");
+    assert!((1..=2).contains(&count));
+
+    let mut filtered = f.events("types=Mailbox,Unknown&ping=0&closeafter=state").await;
+    // Email-only changes must not leak through a Mailbox subscription.
+    let tx = &f.built.app_state.state_tx;
+    let send = |account, kind: &str| { tx.send(maild::jmap::StateChange {
+        account_id:account, object_type:kind.into(), new_state:"test".into()
+    }).unwrap(); };
+    send(2, "Mailbox");
+    send(1, "Unknown");
+    send(1, "Email");
+    filtered.quiet().await;
+    send(1, "Mailbox");
+    let value = filtered.state().await;
+    assert_eq!(value, json!({"Mailbox":"test"}));
+    assert!(filtered.next().await.is_none());
+}
+
 #[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
@@ -572,7 +691,7 @@ impl Fixture {
             mds_dir: path("mds"),
             spam_db_dir: Some(path("spam")),
             rule_stats_dir: Some(path("rules")),
-            smtp_inbound: None,
+            smtp_inbound: Some(maild::config::ListenSpec::Single("127.0.0.1:0".into())),
             ..Default::default()
         };
         let built = build_runtime(

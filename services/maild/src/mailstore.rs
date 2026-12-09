@@ -1684,6 +1684,9 @@ impl SqliteMailStore {
         let mut states = Vec::new();
         if before.0 != after.0 {
             states.push(("Email", after.0.to_string()));
+            // Thread still uses the legacy changelog; the stream resolves
+            // this marker from that source, never from the Email token.
+            states.push(("Thread", String::new()));
             if delivery { states.push(("EmailDelivery", after.0.to_string())); }
         }
         if before.1 != after.1 { states.push(("Mailbox", after.1)); }
@@ -1697,7 +1700,7 @@ impl SqliteMailStore {
         fn snapshot(tx: &mds::SqliteSetTx<'_>) -> mds::Result<(u64, String)> {
             tx.tx().query_row(
                 "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state",
-                [], |r| { let s: u64 = r.get(0)?; let l: u64 = r.get(1)?; Ok((s, format!("{l}:{s}"))) }
+                [], |r| { let s: i64 = r.get(0)?; let l: i64 = r.get(1)?; Ok((s as u64, format!("{l}:{s}"))) }
             ).optional().map(|v| v.unwrap_or((0, "0:0".into())))
                 .map_err(|e| mds::Error::Other(format!("push state snapshot: {e}")))
         }
@@ -1708,6 +1711,21 @@ impl SqliteMailStore {
             Ok((result, before, after))
         })?;
         self.push_states(account, before, after, delivery);
+        Ok(result)
+    }
+
+    // MDS's keyword APIs own their transaction rather than exposing a
+    // SqliteSetTx equivalent. Observe its committed state with the same
+    // comparison, without turning a post-commit notification error into a
+    // failed write response.
+    fn with_keyword_write<R>(&self, account: AccountId, f: impl FnOnce() -> mds::Result<R>) -> mds::Result<R> {
+        let before = self.email_state(account).and_then(|e| Ok((e, self.mailbox_state(account)?)));
+        let result = f()?;
+        let after = self.email_state(account).and_then(|e| Ok((e, self.mailbox_state(account)?)));
+        match (before, after) {
+            (Ok(before), Ok(after)) => self.push_states(account, before, after, false),
+            error => tracing::warn!(account_id = account, ?error, "push keyword state read failed"),
+        }
         Ok(result)
     }
 
@@ -4417,11 +4435,7 @@ impl MailStore for SqliteMailStore {
         // window): JMAP has no addressable target, so we surface a
         // single `"email not found"` sentinel — *stricter* than
         // `get_email`, matching the previous contract.
-        let before = (self.email_state(account)?, self.mailbox_state(account)?);
-        let changed = self.mds.store_item_keywords(&set, &id, keywords, tags);
-        if changed.is_ok() {
-            self.push_states(account, before, (self.email_state(account)?, self.mailbox_state(account)?), false);
-        }
+        let changed = self.with_keyword_write(account, || self.mds.store_item_keywords(&set, &id, keywords, tags));
         match changed {
             Ok(touched) if touched.is_empty() => Err(anyhow!("email not found: {id}", id = id.0)),
             Ok(_) => Ok(()),
@@ -4457,9 +4471,8 @@ impl MailStore for SqliteMailStore {
         // mailbox-parametric MailStore command — and the second to
         // "email not found", so existing error-prefix matchers keep
         // working.
-        match self
-            .mds
-            .store_membership_keywords(&set, &id, &mailbox, keywords, tags)
+        match self.with_keyword_write(account, || self.mds
+            .store_membership_keywords(&set, &id, &mailbox, keywords, tags))
         {
             Ok(_) => Ok(()),
             Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
