@@ -31,6 +31,8 @@ use crate::log_props::{LogPropsSnapshot, LogStats};
 #[derive(serde::Deserialize)]
 struct ObserveEvent {
     #[serde(default)]
+    registration_refusal: Option<crate::noded::RegistrationRefusal>,
+    #[serde(default)]
     class: Option<String>,
     #[serde(default, deserialize_with = "projection_reason")]
     reason: Option<String>,
@@ -924,6 +926,9 @@ impl History {
         if let Some(peer) = event.peer {
             row["peer"] = peer.into();
         }
+        if let Some(refusal) = event.registration_refusal {
+            row["registration_refusal"] = serde_json::to_value(refusal)?;
+        }
         if let Some(class) = event.class {
             row["class"] = class.into();
         }
@@ -982,6 +987,23 @@ mod tests {
             "to": "dopus.beta.bus", "command": "dopus.open", "size": 123,
             "correlation_id": "example-id", "peer": "alpha", "rc": 0,
             "dropped_count": dropped, "payload": {"body": "never stored"}, "payload_omitted": null})).unwrap()
+    }
+
+    #[test]
+    fn registration_refusal_persists_only_owner_metadata() {
+        let tmp = Temp::new();
+        let now = at("2026-11-29T00:00:00Z");
+        let mut history =
+            History::open(&tmp.0, "example".into(), HistoryConfig::default(), now).unwrap();
+        let mut event = sample("2026-11-29T00:00:00Z", 0);
+        let fields = json!({"name":"maild", "uid":1235, "pid":77, "transport":"unix"});
+        event.registration_refusal = Some(serde_json::from_value(fields.clone()).unwrap());
+        history.event(event, now).unwrap();
+        history.flush().unwrap();
+        let rows = std::fs::read_to_string(tmp.0.join("bus.jsonl")).unwrap();
+        assert!(!rows.contains("never stored"));
+        let row: serde_json::Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+        assert_eq!(row["registration_refusal"], fields);
     }
 
     #[test]

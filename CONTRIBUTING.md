@@ -80,6 +80,8 @@ recipe. Each is a local command; no maintainer infrastructure is required.
   unknown sources). Known advisories in `deny.toml` are debt that only
   shrinks.
 
+See the [foreign-code policy](docs/development/foreign-code.md) and [vendor index](vendor/README.md) before adding dependencies.
+
 ## Licence
 
 Contributions are dual-licensed MIT OR Apache-2.0, like the rest of the

@@ -1,7 +1,11 @@
 #!/usr/bin/env mix
 -- version: 0.1.0
--- tools/ci.mix: the one gate recipe, run by GitHub CI and by agents before a
--- PR (on CBC: cbc-build.mix --repo mixviu --commit SHA -- mix tools/ci.mix all).
+-- tools/ci.mix: the one gate recipe. Run it locally from the repository root
+-- with any installed mix, for example `mix tools/ci.mix fmt` or
+-- `mix tools/ci.mix all` (the full gate; it builds target/debug/mix when it
+-- is first needed, and needs ffmpeg for the media oracle). GitHub CI runs
+-- stages from this same recipe, and the maintainers run `all` on their build
+-- service before merging.
 --
 --   mix tools/ci.mix STAGE [--mix PATH]
 --   --quarantine-dir DIR: caller-owned external record directory; test stage
@@ -46,7 +50,7 @@ fn run_step($argv, $env = {})
 end
 
 fn ensure_mix($mix)
-  -- CBC reuses target/: existence alone can select another commit's shell.
+  -- A reused target/ (local or build service): existence alone can select another commit's shell.
   -- Cargo checks this tree's inputs and preserves the separate shell profile.
   if $mix == "target/debug/mix" or not exists($mix) then
     run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
@@ -106,7 +110,7 @@ fn stage_test($mix)
   run_step([$mix, "engines/viud/tests/apps_outline_icons_test.mix"])
   run_step([$mix, "tools/media_bench/test.mix"])
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
-  -- CBC runs all; hosted CI runs test without the external media oracle.
+  -- `all` adds the external media oracle; GitHub CI runs `test` without it.
   if $stage == "all" then
     $test_env.MIX_TEST_REQUIRE_FFMPEG = "1"
     $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
@@ -143,7 +147,7 @@ fn stage_test($mix)
   end
   -- Standalone Mix tests, listed before the PR that adds them lands
   -- (provision before you require): a missing path is skipped.
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix"]
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix"]
     if exists($case) then
       run_step([$mix, $case])
     end
@@ -431,7 +435,7 @@ fn stage_mix_lint_baseline($mix)
   mkdir("tools/ci")
   $json = json_encode(lint_counts($mix)) + "\n"
   write_file($baseline_path, $json)
-  -- Printed between markers so a CBC run can hand the file back.
+  -- Printed between markers so a remote run can hand the file back.
   print("== mix-lint baseline begin ==")
   print($json)
   print("== mix-lint baseline end ==")

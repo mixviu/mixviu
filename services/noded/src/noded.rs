@@ -33,6 +33,7 @@ use bus::native_session::{
 };
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
+use config::node::valid_service_name;
 use futures_util::{SinkExt, StreamExt};
 use mesh::{MeshConfig, MeshInbound, MeshPeers, PeerConfig, ReconcileReport};
 use tokio::sync::{RwLock, mpsc, oneshot};
@@ -503,6 +504,7 @@ impl PendingResponseTable {
 
 #[derive(Clone)]
 struct AppState {
+    name_owners: Arc<HashMap<String, u32>>,
     #[cfg(test)]
     assert_legacy_promotion: bool,
     task_identities: task_identity::TaskIdentities,
@@ -1136,6 +1138,7 @@ async fn serve(
         admission_mode,
         frame_policy,
     } = config;
+    let name_owners = Arc::new(resolve_name_owners(network.as_ref())?);
     tracing::info!(
         event = "frame.policy",
         posture = admission_mode_str(frame_policy),
@@ -1354,6 +1357,7 @@ async fn serve(
     let change_bus = crate::props::ChangeBus::new(broker.clone());
 
     let state = AppState {
+        name_owners,
         #[cfg(test)]
         assert_legacy_promotion: false,
         task_identities,
@@ -3543,6 +3547,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let mut refused = false;
                 if state.admission_mode == AdmissionMode::Enforce
                     && bus_msg.command_name() == Some("noded.register")
+                    // Listed names use the stricter local-UID check below;
+                    // even an admitted mesh peer must receive reserved_name.
+                    && !state.name_owners.contains_key(bus_msg.from_addr().unwrap_or(""))
                 {
                     let from = bus_msg.from_addr().unwrap_or("").to_string();
                     let (verified, epoch) = match &state.authority.load().posture {
@@ -4328,6 +4335,68 @@ fn reserved_name_refusal(mut response: BusMessage) -> BusMessage {
     response.set("error", "reserved_name");
     response.body = r#"{"error":"reserved_name"}"#.into();
     response
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegistrationRefusal {
+    name: String,
+    uid: Option<u32>,
+    pid: Option<u32>,
+    transport: String,
+}
+
+fn name_owner_refusal(
+    owners: &HashMap<String, u32>,
+    name: &str,
+    peer: &bus::native_session::PeerContext,
+) -> Option<RegistrationRefusal> {
+    let owner = owners.get(name)?;
+    let (uid, pid, transport) = match &peer.identity {
+        bus::native_session::PeerIdentity::UnixPeer { uid, pid } => {
+            if *uid == 0 || uid == owner {
+                return None;
+            }
+            (Some(*uid), Some(*pid), "unix")
+        }
+        _ => (
+            None,
+            None,
+            match &peer.transport {
+                Some(TransportIdentity::LegacyTcp { .. }) => "tcp-websocket",
+                Some(TransportIdentity::Mesh { .. }) => "mesh-websocket",
+                Some(TransportIdentity::MeshTls { .. }) => "mesh-tls",
+                _ => "non-unix",
+            },
+        ),
+    };
+    Some(RegistrationRefusal {
+        name: name.into(),
+        uid,
+        pid,
+        transport: transport.into(),
+    })
+}
+
+fn resolve_name_owners(
+    network: Option<&config::node::NodedConfig>,
+) -> Result<HashMap<String, u32>> {
+    network.into_iter().flat_map(|n| &n.name_owners).map(|(name, account)| {
+        let account_c = std::ffi::CString::new(account.as_str())?;
+        // Reentrant NSS lookup: no process-global passwd storage or /etc/passwd-only assumption.
+        let mut size = 16384;
+        loop {
+            let mut buffer = vec![0u8; size];
+            let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+            let mut result = std::ptr::null_mut();
+            let rc = unsafe { libc::getpwnam_r(account_c.as_ptr(), entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(), buffer.len(), &mut result) };
+            if rc == libc::ERANGE && size < 1024 * 1024 { size *= 2; continue; }
+            anyhow::ensure!(rc == 0 && !result.is_null(),
+                "noded.name_owners: cannot resolve account {account:?} for {name:?} (NSS rc {rc})");
+            return Ok((name.clone(), unsafe { entry.assume_init() }.pw_uid));
+        }
+    }).collect()
 }
 
 // Fence writers hold no async registry or session lock, so a fence reader
@@ -5121,6 +5190,28 @@ async fn handle_noded_command(
             } else {
                 Origin::Client
             };
+            if let Some(refusal) = name_owner_refusal(&state.name_owners, &from, connection) {
+                // No caller payload or claimed provenance enters the audit event.
+                tracing::warn!(event = "registration.refused", name = %refusal.name,
+                    uid = ?refusal.uid, pid = ?refusal.pid, transport = %refusal.transport,
+                    "reserved_name");
+                let audit = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", "noded")
+                    .with_header("to", "noded");
+                state.observe.observe(
+                    Observation::canonical(
+                        ObserveDirection::Local,
+                        ObserveOutcome::Rejected,
+                        &audit,
+                        None,
+                    )
+                    .with_registration_refusal(&refusal),
+                );
+                let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
+                return;
+            }
+
             if is_reserved_service_name(&from)
                 && !matches!(origin, Origin::Logger | Origin::Monitor | Origin::Bridge)
             {
@@ -6271,17 +6362,6 @@ fn is_reserved_infrastructure_name(name: &str) -> bool {
     reserved_broker_name(name) || reserved_task_name(name) || reserved_history_handle(name)
 }
 
-fn valid_service_name(name: &str) -> bool {
-    (2..=31).contains(&name.len())
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
 /// Parse a `ui.subscribe` body (`key: value` lines per § 3.9). Returns
 /// `(source, action)`.
 fn parse_ui_sub_body(body: &str) -> (Option<String>, Option<String>) {
@@ -7332,6 +7412,7 @@ pub(crate) mod tests {
         let broker = Arc::new(SubscriptionBroker::new());
         let started = Instant::now();
         AppState {
+            name_owners: Default::default(),
             assert_legacy_promotion: false,
             task_identities: Default::default(),
             tls: None,
@@ -10343,6 +10424,89 @@ pub(crate) mod tests {
         for name in ["noded2", "nodedx", "my-noded", "mix-noded-1", "node"] {
             assert!(!super::reserved_broker_name(name), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn configured_name_owners_gate_every_registration_without_mutation() {
+        use bus::native_session::{PeerContext, PeerIdentity};
+        let mut state = mesh_delivery_test_state().await;
+        state.name_owners = Arc::new(HashMap::from([("maild".into(), 1234)]));
+        for (uid, name, accepted) in [
+            (Some(1234), "maild", true),
+            (Some(0), "maild", true),
+            (Some(1235), "maild", false),
+            (None, "maild", false),
+            (Some(1235), "other", true),
+        ] {
+            let peer = PeerContext {
+                identity: uid.map_or(PeerIdentity::Unauthenticated, |uid| {
+                    PeerIdentity::UnixPeer { uid, pid: 77 }
+                }),
+                ..Default::default()
+            };
+            let (tx, mut rx) = mpsc::channel(16);
+            let mut prior = None;
+            for target in [name, "prior", name, name] {
+                let request = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", target)
+                    .with_body("secret payload");
+                super::handle_noded_command(
+                    &request,
+                    &tx,
+                    &state,
+                    &mut prior,
+                    "probe-test",
+                    &peer,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
+                let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
+                if target == name {
+                    assert_eq!(response.get("rc"), Some(if accepted { "0" } else { "10" }));
+                    if !accepted {
+                        assert_eq!(response.get("error"), Some("reserved_name"));
+                    }
+                }
+            }
+            assert_eq!(
+                prior.as_deref(),
+                Some(if accepted { name } else { "prior" })
+            );
+            let reg = state.registry.read().await;
+            assert_eq!(reg.contains_key("prior"), !accepted || name == "prior");
+            assert_eq!(reg.contains_key(name), accepted);
+            drop(reg);
+            state.registry.write().await.clear();
+        }
+        let peer = PeerContext::default();
+        assert!(super::name_owner_refusal(&HashMap::new(), "maild", &peer).is_none());
+        let mut network = config::node::NodedConfig::default();
+        network
+            .name_owners
+            .insert("maild".into(), "mixviu-no-such-account-7296".into());
+        assert!(
+            super::resolve_name_owners(Some(&network))
+                .unwrap_err()
+                .to_string()
+                .contains("mixviu-no-such-account-7296")
+        );
+        network.name_owners.insert("maild".into(), "root".into());
+        assert_eq!(
+            super::resolve_name_owners(Some(&network)).unwrap()["maild"],
+            0
+        );
+        let peer = PeerContext {
+            identity: PeerIdentity::UnixPeer { uid: 1235, pid: 77 },
+            ..Default::default()
+        };
+        let refusal = super::name_owner_refusal(&state.name_owners, "maild", &peer).unwrap();
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap(),
+            serde_json::json!({
+                "name": "maild", "uid": 1235, "pid": 77, "transport": "unix"
+            })
+        );
     }
 
     #[tokio::test]

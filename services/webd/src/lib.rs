@@ -1392,7 +1392,12 @@ mod system_mail {
             .format(&time::format_description::well_known::Rfc2822)
             .unwrap_or_default();
         let rfc822 = build_transactional_rfc822(&email, to, subject, &date, body);
-        let blob_id = jmap_upload(node, &upstream, &auth, rfc822.as_bytes()).await?;
+        let account = jmap_method_result(&bootstrap, "Mailbox/get")
+            .and_then(|r| r.get("accountId"))
+            .and_then(|id| id.as_str())
+            .filter(|id| !id.is_empty())
+            .ok_or("system mail: Mailbox/get missing accountId")?;
+        let blob_id = jmap_upload(node, &upstream, &auth, account, rfc822.as_bytes()).await?;
 
         // 4. Create the Email in the resolved mailbox (Sent, or the warned Inbox
         //    fallback above). maild has NO creation-references, so we read the real
@@ -1477,19 +1482,23 @@ mod system_mail {
     }
 
     /// Upload the raw RFC822 to maild's blob endpoint as the system identity and
-    /// return the minted `blobId`. maild derives the account from the Bearer and
-    /// ignores the path accountId, so the `_` placeholder is correct (mirrors
-    /// `WebdJmapHandler::upload`).
+    /// return the minted `blobId`, using the authenticated account id.
     async fn jmap_upload(
         node: &NodeState,
         upstream: &str,
         auth: &str,
+        account: &str,
         bytes: &[u8],
     ) -> Result<String, String> {
-        let url = format!("{upstream}/jmap/upload/_");
+        let mut url = reqwest::Url::parse(&format!("{upstream}/jmap/upload/"))
+            .map_err(|e| format!("system mail: upload URL failed: {e}"))?;
+        url.path_segments_mut()
+            .map_err(|_| "system mail: upload URL has no path")?
+            .pop_if_empty()
+            .push(account);
         let resp = node
             .http_client
-            .post(&url)
+            .post(url)
             .header(reqwest::header::CONTENT_TYPE, "message/rfc822")
             .header(reqwest::header::AUTHORIZATION, auth)
             .body(bytes.to_vec())
@@ -3291,6 +3300,14 @@ fn connection_nominated(headers: &HeaderMap) -> std::collections::HashSet<String
 /// yet rewritten to a different upstream path (a path-confusion / SSRF-shaped
 /// escape). axum does not normalize the request path, so we must.
 fn jmap_path_is_safe(path: &str) -> bool {
+    if let Some(ids) = path.strip_prefix("/jmap/download/") {
+        let segments: Vec<_> = ids.split('/').collect();
+        if segments.len() != 2 || segments.iter().any(|s| s.is_empty()) {
+            return false;
+        }
+    }
+    // Deliberately path-only: the download template puts the filename in the
+    // query, where encoded slashes/dots are data and must pass through unchanged.
     if path.contains("%2e") || path.contains("%2E") || path.contains("%2f") || path.contains("%2F")
     {
         return false;
@@ -3320,6 +3337,8 @@ async fn jmap_proxy(
 ///   attachment doesn't sit in webd's heap.
 /// - `GET /jmap/blob/{blobId}` — the RESPONSE body STREAMS to the browser (a
 ///   large download isn't buffered + isn't JSON-parsed).
+/// - `GET /jmap/download/{accountId}/{blobId}` — the RFC download route streams
+///   the same way; query parameters are forwarded unchanged.
 /// - `GET /jmap/eventsource` — the RESPONSE STREAMS; it never ends, so the old
 ///   `resp.bytes()` buffer-the-whole-body path would hang/OOM (the bug this
 ///   fixes).
@@ -3356,8 +3375,10 @@ async fn proxy_jmap(
     // maild 404s it), as it did before this change.
     use axum::http::Method;
     let is_upload = method == Method::POST && path.starts_with("/jmap/upload/");
-    let stream_response =
-        method == Method::GET && (path.starts_with("/jmap/blob/") || path == "/jmap/eventsource");
+    let stream_response = method == Method::GET
+        && (path.starts_with("/jmap/blob/")
+            || path.starts_with("/jmap/download/")
+            || path == "/jmap/eventsource");
 
     // Headers the request itself nominates hop-by-hop via `Connection`.
     let req_conn_skip = connection_nominated(&headers);
@@ -11533,6 +11554,7 @@ mod jmap_proxy_tests {
 
     #[derive(Default, Clone)]
     struct Captured {
+        uri: String,
         headers: HeaderMap,
         authorization: Option<String>,
         had_cookie: bool,
@@ -11565,6 +11587,20 @@ mod jmap_proxy_tests {
                             "echo": String::from_utf8_lossy(&body),
                         }))
                     }
+                }),
+            )
+            .route(
+                "/jmap/download/{account}/{blob}",
+                get(|| async {
+                    use futures_util::StreamExt;
+                    let data = futures_util::stream::once(async {
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'x'; 512 * 1024]))
+                    })
+                    .chain(futures_util::stream::pending());
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+                        Body::from_stream(data),
+                    )
                 }),
             )
             .route(
@@ -11611,7 +11647,10 @@ mod jmap_proxy_tests {
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let cap = header_cap.clone();
                     async move {
-                        cap.lock().await.headers = req.headers().clone();
+                        let mut g = cap.lock().await;
+                        g.headers = req.headers().clone();
+                        g.uri = req.uri().to_string();
+                        drop(g);
                         next.run(req).await
                     }
                 },
@@ -11726,14 +11765,71 @@ mod jmap_proxy_tests {
         assert!(body.iter().all(|&b| b == b'x'));
     }
 
+    #[tokio::test]
+    async fn rfc_download_streams_before_eof_with_query_intact() {
+        use futures_util::StreamExt;
+        let (base, cap) = stub_maild().await;
+        let uri = "/jmap/download/42/Gabc?name=dir%2Fcaf%C3%A9%20%26%2Etxt&accept=text%2Fplain";
+        let req = axum::http::Request::builder()
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP),
+        )
+        .await
+        .expect("proxy must return before upstream EOF")
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(cap.lock().await.uri, uri);
+        let mut body = resp.into_body().into_data_stream();
+        let mut received = 0;
+        while received < 512 * 1024 {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
+                .await
+                .expect("chunk before EOF")
+                .unwrap()
+                .unwrap();
+            assert!(chunk.iter().all(|&b| b == b'x'));
+            received += chunk.len();
+        }
+        assert_eq!(received, 512 * 1024);
+    }
+
+    #[tokio::test]
+    async fn rfc_download_rejects_unsafe_or_extra_segments() {
+        for path in [
+            "/jmap/download/42/G%2Fabc",
+            "/jmap/download/42/G%2eabc",
+            "/jmap/download/42/../x",
+            "/jmap/download/42/a/extra",
+            "/jmap/download/42/",
+        ] {
+            let req = axum::http::Request::builder()
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let resp = proxy_jmap(
+                &reqwest::Client::new(),
+                "http://127.0.0.1:1",
+                req,
+                JMAP_BLOB_UPLOAD_CAP,
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+
     /// The eventsource streams (the old resp.bytes() buffer-the-whole-body path
     /// would hang on a never-ending stream); content-type preserved.
     #[tokio::test]
     async fn eventsource_streams_with_content_type() {
-        let (base, _cap) = stub_maild().await;
+        let (base, cap) = stub_maild().await;
         let req = axum::http::Request::builder()
             .method("GET")
-            .uri("/jmap/eventsource")
+            .uri("/jmap/eventsource?types=Email&closeafter=no&ping=30")
             .body(Body::empty())
             .unwrap();
         let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
@@ -11747,6 +11843,10 @@ mod jmap_proxy_tests {
             "text/event-stream"
         );
         assert_eq!(body_bytes(resp).await, b"event: ping\ndata: 1\n\n");
+        assert_eq!(
+            cap.lock().await.uri,
+            "/jmap/eventsource?types=Email&closeafter=no&ping=30"
+        );
     }
 
     /// A blob upload streams to maild intact, auth forwarded.
@@ -11803,6 +11903,48 @@ mod jmap_proxy_tests {
             .await
             .expect("proxy returns a response");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// A plain browser link supplies Cookie, not Authorization. Preserve and
+    /// document today's proxy behaviour; cookie authentication is separate work.
+    #[tokio::test]
+    async fn browser_blob_link_cookie_is_not_upstream_authority() {
+        let app = Router::new().route(
+            "/jmap/blob/{id}",
+            get(|headers: HeaderMap| async move {
+                assert!(!headers.contains_key("cookie"));
+                if headers.contains_key("authorization") {
+                    StatusCode::OK
+                } else {
+                    StatusCode::UNAUTHORIZED
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        for (auth, expected) in [
+            (None, StatusCode::UNAUTHORIZED),
+            (Some("Bearer token"), StatusCode::OK),
+        ] {
+            let mut req = axum::http::Request::builder()
+                .uri("/jmap/blob/id")
+                .header("cookie", "mixos_session=sealed-session");
+            if let Some(auth) = auth {
+                req = req.header("authorization", auth);
+            }
+            let resp = proxy_jmap(
+                &reqwest::Client::new(),
+                &base,
+                req.body(Body::empty()).unwrap(),
+                JMAP_BLOB_UPLOAD_CAP,
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp.status(), expected);
+        }
     }
 
     /// A header nominated hop-by-hop by the request's own `Connection` header is

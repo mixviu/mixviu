@@ -1,0 +1,103 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p=require("protocol.mix")
+fn equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST","Expected "..json_encode($want)..", got "..json_encode($got)) end
+end
+-- Literal expectations cover each server shape and every reserved/UTF-8 byte.
+$vars={accountId:"a/1",blobId:"b?2%",name:"résumé /?%.pdf",type:"application/pdf"}
+for $case in [
+  ["https://h:8443/jmap/blob/{blobId}","https://h:8443/jmap/blob/b%3F2%25"],
+  ["https://jmap.example.com/download/{accountId}/{blobId}/{name}?accept={type}","https://jmap.example.com/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?accept=application%2Fpdf"],
+  ["/jmap/download/{accountId}/{blobId}/{name}?type={type}","/jmap/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?type=application%2Fpdf"],
+  ["https://jmap.example.com:443/jmap/download/{accountId}/{blobId}/{name}?accept={type}","https://jmap.example.com:443/jmap/download/a%2F1/b%3F2%25/r%C3%A9sum%C3%A9%20%2F%3F%25.pdf?accept=application%2Fpdf"],
+  ["/jmap/download/{accountId}/{blobId}?name={name}&accept={type}","/jmap/download/a%2F1/b%3F2%25?name=r%C3%A9sum%C3%A9%20%2F%3F%25.pdf&accept=application%2Fpdf"]
+]
+  equal($p.expand_url($case[0],$vars),$case[1])
+end
+for $case in [["a b","a%20b"],["雪😀","%E9%9B%AA%F0%9F%98%80"],["100%","100%25"],["a/b","a%2Fb"],["a?b","a%3Fb"],["AZaz09-._~","AZaz09-._~"],["!$&'()*+,;=:@","%21%24%26%27%28%29%2A%2B%2C%3B%3D%3A%40"],["{blobId}","%7BblobId%7D"],["",""]]
+  equal($p.expand_url("é/{name}/{name}",{name:$case[0]}),"é/"..$case[1].."/"..$case[1])
+end
+equal($p.expand_url("https://h:8443/jmap/blob/{blobId}",{blobId:"abc-123"}),"https://h:8443/jmap/blob/abc-123")
+equal($p.expand_url("/jmap/upload/{accountId}",$vars),"/jmap/upload/a%2F1")
+equal($p.expand_url("/jmap/upload",{}),"/jmap/upload")
+equal($p.expand_url("/upload/{accountId}?type={type}&name={name}",{accountId:"a/1",type:"message/rfc822",name:"message.eml"}),"/upload/a%2F1?type=message%2Frfc822&name=message.eml")
+$error=nil
+try $p.expand_url("/{accountId}/{unknown}",$vars) catch $message $error=$message end
+equal($error,"Unknown JMAP URL template variable: unknown")
+$error=nil
+try $p.expand_url("/{name}",{name:nil}) catch $message $error=$message end
+equal($error,"Invalid JMAP URL template value: name")
+-- Existing strings and RFC EmailAddress objects share the app's address shape.
+for $value in ["user@example.test",["user@example.test"],{name:"User",email:"user@example.test"},[{name:"User",email:"user@example.test"}]]
+  $m=$p.emails([{id:"m",from:$value,to:$value,cc:$value,bcc:$value,replyTo:$value}])[0]
+  for $field in ["from","to","cc","bcc","replyTo"]
+    equal($m[$field],[{name:if type($value)=="map" or (type($value)=="list" and type($value[0])=="map") then "User" else nil end,email:"user@example.test"}])
+  end
+end
+$m=$p.emails([{id:"m",sentAt:"2026-12-08T01:00:00Z",date:"legacy"}])[0]
+equal($m.date,"2026-12-08T01:00:00Z")
+equal($p.emails([{id:"m",date:"legacy"}])[0].date,"legacy")
+equal($p.emails([{id:"m",sentAt:nil,date:"legacy"}])[0].date,"legacy")
+equal($p.emails([{id:"m"}])[0].date,nil)
+for $field in ["from","to","cc","bcc","replyTo"] equal($p.emails([{id:"m"}])[0][$field],nil) end
+print("email protocol: URL templates, UTF-8 encoding, sentAt fallback and EmailAddress compatibility pass")
+-- Source the same policy with only its transport call replaced.
+-- lint: ignore MIX-W2401
+source dirname(script_path()).."/protocol.mix"
+$calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
+fn call($e,$s,$method,$args)
+  global $calls
+  push($calls,{method:$method,args:$args})
+  if $method=="Mailbox/get" then return {list:[{id:"C",role:"trash"},{id:"C",role:"junk"}]} end
+  if $method=="Email/query" then return {ids:[],total:0} end
+  if $method=="Email/get" then
+    if deep_eq($args.properties,["mailboxIds"]) then return {list:map($args.ids,fn($id)={id:$id,mailboxIds:{A:true,B:true}})} end
+    return if $mode=="gone" then {notFound:$args.ids} else {list:map($args.ids,fn($id)={id:$id})} end
+  end
+  if $mode!="confirm" then return {} end
+  return if $args.destroy!=nil then {destroyed:$args.destroy} else {updated:$args.update} end
+end
+$e={url:"https://example.test",email:"person@example.test",user:"person"}
+$s={token:"secret-token",raw:{apiUrl:"https://example.test/api",capabilities:{"urn:ietf:params:jmap:core":{maxObjectsInSet:50,maxObjectsInGet:30}}}}
+$r=batch($e,$s,"email.move",{ids:["m"],from:"A",mailbox:"C"})
+equal($calls,[{method:"Email/set",args:{update:{m:{"mailboxIds/A":nil,"mailboxIds/C":true}}}}])
+equal($r.done,["m"])
+$calls=[]
+$r=batch($e,$s,"email.move",{ids:["m"],mailbox:"C"})
+equal($calls[0],{method:"Email/get",args:{ids:["m"],properties:["mailboxIds"]}})
+equal($calls[1].args.update.m,{"mailboxIds/A":nil,"mailboxIds/B":nil,"mailboxIds/C":true})
+$calls=[]
+equal(batch($e,$s,"email.move",{ids:["m"],from:"C",mailbox:"C"}).done,["m"])
+equal($calls,[])
+$ids=[];for $i=1 to 120 push($ids,to_string($i)) end
+$calls=[]
+batch($e,$s,"email.move",{ids:$ids,from:"A",mailbox:"C"})
+equal(map($calls,fn($c)=len(keys($c.args.update))),[50,50,20])
+$ids=[];for $i=1 to 501 push($ids,to_string($i)) end
+$calls=[]
+batch($e,{},"email.mark",{ids:$ids,read:true})
+equal(map($calls,fn($c)=len(keys($c.args.update))),[500,1])
+for $n in [nil,0,-1,1.5,"50",true]
+  equal(object_limit({capabilities:{"urn:ietf:params:jmap:core":{maxObjectsInSet:$n}}},"maxObjectsInSet"),500)
+end
+$calls=[]
+list($e,$s,{limit:100})
+equal($calls[0].args.limit,30)
+for $mode in ["gone","present"]
+  for $destroy in [true,false]
+    $calls=[];$error=nil
+    try
+      $r=batch($e,$s,if $destroy then "email.delete" else "email.move" end,{ids:["m"],destroy:$destroy,from:"A",mailbox:"C"})
+    catch $message $error=$message end
+    equal($calls[1],{method:"Email/get",args:{ids:["m"],properties:["id"]}})
+    if $destroy and $mode=="gone" then equal($r.done,["m"])
+    elif $mode=="gone" then equal($error,"m (notFound)")
+    else equal($error,"m (unconfirmed: the server did not answer for this change)") end
+  end
+end
+$text="secret-token person@example.test https://example.test/api Basic dXNlcjpwYXNz Bearer other-token"
+$safe=redact($text,$e,$s)
+for $secret in ["secret-token","person@example.test","https://example.test/api","dXNlcjpwYXNz","other-token"] equal(contains($safe,$secret),false) end
+equal(len(redact(join(map(range(0,400),fn($i)="雪"),""),$e,$s)),300)
+print("email protocol: membership patches, limits, unconfirmed changes and redaction pass")

@@ -1,0 +1,8 @@
+schema: 1
+name: "quoin-apps"
+title: "Apps"
+behaviour: "behaviour.mix"
+description: "MixViu apps and Craft apps: launch, install, see what is running"
+recommended: false
+order: 55
+requires: ["apps"]

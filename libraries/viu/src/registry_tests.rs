@@ -23,6 +23,7 @@ fn generated_lint_vocabulary_matches_the_live_complete_registry() {
             platform: Some(Default::default()),
             ui_state: Some(Default::default()),
             calls: Some(Default::default()),
+            http_streams: Some(crate::http_stream::Streams::new(wake.clone())),
             timers: Some(Default::default()),
             documents: Some(Default::default()),
             rasters: Some(Default::default()),

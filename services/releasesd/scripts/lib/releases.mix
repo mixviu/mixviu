@@ -410,8 +410,13 @@ fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
   end
   if len($pairs) == 0 then raise("UNVERIFIABLE", $app.name .. ": neither " .. $tar.name .. ".asc nor a signed checksum file") end
   if which("gpg") == nil then raise("UNVERIFIABLE", $app.name .. " is signed: gpg is required to verify it") end
-  $home = $dl .. "/gnupg"
-  mkdir($home)
+  -- A short private home: gpg puts its agent sockets there, and a Unix
+  -- socket path is limited to about 107 bytes. Under <opt>/<app>/.download-
+  -- <uuid>/ an app name of 11 or more characters went over it, and the key
+  -- import failed ("does not import", 5 of 20 Craft apps, 2026-12-08).
+  $mk = run_argv(["mktemp", "-d", "/tmp/releasesd-gpg.XXXXXXXX"], {timeout: 10})
+  if not $mk.ok then raise("SIGNATURE", $app.name .. ": cannot make a temporary GnuPG home") end
+  $home = trim($mk.stdout)
   $c = run_argv(["chmod", "700", $home])
   try
     $kp = $dl .. "/" .. basename($key[0].name)
@@ -428,6 +433,7 @@ fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
     return $proofs
   finally
     $k = run_argv(["gpgconf", "--homedir", $home, "--kill", "all"], {timeout: 10})
+    remove_dir($home)
   end
 end
 
@@ -925,6 +931,19 @@ fn _activate($ctx, $app, $version, $previous, $proof)
   return {app: $app.name, version: $version, previous: $previous, action: "installed", verified: $proof, links: $l.links, skipped: $l.skipped}
 end
 
+-- Progress for a front end: $ctx.progress, when set, is called with the app
+-- name and a phase (download, verify, signature, unpack). It must call
+-- builtins only: it runs inside this module (see check_app).
+fn _progress($ctx, $app, $phase)
+  if $ctx.progress != nil then
+    try
+      $p = $ctx.progress
+      $p($app.name, $phase)
+    catch $ignored
+    end
+  end
+end
+
 fn install($ctx, $app, $tag)
   _not_root("install")
   _settle($ctx, $app, "install")
@@ -951,14 +970,18 @@ fn install($ctx, $app, $tag)
   mkdir($dl)
   try
     $tp = $dl .. "/" .. basename($tar.name)
+    _progress($ctx, $app, "download")
     fetch($tar.url, $tp, _cap($tar, $MAX_TARBALL))
     $sp = nil
     if $sums != nil then
       $sp = $dl .. "/" .. basename($sums.name)
       fetch($sums.url, $sp, _cap($sums, $MAX_SUMS))
     end
+    _progress($ctx, $app, "verify")
     $v = verify($tp, $tar, $sums, $sp)
+    if $app.signer != nil then _progress($ctx, $app, "signature") end
     if $app.signer != nil then $v.proofs = concat($v.proofs, verify_signer($app, $rel.assets, $dl, $tar, $tp, $sums, $sp)) end
+    _progress($ctx, $app, "unpack")
     return install_tarball($ctx, $app, $version, $tp, {asset: $tar.name, sha256: $v.sha256, proofs: $v.proofs, tag: $rel.tag})
   finally
     remove_dir($dl)
@@ -1048,6 +1071,7 @@ end
 fn row($ctx, $app)
   $st = _json_or($ctx.state_dir .. "/" .. $app.name .. ".json", {})
   $inst = current_version($ctx, $app)
+  $proof = if $inst != nil then _json_or($ctx.opt_dir .. "/" .. $app.name .. "/.verified-" .. $inst .. ".json", {}) else {} end
   $latest = if $st.latest != nil then re_replace($st.latest.tag, "^v", "") else nil end
   $status = if $st.error != nil then "error: " .. $st.error
     elif $latest == nil then "unchecked"
@@ -1056,7 +1080,7 @@ fn row($ctx, $app)
     else "update" end
   return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
     published: if $st.latest != nil then slice($st.latest.published ?? "", 0, 10) else nil end,
-    checked: $st.checked, status: $status}
+    checked: $st.checked, status: $status, missing_libs: $proof.missing_libs ?? []}
 end
 
 fn rows($ctx, $apps)

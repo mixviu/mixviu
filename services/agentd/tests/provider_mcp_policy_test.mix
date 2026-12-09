@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$suite = require("lib/provider_suite.mix")
+$suite.run_cases([["openai", "mcp_write"], ["openai", "mcp_deny"], ["gemini", "mcp_readonly"]])
