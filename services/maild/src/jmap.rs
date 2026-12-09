@@ -1246,10 +1246,19 @@ mod push_tests {
             .unwrap();
         let set = state.mailstore.ensure_account_set(1).unwrap();
         let mds = state.mailstore.mds();
-        let hash = mds.put_blob(b"From: sender@example.org\r\n\r\nBody").unwrap();
-        mds.add_item(&set, &hash, &[mds::Membership {
-            container: mailbox, flags: mds::Flags(0), added_at: 0,
-        }]).unwrap();
+        let hash = mds
+            .put_blob(b"From: sender@example.org\r\n\r\nBody")
+            .unwrap();
+        mds.add_item(
+            &set,
+            &hash,
+            &[mds::Membership {
+                container: mailbox,
+                flags: mds::Flags(0),
+                added_at: 0,
+            }],
+        )
+        .unwrap();
         let expected = state.mailstore.email_state(1).unwrap().to_string();
         assert_ne!(expected, "0");
         let rx = state.state_tx.subscribe(1).unwrap();
