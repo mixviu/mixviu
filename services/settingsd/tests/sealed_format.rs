@@ -34,7 +34,7 @@
 //! source identity/typography below to keep the older byte pins active.
 //!
 //! Re-pinned 2026-10-31 for settings key space v2 step S2: the embedded
-//! source gained the roundness and density tokens, the `mix` style binding
+//! source gained the roundness and density tokens, the `mixos` style binding
 //! and its terminal tables. Only the source identity moved: the snapshot
 //! length is unchanged, and `the_s2_source_changes_only_the_identity`
 //! reaches the previous pins once the identity fields are replaced.
