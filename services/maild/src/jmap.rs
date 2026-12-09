@@ -1207,7 +1207,9 @@ mod push_tests {
     async fn empty_delivery_marker_resolves_at_flush() {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
-        state.mailstore.create_mailbox(1, "INBOX", None, mds::ContainerAttrs::default()).unwrap();
+        state.mailstore.create_mailbox(1, "INBOX", None, mds::ContainerAttrs {
+            special_use: None, subscribed: false, extra: serde_json::Value::Null,
+        }).unwrap();
         let expected = state.mailstore.email_state(1).unwrap().to_string();
         assert_ne!(expected, "0");
         let rx = state.state_tx.subscribe(1).unwrap();
