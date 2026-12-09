@@ -24,6 +24,12 @@ fn check($label, $ok)
   print("PASS " .. $label)
 end
 
+for $legacy_scheme in ["MixOS-Dark", "MixOS-Light"]
+  $legacy = $kc.parse_text("[General]\nColorScheme=" .. $legacy_scheme .. "\n[MixOS]\nRevision=7\n")
+  check("old KDE scheme " .. $legacy_scheme .. " remains readable", $kc.lookup($legacy, "General", "ColorScheme") == $legacy_scheme)
+  check("old KDE export marker remains readable", $kc.lookup($legacy, "MixOS", "Revision") == "7")
+end
+
 fn eventually($f)
   for $i = 1 to 100
     try
