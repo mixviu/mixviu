@@ -906,7 +906,10 @@ pub fn parse_design_source(
     }
     for mode in ["light", "dark"] {
         if let Some(old) = v1.families.terminal.remove(&format!("mixos.{mode}")) {
-            v1.families.terminal.entry(format!("mix.{mode}")).or_insert(old);
+            v1.families
+                .terminal
+                .entry(format!("mix.{mode}"))
+                .or_insert(old);
         }
     }
     for modifier in &mut v1.modifiers {
@@ -993,14 +996,21 @@ design: {
     #[test]
     fn old_scheme_bindings_and_terminal_keys_keep_their_authored_values() {
         let current = crate::EMBEDDED_DEFAULT_SOURCE;
-        let old = current.replace("\"mix\"", "\"mixos\"")
+        let old = current
+            .replace("\"mix\":", "\"mixos\":")
             .replace("mix: ", "mixos: ")
             .replace("\"mix.light\"", "\"mixos.light\"")
             .replace("\"mix.dark\"", "\"mixos.dark\"");
         assert_ne!(old, current);
         assert_eq!(parse(&old).unwrap().v1, parse(current).unwrap().v1);
-        let old_modifier = MINIMAL.replace("kind: \"base\",", "kind: \"base\", modifiers: [{when: {scheme: \"mixos\"}}],");
-        assert_eq!(parse(&old_modifier).unwrap().v1.modifiers[0].when[&ModifierAxis::Scheme], "mix");
+        let old_modifier = MINIMAL.replace(
+            "kind: \"base\",",
+            "kind: \"base\", modifiers: [{when: {scheme: \"mixos\"}}],",
+        );
+        assert_eq!(
+            parse(&old_modifier).unwrap().v1.modifiers[0].when[&ModifierAxis::Scheme],
+            "mix"
+        );
     }
 
     #[test]
