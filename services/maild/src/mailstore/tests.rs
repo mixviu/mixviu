@@ -48,7 +48,8 @@ fn snapshot_rollback_stops_write_and_preserves_read_error() {
         let (_dir, mds, store) = open_mailstore();
         let set = provision(&store);
         mds.with_set_tx(&set, |tx| {
-            tx.tx().execute_batch("CREATE TABLE rollback_probe (value INTEGER)")?;
+            tx.tx().execute_batch("CREATE TABLE rollback_probe (value INTEGER)")
+                .map_err(|e| mds::Error::Other(e.to_string()))?;
             Ok(())
         }).unwrap();
         let channels = crate::jmap::StateChannels::default();
@@ -58,13 +59,15 @@ fn snapshot_rollback_stops_write_and_preserves_read_error() {
         super::ROLLBACK_SNAPSHOT.with(|remaining| remaining.set(snapshot));
         let result = store.with_mail_tx(TEST_ACCOUNT, true, &set, |tx| {
             ran = true;
-            tx.tx().execute("INSERT INTO rollback_probe VALUES (1)", [])?;
+            tx.tx().execute("INSERT INTO rollback_probe VALUES (1)", [])
+                .map_err(|e| mds::Error::Other(e.to_string()))?;
             Ok(())
         });
-        assert_eq!(result.unwrap_err().to_string(), "mail state snapshot: forced rollback");
+        assert_eq!(result.unwrap_err().to_string(), "other: mail state snapshot: forced rollback");
         assert_eq!(ran, snapshot == 2, "before failure must stop the writer");
         let rows: i64 = mds.with_set_tx(&set, |tx| {
-            Ok(tx.tx().query_row("SELECT COUNT(*) FROM rollback_probe", [], |r| r.get(0))?)
+            tx.tx().query_row("SELECT COUNT(*) FROM rollback_probe", [], |r| r.get(0))
+                .map_err(|e| mds::Error::Other(e.to_string()))
         }).unwrap();
         assert_eq!(rows, 0);
         assert!(matches!(changes.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
