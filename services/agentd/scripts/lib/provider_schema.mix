@@ -19,7 +19,7 @@ fn gemini($schema, $root = nil, $depth = 0)
       end
     end
   end
-  $type = $schema.type ?? (if $schema.properties != nil then "object" else "string" end)
+  $type = $schema.type ?? (if $depth == 0 or $schema.properties != nil then "object" else "string" end)
   if type($type) == "list" then $type = filter($type, fn($t) = $t != "null")[0] ?? "string" end
   if not contains(["object", "array", "string", "integer", "number", "boolean"], $type) then $type = "string" end
   $out = {type: $type}

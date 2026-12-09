@@ -53,6 +53,7 @@ on proc.line
     input({id: 4, method: "session/prompt", params: {sessionId: $S.sid, prompt: [{type: "text", text: "test"}]}})
     if $case == "cancel" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
   elif $m.id == 4 then
+    if $m.error != nil then print(json_encode($m)); check("prompt accepted", false) end
     if $m.result.stopReason != "end_turn" then print(json_encode($m)) end
     if contains(["cancel", "cancel_loop", "mcp_cancel"], $case) then check("cancel", $m.result.stopReason == "cancelled")
     elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
@@ -73,6 +74,7 @@ on proc.line
       if $case == "mcp_readonly" then check("read-only MCP needs no permission", $S.permissions == 0) end
     end
     if starts_with($case, "mcp_") then
+      if $case == "mcp_eof" then $closed = process_close_stdin($S.watch); return nil end
       input({id: 5, method: "session/close", params: {sessionId: $S.sid}})
       return nil
     end
@@ -86,6 +88,7 @@ on proc.line
   elif $m.error != nil then check("unexpected error", false) end
 end
 on proc.watch_exited
+  if $case == "mcp_eof" then exit(0) end
   check("agent stays alive", false)
 end
 $argv = [$mix, dirname(script_path()) .. "/../../scripts/provider_agent.mix", "--provider", $shape]

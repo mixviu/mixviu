@@ -54,6 +54,12 @@ fn run_cases($cases)
         $env.PROVIDER_TEST_MCP = json_encode([{name: "bus!", command: $mix, args: [realpath("services/agentd/tests/fixtures/fake_provider_mcp.mix")],
           env: [{name: "MCP_TEST_PID", value: $prefix .. ".pid"}, {name: "MCP_TEST_LOG", value: $prefix .. ".mcp"}, {name: "MCP_OWN_SECRET", value: "server-only"}]},
           {name: "remote", type: "http", url: "https://example.com/mcp"}])
+        if $case == "mcp_read" then
+          $entries = json_parse($env.PROVIDER_TEST_MCP)
+          $duplicate = $entries[0]
+          $duplicate.env = [{name: "MCP_TEST_PID", value: $prefix .. ".pid2"}, {name: "MCP_TEST_LOG", value: $prefix .. ".mcp2"}, {name: "MCP_OWN_SECRET", value: "server-only"}]
+          $env.PROVIDER_TEST_MCP = json_encode(concat($entries, [$duplicate]))
+        end
       end
       $server = nil
       if not contains(["budget", "cancel", "wall"], $case) then
@@ -86,6 +92,10 @@ fn run_cases($cases)
             $request = json_parse(json_parse($requests[0]).body)
             $defs = if $shape == "anthropic" then $request.tools elif $shape == "openai" then map($request.tools, fn($t) = $t["function"]) else $request.tools[0].functionDeclarations end
             $names = map($defs, fn($t) = $t.name)
+            if len(unique($names)) != len($names) then raise("MCP", "tool name collision") end
+            for $name in $names
+              if len($name) > 64 or not re_match($name, "^[A-Za-z_][A-Za-z0-9_-]*$") then raise("MCP", "invalid API tool name") end
+            end
             if not contains($names, $calls[0].name) then raise("MCP", "tool not offered") end
             if $case == "mcp_readonly" and len($names) != 4 then raise("MCP", "unsafe or unmarked tools offered read-only") end
             $read = filter($defs, fn($t) = $t.name == $mcp.tool_name("bus!", "read.tool", "provider-session-1:1"))[0]
@@ -94,6 +104,12 @@ fn run_cases($cases)
               $second = json_parse($requests[1]).body
               $expected = if $case == "mcp_error" then "deliberate error" elif contains(["mcp_slow", "mcp_crash"], $case) then "unavailable" else "bus result" end
               if not contains($second, $expected) or contains($second, "wrong response") then raise("MCP", "tool result missing or mismatched id") end
+              if contains(["mcp_slow", "mcp_crash"], $case) then
+                if len(split(read_file($prefix .. ".frames"), "unavailable for this session")) != 2 then raise("MCP", "unavailability warning not once") end
+                $b = json_parse($second)
+                $next_defs = if $shape == "anthropic" then $b.tools elif $shape == "openai" then map($b.tools, fn($t) = $t["function"]) else $b.tools[0].functionDeclarations end
+                if len(filter($next_defs, fn($t) = starts_with($t.name, "bus__"))) != 0 then raise("MCP", "dead server tools still offered") end
+              end
               if $case == "mcp_error" then
                 $b = json_parse($second)
                 $error = if $shape == "anthropic" then $b.messages[2].content[0].is_error == true elif $shape == "openai" then contains($b.messages[2].content, "[tool error]") else $b.contents[2].parts[0].functionResponse.response.error != nil end
@@ -103,7 +119,14 @@ fn run_cases($cases)
           end
         end
         if starts_with($case, "mcp_") then
+          if $case == "mcp_eof" then
+            for $i = 1 to 10
+              if not process_alive(to_number(read_file($prefix .. ".pid"))) then break end
+              sleep(0.02)
+            end
+          end
           if process_alive(to_number(read_file($prefix .. ".pid"))) then raise("MCP", "server left alive after close") end
+          if is_file($prefix .. ".pid2") and process_alive(to_number(read_file($prefix .. ".pid2"))) then raise("MCP", "second server left alive after close") end
           $log = read_file($prefix .. ".mcp")
           if contains($log, "test-api-secret") or contains($log, "server-only") or contains($log, "parent-only") then raise("SECRET", "secret reached MCP messages") end
           if not contains($log, "second") or not contains($log, "notifications/initialized") then raise("MCP", "discovery handshake incomplete") end

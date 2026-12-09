@@ -3,6 +3,7 @@
 $http = require("lib/provider_http.mix")
 $tools = require("lib/provider_tools.mix")
 $mcp = require("lib/mcp_client.mix")
+$MCP_CLIENT_STATE = $mcp.initial_state()
 $mix = realpath("/proc/self/exe")
 $here = dirname(script_path())
 $S = {sessions: {}, seq: 0, rpc: 0, pending: {}, watches: {}}
@@ -72,6 +73,7 @@ fn model_call($sid)
     mcp_events()
     return nil
   end
+  if not $mcp.is_ready($sid) then return nil end
   $offered = if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then [] else $tools.definitions() end
   if env("PROVIDER_TOOLS") != "none" then $offered = concat($offered, $mcp.definitions($sid, $s.mode == "read-only")) end
   if $s.calls >= $s.max_calls then finish($sid, "max_turn_requests"); return nil end
@@ -234,7 +236,7 @@ on provider.input
       $sid = "provider-session-" .. to_string($S.seq)
       $S.sessions[$sid] = {cwd: $p.cwd, model: env("PROVIDER_MODEL"), effort: "none", mode: "default", history: [], prompt: nil,
         mcp_servers: $p.mcpServers ?? [], mcp_started: false}
-      response($m.id, {sessionId: $sid, configOptions: options($S.sessions[$sid]), modes: {currentModeId: "default", availableModes: [{id: "default", name: "Ask"}, {id: "read-only", name: "No tools"}]}})
+      response($m.id, {sessionId: $sid, configOptions: options($S.sessions[$sid]), modes: {currentModeId: "default", availableModes: [{id: "default", name: "Ask"}, {id: "read-only", name: "Read-only MCP"}]}})
     elif $s == nil then failure($m.id, "unknown sessionId")
     elif $m.method == "session/cancel" then $mcp.stop($sid); finish($sid, "cancelled")
     elif $m.method == "session/close" then
