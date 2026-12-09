@@ -975,6 +975,7 @@ struct StreamHistory {
     opened: std::time::Instant,
     events: u64,
     pings: u64,
+    reason: &'static str,
 }
 
 fn ping_interval(requested: Option<u64>) -> u64 {
@@ -1020,7 +1021,7 @@ impl Drop for StreamHistory {
     fn drop(&mut self) {
         tracing::debug!(account_id = self.account, types = ?self.types, ping = self.ping,
             duration_ms = self.opened.elapsed().as_millis() as u64, events_sent = self.events,
-            pings_sent = self.pings,
+            pings_sent = self.pings, reason = self.reason,
             "JMAP EventSource closed");
     }
 }
@@ -1041,13 +1042,13 @@ fn state_stream(
         opened: std::time::Instant::now(),
         events: 0,
         pings: 0,
+        reason: "closed",
     };
     async_stream::stream! {
         let mut pending = HashMap::<String, String>::new();
         let mut deadline = None;
         let mut sequence = 0u64;
         let mut delivery_high_water = 0u64;
-        let mut delivery_refresh = false;
         let mut ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
         loop {
             let far = tokio::time::Instant::now() + std::time::Duration::from_secs(86400);
@@ -1057,13 +1058,12 @@ fn state_stream(
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
                     pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
-                    let refresh_delivery = std::mem::take(&mut delivery_refresh) && pending.contains_key("EmailDelivery");
                     if pending.is_empty() { continue; }
-                    if pending.contains_key("Email") || pending.contains_key("Mailbox") || refresh_delivery {
+                    if pending.contains_key("Email") || pending.contains_key("Mailbox") {
                         // Same state sources as /get and /changes; refresh after
                         // coalescing so out-of-order post-commit senders cannot regress.
                         let ms = state.mailstore.clone();
-                        let read_email = pending.contains_key("Email") || refresh_delivery;
+                        let read_email = pending.contains_key("Email");
                         let read_mailbox = pending.contains_key("Mailbox");
                         match tokio::task::spawn_blocking(move || {
                             Ok::<_, anyhow::Error>((
@@ -1073,15 +1073,13 @@ fn state_stream(
                         }).await {
                             Ok(Ok((email, mailbox))) => {
                                 if let Some(email) = email {
-                                    if pending.contains_key("Email") { pending.insert("Email".into(), email.to_string()); }
-                                    if refresh_delivery { pending.insert("EmailDelivery".into(), email.to_string()); }
+                                    pending.insert("Email".into(), email.to_string());
                                 }
                                 if let Some(mailbox) = mailbox { pending.insert("Mailbox".into(), mailbox); }
                             }
                             error => {
                                 pending.remove("Email");
                                 pending.remove("Mailbox");
-                                if refresh_delivery { pending.remove("EmailDelivery"); }
                                 tracing::warn!(account_id, ?error, "EventSource mail state read failed");
                             }
                         }
@@ -1135,21 +1133,11 @@ fn state_stream(
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             tracing::warn!(account_id, skipped = n, "EventSource client lagged");
-                            // A queued delivery is known to have happened. Its
-                            // token may have been overtaken by skipped deliveries;
-                            // refresh it from this flush's current Email state.
-                            delivery_refresh |= pending.contains_key("EmailDelivery");
-                            for &kind in PUSH_TYPES {
-                                // Lag cannot establish that new mail arrived. Do
-                                // not invent an EmailDelivery notification.
-                                if kind != "EmailDelivery"
-                                    && history.types.as_ref().is_none_or(|types| types.iter().any(|t| t == kind)) {
-                                    pending.entry(kind.into()).or_default();
-                                }
-                            }
-                            if !pending.is_empty() {
-                                deadline.get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_millis(250));
-                            }
+                            // Lost delivery notifications cannot be reconstructed
+                            // from Email state. Reconnecting lets the client resync.
+                            pending.clear();
+                            history.reason = "lagged";
+                            break;
                         }
                         Err(_) => break,
                     }
@@ -1178,105 +1166,48 @@ mod push_tests {
     }
 
     #[tokio::test]
-    async fn lag_refreshes_a_known_pending_delivery_from_the_email_snapshot() {
+    async fn lag_discards_pending_delivery_and_closes_until_reconnect() {
+        assert_lag_closes_and_reconnects(true).await;
+    }
+
+    async fn assert_lag_closes_and_reconnects(queue_pending: bool) {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
-        let ms = &state.mailstore;
-        let mailbox = ms
-            .create_mailbox(
-                1,
-                "Inbox",
-                None,
-                mds::ContainerAttrs {
-                    special_use: None,
-                    subscribed: true,
-                    extra: serde_json::json!({}),
-                },
-            )
-            .unwrap();
-        let blob = ms
-            .put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody")
-            .unwrap();
-        let deliver = || {
-            ms.create_email(
-                1,
-                mailbox,
-                blob,
-                crate::mailstore::EmailEnvelope {
-                    from: "sender@example.org".into(),
-                    to: vec![],
-                    cc: vec![],
-                    bcc: vec![],
-                    reply_to: vec![],
-                    subject: "lag".into(),
-                    date: 0,
-                    message_id: None,
-                },
-                &[],
-                mds::Flags(0),
-                mds::Tags::default(),
-                0,
-            )
-            .unwrap();
-        };
-        deliver();
-        // A two-entry channel makes later delivery notifications get skipped.
-        let channels = StateChannels::with_capacity(2);
-        ms.set_push_sender(channels.clone());
-        let first = ms.email_state(1).unwrap().to_string();
+        tokio::time::pause();
         for filter in [None, Some(vec!["EmailDelivery".into()])] {
+            let channels = StateChannels::with_capacity(2);
             let rx = channels.subscribe(1).unwrap();
-            let mut stream = Box::pin(state_stream(state.clone(), 1, rx, filter.clone(), 0, true));
-            channels
-                .send(StateChange::single(
-                    1,
-                    "EmailDelivery".into(),
-                    first.clone(),
-                ))
-                .unwrap();
-            // Poll until the known delivery is pending, without reaching its flush.
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(10), stream.next())
-                    .await
-                    .is_err()
-            );
-            for _ in 0..4 {
-                deliver();
+            let mut stream = Box::pin(state_stream(state.clone(), 1, rx, filter.clone(), 30, false));
+            if queue_pending {
+                channels.send(StateChange::single(1, "EmailDelivery".into(), "1".into())).unwrap();
+                // Consume the delivery into pending without reaching its flush.
+                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), stream.next()).await.is_err());
             }
-            // Evict every newer delivery notification, leaving only Email
-            // signals in the channel and the old delivery token in pending.
-            for _ in 0..2 {
-                channels
-                    .send(StateChange::single(
-                        1,
-                        "Email".into(),
-                        ms.email_state(1).unwrap().to_string(),
-                    ))
-                    .unwrap();
+            for value in ["2", "3", "4", "5"] {
+                channels.send(StateChange::single(1, "EmailDelivery".into(), value.into())).unwrap();
             }
+            // Overflow this account's own channel, including lost deliveries.
             let body = Sse::new(stream).into_response().into_body();
             let bytes = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(1),
                 axum::body::to_bytes(body, 8192),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            ).await.unwrap().unwrap();
+            assert!(bytes.is_empty(), "lag must close without a state event or ping");
+
+            // A fresh subscription has no lost notifications and works normally.
+            let rx = channels.subscribe(1).unwrap();
+            let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
+            channels.send(StateChange::single(1, "EmailDelivery".into(), "6".into())).unwrap();
+            let body = Sse::new(stream).into_response().into_body();
+            let bytes = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                axum::body::to_bytes(body, 8192),
+            ).await.unwrap().unwrap();
             let wire = std::str::from_utf8(&bytes).unwrap();
-            let data = wire
-                .lines()
-                .find_map(|line| line.strip_prefix("data: "))
-                .unwrap();
+            assert_eq!(wire.matches("event: state").count(), 1);
+            let data = wire.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
             let value: serde_json::Value = serde_json::from_str(data).unwrap();
-            let changed = &value["changed"]["1"];
-            let current = ms.email_state(1).unwrap().to_string();
-            assert_ne!(current, first);
-            assert_eq!(changed["EmailDelivery"], current);
-            if filter.is_none() {
-                assert_eq!(changed["EmailDelivery"], changed["Email"]);
-            } else {
-                assert!(changed.get("Email").is_none());
-            }
+            assert_eq!(value["changed"]["1"], serde_json::json!({"EmailDelivery": "6"}));
         }
     }
 
@@ -1433,119 +1364,8 @@ mod push_tests {
     }
 
     #[tokio::test]
-    async fn lag_recovers_current_account_states_without_inventing_delivery() {
-        let (_dir, built) = push_test_runtime().await;
-        let state = built.app_state.clone();
-        state.db.conn.lock().unwrap().execute_batch(
-            "INSERT INTO accounts (id, email, password) VALUES (1, 'a@example.org', 'unused'), (2, 'b@example.org', 'unused')",
-        ).unwrap();
-        let ms = &state.mailstore;
-        let mailbox = ms
-            .create_mailbox(
-                1,
-                "Inbox",
-                None,
-                mds::ContainerAttrs {
-                    special_use: None,
-                    subscribed: true,
-                    extra: serde_json::json!({}),
-                },
-            )
-            .unwrap();
-        let blob = ms
-            .put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody")
-            .unwrap();
-        ms.create_email(
-            1,
-            mailbox,
-            blob,
-            crate::mailstore::EmailEnvelope {
-                from: "sender@example.org".into(),
-                to: vec![],
-                cc: vec![],
-                bcc: vec![],
-                reply_to: vec![],
-                subject: "lag".into(),
-                date: 0,
-                message_id: None,
-            },
-            &[],
-            mds::Flags(0),
-            mds::Tags::default(),
-            0,
-        )
-        .unwrap();
-        db::changelog::record(
-            &state.db.conn,
-            1,
-            "Contact",
-            uuid::Uuid::new_v4(),
-            "created",
-        )
-        .await
-        .unwrap();
-        db::changelog::record(
-            &state.db.conn,
-            2,
-            "Contact",
-            uuid::Uuid::new_v4(),
-            "created",
-        )
-        .await
-        .unwrap();
-
-        // Exercise both wildcard and restricted streams. Overflow A's own
-        // channel: other accounts cannot cause this stream to lag.
-        for filter in [
-            None,
-            Some(vec!["Email".into(), "Mailbox".into(), "Contact".into()]),
-        ] {
-            let tx = StateChannels::with_capacity(2);
-            let rx = tx.subscribe(1).unwrap();
-            tx.send(StateChange::single(1, "Email".into(), "lost".into()))
-                .unwrap();
-            for _ in 0..3 {
-                tx.send(StateChange::single(1, "Email".into(), "queued".into()))
-                    .unwrap();
-            }
-            assert!(rx.len() > 2, "the stream must encounter Lagged");
-            let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
-            let body = Sse::new(stream).into_response().into_body();
-            let bytes = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                axum::body::to_bytes(body, 8192),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            let wire = std::str::from_utf8(&bytes).unwrap();
-            assert_eq!(wire.matches("event: state").count(), 1);
-            let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
-            let value: serde_json::Value = serde_json::from_str(data).unwrap();
-            assert_eq!(value["changed"].as_object().unwrap().len(), 1);
-            let changed = value["changed"]["1"].as_object().unwrap();
-            assert_eq!(changed["Email"], ms.email_state(1).unwrap().to_string());
-            assert_eq!(changed["Mailbox"], ms.mailbox_state(1).unwrap());
-            assert!(!changed.contains_key("EmailDelivery"));
-            for &kind in PUSH_TYPES {
-                if matches!(kind, "Email" | "Mailbox" | "EmailDelivery") {
-                    continue;
-                }
-                if filter
-                    .as_ref()
-                    .is_none_or(|types| types.iter().any(|t| t == kind))
-                {
-                    assert_eq!(
-                        changed[kind],
-                        db::changelog::current_state(&state.db.conn, 1, kind)
-                            .await
-                            .unwrap()
-                    );
-                } else {
-                    assert!(!changed.contains_key(kind));
-                }
-            }
-        }
+    async fn lag_with_only_skipped_deliveries_closes_until_reconnect() {
+        assert_lag_closes_and_reconnects(false).await;
     }
 
     #[tokio::test]
