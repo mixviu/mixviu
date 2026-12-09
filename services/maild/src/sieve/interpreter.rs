@@ -1012,7 +1012,11 @@ impl Eval<'_> {
                     for name in names {
                         self.step()?;
                         ensure!(self.steps <= MAX_STEPS, "header scan limit");
-                        if !self.text_headers.iter().any(|(actual, _)| header_name_eq(actual, name.as_str())) {
+                        if !self
+                            .text_headers
+                            .iter()
+                            .any(|(actual, _)| header_name_eq(actual, name.as_str()))
+                        {
                             return Ok(false);
                         }
                     }
@@ -1532,7 +1536,9 @@ fn glob(
 fn header_name_eq(a: &str, b: &str) -> bool {
     fn canonical(name: &str) -> String {
         let name = name.to_ascii_lowercase();
-        name.strip_prefix("x-mixos-").map(|tail| format!("x-mix-{tail}")).unwrap_or(name)
+        name.strip_prefix("x-mixos-")
+            .map(|tail| format!("x-mix-{tail}"))
+            .unwrap_or(name)
     }
     canonical(a) == canonical(b)
 }
@@ -1542,7 +1548,10 @@ mod legacy_header_names {
     #[test]
     fn saved_sieve_tags_remain_readable() {
         for tag in ["Sieve-Hop", "Spam-Verdict", "Spam-Score", "Spam-Debug"] {
-            assert!(super::header_name_eq(&format!("X-Mixos-{tag}"), &format!("X-Mix-{tag}")));
+            assert!(super::header_name_eq(
+                &format!("X-Mixos-{tag}"),
+                &format!("X-Mix-{tag}")
+            ));
         }
     }
 }

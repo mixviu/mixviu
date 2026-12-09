@@ -4636,7 +4636,10 @@ fn redirect_with_cookies(location: &str, cookies: &[String]) -> Response {
         if let Some(tail) = c.strip_prefix("mix_")
             && let Some((name, _)) = tail.split_once('=')
         {
-            b = b.header(axum::http::header::SET_COOKIE, clear_cookie(&format!("mixos_{name}"), name != "csrf"));
+            b = b.header(
+                axum::http::header::SET_COOKIE,
+                clear_cookie(&format!("mixos_{name}"), name != "csrf"),
+            );
         }
     }
     b.body(Body::empty())

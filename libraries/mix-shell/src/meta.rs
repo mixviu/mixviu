@@ -2886,7 +2886,7 @@ fn print_man_not_found(topic: Option<&str>, base_url: &str) {
         eprintln!("Browse the manual at {base_url}/");
         eprintln!("Local fallback looked in $MIX_ROOT/docs/mix (default root ~/Projects/mix).");
         eprintln!(
-            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/markc/mixos ~/Projects/mixos"
+            "Use MIX_MAN_SOURCE=local, or clone: git clone https://github.com/mixviu/mixviu ~/Projects/mixviu"
         );
     } else {
         eprintln!("Available topics: {}", topics.join(", "));

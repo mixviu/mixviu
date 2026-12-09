@@ -277,10 +277,9 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         static LIGHT: std::sync::OnceLock<editor::Palette> = std::sync::OnceLock::new();
         LIGHT
             .get_or_init(|| {
-                let resolved = crate::appearance::resolve(
-                    &serde_json::json!({"scheme":"mix","mode":"light"}),
-                )
-                .expect("embedded light design");
+                let resolved =
+                    crate::appearance::resolve(&serde_json::json!({"scheme":"mix","mode":"light"}))
+                        .expect("embedded light design");
                 struct Light(std::collections::BTreeMap<String, Color32>);
                 impl editor::palette::Theme for Light {
                     fn editor_colour(&self, role: &str) -> Color32 {

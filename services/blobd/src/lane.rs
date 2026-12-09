@@ -865,8 +865,15 @@ fn string_header(
     name: &str,
 ) -> std::result::Result<Option<String>, StoreError> {
     let invalid = || StoreError::BadRequest(format!("invalid {name}"));
-    let legacy = name.strip_prefix("x-mix-").map(|tail| format!("x-mixos-{tail}"));
-    let mut values = headers.get_all(name).iter().chain(legacy.as_deref().into_iter().flat_map(|old| headers.get_all(old).iter()));
+    let legacy = name
+        .strip_prefix("x-mix-")
+        .map(|tail| format!("x-mixos-{tail}"));
+    let mut values = headers.get_all(name).iter().chain(
+        legacy
+            .as_deref()
+            .into_iter()
+            .flat_map(|old| headers.get_all(old).iter()),
+    );
     let Some(value) = values.next() else {
         return Ok(None);
     };

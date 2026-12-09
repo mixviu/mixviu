@@ -119,7 +119,7 @@ pub fn declared() -> Vec<Transition> {
             from: 6,
             defaults: vec![DefaultChange {
                 key: "appearance.scheme",
-                old: "mix".into(),
+                old: "mixos".into(),
                 new: "mono".into(),
                 policy: Policy::Adopt,
             }],

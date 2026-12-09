@@ -381,8 +381,7 @@ mod tests {
 
     #[test]
     fn descriptor_handoff_and_house_desktop_skip_the_registry() {
-        for (desktop, handed_off, reason) in [("KDE", true, "rule4"), ("KDE:Mix", false, "rule2")]
-        {
+        for (desktop, handed_off, reason) in [("KDE", true, "rule4"), ("KDE:Mix", false, "rule2")] {
             let facts = detect_with(
                 true,
                 desktop.into(),

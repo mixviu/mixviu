@@ -612,6 +612,9 @@ mod tests {
     #[test]
     fn marker_prefix_is_versioned() {
         assert_eq!(marker_prefix(), "MIX-BUILDINFO:1:");
-        assert_eq!(find_markers(b"MIXOS-BUILDINFO:1:{\"component\":\"old\"}"), vec!["{\"component\":\"old\"}"]);
+        assert_eq!(
+            find_markers(b"MIXOS-BUILDINFO:1:{\"component\":\"old\"}"),
+            vec!["{\"component\":\"old\"}"]
+        );
     }
 }

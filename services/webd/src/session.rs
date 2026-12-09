@@ -343,8 +343,14 @@ pub fn now_secs() -> i64 {
 /// Extract a cookie value by name from a `Cookie` request header. Parses
 /// the RFC 6265 `name=value; name2=value2` list; returns the first match.
 pub fn cookie_value(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
-    let legacy = name.strip_prefix("mix_").map(|tail| format!("mixos_{tail}"));
-    cookie_value_exact(headers, name).or_else(|| legacy.as_deref().and_then(|old| cookie_value_exact(headers, old)))
+    let legacy = name
+        .strip_prefix("mix_")
+        .map(|tail| format!("mixos_{tail}"));
+    cookie_value_exact(headers, name).or_else(|| {
+        legacy
+            .as_deref()
+            .and_then(|old| cookie_value_exact(headers, old))
+    })
 }
 
 fn cookie_value_exact(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
@@ -508,10 +514,7 @@ mod tests {
             axum::http::header::COOKIE,
             "foo=1; mix_session=abc.def; bar=2".parse().unwrap(),
         );
-        assert_eq!(
-            cookie_value(&h, "mix_session").as_deref(),
-            Some("abc.def")
-        );
+        assert_eq!(cookie_value(&h, "mix_session").as_deref(), Some("abc.def"));
         assert_eq!(cookie_value(&h, "missing"), None);
     }
 
@@ -531,9 +534,18 @@ mod legacy_cookies {
         for tag in ["session", "csrf", "login_pending"] {
             let mut headers = axum::http::HeaderMap::new();
             headers.insert("cookie", format!("mixos_{tag}=old").parse().unwrap());
-            assert_eq!(super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(), Some("old"));
-            headers.insert("cookie", format!("mixos_{tag}=old; mix_{tag}=new").parse().unwrap());
-            assert_eq!(super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(), Some("new"));
+            assert_eq!(
+                super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(),
+                Some("old")
+            );
+            headers.insert(
+                "cookie",
+                format!("mixos_{tag}=old; mix_{tag}=new").parse().unwrap(),
+            );
+            assert_eq!(
+                super::cookie_value(&headers, &format!("mix_{tag}")).as_deref(),
+                Some("new")
+            );
         }
     }
 }

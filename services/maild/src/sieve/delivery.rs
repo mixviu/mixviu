@@ -31,16 +31,19 @@ pub(crate) fn strip_headers(data: &[u8], remove: impl Fn(&str) -> bool) -> Vec<u
 
 /// This private marker is never trusted as loop-control evidence.
 pub fn strip_hop(data: &[u8]) -> Vec<u8> {
-    strip_headers(data, |name| name.eq_ignore_ascii_case("X-Mix-Sieve-Hop") || name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop"))
+    strip_headers(data, |name| {
+        name.eq_ignore_ascii_case("X-Mix-Sieve-Hop")
+            || name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop")
+    })
 }
 
 /// Remove sender-supplied verdicts before adding the daemon's own values.
 pub fn stamp_spam(data: &[u8], verdict: &str, score: f64) -> Vec<u8> {
     let mut bytes =
-        format!("X-Mix-Spam-Verdict: {verdict}\r\nX-Mix-Spam-Score: {score:.4}\r\n")
-            .into_bytes();
+        format!("X-Mix-Spam-Verdict: {verdict}\r\nX-Mix-Spam-Score: {score:.4}\r\n").into_bytes();
     bytes.extend(strip_headers(data, |name| {
-        name.to_ascii_lowercase().starts_with("x-mix-spam-") || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
+        name.to_ascii_lowercase().starts_with("x-mix-spam-")
+            || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
     }));
     bytes
 }

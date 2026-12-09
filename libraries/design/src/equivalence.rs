@@ -907,9 +907,7 @@ mod tests {
         assert!(matches!(result, DesignCompileResult::Fatal(_)));
         assert!(diagnostics(&result).iter().any(|diagnostic| {
             diagnostic.code == "text-contrast"
-                && diagnostic
-                    .path
-                    .contains("app=dev.mix.unrequested-fixture")
+                && diagnostic.path.contains("app=dev.mix.unrequested-fixture")
         }));
     }
 

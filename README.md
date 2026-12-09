@@ -274,7 +274,7 @@ Good starting points: [architecture](docs/architecture.md),
 MixViu draws on decades of the same idea: programs that talk to each other
 through a shared, scriptable port. ARexx on the Amiga (1987) showed the way.
 This project grew out of earlier work by the same author, from SPE and markweb
-through CosMix and Mix, and the story is told on
+through CosMix and MixOS, and the story is told on
 [mixviu.ai/history](https://mixviu.ai/history/).
 
 ## Licence

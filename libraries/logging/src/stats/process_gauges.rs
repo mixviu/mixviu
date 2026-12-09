@@ -219,8 +219,7 @@ mod tests {
             "stale gauge from a prior period must not survive the clear"
         );
         assert!(
-            snap.iter()
-                .any(|(n, _)| *n == "mix_process_uptime_seconds"),
+            snap.iter().any(|(n, _)| *n == "mix_process_uptime_seconds"),
             "uptime must be re-inserted after the clear"
         );
     }

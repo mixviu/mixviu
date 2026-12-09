@@ -26,8 +26,15 @@ async fn control<T: Send + 'static>(
 }
 
 fn text_header(headers: &HeaderMap, name: &str, required: bool) -> Result<Option<String>> {
-    let legacy = name.strip_prefix("x-mix-").map(|tail| format!("x-mixos-{tail}"));
-    let mut values = headers.get_all(name).iter().chain(legacy.as_deref().into_iter().flat_map(|old| headers.get_all(old).iter()));
+    let legacy = name
+        .strip_prefix("x-mix-")
+        .map(|tail| format!("x-mixos-{tail}"));
+    let mut values = headers.get_all(name).iter().chain(
+        legacy
+            .as_deref()
+            .into_iter()
+            .flat_map(|old| headers.get_all(old).iter()),
+    );
     let value = values.next();
     if values.next().is_some() {
         return Err(StoreError::BadRequest(format!("duplicate {name}")));
@@ -744,19 +751,49 @@ mod legacy_headers {
     use super::*;
     #[test]
     fn old_blob_tags_are_still_read() {
-        for tag in ["owner", "size", "offset", "expect", "upload-key", "state", "blob", "expires"] {
+        for tag in [
+            "owner",
+            "size",
+            "offset",
+            "expect",
+            "upload-key",
+            "state",
+            "blob",
+            "expires",
+        ] {
             let mut headers = HeaderMap::new();
-            headers.insert(axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(), "123".parse().unwrap());
+            headers.insert(
+                axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
             let name = format!("x-mix-{tag}");
-            assert_eq!(text_header(&headers, &name, true).unwrap().as_deref(), Some("123"), "{tag}");
-            headers.insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), "456".parse().unwrap());
-            assert!(text_header(&headers, &name, true).is_err(), "duplicate aliases: {tag}");
+            assert_eq!(
+                text_header(&headers, &name, true).unwrap().as_deref(),
+                Some("123"),
+                "{tag}"
+            );
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "456".parse().unwrap(),
+            );
+            assert!(
+                text_header(&headers, &name, true).is_err(),
+                "duplicate aliases: {tag}"
+            );
         }
         for (tag, value) in [("name", "caf%C3%A9.txt"), ("mime", "text/plain")] {
             let mut headers = HeaderMap::new();
-            headers.insert(axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(), value.parse().unwrap());
+            headers.insert(
+                axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
             let expected = if tag == "name" { "café.txt" } else { value };
-            assert_eq!(string_header(&headers, &format!("x-mix-{tag}")).unwrap().as_deref(), Some(expected));
+            assert_eq!(
+                string_header(&headers, &format!("x-mix-{tag}"))
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
         }
     }
 }

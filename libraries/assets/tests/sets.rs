@@ -310,7 +310,12 @@ fn legacy_asset_schema_remains_readable() {
     let temp = tempfile::tempdir().unwrap();
     let directory = fixture(temp.path(), "one");
     let path = directory.join(MANIFEST_FILE);
-    let text = fs::read_to_string(&path).unwrap().replace(SCHEMA, "mixos.static-assets.v1");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace(SCHEMA, "mixos.static-assets.v1");
     fs::write(path, text).unwrap();
-    AssetSet::open(temp.path(), "one").unwrap().verify().unwrap();
+    AssetSet::open(temp.path(), "one")
+        .unwrap()
+        .verify()
+        .unwrap();
 }

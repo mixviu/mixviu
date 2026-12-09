@@ -402,11 +402,8 @@ mod tests {
             "rule1"
         );
         assert_eq!(
-            automatic_with_actions(
-                &facts(true, "KDE:Mix", Some(true)),
-                ActionsPlace::Titlebar
-            )
-            .reason,
+            automatic_with_actions(&facts(true, "KDE:Mix", Some(true)), ActionsPlace::Titlebar)
+                .reason,
             "rule2"
         );
     }

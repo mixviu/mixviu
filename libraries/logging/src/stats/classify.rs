@@ -110,7 +110,7 @@ pub fn classify_default() -> LabelSensitivity {
 pub(crate) fn classify_built_in_metrics() {
     let safe = &[
         // Plan §3 "built-in counters":
-        "logging_events_total",            // labels: level, target_root
+        "logging_events_total",          // labels: level, target_root
         "mix_process_uptime_seconds",    // no labels
         "mix_process_memory_kb",         // no labels
         "mix_process_open_fds",          // no labels
