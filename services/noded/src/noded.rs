@@ -4351,15 +4351,24 @@ fn name_owner_refusal(
     let owner = owners.get(name)?;
     let (uid, pid, transport) = match &peer.identity {
         bus::native_session::PeerIdentity::UnixPeer { uid, pid } => {
-            if *uid == 0 || uid == owner { return None; }
+            if *uid == 0 || uid == owner {
+                return None;
+            }
             (Some(*uid), Some(*pid), "unix")
         }
         _ => (None, None, "non-unix"),
     };
-    Some(RegistrationRefusal { name: name.into(), uid, pid, transport: transport.into() })
+    Some(RegistrationRefusal {
+        name: name.into(),
+        uid,
+        pid,
+        transport: transport.into(),
+    })
 }
 
-fn resolve_name_owners(network: Option<&config::node::NodedConfig>) -> Result<HashMap<String, u32>> {
+fn resolve_name_owners(
+    network: Option<&config::node::NodedConfig>,
+) -> Result<HashMap<String, u32>> {
     network.into_iter().flat_map(|n| &n.name_owners).map(|(name, account)| {
         let account_c = std::ffi::CString::new(account.as_str())?;
         // Reentrant NSS lookup: no process-global passwd storage or /etc/passwd-only assumption.
@@ -5182,11 +5191,19 @@ async fn handle_noded_command(
                 tracing::warn!(event = "registration.refused", name = %refusal.name,
                     uid = ?refusal.uid, pid = ?refusal.pid, transport = %refusal.transport,
                     "reserved_name");
-                let audit = BusMessage::new().with_header("command", "noded.register")
-                    .with_header("from", "noded").with_header("to", "noded");
-                state.observe.observe(Observation::canonical(
-                    ObserveDirection::Local, ObserveOutcome::Rejected, &audit, None,
-                ).with_registration_refusal(&refusal));
+                let audit = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", "noded")
+                    .with_header("to", "noded");
+                state.observe.observe(
+                    Observation::canonical(
+                        ObserveDirection::Local,
+                        ObserveOutcome::Rejected,
+                        &audit,
+                        None,
+                    )
+                    .with_registration_refusal(&refusal),
+                );
                 let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
                 return;
             }
@@ -10403,26 +10420,47 @@ pub(crate) mod tests {
         let mut state = mesh_delivery_test_state().await;
         state.name_owners = Arc::new(HashMap::from([("maild".into(), 1234)]));
         for (uid, name, accepted) in [
-            (Some(1234), "maild", true), (Some(0), "maild", true),
-            (Some(1235), "maild", false), (None, "maild", false),
+            (Some(1234), "maild", true),
+            (Some(0), "maild", true),
+            (Some(1235), "maild", false),
+            (None, "maild", false),
             (Some(1235), "other", true),
         ] {
-            let peer = PeerContext { identity: uid.map_or(PeerIdentity::Unauthenticated,
-                |uid| PeerIdentity::UnixPeer { uid, pid: 77 }), ..Default::default() };
+            let peer = PeerContext {
+                identity: uid.map_or(PeerIdentity::Unauthenticated, |uid| {
+                    PeerIdentity::UnixPeer { uid, pid: 77 }
+                }),
+                ..Default::default()
+            };
             let (tx, mut rx) = mpsc::channel(16);
             let mut prior = None;
             for target in ["prior", name] {
-                let request = BusMessage::new().with_header("command", "noded.register")
-                    .with_header("from", target).with_body("secret payload");
-                super::handle_noded_command(&request, &tx, &state, &mut prior,
-                    "probe-test", &peer, &mut super::ObserveOutcome::BrokerHandled).await;
+                let request = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", target)
+                    .with_body("secret payload");
+                super::handle_noded_command(
+                    &request,
+                    &tx,
+                    &state,
+                    &mut prior,
+                    "probe-test",
+                    &peer,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
                 let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
                 if target == name {
                     assert_eq!(response.get("rc"), Some(if accepted { "0" } else { "10" }));
-                    if !accepted { assert_eq!(response.get("error"), Some("reserved_name")); }
+                    if !accepted {
+                        assert_eq!(response.get("error"), Some("reserved_name"));
+                    }
                 }
             }
-            assert_eq!(prior.as_deref(), Some(if accepted { name } else { "prior" }));
+            assert_eq!(
+                prior.as_deref(),
+                Some(if accepted { name } else { "prior" })
+            );
             let reg = state.registry.read().await;
             assert_eq!(reg.contains_key("prior"), !accepted || name == "prior");
             assert_eq!(reg.contains_key(name), accepted);
@@ -10432,15 +10470,31 @@ pub(crate) mod tests {
         let peer = PeerContext::default();
         assert!(super::name_owner_refusal(&HashMap::new(), "maild", &peer).is_none());
         let mut network = config::node::NodedConfig::default();
-        network.name_owners.insert("maild".into(), "mixviu-no-such-account-7296".into());
-        assert!(super::resolve_name_owners(Some(&network)).unwrap_err().to_string().contains("mixviu-no-such-account-7296"));
+        network
+            .name_owners
+            .insert("maild".into(), "mixviu-no-such-account-7296".into());
+        assert!(
+            super::resolve_name_owners(Some(&network))
+                .unwrap_err()
+                .to_string()
+                .contains("mixviu-no-such-account-7296")
+        );
         network.name_owners.insert("maild".into(), "root".into());
-        assert_eq!(super::resolve_name_owners(Some(&network)).unwrap()["maild"], 0);
-        let peer = PeerContext { identity: PeerIdentity::UnixPeer { uid: 1235, pid: 77 }, ..Default::default() };
+        assert_eq!(
+            super::resolve_name_owners(Some(&network)).unwrap()["maild"],
+            0
+        );
+        let peer = PeerContext {
+            identity: PeerIdentity::UnixPeer { uid: 1235, pid: 77 },
+            ..Default::default()
+        };
         let refusal = super::name_owner_refusal(&state.name_owners, "maild", &peer).unwrap();
-        assert_eq!(serde_json::to_value(refusal).unwrap(), serde_json::json!({
-            "name": "maild", "uid": 1235, "pid": 77, "transport": "unix"
-        }));
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap(),
+            serde_json::json!({
+                "name": "maild", "uid": 1235, "pid": 77, "transport": "unix"
+            })
+        );
     }
 
     #[tokio::test]

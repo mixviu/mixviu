@@ -305,14 +305,31 @@ mod legacy_tests {
     use super::*;
     #[test]
     fn registration_owners_are_optional_and_validated() {
-        assert!(serde_json::from_value::<NodedConfig>(serde_json::json!({})).unwrap().name_owners.is_empty());
-        for owners in [serde_json::json!({}), serde_json::json!({"maild": "maild", "webd": "web-user"})] {
-            let parsed: NodedConfig = serde_json::from_value(serde_json::json!({"name_owners": owners})).unwrap();
+        assert!(
+            serde_json::from_value::<NodedConfig>(serde_json::json!({}))
+                .unwrap()
+                .name_owners
+                .is_empty()
+        );
+        for owners in [
+            serde_json::json!({}),
+            serde_json::json!({"maild": "maild", "webd": "web-user"}),
+        ] {
+            let parsed: NodedConfig =
+                serde_json::from_value(serde_json::json!({"name_owners": owners})).unwrap();
             assert_eq!(serde_json::to_value(parsed).unwrap()["name_owners"], owners);
         }
-        for owners in [serde_json::json!({"X": "maild"}), serde_json::json!({"maild": ""}),
-            serde_json::json!({"maild": "bad:name"}), serde_json::json!({"maild": 7}), serde_json::Value::Null] {
-            assert!(serde_json::from_value::<NodedConfig>(serde_json::json!({"name_owners": owners})).is_err());
+        for owners in [
+            serde_json::json!({"X": "maild"}),
+            serde_json::json!({"maild": ""}),
+            serde_json::json!({"maild": "bad:name"}),
+            serde_json::json!({"maild": 7}),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                serde_json::from_value::<NodedConfig>(serde_json::json!({"name_owners": owners}))
+                    .is_err()
+            );
         }
     }
     #[test]
@@ -407,7 +424,9 @@ fn absolute_unix_socket<'de, D: serde::Deserializer<'de>>(
 pub fn valid_service_name(name: &str) -> bool {
     (2..=31).contains(&name.len())
         && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn name_owners<'de, D: serde::Deserializer<'de>>(
@@ -416,13 +435,22 @@ fn name_owners<'de, D: serde::Deserializer<'de>>(
     let owners = std::collections::BTreeMap::<String, String>::deserialize(deserializer)?;
     for (name, account) in &owners {
         if !valid_service_name(name) {
-            return Err(serde::de::Error::custom(format!("noded.name_owners: invalid service name {name:?}")));
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid service name {name:?}"
+            )));
         }
         if account.is_empty()
-            || !account.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-            || !account.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            || !account
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !account
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         {
-            return Err(serde::de::Error::custom(format!("noded.name_owners: invalid account name {account:?}")));
+            return Err(serde::de::Error::custom(format!(
+                "noded.name_owners: invalid account name {account:?}"
+            )));
         }
     }
     Ok(owners)

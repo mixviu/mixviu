@@ -131,7 +131,10 @@ impl<'a> Observation<'a> {
         self
     }
 
-    pub(crate) fn with_registration_refusal(mut self, refusal: &'a crate::noded::RegistrationRefusal) -> Self {
+    pub(crate) fn with_registration_refusal(
+        mut self,
+        refusal: &'a crate::noded::RegistrationRefusal,
+    ) -> Self {
         self.registration_refusal = Some(refusal);
         self
     }
