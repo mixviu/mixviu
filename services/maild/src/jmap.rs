@@ -920,6 +920,7 @@ struct StreamHistory {
     ping: u64,
     opened: std::time::Instant,
     events: u64,
+    pings: u64,
 }
 
 fn ping_interval(requested: Option<u64>) -> u64 {
@@ -929,26 +930,19 @@ fn ping_interval(requested: Option<u64>) -> u64 {
     }
 }
 
+const PUSH_TYPES: &[&str] = &[
+    "Email", "Mailbox", "Thread", "EmailDelivery", "Calendar", "CalendarEvent",
+    "AddressBook", "Contact", "Identity", "EmailSubmission", "VacationResponse",
+];
+
 fn push_type(kind: &str) -> bool {
-    matches!(
-        kind,
-        "Email"
-            | "Mailbox"
-            | "Thread"
-            | "EmailDelivery"
-            | "Calendar"
-            | "CalendarEvent"
-            | "AddressBook"
-            | "Contact"
-            | "Identity"
-            | "EmailSubmission"
-            | "VacationResponse"
-    )
+    PUSH_TYPES.contains(&kind)
 }
 impl Drop for StreamHistory {
     fn drop(&mut self) {
         tracing::debug!(account_id = self.account, types = ?self.types, ping = self.ping,
             duration_ms = self.opened.elapsed().as_millis() as u64, events_sent = self.events,
+            pings_sent = self.pings,
             "JMAP EventSource closed");
     }
 }
@@ -968,6 +962,7 @@ fn state_stream(
         ping: ping_secs,
         opened: std::time::Instant::now(),
         events: 0,
+        pings: 0,
     };
     async_stream::stream! {
         let mut pending = HashMap::<String, String>::new();
@@ -992,12 +987,22 @@ fn state_stream(
                                 if pending.contains_key("Email") { pending.insert("Email".into(), email.to_string()); }
                                 if pending.contains_key("Mailbox") { pending.insert("Mailbox".into(), mailbox); }
                             }
-                            error => tracing::warn!(account_id, ?error, "EventSource mail state read failed"),
+                            error => {
+                                pending.remove("Email");
+                                pending.remove("Mailbox");
+                                tracing::warn!(account_id, ?error, "EventSource mail state read failed");
+                            }
                         }
                     }
-                    if pending.contains_key("Thread")
-                        && let Ok(thread) = db::changelog::current_state(&state.db.conn, account_id, "Thread").await {
-                        pending.insert("Thread".into(), thread);
+                    for &kind in PUSH_TYPES {
+                        if matches!(kind, "Email" | "Mailbox" | "EmailDelivery") || !pending.contains_key(kind) { continue; }
+                        match db::changelog::current_state(&state.db.conn, account_id, kind).await {
+                            Ok(current) => { pending.insert(kind.into(), current); }
+                            Err(error) => {
+                                pending.remove(kind);
+                                tracing::warn!(account_id, object_type = kind, %error, "EventSource legacy state read failed");
+                            }
+                        }
                     }
                     pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
                     if pending.is_empty() { continue; }
@@ -1029,12 +1034,23 @@ fn state_stream(
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             tracing::warn!(account_id, skipped = n, "EventSource client lagged");
+                            for &kind in PUSH_TYPES {
+                                // Lag cannot establish that new mail arrived. Do
+                                // not invent an EmailDelivery notification.
+                                if kind != "EmailDelivery"
+                                    && history.types.as_ref().is_none_or(|types| types.iter().any(|t| t == kind)) {
+                                    pending.entry(kind.into()).or_default();
+                                }
+                            }
+                            if !pending.is_empty() {
+                                deadline.get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_millis(250));
+                            }
                         }
                         Err(_) => break,
                     }
                 }
                 _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
-                    history.events += 1;
+                    history.pings += 1;
                     ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
                     yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
                 }
@@ -1047,6 +1063,63 @@ fn state_stream(
 mod push_tests {
     use super::*;
     use tokio_stream::StreamExt;
+
+    #[tokio::test]
+    async fn lag_recovers_current_account_states_without_inventing_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
+        let built = crate::runtime::build_runtime(
+            &crate::config::Config {
+                database_path: path("db"), blob_dir: path("blobs"), mds_dir: path("mds"),
+                spam_db_dir: Some(path("spam")), rule_stats_dir: Some(path("rules")),
+                smtp_inbound: None, ..Default::default()
+            },
+            crate::runtime::RuntimeOpts {
+                enable_bus: false, disable_outbound_delivery: true, ..Default::default()
+            },
+        ).await.unwrap();
+        let state = built.app_state.clone();
+        let ms = &state.mailstore;
+        let mailbox = ms.create_mailbox(1, "Inbox", None, mds::ContainerAttrs::default()).unwrap();
+        let blob = ms.put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody").unwrap();
+        ms.create_email(1, mailbox, blob, crate::mailstore::EmailEnvelope {
+            from: "sender@example.org".into(), to: vec![], cc: vec![], bcc: vec![], reply_to: vec![],
+            subject: "lag".into(), date: 0, message_id: None,
+        }, &[], mds::Flags(0), mds::Tags::default(), 0).unwrap();
+        db::changelog::record(&state.db.conn, 1, "Contact", uuid::Uuid::new_v4(), "created").await.unwrap();
+        db::changelog::record(&state.db.conn, 2, "Contact", uuid::Uuid::new_v4(), "created").await.unwrap();
+
+        // Exercise both wildcard and restricted streams. Only foreign-account
+        // notifications survive; recovery must not depend on another A change.
+        for filter in [None, Some(vec!["Email".into(), "Mailbox".into(), "Contact".into()])] {
+            let (tx, rx) = tokio::sync::broadcast::channel(2);
+            tx.send(StateChange::single(1, "Email".into(), "lost".into())).unwrap();
+            for _ in 0..3 {
+                tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+            }
+            assert!(rx.len() > 2, "the stream must encounter Lagged");
+            let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
+            let body = Sse::new(stream).into_response().into_body();
+            let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(body, 8192)).await.unwrap().unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(wire.matches("event: state").count(), 1);
+            let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
+            let value: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(value["changed"].as_object().unwrap().len(), 1);
+            let changed = value["changed"]["1"].as_object().unwrap();
+            assert_eq!(changed["Email"], ms.email_state(1).unwrap().to_string());
+            assert_eq!(changed["Mailbox"], ms.mailbox_state(1).unwrap());
+            assert!(!changed.contains_key("EmailDelivery"));
+            for &kind in PUSH_TYPES {
+                if matches!(kind, "Email" | "Mailbox" | "EmailDelivery") { continue; }
+                if filter.as_ref().is_none_or(|types| types.iter().any(|t| t == kind)) {
+                    assert_eq!(changed[kind], db::changelog::current_state(&state.db.conn, 1, kind).await.unwrap());
+                } else {
+                    assert!(!changed.contains_key(kind));
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn named_ping_and_disabled_ping_with_paused_clock() {
