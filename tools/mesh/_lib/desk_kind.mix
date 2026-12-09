@@ -45,7 +45,7 @@ end
 
 fn name_owners()
   -- Fixed names of node-lifetime daemons; session names deliberately absent.
-  return {maild:"maild",webd:"webd",dnsd:"dnsd",indexd:"indexd",blobd:"blobd",inputd:"root",toolsd:"toolsd-wake",dlnad:"dlnad"}
+  return {maild:"maild",webd:"webd",dnsd:"dnsd",indexd:"indexd",blobd:"blobd",inputd:"root",toolsd:"toolsd-wake",dlnad:"dlnad",monitord:"monitord",hostd:"root"}
 end
 
 fn node_config($target,$config)
