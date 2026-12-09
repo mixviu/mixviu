@@ -130,6 +130,7 @@ fn push_event($event,$now)
       push_stop("unsupported",$now)
     elif $event.status!=200 then push_backoff($now,"event source HTTP "..to_string($event.status))
     else
+      $push.refusals=0;$push.auth_wait=false
       $push.opened_at=$now;$push.last_error=nil;push_state("live",$now);push_catchup()
     end
   elif $event.kind=="closed" then push_backoff($now,$event.reason ?? "closed")
@@ -150,4 +151,10 @@ fn push_timer($a,$now)
   if $a.epoch!=$push.epoch then return end
   if $a.kind=="push-silence" and $a.id==$push.id and $push.id!=nil then push_backoff($now,"event source silence")
   elif $a.kind=="push-reconnect" and $push.state=="backoff" then $push.reconnects=$push.reconnects+1;push_open($now) end
+end
+-- Liveness changes only the silence deadline. Publish scene-visible changes.
+fn push_dispatch($kind,$payload,$now)
+  $before_state=$push.state;$before_error=$push.last_error
+  if $kind=="timer" then push_timer($payload,$now) else push_event($payload,$now) end
+  if $push.state!=$before_state or $push.last_error!=$before_error then publish_email() end
 end

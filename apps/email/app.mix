@@ -350,7 +350,7 @@ on email.search.intent
 end
 on viu.timer
   $a=$event.args.value
-  if starts_with($a.kind ?? "","push-") then push_timer($a,time());publish_email();return end
+  if starts_with($a.kind ?? "","push-") then push_dispatch("timer",$a,time());return end
   if $a.kind=="config" then
     try config_save() catch $failed $status="Window settings not saved: "..$failed end
     return
@@ -589,7 +589,7 @@ on email.print
 end
 
 on viu.http.stream
-  push_event($event.args,time());publish_email()
+  push_dispatch("stream",$event.args,time())
 end
 on email.push.status
   reply(0,json_encode(push_status()))
