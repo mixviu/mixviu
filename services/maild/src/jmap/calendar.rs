@@ -373,6 +373,7 @@ pub async fn event_set(
             if let Some(raw) = ical::raw_ical(&data)? {
                 let patched = ical::patch_ics(raw, patch_title, patch_start, patch_end);
                 data[ical::RAW_ICAL_KEY] = serde_json::Value::String(patched);
+                if let Some(object) = data.as_object_mut() { object.remove(ical::LEGACY_ICAL_KEY); }
             }
             if db::calendar::update_event(&db.conn, account_id, id, &data, title, start_dt, end_dt)
                 .await?

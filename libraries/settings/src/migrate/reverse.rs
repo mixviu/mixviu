@@ -69,7 +69,7 @@ pub fn reverse(values: &Values) -> Reversed {
 
     let a = &mut desktop.appearance;
     a.scheme = text("appearance.scheme");
-    if a.scheme == "mix" {
+    if matches!(a.scheme.as_str(), "mix" | "mixos") {
         blocking.insert("appearance.scheme".to_owned());
     }
     // mixviu is the pre-S6 Adwaita token bundle, understood by format 4.
@@ -277,6 +277,17 @@ fn insert_leaf(record: &mut Map<String, Value>, path: &str, value: Value) {
             if let Value::Object(child) = child {
                 insert_leaf(child, rest, value);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_scheme_tests {
+    #[test]
+    fn old_derived_scheme_still_blocks_a_lossy_reverse_migration() {
+        for name in ["mixos", "mix"] {
+            let values = super::Values::from([("appearance.scheme".into(), serde_json::json!(name))]);
+            assert!(super::reverse(&values).blocking.contains(&"appearance.scheme".to_owned()));
         }
     }
 }
