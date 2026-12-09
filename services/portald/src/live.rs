@@ -21,7 +21,10 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::zvariant::Value;
 
 pub struct Config {
-    pub notifications: Option<(crate::notifications::Notifications, mpsc::Receiver<(u64, serde_json::Value)>)>,
+    pub notifications: Option<(
+        crate::notifications::Notifications,
+        mpsc::Receiver<(u64, serde_json::Value)>,
+    )>,
     pub filechooser: Option<(
         crate::filechooser::Bridge,
         mpsc::Receiver<(u64, serde_json::Value)>,
@@ -265,7 +268,9 @@ pub async fn serve(
         }
     }
     tracing::info!("portal stopping");
-    if let Some(notifications) = notifications { notifications.abort(); }
+    if let Some(notifications) = notifications {
+        notifications.abort();
+    }
     if let Some(chooser) = chooser {
         chooser.abort();
     }

@@ -49,7 +49,13 @@ pub async fn run(
         if let Err(error) = service::run(
             feed_binding,
             client,
-            filechooser::Source { incoming: notifications::Source { incoming, outcomes: notify_outcomes }, outcomes },
+            filechooser::Source {
+                incoming: notifications::Source {
+                    incoming,
+                    outcomes: notify_outcomes,
+                },
+                outcomes,
+            },
             projections,
             feed_status,
         )
