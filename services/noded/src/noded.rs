@@ -3547,6 +3547,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let mut refused = false;
                 if state.admission_mode == AdmissionMode::Enforce
                     && bus_msg.command_name() == Some("noded.register")
+                    // Listed names use the stricter local-UID check below;
+                    // even an admitted mesh peer must receive reserved_name.
+                    && !state.name_owners.contains_key(bus_msg.from_addr().unwrap_or(""))
                 {
                     let from = bus_msg.from_addr().unwrap_or("").to_string();
                     let (verified, epoch) = match &state.authority.load().posture {
@@ -4356,12 +4359,16 @@ fn name_owner_refusal(
             }
             (Some(*uid), Some(*pid), "unix")
         }
-        _ => (None, None, match &peer.transport {
-            Some(TransportIdentity::LegacyTcp { .. }) => "tcp-websocket",
-            Some(TransportIdentity::Mesh { .. }) => "mesh-websocket",
-            Some(TransportIdentity::MeshTls { .. }) => "mesh-tls",
-            _ => "non-unix",
-        }),
+        _ => (
+            None,
+            None,
+            match &peer.transport {
+                Some(TransportIdentity::LegacyTcp { .. }) => "tcp-websocket",
+                Some(TransportIdentity::Mesh { .. }) => "mesh-websocket",
+                Some(TransportIdentity::MeshTls { .. }) => "mesh-tls",
+                _ => "non-unix",
+            },
+        ),
     };
     Some(RegistrationRefusal {
         name: name.into(),

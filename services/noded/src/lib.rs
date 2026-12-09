@@ -356,4 +356,3 @@ mod name_owner_config_tests {
         std::fs::remove_file(path).unwrap();
     }
 }
-
