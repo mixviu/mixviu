@@ -20,7 +20,7 @@ pub const APPLICATION_ID: i32 = 0x6669_6c73;
 pub const USER_VERSION: i32 = 1;
 
 /// The v1 schema. Apply inside the daemon after setting `application_id` and the
-/// WAL / foreign_keys / busy_timeout / auto_vacuum pragmas (mirroring mixos-mds).
+/// WAL / foreign_keys / busy_timeout / auto_vacuum pragmas (mirroring mix-mds).
 pub const INDEX_SCHEMA_V1: &str = r#"
 -- The per-document projection (one row per live or tombstoned corpus file).
 -- Keyed on rel_path (surrogate rowid PK); id is a non-clobbering indexed

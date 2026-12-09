@@ -475,7 +475,7 @@ fn value_to_json(v: &PeriodValue, kind: MetricKind) -> std::io::Result<Value> {
 }
 
 /// JSON-safe f64 → Number. NaN / inf serialise as `null` per RFC 8259
-/// (which the rest of the mixos-mds pillar already enforces).
+/// (which the rest of the mix-mds pillar already enforces).
 fn num_or_null(x: f64) -> Value {
     Number::from_f64(x)
         .map(Value::Number)

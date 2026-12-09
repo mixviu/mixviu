@@ -122,7 +122,7 @@ fn provenance_json(
 // anything it merely finds on disk (an older build might not honour the
 // flag), so every binary also carries its provenance as bytes:
 //
-//     MIXOS-BUILDINFO:1:{"component":…,"version":…,"git_sha":…,
+//     MIX-BUILDINFO:1:{"component":…,"version":…,"git_sha":…,
 //                        "git_sha_full":…,"git_dirty":…,"build_time":…}
 //
 // That is the JSON `--version --json` prints, rendered from the same build

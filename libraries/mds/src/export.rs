@@ -27,7 +27,7 @@
 //!
 //! ```json
 //! {
-//!   "format": "mixos-mds-set-export",
+//!   "format": "mix-mds-set-export",
 //!   "format_version": 1,
 //!   "set_id": "<uuid>",
 //!   "schema_version": 1,
