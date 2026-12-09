@@ -1213,7 +1213,10 @@ mod push_tests {
         }
         let event = stream.next().await.unwrap().unwrap();
         // Tokio's timer wheel may round the deadline up by one millisecond.
-        assert!((std::time::Duration::from_secs(30)..=std::time::Duration::from_millis(30001)).contains(&started.elapsed()));
+        assert!(
+            (std::time::Duration::from_secs(30)..=std::time::Duration::from_millis(30001))
+                .contains(&started.elapsed())
+        );
         let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event)))
             .into_response()
             .into_body();
