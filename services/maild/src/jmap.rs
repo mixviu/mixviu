@@ -89,13 +89,10 @@ impl StateChannels {
     }
 
     pub fn subscribe(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
-        let mut senders = self
-            .senders
-            .lock()
-            .unwrap_or_else(|error| {
-                self.senders.clear_poison();
-                recover_push_lock("StateChannels::senders", error)
-            });
+        let mut senders = self.senders.lock().unwrap_or_else(|error| {
+            self.senders.clear_poison();
+            recover_push_lock("StateChannels::senders", error)
+        });
         senders.retain(|_, sender| sender.receiver_count() != 0);
         let sender = senders
             .entry(account)
@@ -111,10 +108,7 @@ impl StateChannels {
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
         let sender = {
-            let mut senders = self
-                .senders
-                .lock()
-                .unwrap_or_else(|error| {
+            let mut senders = self.senders.lock().unwrap_or_else(|error| {
                 self.senders.clear_poison();
                 recover_push_lock("StateChannels::senders", error)
             });

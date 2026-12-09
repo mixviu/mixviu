@@ -1694,13 +1694,10 @@ impl SqliteMailStore {
         after: (u64, String),
         delivery: bool,
     ) {
-        let push = self
-            .push
-            .read()
-            .unwrap_or_else(|error| {
-                self.push.clear_poison();
-                crate::jmap::recover_push_lock("SqliteMailStore::push", error)
-            });
+        let push = self.push.read().unwrap_or_else(|error| {
+            self.push.clear_poison();
+            crate::jmap::recover_push_lock("SqliteMailStore::push", error)
+        });
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
         if before.0 != after.0 {
@@ -1736,7 +1733,9 @@ impl SqliteMailStore {
             n == 1
         }) {
             tx.tx().execute_batch("ROLLBACK").unwrap();
-            return Err(mds::Error::Other("mail state snapshot: forced rollback".into()));
+            return Err(mds::Error::Other(
+                "mail state snapshot: forced rollback".into(),
+            ));
         }
         tx.tx().query_row(
             "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
