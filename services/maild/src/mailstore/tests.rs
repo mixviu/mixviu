@@ -55,20 +55,38 @@ fn mail_commit_survives_failed_snapshots_and_poisoned_push_lock() {
         panic!("force poison");
     }));
     mds.with_set_tx(&set, |tx| {
-        tx.tx().execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+        tx.tx()
+            .execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
             .map_err(|e| mds::Error::Other(e.to_string()))
-    }).unwrap();
+    })
+    .unwrap();
     let (hash, _) = put_blob(&mds, b"From: alice@example.com\r\n\r\nCommitted");
-    let (item, _) = store.create_email(TEST_ACCOUNT, mailbox, hash, sample_envelope(), &[], Flags(0), Tags::default(), 0).unwrap();
+    let (item, _) = store
+        .create_email(
+            TEST_ACCOUNT,
+            mailbox,
+            hash,
+            sample_envelope(),
+            &[],
+            Flags(0),
+            Tags::default(),
+            0,
+        )
+        .unwrap();
     let change = changes.try_recv().unwrap();
     for kind in ["Email", "Mailbox", "Thread", "EmailDelivery"] {
         assert_eq!(change.changed.get(kind).map(String::as_str), Some(""));
     }
     mds.with_set_tx(&set, |tx| {
-        tx.tx().execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
+        tx.tx()
+            .execute_batch("ALTER TABLE hidden_lifecycle RENAME TO container_change_set")
             .map_err(|e| mds::Error::Other(e.to_string()))
-    }).unwrap();
-    assert_eq!(store.get_email(TEST_ACCOUNT, item).unwrap().envelope.subject, "lunch?");
+    })
+    .unwrap();
+    assert_eq!(
+        store.get_email(TEST_ACCOUNT, item).unwrap().envelope.subject,
+        "lunch?"
+    );
     assert!(changes.try_recv().is_err());
 }
 

@@ -1174,7 +1174,9 @@ mod push_tests {
             panic!("force poison");
         }));
         let _other = channels.subscribe(1).unwrap();
-        channels.send(StateChange::single(1, "Email".into(), "1".into())).unwrap();
+        channels
+            .send(StateChange::single(1, "Email".into(), "1".into()))
+            .unwrap();
         assert_eq!(rx.try_recv().unwrap().changed["Email"], "1");
     }
 
@@ -1185,21 +1187,43 @@ mod push_tests {
             let state = built.app_state.clone();
             // Break only the relevant reader's schema, keeping the channel live.
             if kind == "Thread" {
-                state.db.conn.lock().unwrap().execute_batch("DROP TABLE changelog").unwrap();
+                state
+                    .db
+                    .conn
+                    .lock()
+                    .unwrap()
+                    .execute_batch("DROP TABLE changelog")
+                    .unwrap();
             }
             let account = 1;
             if kind != "Thread" {
                 let set = state.mailstore.ensure_account_set(account).unwrap();
-                state.mailstore.mds().with_set_tx(&set, |tx| {
-                    tx.tx().execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
-                        .map_err(|e| mds::Error::Other(e.to_string()))
-                }).unwrap();
+                state
+                    .mailstore
+                    .mds()
+                    .with_set_tx(&set, |tx| {
+                        tx.tx()
+                            .execute_batch(
+                                "ALTER TABLE container_change_set RENAME TO hidden_lifecycle",
+                            )
+                            .map_err(|e| mds::Error::Other(e.to_string()))
+                    })
+                    .unwrap();
             }
             let rx = state.state_tx.subscribe(account).unwrap();
-            state.state_tx.send(StateChange::single(account, kind.into(), String::new())).unwrap();
+            state
+                .state_tx
+                .send(StateChange::single(account, kind.into(), String::new()))
+                .unwrap();
             let stream = state_stream(state, account, rx, None, 0, false);
             tokio::pin!(stream);
-            assert!(tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap().is_none(), "{kind}");
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{kind}"
+            );
         }
     }
 
@@ -1207,16 +1231,39 @@ mod push_tests {
     async fn empty_delivery_marker_resolves_at_flush() {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
-        state.mailstore.create_mailbox(1, "INBOX", None, mds::ContainerAttrs {
-            special_use: None, subscribed: false, extra: serde_json::Value::Null,
-        }).unwrap();
+        state
+            .mailstore
+            .create_mailbox(
+                1,
+                "INBOX",
+                None,
+                mds::ContainerAttrs {
+                    special_use: None,
+                    subscribed: false,
+                    extra: serde_json::Value::Null,
+                },
+            )
+            .unwrap();
         let expected = state.mailstore.email_state(1).unwrap().to_string();
         assert_ne!(expected, "0");
         let rx = state.state_tx.subscribe(1).unwrap();
-        state.state_tx.send(StateChange::single(1, "EmailDelivery".into(), String::new())).unwrap();
+        state
+            .state_tx
+            .send(StateChange::single(
+                1,
+                "EmailDelivery".into(),
+                String::new(),
+            ))
+            .unwrap();
         let stream = state_stream(state, 1, rx, None, 0, true);
         let body = Sse::new(stream).into_response().into_body();
-        let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(body, 4096)).await.unwrap().unwrap();
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            axum::body::to_bytes(body, 4096),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         let wire = std::str::from_utf8(&bytes).unwrap();
         let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();

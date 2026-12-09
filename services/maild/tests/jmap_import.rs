@@ -192,18 +192,40 @@ async fn push_imap_wire_append_copy_move_expunge() {
     for cert in rustls_pemfile::certs(&mut &pem[..]) {
         roots.add(cert.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
-    let tcp = tokio::net::TcpStream::connect(f.built.imap_handle.imaps_addrs[0]).await.unwrap();
-    let tls = connector.connect(rustls::pki_types::ServerName::try_from("localhost").unwrap(), tcp).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect(f.built.imap_handle.imaps_addrs[0])
+        .await
+        .unwrap();
+    let tls = connector
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
     let mut io = BufReader::new(tls);
     async fn line<R: tokio::io::AsyncRead + Unpin>(io: &mut BufReader<R>) -> String {
         let mut line = String::new();
-        assert!(tokio::time::timeout(Duration::from_secs(5), io.read_line(&mut line)).await.unwrap().unwrap() > 0);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), io.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap()
+                > 0
+        );
         line
     }
-    async fn command<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(io: &mut BufReader<S>, command: &str) {
-        io.get_mut().write_all(format!("a {command}\r\n").as_bytes()).await.unwrap();
+    async fn command<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        io: &mut BufReader<S>,
+        command: &str,
+    ) {
+        io.get_mut()
+            .write_all(format!("a {command}\r\n").as_bytes())
+            .await
+            .unwrap();
         loop {
             let response = line(io).await;
             if response.starts_with("a ") {
@@ -216,24 +238,43 @@ async fn push_imap_wire_append_copy_move_expunge() {
     command(&mut io, "LOGIN alice@example.com password").await;
     command(&mut io, "SELECT INBOX").await;
     let mut events = f.events("types=*&ping=0").await;
-    let body = "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
-    io.get_mut().write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes()).await.unwrap();
+    let body =
+        "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
+    io.get_mut()
+        .write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes())
+        .await
+        .unwrap();
     assert!(line(&mut io).await.starts_with('+'));
-    io.get_mut().write_all(format!("{body}\r\n").as_bytes()).await.unwrap();
+    io.get_mut()
+        .write_all(format!("{body}\r\n").as_bytes())
+        .await
+        .unwrap();
     loop {
         let response = line(&mut io).await;
-        if response.starts_with("a ") { assert!(response.starts_with("a OK"), "{response}"); break; }
+        if response.starts_with("a ") {
+            assert!(response.starts_with("a OK"), "{response}");
+            break;
+        }
     }
     let changed = events.state().await;
-    assert_eq!(changed["EmailDelivery"], f.call("Email/get", json!({})).await["state"]);
+    assert_eq!(
+        changed["EmailDelivery"],
+        f.call("Email/get", json!({})).await["state"]
+    );
     assert_eq!(changed["Email"], changed["EmailDelivery"]);
     events.quiet().await;
     for cmd in ["COPY 1 Archive", "MOVE 1 Archive"] {
         command(&mut io, cmd).await;
         let changed = events.state().await;
         assert!(changed.get("EmailDelivery").is_none(), "{cmd}");
-        assert_eq!(changed["Email"], f.call("Email/get", json!({})).await["state"]);
-        assert_eq!(changed["Mailbox"], f.call("Mailbox/get", json!({})).await["state"]);
+        assert_eq!(
+            changed["Email"],
+            f.call("Email/get", json!({})).await["state"]
+        );
+        assert_eq!(
+            changed["Mailbox"],
+            f.call("Mailbox/get", json!({})).await["state"]
+        );
         events.quiet().await;
     }
     command(&mut io, "SELECT Archive").await;
@@ -243,8 +284,14 @@ async fn push_imap_wire_append_copy_move_expunge() {
     command(&mut io, "EXPUNGE").await;
     let changed = events.state().await;
     assert!(changed.get("EmailDelivery").is_none());
-    assert_eq!(changed["Email"], f.call("Email/get", json!({})).await["state"]);
-    assert_eq!(changed["Mailbox"], f.call("Mailbox/get", json!({})).await["state"]);
+    assert_eq!(
+        changed["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    assert_eq!(
+        changed["Mailbox"],
+        f.call("Mailbox/get", json!({})).await["state"]
+    );
     events.quiet().await;
     command(&mut io, "LOGOUT").await;
     f.built.imap_handle.shutdown().await;

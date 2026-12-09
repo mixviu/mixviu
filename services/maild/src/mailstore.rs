@@ -1675,7 +1675,10 @@ impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
-        *self.push.write().unwrap_or_else(crate::jmap::recover_push_lock) = Some(sender);
+        *self
+            .push
+            .write()
+            .unwrap_or_else(crate::jmap::recover_push_lock) = Some(sender);
     }
 
     fn push_states(
@@ -1685,7 +1688,10 @@ impl SqliteMailStore {
         after: (u64, String),
         delivery: bool,
     ) {
-        let push = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock);
+        let push = self
+            .push
+            .read()
+            .unwrap_or_else(crate::jmap::recover_push_lock);
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
         if before.0 != after.0 {
@@ -1742,14 +1748,29 @@ impl SqliteMailStore {
         match (before, after) {
             (Ok(before), Ok(after)) => self.push_states(account, before, after, delivery),
             (before, after) => {
-                tracing::warn!(account_id = account, ?before, ?after, "push mail state snapshot failed");
+                tracing::warn!(
+                    account_id = account,
+                    ?before,
+                    ?after,
+                    "push mail state snapshot failed"
+                );
                 // A failed snapshot cannot prove which tokens stayed unchanged.
                 let mut kinds = vec!["Email", "Mailbox", "Thread"];
-                if delivery { kinds.push("EmailDelivery"); }
-                if let Some(sender) = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock).as_ref() {
+                if delivery {
+                    kinds.push("EmailDelivery");
+                }
+                if let Some(sender) = self
+                    .push
+                    .read()
+                    .unwrap_or_else(crate::jmap::recover_push_lock)
+                    .as_ref()
+                {
                     let _ = sender.send(crate::jmap::StateChange {
                         account_id: account,
-                        changed: kinds.into_iter().map(|kind| (kind.into(), String::new())).collect(),
+                        changed: kinds
+                            .into_iter()
+                            .map(|kind| (kind.into(), String::new()))
+                            .collect(),
                     });
                 }
             }
@@ -1782,7 +1803,12 @@ impl SqliteMailStore {
                 "push keyword state read failed"
             );
         }
-        if let Some(sender) = self.push.read().unwrap_or_else(crate::jmap::recover_push_lock).as_ref() {
+        if let Some(sender) = self
+            .push
+            .read()
+            .unwrap_or_else(crate::jmap::recover_push_lock)
+            .as_ref()
+        {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
                 changed: ["Email", "Mailbox", "Thread"]
