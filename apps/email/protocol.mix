@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- host: viu
 -- JMAP wire policy, derived from gold 8779f3328. No UI or storage access.
 $legacy=require("mail.mix");$accounts=require("accounts.mix");$arguments=require("arguments.mix")
 -- The owning worker supplies this caller-global transport state. Required
