@@ -1706,7 +1706,10 @@ impl SqliteMailStore {
         if !states.is_empty() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
-                changed: states.into_iter().map(|(kind, value)| (kind.into(), value)).collect(),
+                changed: states
+                    .into_iter()
+                    .map(|(kind, value)| (kind.into(), value))
+                    .collect(),
             });
         }
     }

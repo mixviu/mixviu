@@ -188,16 +188,20 @@ async fn push_burst_filter_close_and_account_isolation() {
     // Email-only changes must not leak through a Mailbox subscription.
     let tx = &f.built.app_state.state_tx;
     let send = |account, kind: &str| {
-        tx.send(maild::jmap::StateChange::single(account, kind.into(), "test".into()))
+        tx.send(maild::jmap::StateChange::single(
+            account,
+            kind.into(),
+            "test".into(),
+        ))
         .unwrap();
     };
     send(2, "Mailbox");
     send(1, "Unknown");
     send(1, "Email");
     filtered.quiet().await;
-    send(1, "Mailbox");
+    let created = f.call("Mailbox/set", json!({"create":{"push":{"name":"Push folder"}}})).await;
     let value = filtered.state().await;
-    assert_eq!(value, json!({"Mailbox":"test"}));
+    assert_eq!(value, json!({"Mailbox":created["newState"]}));
     assert!(filtered.next().await.is_none());
 }
 

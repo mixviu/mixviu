@@ -39,7 +39,10 @@ pub struct StateChange {
 
 impl StateChange {
     pub fn single(account_id: i32, object_type: String, new_state: String) -> Self {
-        Self { account_id, changed: HashMap::from([(object_type, new_state)]) }
+        Self {
+            account_id,
+            changed: HashMap::from([(object_type, new_state)]),
+        }
     }
 }
 
@@ -894,7 +897,7 @@ pub async fn eventsource(
     let type_filter: Option<Vec<String>> = params
         .types
         .filter(|t| t != "*")
-        .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect());
+        .map(|t| t.split(',').map(str::trim).filter(|s| push_type(s)).map(str::to_owned).collect());
     let rx = state.state_tx.subscribe();
     Sse::new(state_stream(
         state,
@@ -921,6 +924,12 @@ fn ping_interval(requested: Option<u64>) -> u64 {
         None | Some(0) => 0,
         Some(n) => n.clamp(30, 300),
     }
+}
+
+fn push_type(kind: &str) -> bool {
+    matches!(kind, "Email" | "Mailbox" | "Thread" | "EmailDelivery"
+        | "Calendar" | "CalendarEvent" | "AddressBook" | "Contact"
+        | "Identity" | "EmailSubmission" | "VacationResponse")
 }
 impl Drop for StreamHistory {
     fn drop(&mut self) {
@@ -993,8 +1002,7 @@ fn state_stream(
                     match result {
                         Ok(change) if change.account_id == account_id => {
                             for (kind, new_state) in change.changed {
-                            if !matches!(kind.as_str(), "Email" | "Mailbox" | "Thread" | "EmailDelivery"
-                                | "Calendar" | "CalendarEvent" | "AddressBook" | "Contact" | "Identity" | "EmailSubmission" | "VacationResponse") { continue; }
+                            if !push_type(&kind) { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();
