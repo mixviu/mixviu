@@ -25,7 +25,7 @@ functions absent from the old analyser: `mix_path` (the prefix rename),
 `stat_many` and `rows_project`. All three have runtime implementations and
 contracts in this tree. There are no genuinely undefined functions among
 the 98 regressions. Existing baseline debt remains separate. The scene IO test also called the
-retired `mix_path`, which installed Mix knows but branch Mix does not; it
+retired `mixos_path`, which installed Mix knows but branch Mix does not; it
 now calls `mix_path`.
 
 The adapter reads viu's actual `eval.register` sites, as the repository's

@@ -1543,7 +1543,7 @@ fn run_command_line(
 /// uses the bare `<d>` token (SPEC-10 / SPEC 18 §3.1); `mix-` is the
 /// system-user prefix only.
 fn strip_mix_prefix(s: &str) -> String {
-    s.strip_prefix("mix-").unwrap_or(s).to_string()
+    s.strip_prefix("mix-").or_else(|| s.strip_prefix("mixos-")).unwrap_or(s).to_string()
 }
 
 /// Derive the Bus service name for `mix --serve`.
@@ -3100,6 +3100,10 @@ mod serve_name_tests {
         // Only the FIRST `mix-` is stripped (single strip_prefix).
         assert_eq!(strip_mix_prefix("mix-mix-x"), "mix-x");
         assert_eq!(strip_mix_prefix("mix-"), "");
+        assert_eq!(strip_mix_prefix("mixos-statecache"), "statecache");
+        assert_eq!(strip_mix_prefix("mixos-mixos-x"), "mixos-x");
+        assert_eq!(derive_serve_name(Some("mixos-foo"), "/x/statecache.mix").unwrap(), "foo");
+        assert_eq!(derive_serve_name(None, "/opt/mixos-statecache.mix").unwrap(), "statecache");
     }
 
     #[test]
