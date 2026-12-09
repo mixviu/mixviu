@@ -1,6 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Root-only push policy. Host I/O and catch-up admission are supplied by owner.
+-- lint: globals push_session push_entry push_start_catchup push_now publish_email viu_http_stream viu_http_stream_close
 $email_protocol_transport={tokens:{},ambiguous:true}
 $push_protocol=require("protocol.mix")
 $push={account:nil,state:"off",since:0,opened_at:nil,reconnects:0,catchups:0,last_error:nil,id:nil,epoch:0,wait:5000,retry:0,short:[],refusals:0,auth_wait:false,phase:"idle",remaining:0,again:false,starting:false}

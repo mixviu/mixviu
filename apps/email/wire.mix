@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Native jobs own waits; request receipts remain held across callbacks.
 -- lint: globals ctx entries active session boxes box rows total offset selected message reader account mailbox connected revision serial status fixture c
+-- lint: globals push_reset push_started push_finished
 $account_policy=require("accounts.mix")
 $argument_policy=require("arguments.mix")
 $request_policy=require("request.mix")

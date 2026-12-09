@@ -1,5 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: ignore MIX-W2401
 source dirname(script_path()).."/push.mix"
 $clock=1000;$requests=[];$closed=[];$timers={};$starts=0
 $publishes=0
@@ -18,6 +19,7 @@ fn viu_http_stream_close($id)
   global $closed
   push($closed,$id)
 end
+-- lint: ignore MIX-W2313
 fn viu_timer($id,$delay,$value)
   global $timers
   $timers[$id]={delay:$delay,value:$value}

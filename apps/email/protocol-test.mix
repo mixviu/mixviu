@@ -43,6 +43,7 @@ equal($p.emails([{id:"m"}])[0].date,nil)
 for $field in ["from","to","cc","bcc","replyTo"] equal($p.emails([{id:"m"}])[0][$field],nil) end
 print("email protocol: URL templates, UTF-8 encoding, sentAt fallback and EmailAddress compatibility pass")
 -- Source the same policy with only its transport call replaced.
+-- lint: ignore MIX-W2401
 source dirname(script_path()).."/protocol.mix"
 $calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
 fn call($e,$s,$method,$args)
