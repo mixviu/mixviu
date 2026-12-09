@@ -8,7 +8,7 @@ fn request($model, $history, $tools, $effort, $cap)
         $msg.tool_calls = map($m.calls, fn($c) = {id: $c.id, type: "function", "function": {name: $c.name, arguments: json_encode($c.input)}})
       end
     elif $m.role == "tool" then
-      $msg = {role: "tool", tool_call_id: $m.id, content: $m.text}
+      $msg = {role: "tool", tool_call_id: $m.id, content: if $m.failed == true then "[tool error] " .. $m.text else $m.text end}
     else
       $msg = {role: "user", content: $m.text}
     end

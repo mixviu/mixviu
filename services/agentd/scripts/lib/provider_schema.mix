@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Gemini's OpenAPI-shaped parameters subset, not arbitrary JSON Schema.
+-- Expand local refs; widen unions to their first non-null arm and drop
+-- unsupported constraints. MCP remains the authoritative argument validator.
+fn gemini($schema, $root = nil, $depth = 0)
+  if $root == nil then $root = $schema end
+  if $depth > 12 or type($schema) != "map" then return {type: "string"} end
+  if type($schema["$ref"]) == "string" then
+    $p = split($schema["$ref"], "/")
+    if len($p) == 3 and $p[0] == "#" and contains(["$defs", "definitions"], $p[1]) then
+      return gemini(($root[$p[1]] ?? {})[$p[2]], $root, $depth + 1)
+    end
+    return {type: "string"}
+  end
+  for $union in ["anyOf", "oneOf", "allOf"]
+    if type($schema[$union]) == "list" then
+      for $arm in $schema[$union]
+        if type($arm) == "map" and $arm.type != "null" then return gemini($arm, $root, $depth + 1) end
+      end
+    end
+  end
+  $type = $schema.type ?? (if $schema.properties != nil then "object" else "string" end)
+  if type($type) == "list" then $type = filter($type, fn($t) = $t != "null")[0] ?? "string" end
+  if not contains(["object", "array", "string", "integer", "number", "boolean"], $type) then $type = "string" end
+  $out = {type: $type}
+  if type($schema.description) == "string" then $out.description = slice($schema.description, 0, 4096) end
+  if $type == "object" then
+    $out.properties = {}
+    for $k in keys($schema.properties ?? {}) $out.properties[$k] = gemini($schema.properties[$k], $root, $depth + 1) end
+    $required = filter($schema.required ?? [], fn($k) = $out.properties[$k] != nil)
+    if len($required) > 0 then $out.required = $required end
+  elif $type == "array" then $out.items = gemini($schema.items ?? {}, $root, $depth + 1)
+  elif $type == "string" and type($schema.enum) == "list" then
+    $values = filter($schema.enum, fn($v) = type($v) == "string")
+    if len($values) > 0 then $out.enum = $values end
+  end
+  return $out
+end

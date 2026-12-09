@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Async MCP stdio client. The owner forwards proc.* and timer.tick events.
+-- One outstanding RPC per server; no shell, inherited credentials or replay.
+$C = {servers: {}, sessions: {}, events: [], seq: 0}
+fn event($e)
+  $C.events = concat($C.events, [$e])
+end
+fn drain()
+  $out = $C.events
+  $C.events = []
+  return $out
+end
+fn tool_name($server, $name, $identity)
+  return "bus__" .. slice(re_replace($server, "[^A-Za-z0-9_]", "_"), 0, 12) .. "__" ..
+    slice(re_replace($name, "[^A-Za-z0-9_]", "_"), 0, 24) .. "__" .. slice(hash_sha256($identity .. ":" .. $name), 0, 10)
+end
+fn ready($sid)
+  if $C.sessions[$sid].done then return nil end
+  for $w in $C.sessions[$sid].watches
+    if not contains(["ready", "dead"], $C.servers[$w].state) then return nil end
+  end
+  $C.sessions[$sid].done = true
+  event({kind: "ready", sid: $sid})
+end
+fn fail_server($w, $reason)
+  $s = $C.servers[$w]
+  if $s == nil or $s.state == "dead" then return nil end
+  $C.servers[$w].state = "dead"
+  if $s.pending != nil then
+    $unused = cancel_timer($s.pending.timer)
+    if $s.pending.method == "tools/call" then event({kind: "result", sid: $s.sid, text: "MCP server unavailable: " .. $reason, failed: true}) end
+  end
+  $C.servers[$w].pending = nil
+  $unused = process_unwatch($w)
+  event({kind: "warning", sid: $s.sid, text: "MCP " .. $s.name .. " unavailable for this session: " .. $reason})
+  ready($s.sid)
+end
+fn wire($w, $m)
+  $m.jsonrpc = "2.0"
+  $text = json_encode($m)
+  $key = env("PROVIDER_API_KEY")
+  -- Explicit server env may contain its own credentials; never send ours.
+  if ($key != "" and contains($text, $key)) or bytes_len(string_to_bytes($text)) > 1048576 then
+    fail_server($w, "outgoing message refused")
+    return false
+  end
+  if not process_write($w, $text .. "\n") then fail_server($w, "stdin closed"); return false end
+  return true
+end
+fn rpc($w, $method, $params)
+  $C.seq = $C.seq + 1
+  $id = "mcp-" .. to_string($C.seq)
+  $seconds = max(0.05, min(30, to_number(env("PROVIDER_MCP_TIMEOUT_SECONDS", "10"))))
+  $timer = timer_once($seconds, "mcp:" .. $id)
+  $C.servers[$w].pending = {id: $id, method: $method, timer: $timer}
+  $unused = wire($w, {id: $id, method: $method, params: $params})
+end
+fn start($sid, $entries, $cwd)
+  $C.sessions[$sid] = {watches: [], done: false}
+  for $entry in slice($entries, 0, 16)
+    if type($entry) != "map" or not contains([nil, "stdio"], $entry.type) then
+      event({kind: "warning", sid: $sid, text: "Skipping non-stdio MCP server"})
+      continue
+    end
+    $w = nil
+    try
+      $env = {PATH: "/opt/mix/bin:/usr/local/bin:/usr/bin:/bin"}
+      for $e in $entry.env ?? [] $env[$e.name] = $e.value end
+      $argv = concat([$entry.command], $entry.args ?? [])
+      $key = env("PROVIDER_API_KEY")
+      if $key != "" and contains(json_encode($argv), $key) then raise("MCP_ARGV", "provider key in argv") end
+      $w = process_watch($argv, {env: $env, clear_env: true, cwd: $cwd, stdin: "pipe", stderr: "null",
+        max_line: 1048576, max_queue: 16, overflow: "block", stdin_buffer: 1048576})
+      $C.servers[$w] = {sid: $sid, identity: $sid .. ":" .. to_string(len($C.sessions[$sid].watches) + 1), name: slice(to_string($entry.name ?? "server"), 0, 80), state: "starting", pending: nil, tools: {}, cursors: [], pages: 0}
+      $C.sessions[$sid].watches = concat($C.sessions[$sid].watches, [$w])
+      rpc($w, "initialize", {protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {name: "mix-provider", version: "0.2.0"}})
+    catch $message
+      if $w != nil then fail_server($w, "startup refused")
+      else event({kind: "warning", sid: $sid, text: "MCP server startup refused"}) end
+    end
+  end
+  if len($entries) > 16 then event({kind: "warning", sid: $sid, text: "MCP server limit: only the first 16 entries were considered"}) end
+  ready($sid)
+end
+fn owns($w)
+  return $C.servers[$w] != nil
+end
+fn line($w, $text)
+  $s = $C.servers[$w]
+  if $s == nil or $s.state == "dead" then return nil end
+  $cleared = false
+  try
+    if bytes_len(string_to_bytes($text)) > 1048576 then raise("MCP", "message limit") end
+    $m = json_parse($text)
+    if $m.jsonrpc != "2.0" then raise("MCP", "invalid envelope") end
+    if $m.method != nil then
+      if $m.id != nil then $unused = wire($w, {id: $m.id, error: {code: -32601, message: "client method unsupported"}}) end
+      return nil
+    end
+    $p = $s.pending
+    -- Late or unrelated responses cannot settle the outstanding call.
+    if $p == nil or $m.id != $p.id then return nil end
+    $unused = cancel_timer($p.timer)
+    $C.servers[$w].pending = nil
+    $cleared = true
+    if $m.error != nil then
+      if $p.method == "tools/call" then event({kind: "result", sid: $s.sid, text: "MCP tools/call protocol error", failed: true}); return nil end
+      raise("MCP", "discovery refused")
+    end
+    $r = $m.result
+    if type($r) != "map" then raise("MCP", "result must be an object") end
+    if $p.method == "initialize" then
+      if not contains(["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"], $r.protocolVersion) then raise("MCP", "unsupported protocol") end
+      if type(($r.capabilities ?? {}).tools) != "map" then raise("MCP", "server has no tools capability") end
+      if wire($w, {method: "notifications/initialized"}) then rpc($w, "tools/list", {}) end
+    elif $p.method == "tools/list" then
+      if type($r.tools) != "list" then raise("MCP", "tools must be a list") end
+      for $t in $r.tools
+        if type($t.name) != "string" or type($t.inputSchema) != "map" then raise("MCP", "invalid tool") end
+        $name = tool_name($s.name, $t.name, $s.identity)
+        if $C.servers[$w].tools[$name] != nil then raise("MCP", "duplicate tool") end
+        $C.servers[$w].tools[$name] = {name: $name, real_name: $t.name, watch: $w, description: slice(to_string($t.description ?? $t.name), 0, 4096),
+          schema: $t.inputSchema, read_only: ($t.annotations ?? {}).readOnlyHint == true}
+        if len(keys($C.servers[$w].tools)) > 128 then raise("MCP", "tool count limit") end
+      end
+      $C.servers[$w].pages = $s.pages + 1
+      if $r.nextCursor != nil then
+        if type($r.nextCursor) != "string" or contains($s.cursors, $r.nextCursor) or $s.pages >= 15 then raise("MCP", "pagination limit") end
+        $C.servers[$w].cursors = concat($s.cursors, [$r.nextCursor])
+        rpc($w, "tools/list", {cursor: $r.nextCursor})
+      else
+        $C.servers[$w].state = "ready"
+        ready($s.sid)
+      end
+    elif $p.method == "tools/call" then
+      $parts = []
+      for $c in slice($r.content ?? [], 0, 128)
+        push($parts, if $c.type == "text" then to_string($c.text) else "[MCP " .. slice(to_string($c.type), 0, 40) .. " content omitted]" end)
+      end
+      event({kind: "result", sid: $s.sid, text: join($parts, "\n"), failed: $r.isError == true})
+    end
+  catch $message
+    fail_server($w, "invalid response or discovery limit")
+    -- Pending was already cleared for parsed responses; settle a failed call.
+    if $cleared and ($s.pending ?? {}).method == "tools/call" then event({kind: "result", sid: $s.sid, text: "Invalid MCP tool response", failed: true}) end
+  end
+end
+fn exited($w)
+  fail_server($w, "process exited or exceeded its line limit")
+end
+fn timeout($id)
+  for $w in keys($C.servers)
+    $p = $C.servers[$w].pending
+    if $p != nil and $p.id == $id then fail_server($w, "call timed out"); break end
+  end
+end
+fn definitions($sid, $read_only)
+  $out = []
+  for $w in ($C.sessions[$sid] ?? {}).watches ?? []
+    if $C.servers[$w].state != "ready" then continue end
+    for $name in sort(keys($C.servers[$w].tools))
+      $t = $C.servers[$w].tools[$name]
+      if not $read_only or $t.read_only then push($out, $t) end
+      if len($out) >= 128 then return $out end
+    end
+  end
+  return $out
+end
+fn lookup($sid, $name, $read_only)
+  for $t in definitions($sid, $read_only)
+    if $t.name == $name then return $t end
+  end
+  return nil
+end
+fn call_tool($sid, $name, $args, $read_only)
+  $t = lookup($sid, $name, $read_only)
+  if $t == nil then event({kind: "result", sid: $sid, text: "MCP tool unavailable", failed: true}); return nil end
+  rpc($t.watch, "tools/call", {name: $t.real_name, arguments: $args})
+end
+fn stop($sid)
+  for $w in ($C.sessions[$sid] ?? {}).watches ?? []
+    $s = $C.servers[$w]
+    $C.servers[$w].state = "dead"
+    if $s.pending != nil then $unused = cancel_timer($s.pending.timer) end
+    $C.servers[$w].pending = nil
+    $unused = process_unwatch($w)
+  end
+end

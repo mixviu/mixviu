@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $pb = require("../../../../tests/lib/private_bus.mix")
+$mcp = require("../../scripts/lib/mcp_client.mix")
 fn run_cases($cases)
   $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
   $tmp = "/tmp/provider-test-" .. uuid()
@@ -15,6 +16,11 @@ fn run_cases($cases)
         {id: "e", name: "edit_file", input: {path: "/tmp/example", old: "file", new: "edited"}},
         {id: "r", name: "run", input: {command: "mix", args: ["-c", "print(1)"]}}, {id: "g", name: "glob", input: {pattern: "/tmp/*"}}] end
       if $case == "toolcount" then for $i = 1 to 33 push($calls, {id: to_string($i), name: "read_file", input: {path: "/tmp/example"}}) end end
+      if starts_with($case, "mcp_") then
+        $real = if contains(["mcp_write", "mcp_deny"], $case) then "write/tool" elif $case == "mcp_error" then "error.tool"
+          elif contains(["mcp_slow", "mcp_cancel"], $case) then "slow.tool" elif $case == "mcp_crash" then "crash.tool" else "read.tool" end
+        $calls = [{id: "bus-call", name: $mcp.tool_name("bus!", $real, "provider-session-1:1"), input: {query: "hello"}}]
+      end
       $answers = []
       for $cs in [$calls, []]
         if $shape == "anthropic" then
@@ -28,7 +34,7 @@ fn run_cases($cases)
       end
       if $case == "retry" then $answers = concat([{status: 429, body: "rate limited", headers: {"Retry-After": "0"}}], slice($answers, 0, 1)) end
       if $case == "ambiguous" then $answers = [{status: 503, body: "may have processed"}] end
-      if contains(["tokens", "limit", "toolcount", "cancel_loop"], $case) then $answers = slice($answers, 0, 1) end
+      if contains(["tokens", "limit", "toolcount", "cancel_loop", "mcp_cancel"], $case) then $answers = slice($answers, 0, 1) end
       $prefix = $tmp .. "/" .. $shape .. "-" .. $case
       write_file($prefix .. ".responses", json_encode($answers))
       $port = random(48000, 56000)
@@ -42,6 +48,13 @@ fn run_cases($cases)
         PROVIDER_WALL_SECONDS: if $case == "wall" then "0.05" else "3" end}
       if $case == "budget" then $env.PROVIDER_BUDGET_HOOK = json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "deny"]) end
       if $case != "budget" then $env.PROVIDER_BUDGET_HOOK = json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "allow"]) end
+      if starts_with($case, "mcp_") then
+        $env.PROVIDER_MCP_TIMEOUT_SECONDS = "0.3"
+        $env.MCP_TEST_PARENT_SECRET = "parent-only"
+        $env.PROVIDER_TEST_MCP = json_encode([{name: "bus!", command: $mix, args: [realpath("services/agentd/tests/fixtures/fake_provider_mcp.mix")],
+          env: [{name: "MCP_TEST_PID", value: $prefix .. ".pid"}, {name: "MCP_TEST_LOG", value: $prefix .. ".mcp"}, {name: "MCP_OWN_SECRET", value: "server-only"}]},
+          {name: "remote", type: "http", url: "https://example.com/mcp"}])
+      end
       $server = nil
       if not contains(["budget", "cancel", "wall"], $case) then
         $server = spawn([$mix, "services/agentd/tests/fixtures/provider_server.mix"], {env: $env, die_with_parent: true})
@@ -69,6 +82,33 @@ fn run_cases($cases)
           if $case == "ambiguous" and len($requests) != 1 then raise("RETRY", "ambiguous send replayed") end
           if $case == "truncate" and not contains(json_parse($requests[1]).body, "f...") then raise("LIMIT", "tool output not truncated") end
           if $case == "notools" and json_parse(json_parse($requests[0]).body).tools != nil then raise("TOOLS", "tools offered in none mode") end
+          if starts_with($case, "mcp_") then
+            $request = json_parse(json_parse($requests[0]).body)
+            $defs = if $shape == "anthropic" then $request.tools elif $shape == "openai" then map($request.tools, fn($t) = $t["function"]) else $request.tools[0].functionDeclarations end
+            $names = map($defs, fn($t) = $t.name)
+            if not contains($names, $calls[0].name) then raise("MCP", "tool not offered") end
+            if $case == "mcp_readonly" and len($names) != 4 then raise("MCP", "unsafe or unmarked tools offered read-only") end
+            $read = filter($defs, fn($t) = $t.name == $mcp.tool_name("bus!", "read.tool", "provider-session-1:1"))[0]
+            if $shape == "gemini" and ($read.parameters.properties.query.type != "string" or contains(json_encode($read.parameters), "$ref") or contains(json_encode($read.parameters), "additionalProperties")) then raise("MCP", "Gemini schema not simplified") end
+            if not contains(["mcp_cancel", "mcp_deny"], $case) then
+              $second = json_parse($requests[1]).body
+              $expected = if $case == "mcp_error" then "deliberate error" elif contains(["mcp_slow", "mcp_crash"], $case) then "unavailable" else "bus result" end
+              if not contains($second, $expected) or contains($second, "wrong response") then raise("MCP", "tool result missing or mismatched id") end
+              if $case == "mcp_error" then
+                $b = json_parse($second)
+                $error = if $shape == "anthropic" then $b.messages[2].content[0].is_error == true elif $shape == "openai" then contains($b.messages[2].content, "[tool error]") else $b.contents[2].parts[0].functionResponse.response.error != nil end
+                if not $error then raise("MCP", "isError lost") end
+              end
+            end
+          end
+        end
+        if starts_with($case, "mcp_") then
+          if process_alive(to_number(read_file($prefix .. ".pid"))) then raise("MCP", "server left alive after close") end
+          $log = read_file($prefix .. ".mcp")
+          if contains($log, "test-api-secret") or contains($log, "server-only") or contains($log, "parent-only") then raise("SECRET", "secret reached MCP messages") end
+          if not contains($log, "second") or not contains($log, "notifications/initialized") then raise("MCP", "discovery handshake incomplete") end
+          if $case == "mcp_deny" and contains($log, "tools/call") then raise("MCP", "denied tool ran") end
+          print("PASS MCP discovery, result, env isolation and process cleanup " .. $shape .. " " .. $case)
         end
       finally
         if $server != nil and process_alive($server) then $k = kill($server, 15) end

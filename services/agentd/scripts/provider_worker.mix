@@ -2,6 +2,7 @@
 -- version: 0.1.0
 $http = require("lib/provider_http.mix")
 $tools = require("lib/provider_tools.mix")
+$mcp = require("lib/mcp_client.mix")
 $mix = realpath("/proc/self/exe")
 $here = dirname(script_path())
 $S = {sessions: {}, seq: 0, rpc: 0, pending: {}, watches: {}}
@@ -65,6 +66,14 @@ fn client($sid, $method, $p, $stage)
 end
 fn model_call($sid)
   $s = $S.sessions[$sid]
+  if not $s.mcp_started then
+    $S.sessions[$sid].mcp_started = true
+    $mcp.start($sid, if env("PROVIDER_TOOLS") == "none" then [] else $s.mcp_servers end, $s.cwd)
+    mcp_events()
+    return nil
+  end
+  $offered = if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then [] else $tools.definitions() end
+  if env("PROVIDER_TOOLS") != "none" then $offered = concat($offered, $mcp.definitions($sid, $s.mode == "read-only")) end
   if $s.calls >= $s.max_calls then finish($sid, "max_turn_requests"); return nil end
   if $s.tokens >= $s.max_tokens then finish($sid, "max_tokens"); return nil end
   $S.sessions[$sid].calls = $s.calls + 1
@@ -73,7 +82,7 @@ fn model_call($sid)
   $S.sessions[$sid].watch = $watch
   $S.sessions[$sid].call_started = monotonic()
   $ok = process_write($watch, json_encode({provider: env("PROVIDER_SHAPE"), model: $s.model, effort: $s.effort,
-    history: $s.history, tools: if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then [] else $tools.definitions() end,
+    history: $s.history, tools: $offered,
     cap: min(4096, $s.max_tokens - $s.tokens), timeout: 30}) .. "\n")
   $ok = process_close_stdin($watch)
 end
@@ -83,7 +92,7 @@ fn tool_done($sid, $text, $failed)
   $text = $tools.bounded($text, $s.output_limit)
   update($sid, {sessionUpdate: "tool_call_update", toolCallId: $c.id, status: if $failed then "failed" else "completed" end,
     content: [{type: "content", content: {type: "text", text: $text}}]})
-  $S.sessions[$sid].history = concat($s.history, [{role: "tool", id: $c.id, name: $c.name, text: $text}])
+  $S.sessions[$sid].history = concat($s.history, [{role: "tool", id: $c.id, name: $c.name, text: $text, failed: $failed}])
   $S.sessions[$sid].queue = slice($s.queue, 1)
   next_tool($sid)
 end
@@ -91,7 +100,10 @@ fn execute_tool($sid)
   $s = $S.sessions[$sid]
   $c = $s.queue[0]
   $a = $c.input
-  if $c.name == "read_file" or $c.name == "edit_file" then
+  if starts_with($c.name, "bus__") then
+    $mcp.call_tool($sid, $c.name, $a, $s.mode == "read-only")
+    mcp_events()
+  elif $c.name == "read_file" or $c.name == "edit_file" then
     client($sid, "fs/read_text_file", {path: $a.path}, if $c.name == "edit_file" then "edit_read" else "read" end)
   elif $c.name == "write_file" then
     client($sid, "fs/write_text_file", {path: $a.path, content: $a.content}, "write")
@@ -108,12 +120,23 @@ fn next_tool($sid)
   $c = $s.queue[0]
   $kind = if $c.name == "read_file" then "read" elif contains(["write_file", "edit_file"], $c.name) then "edit" else "execute" end
   update($sid, {sessionUpdate: "tool_call", toolCallId: $c.id, title: $c.name, kind: $kind, status: "pending", rawInput: $c.input})
-  if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then tool_done($sid, "Tools disabled", true); return nil end
-  if not contains(map($tools.definitions(), fn($t) = $t.name), $c.name) then tool_done($sid, "Unknown tool", true); return nil end
-  if $kind != "read" then
+  $mt = $mcp.lookup($sid, $c.name, $s.mode == "read-only")
+  if env("PROVIDER_TOOLS") == "none" or ($s.mode == "read-only" and $mt == nil) then tool_done($sid, "Tools disabled", true); return nil end
+  if $mt == nil and not contains(map($tools.definitions(), fn($t) = $t.name), $c.name) then tool_done($sid, "Unknown or unavailable tool", true); return nil end
+  if $kind != "read" and not (($mt ?? {}).read_only == true) then
     client($sid, "session/request_permission", {toolCall: {toolCallId: $c.id, title: $c.name, kind: $kind},
       options: [{optionId: "allow", name: "Allow once", kind: "allow_once"}, {optionId: "deny", name: "Reject", kind: "reject_once"}]}, "permission")
   else execute_tool($sid) end
+end
+fn mcp_events()
+  for $e in $mcp.drain()
+    $s = $S.sessions[$e.sid]
+    if $s == nil then continue end
+    if $e.kind == "warning" then
+      update($e.sid, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: $tools.bounded($e.text, 1024)}})
+    elif $e.kind == "ready" and $s.prompt != nil then model_call($e.sid)
+    elif $e.kind == "result" and $s.prompt != nil then tool_done($e.sid, $e.text, $e.failed) end
+  end
 end
 fn client_reply($m)
   $p = $S.pending[to_string($m.id)]
@@ -157,6 +180,11 @@ fn client_reply($m)
   end
 end
 on proc.line
+  if $mcp.owns($event.args.watch) then
+    $mcp.line($event.args.watch, $event.args.line)
+    mcp_events()
+    return nil
+  end
   $sid = $S.watches[$event.args.watch]
   if $sid == nil then return nil end
   $s = $S.sessions[$sid]
@@ -182,12 +210,14 @@ on proc.line
   end
 end
 on proc.watch_exited
+  if $mcp.owns($event.args.watch) then $mcp.exited($event.args.watch); mcp_events(); return nil end
   $sid = $S.watches[$event.args.watch]
   if $sid != nil then finish($sid, "provider_child_failed") end
 end
 on timer.tick
   $tag = $event.args.tag
-  if starts_with($tag, "wall:") then finish(after($tag, "wall:"), "wall_clock_limit")
+  if starts_with($tag, "mcp:") then $mcp.timeout(after($tag, "mcp:")); mcp_events()
+  elif starts_with($tag, "wall:") then finish(after($tag, "wall:"), "wall_clock_limit")
   elif starts_with($tag, "terminal:") then finish(after($tag, "terminal:"), "terminal_timeout") end
 end
 on provider.input
@@ -202,10 +232,16 @@ on provider.input
     elif $m.method == "session/new" then
       $S.seq = $S.seq + 1
       $sid = "provider-session-" .. to_string($S.seq)
-      $S.sessions[$sid] = {cwd: $p.cwd, model: env("PROVIDER_MODEL"), effort: "none", mode: "default", history: [], prompt: nil}
+      $S.sessions[$sid] = {cwd: $p.cwd, model: env("PROVIDER_MODEL"), effort: "none", mode: "default", history: [], prompt: nil,
+        mcp_servers: $p.mcpServers ?? [], mcp_started: false}
       response($m.id, {sessionId: $sid, configOptions: options($S.sessions[$sid]), modes: {currentModeId: "default", availableModes: [{id: "default", name: "Ask"}, {id: "read-only", name: "No tools"}]}})
     elif $s == nil then failure($m.id, "unknown sessionId")
-    elif $m.method == "session/cancel" then finish($sid, "cancelled")
+    elif $m.method == "session/cancel" then $mcp.stop($sid); finish($sid, "cancelled")
+    elif $m.method == "session/close" then
+      $mcp.stop($sid)
+      finish($sid, "cancelled")
+      $S.sessions = delete($S.sessions, $sid)
+      response($m.id, {})
     elif $s.prompt != nil then failure($m.id, "session busy")
     elif $m.method == "session/set_mode" then
       if not contains(["default", "read-only", "plan"], $p.modeId) then failure($m.id, "unsupported modeId")

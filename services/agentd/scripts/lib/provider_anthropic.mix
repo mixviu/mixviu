@@ -8,7 +8,7 @@ fn request($model, $history, $tools, $effort, $cap)
       for $c in $m.calls push($blocks, {type: "tool_use", id: $c.id, name: $c.name, input: $c.input}) end
       $msg = {role: "assistant", content: $blocks}
     elif $m.role == "tool" then
-      $msg = {role: "user", content: [{type: "tool_result", tool_use_id: $m.id, content: $m.text}]}
+      $msg = {role: "user", content: [{type: "tool_result", tool_use_id: $m.id, content: $m.text, is_error: $m.failed == true}]}
     else
       $msg = {role: "user", content: $m.text}
     end

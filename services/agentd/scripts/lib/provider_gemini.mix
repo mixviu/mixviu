@@ -1,10 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$schemas = require("provider_schema.mix")
 fn request($model, $history, $tools, $effort, $cap)
   $body = {contents: [], generationConfig: {maxOutputTokens: $cap}}
   for $m in $history
     $parts = []
     if $m.role == "tool" then
-      push($parts, {functionResponse: {name: $m.name, response: {result: $m.text}}})
+      push($parts, {functionResponse: {name: $m.name, response: if $m.failed == true then {error: $m.text} else {result: $m.text} end}})
     else
       if $m.text != "" then push($parts, {text: $m.text}) end
       for $c in $m.calls ?? [] push($parts, {functionCall: {name: $c.name, args: $c.input}}) end
@@ -12,7 +13,7 @@ fn request($model, $history, $tools, $effort, $cap)
     if $m.role == "assistant" and $m.parts != nil then $parts = $m.parts end
     $body.contents = concat($body.contents, [{role: if $m.role == "assistant" then "model" else "user" end, parts: $parts}])
   end
-  if len($tools) > 0 then $body.tools = [{functionDeclarations: map($tools, fn($t) = {name: $t.name, description: $t.description, parameters: $t.schema})}] end
+  if len($tools) > 0 then $body.tools = [{functionDeclarations: map($tools, fn($t) = {name: $t.name, description: $t.description, parameters: $schemas.gemini($t.schema)})}] end
   if $effort != "none" then
     $budgets = {low: 1024, medium: 4096, high: 8192}
     $body.generationConfig.thinkingConfig = {thinkingBudget: $budgets[$effort]}

@@ -20,13 +20,14 @@ on proc.line
   if $m.method == "session/update" then
     if $m.params.update.sessionUpdate == "agent_message_chunk" then $S.text = $S.text .. $m.params.update.content.text end
     if $m.params.update.sessionUpdate == "usage_update" then $S.usage = concat($S.usage, [$m.params.update._meta.providerUsage]) end
+    if $case == "mcp_cancel" and $m.params.update.sessionUpdate == "tool_call" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
   elif $m.method == "fs/read_text_file" then
     $S.reads = $S.reads + 1
     if $case == "cancel_loop" then input({method: "session/cancel", params: {sessionId: $S.sid}})
     else input({id: $m.id, result: {content: "file contents test-api-secret"}}) end
   elif $m.method == "session/request_permission" then
     $S.permissions = $S.permissions + 1
-    input({id: $m.id, result: {outcome: {outcome: "selected", optionId: if $case == "execute" then "allow" else "deny" end}}})
+    input({id: $m.id, result: {outcome: {outcome: "selected", optionId: if contains(["execute", "mcp_write"], $case) then "allow" else "deny" end}}})
   elif $m.method == "fs/write_text_file" then
     check("write was permitted", $case == "execute" and $S.permissions > 0)
     input({id: $m.id, result: {}})
@@ -39,17 +40,21 @@ on proc.line
   elif $m.method != nil then check("no unapproved effects", false)
   elif $m.id == 1 then
     check("initialize", $m.result.protocolVersion == 1)
-    input({id: 2, method: "session/new", params: {cwd: "/tmp", mcpServers: []}})
+    input({id: 2, method: "session/new", params: {cwd: "/tmp", mcpServers: json_parse(env("PROVIDER_TEST_MCP", "[]"))}})
   elif $m.id == 2 then
     $S.sid = $m.result.sessionId
     input({id: 3, method: "session/set_config_option", params: {sessionId: $S.sid, configId: "model", value: "fake-model"}})
   elif $m.id == 3 then
     check("model setting", $m.error == nil)
+    if $case == "mcp_readonly" then
+      input({id: 30, method: "session/set_mode", params: {sessionId: $S.sid, modeId: "read-only"}})
+      return nil
+    end
     input({id: 4, method: "session/prompt", params: {sessionId: $S.sid, prompt: [{type: "text", text: "test"}]}})
     if $case == "cancel" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
   elif $m.id == 4 then
     if $m.result.stopReason != "end_turn" then print(json_encode($m)) end
-    if $case == "cancel" or $case == "cancel_loop" then check("cancel", $m.result.stopReason == "cancelled")
+    if contains(["cancel", "cancel_loop", "mcp_cancel"], $case) then check("cancel", $m.result.stopReason == "cancelled")
     elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
     elif $case == "limit" then check("model call limit", $m.result.stopReason == "max_turn_requests")
     elif $case == "tokens" then check("token limit", $m.result.stopReason == "max_tokens")
@@ -64,7 +69,19 @@ on proc.line
       if $case == "deny" then check("write and run refused", $S.permissions == 2 and $S.reads == 0) end
       if $case == "execute" then check("write edit and terminal", $S.permissions == 4 and $S.reads == 1) end
       if $case == "notools" then check("unsolicited tool refused", $S.permissions == 0 and $S.reads == 0) end
+      if contains(["mcp_write", "mcp_deny"], $case) then check("MCP write permission", $S.permissions == 1) end
+      if $case == "mcp_readonly" then check("read-only MCP needs no permission", $S.permissions == 0) end
     end
+    if starts_with($case, "mcp_") then
+      input({id: 5, method: "session/close", params: {sessionId: $S.sid}})
+      return nil
+    end
+    exit(0)
+  elif $m.id == 30 then
+    check("read-only mode", $m.error == nil)
+    input({id: 4, method: "session/prompt", params: {sessionId: $S.sid, prompt: [{type: "text", text: "test"}]}})
+  elif $m.id == 5 then
+    check("session closed", $m.error == nil)
     exit(0)
   elif $m.error != nil then check("unexpected error", false) end
 end
