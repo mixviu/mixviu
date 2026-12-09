@@ -1144,6 +1144,7 @@ fn state_stream(
                 }
             }
         }
+        drop(history);
     }
 }
 
