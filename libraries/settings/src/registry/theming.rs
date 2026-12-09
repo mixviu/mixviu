@@ -3,7 +3,9 @@
 use super::Values;
 use serde_json::Value;
 
-pub const LEGACY_SCHEMES: &[&str] = &["adwaita", "breeze", "pro", "studio", "classic", "mixos"];
+pub const LEGACY_SCHEMES: &[&str] = &[
+    "adwaita", "breeze", "pro", "studio", "classic", "mix", "mixos",
+];
 pub const REMOVED: &[&str] = &[
     "appearance.style",
     "appearance.accent",

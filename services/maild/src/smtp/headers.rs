@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Header parsing helpers for the SMTP path. Currently exists solely
 //! to host `from_header_domain`, used by the outbound DKIM dispatch

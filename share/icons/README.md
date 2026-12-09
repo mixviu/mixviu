@@ -46,7 +46,7 @@ makes no network access.
 
 ## Outputs
 
-All outputs are under `<root>/icons/mixos`, the theme `apps.mix` selects when
+All outputs are under `<root>/icons/mix`, the theme `apps.mix` selects when
 the user has no icon preference:
 
 - `scalable/apps/<alias>.svg`, `scalable/status/<alias>.svg` and
@@ -64,8 +64,8 @@ the user has no icon preference:
   `Inherits` another theme.
 
 The brand icons are not in the bundle. `share/brand/install.mix` owns
-`icons/mixos/scalable/apps/dev.mixos.svg` (the full-colour launcher icon) and
-`icons/mixos/symbolic/apps/dev.mixos-symbolic.svg`, and creates `index.theme`
+`icons/mix/scalable/apps/dev.mix.svg` (the full-colour launcher icon) and
+`icons/mix/symbolic/apps/dev.mix-symbolic.svg`, and creates `index.theme`
 only when none exists. The bundle's index lists both directories, and this
 installer never touches files it does not own, so the two installers can run
 in either order.
@@ -103,7 +103,7 @@ through the apps citizen (`engines/viud/scripts/lib/apps.mix`):
 - Panel status icons: the scene models' `PANEL_THEMED_ICONS` with `-symbolic`
   appended, except `start-here-kde`, which is the KDE launcher and not a bundle name.
 - `application-x-executable-symbolic`, the window fallback.
-- MixViu application aliases (`dev.mixos.<app>-symbolic`).
+- MixViu application aliases (`dev.mix.<app>-symbolic`).
 - Firefox (`firefox-symbolic` → `globe`) and Thunderbird
   (`org.mozilla.Thunderbird-symbolic`, `thunderbird-symbolic` → `mail`).
 
@@ -142,7 +142,7 @@ decoded image cache.
   labels and state markers are ordinary text, with no icon substitutes.
 
 The 26 editor, calendar and settings controls refer directly to their installed
-assets under `<prefix>/share/icons/mixos/scalable/actions`. These replace
+assets under `<prefix>/share/icons/mix/scalable/actions`. These replace
 controls previously drawn as text glyphs. They do not rely on a distro theme
 or change a user's desktop theme selection. Test fixtures point these paths at
 their temporary share directory.
@@ -152,7 +152,7 @@ Changing that token through Preferences affects app rendering; these installed
 scene SVGs retain their generated 1.5 stroke. Dynamic regeneration and cache
 invalidation through Preferences are not implemented by this bundle.
 
-Portald selects `gtk-icon-theme-name=mixos` in the desk's private GTK 3
+Portald selects `gtk-icon-theme-name=mix` in the desk's private GTK 3
 settings file and exports caption order from settingsd's `appearance.caption_side`.
 Craft apps on the `MixViu` desktop resolve the four caption names through the
 freedesktop theme index in `$XDG_DATA_DIRS/icons`. They use each SVG as an alpha

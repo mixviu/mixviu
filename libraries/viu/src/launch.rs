@@ -510,8 +510,8 @@ mod tests {
         assert_eq!(bundle.manifest.app(), "monitor");
         assert_eq!(bundle.manifest.service, "monitor.test");
         assert!(bundle.program.source.contains("comp-test"));
-        assert_eq!(super::app_id(&bundle), "dev.mixos.monitor");
-        assert!(bundle.program.source.contains("dev.mixos.monitor"));
+        assert_eq!(super::app_id(&bundle), "dev.mix.monitor");
+        assert!(bundle.program.source.contains("dev.mix.monitor"));
         assert!(bundle.program.source.contains("peer"));
         assert!(!bundle.program.source.contains("\\\"--service\\\""));
         let mut plain = bundle;

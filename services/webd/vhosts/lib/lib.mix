@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- lib.mix — SHARED CMS library for every webd Mix-SSR vhost. Vhost-agnostic:
 -- per-vhost values (title/tagline/footer) come from $SITE, set by the per-vhost
 -- site.conf.mix the entry stub includes before this file. The shell template is
@@ -1003,7 +1003,7 @@ function redirect_flash($path, $msg, $type)
     $m = substr($m, 0, 200)
   end
   $val = url_encode($t .. "|" .. $m)
-  $ck = "mixos_flash=" .. $val .. "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=45"
+  $ck = "mix_flash=" .. $val .. "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=45"
   return { status: 303, headers: { Location: $path, "Set-Cookie": $ck }, body: "" }
 end
 
@@ -1012,13 +1012,15 @@ end
 -- (nil when there's no flash). Strict parse: url-decode, split type|msg on the FIRST "|",
 -- whitelist the type. Called by doc().
 function flash_consume()
-  $raw = cookie_get($HEADERS, "mixos_flash")
+  $cookie_name = "mix_flash"
+  if cookie_get_exact($HEADERS, $cookie_name) == "" then $cookie_name = "mixos_flash" end
+  $raw = cookie_get_exact($HEADERS, $cookie_name)
   if $raw == nil or ("" .. $raw) == "" then
     return { html: "", clear: nil }
   end
   -- A PRESENT cookie is ALWAYS cleared this render, even if malformed/empty — so an
-  -- attacker-planted `mixos_flash=…` can't survive every page load.
-  $clear = "mixos_flash=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
+  -- attacker-planted `mix_flash=…` can't survive every page load.
+  $clear = $cookie_name .. "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"
   $dec = url_decode("" .. $raw)
   $bar = pos("|", $dec)
   $ftype = "success"
@@ -1125,7 +1127,7 @@ end
 -- Full CommonMark + GFM via the Mix `markdown()` builtin (pulldown-cmark):
 -- headings, lists, code, tables, blockquotes, links, etc. The builtin escapes
 -- raw HTML in the source and neutralises unsafe URL schemes, so author content
--- renders safely. (Requires webd built with mixos-lib-mix's `markdown` feature.)
+-- renders safely. (Requires webd built with mix-lib-mix's `markdown` feature.)
 function render_body($raw)
   return post_figures(markdown("" .. $raw))
 end
@@ -1218,6 +1220,12 @@ end
 
 -- ─────────────────────────── auth / sessions ───────────────────────────
 function cookie_get($headers, $name)
+  $current = cookie_get_exact($headers, $name)
+  if $current != "" or not starts_with($name, "mix_") then return $current end
+  return cookie_get_exact($headers, replace($name, "mix_", "mixos_"))
+end
+
+function cookie_get_exact($headers, $name)
   $raw = $headers["cookie"]
   if $raw == nil then
     $raw = $headers["Cookie"]
@@ -1240,7 +1248,7 @@ function cookie_get($headers, $name)
 end
 
 -- UNIFIED LOGIN (app-level RBAC slice). Identity is the maild session: webd
--- unseals the `mixos_session` cookie and injects `$SESSION = {authenticated,
+-- unseals the `mix_session` cookie and injects `$SESSION = {authenticated,
 -- email}` (the verified maild account — never the token). The per-vhost `users`
 -- table maps that email → a CMS role. An authenticated maild user with no
 -- `users` row is a plain "user" (signed in, PIM access, no CMS staff role).
@@ -1652,7 +1660,7 @@ function page($title, $user, $bodyhtml)
   -- popup. The CMS staff links (Dashboard/Posts/Media = author+, Users/Settings =
   -- admin) appear only for the matching role; a plain signed-in maild user (role
   -- "user") gets only Sign out. Sign out is a POST to webd's /auth/logout (CSRF
-  -- double-submit from the readable mixos_csrf cookie) — only webd can clear the
+  -- double-submit from the readable mix_csrf cookie) — only webd can clear the
   -- sealed cookie.
   -- Signed-out: a modal-trigger anchor — md_script (appended below) lazy-fetches the
   -- /login form fragment into the persistent md_shell("login") dialog on click; the bare
@@ -1693,7 +1701,7 @@ function page($title, $user, $bodyhtml)
     -- order, so the last link (Mail) is closest to the toggle/click point. Admin staff
     -- links + the PIM surfaces (moved out of the LHS nav) are unified here, each gated
     -- individually so a hidden one just leaves the order intact.
-    $csrf = cookie_get($HEADERS, "mixos_csrf")
+    $csrf = cookie_get($HEADERS, "mix_csrf")
     $links = ""
     if $rank >= 2 then
       $links = $links .. '<a href="/admin"><i data-lucide="layout-dashboard"></i>Dashboard</a>'

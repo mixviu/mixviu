@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A binding's scope and repeat policy, with the keymap.v1 spellings
 //! (`"global"`, `"modal:<name>"`, `"focus:<name>"`; `"ignore"`, `"allow"`).
 

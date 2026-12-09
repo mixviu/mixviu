@@ -92,7 +92,7 @@ mix config
 ```text
 version:  mix 0.21.2
 home:     /home/user
-prelude:  /home/user/.mixos/crates/mixos-lib-mix/std/prelude.mix
+prelude:  /home/user/.mix/crates/mix-lib-mix/std/prelude.mix
 rc file:  /home/user/.mixrc
 os:       linux
 arch:     x86_64
@@ -244,7 +244,7 @@ Lookup order, with neither `MIX_MAN_SOURCE` nor `MIX_MAN_URL` set:
 2. **Files on disk**, for a page this binary does not carry: the installed
    share tree (`<prefix>/share/mix/man`), then a checkout's `docs/mix`
    (`$MIX_SRC`, else the root found above the running binary, else
-   `~/Projects/mixos`).
+   `~/Projects/mix`).
 3. **The online copy**, as in `auto` mode below.
 
 No argument reads the index (`README.md`); an unknown topic lists the available
@@ -263,14 +263,14 @@ mix man nope        -- "no manual page for 'nope'" + available topics
   Use it while editing pages in a checkout, so your edits show before the
   binary is rebuilt.
 - `MIX_MAN_SOURCE=auto` or `MIX_MAN_URL=<base>` — the online contract: a
-  copy fetched within the last 24 h, else a fetch from `mixos.dev/mix` (or
+  copy fetched within the last 24 h, else a fetch from `mixviu.ai/mix` (or
   `<base>`; 2 s wall-clock budget, HTTPS-only, cached under your XDG cache
   dir), else files on disk, else the built-in manual, else a stale cached copy.
 
 `mix doctor` reports how many pages are readable and how many are built in.
 `mix syntax` and `mix operators` are thin aliases — `mix man variables` and
 `mix man operators` respectively. To add a topic, drop `TOPIC.md` into
-`docs/mix/`; the next build carries it, it publishes to `mixos.dev/mix` on the
+`docs/mix/`; the next build carries it, it publishes to `mixviu.ai/mix` on the
 next Pages build, and `mix man TOPIC` finds it with no code change.
 
 ### `mix diff bash`
@@ -710,7 +710,7 @@ mix context
 ```
 
 Finally, `mix claude-start` / `mix claude-stop` / `mix claude-status` manage
-the `mixos-claude` Bus port daemon (socket
+the `mix-claude` Bus port daemon (socket
 `/run/user/<uid>/mix/ports/claude.sock`): `start` spawns the binary
 (searched in `$MIX_SRC/target/{release,debug}/`, then `$PATH`), `stop`
 removes the socket, `status` probes it and flags a stale socket.

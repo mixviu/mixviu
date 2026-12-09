@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Opt-in, in-memory, revisioned write store — the generic control-write
 //! facility (Q8).
@@ -41,7 +41,7 @@
 //!
 //! No domain validation, quantisation, or canonicalisation — the facility is
 //! generic (no `mixer.v1` knowledge). A domain layer validates/quantises the
-//! value (e.g. via `mixos-mixer-schema::validate_write` +
+//! value (e.g. via `mix-mixer-schema::validate_write` +
 //! `canonical_repr`) and hands `apply` the already-canonical
 //! [`PropValue`]; the store stores and echoes exactly that. It is also not
 //! internally synchronised: wrap it in a `Mutex`/`RwLock` for shared use.

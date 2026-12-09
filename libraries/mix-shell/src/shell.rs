@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::Path;
@@ -196,7 +196,7 @@ pub fn classify_input_fns(
 
     // A tight hyphen in a command-shaped statement head belongs to the shell,
     // not the Mix subtraction parser. Without this pre-parse discriminator,
-    // `mixos-comp --nested` is the valid Mix expression `"mixos" - "comp"`
+    // `mix-comp --nested` is the valid Mix expression `"mix" - "comp"`
     // (the option is then a comment) and dies with a numeric-conversion error.
     // Keep the rule deliberately head-only: spaced subtraction and
     // `$`/numeric/expression-led lines all remain Mix. Barewords never resolve
@@ -827,7 +827,7 @@ mod time_modifier_tests {
 }
 
 // P1 of the mix tokenizer fuzz/property corpus
-// (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos hub): the REPL
+// (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mix hub): the REPL
 // shell-vs-Mix classifier. It branches across PATH probes, alias expansion, and
 // Mix-vs-shell parse attempts, so the meaningful properties are that it never
 // panics and that its classification DECISION is deterministic.
@@ -1176,7 +1176,7 @@ mod hyphenated_head_tests {
     #[test]
     fn tight_hyphenated_statement_heads_are_commands() {
         for line in [
-            "mixos-comp --nested",
+            "mix-comp --nested",
             "systemd-nspawn",
             "weston-simple-dmabuf-egl",
             "docker-compose up",

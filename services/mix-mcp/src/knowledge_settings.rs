@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Typed configuration structs — one struct per service.
 //!
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// Entries are checked longest-prefix-first.
 ///
 /// ```text
-/// map: { "/home/user/project": "mixos" }
+/// map: { "/home/user/project": "mix" }
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,7 +28,7 @@ pub struct DomainsSettings {
 impl Default for DomainsSettings {
     fn default() -> Self {
         let map = BTreeMap::from([
-            ("~/Projects/mixos".into(), "mixos".into()),
+            ("~/Projects/mix".into(), "mix".into()),
             ("~/Projects/mixviu".into(), "mixviu".into()),
             ("~/.viu".into(), "viu".into()),
             ("~/.mix".into(), "mix".into()),

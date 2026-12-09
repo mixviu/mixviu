@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `WebdJmapHandler` — the [`mix::JmapHandler`] implementation that
 //! backs the `jmap` builtin in an embedded Mix handler. It resolves JMAP
 //! method calls over webd's HTTP client to the vhost's configured maild
@@ -13,7 +13,7 @@
 //! gates *whether* it may, this struct bounds *where* it can go.
 //!
 //! **Auth (Phase 2):** the `auth` field carries `Bearer <maild-token>`
-//! unsealed from the `mixos_session` cookie by `serve_static` (see
+//! unsealed from the `mix_session` cookie by `serve_static` (see
 //! `main.rs`), so plain page *navigations* (which carry no
 //! `Authorization`) authorize. `None` ⇒ no session ⇒ maild 401 ⇒ a
 //! transport error here, which the SSR handler renders as a login
@@ -114,7 +114,7 @@ impl JmapHandler for WebdJmapHandler {
             let method_calls: Vec<serde_json::Value> = calls
                 .iter()
                 .map(|c| {
-                    // Fallible since mixos-lib-mix 0.21.0: non-finite numbers
+                    // Fallible since mix-lib-mix 0.21.0: non-finite numbers
                     // have no JSON representation — a catchable jmap() error,
                     // never a silently-mangled request.
                     let args = mix_to_json(&c.args).map_err(|e| {

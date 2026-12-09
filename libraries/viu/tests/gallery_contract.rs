@@ -24,7 +24,7 @@ fn gallery() -> (Runtime, mpsc::Receiver<()>) {
     .unwrap();
     assert_eq!(bundle.manifest.service, "gallery");
     assert_eq!(bundle.manifest.app(), "gallery");
-    assert_eq!(bundle.manifest.app_id.as_deref(), Some("dev.mixos.gallery"));
+    assert_eq!(bundle.manifest.app_id.as_deref(), Some("dev.mix.gallery"));
     assert_eq!(bundle.manifest.window_app_id, bundle.manifest.app_id);
     assert_eq!(bundle.manifest.frame.as_deref(), Some("gold"));
     for command in [

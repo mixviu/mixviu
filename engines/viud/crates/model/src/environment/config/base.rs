@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::sync::OnceLock;
 
 /// The compositor's complete runtime configuration, read from a JSON file
@@ -371,7 +371,7 @@ pub fn default_settings() -> Environment {
         // Empty = the udev heuristic, i.e. the behavior of every release before
         // this field existed.
         scanout_node: String::new(),
-        desktop_name: "MixOS".to_string(),
+        desktop_name: "Mix".to_string(),
         log_level: "info,warn,error".to_string(),
         capture_encoder: "nvenc".to_string(),
         capture_codec: "av1".to_string(),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Process-boundary coverage for the shell/Mix tight-hyphen classifier rule.
 
 use std::fs;
@@ -63,12 +63,12 @@ fn run_c(path: &Path, line: &str) -> Output {
 #[test]
 fn hyphenated_path_commands_run_as_whole_tokens() {
     let dir = TempDir::new("path");
-    for name in ["mixos-comp", "systemd-nspawn", "weston-simple-dmabuf-egl"] {
+    for name in ["mix-comp", "systemd-nspawn", "weston-simple-dmabuf-egl"] {
         install_command(dir.path(), name);
     }
 
     for (line, expected) in [
-        ("mixos-comp --nested", "ran mixos-comp --nested\n"),
+        ("mix-comp --nested", "ran mix-comp --nested\n"),
         ("systemd-nspawn", "ran systemd-nspawn \n"),
         (
             "weston-simple-dmabuf-egl",

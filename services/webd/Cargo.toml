@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 [package]
 name = "webd"
 version.workspace = true
@@ -97,7 +97,7 @@ hickory-resolver = { version = "0.26.1", features = ["tokio", "system-config"] }
 # maild's delivery TLS path so the graph keeps one webpki-roots.
 webpki-roots = "1.0"
 # Timestamp arithmetic for the ACME provisioner's backoff scheduler
-# and `MetaV1` on-disk record. Same version as `mixos-lib-daemon`
+# and `MetaV1` on-disk record. Same version as `mix-lib-daemon`
 # (the sibling crate that ships `WebdAcmeClient`) so the graph keeps
 # a single `time = "0.3.x"`.
 time = { version = "0.3", features = ["formatting", "macros"] }
@@ -106,12 +106,12 @@ time = { version = "0.3", features = ["formatting", "macros"] }
 # write_meta_json). Promoted from dev-dep when the on-disk state
 # machine landed; the test-side use in Bucket E continues to share
 # the same version. The version pin matches
-# `mixos-lib-daemon`'s use of `tempfile::NamedTempFile` for the
+# `mix-lib-daemon`'s use of `tempfile::NamedTempFile` for the
 # account directory's atomic credential writes.
 tempfile = "3"
 # Typed `MetaReadError` variants (UnsupportedVersion vs Io/Parse) so
 # the provisioner can branch on the failure class — same shape and
-# version as `mixos-lib-daemon::AcmeError`.
+# version as `mix-lib-daemon::AcmeError`.
 thiserror = "2"
 # Wait-free hot-swap snapshots for the per-request `NodeState`
 # directories: `vhosts` (the host-router map) and `handlers` (the
@@ -121,16 +121,16 @@ thiserror = "2"
 # (Per-listener TLS hot-swap moved to `daemon::listen::ListenerTls`
 # in P2-C2, which owns its own arc-swap internally.)
 arc-swap.workspace = true
-# `Http01Solver` (in `mixos-lib-daemon::acme`) is an `#[async_trait]`
+# `Http01Solver` (in `mix-lib-daemon::acme`) is an `#[async_trait]`
 # trait; webd's `ProvisionerSolver` impl re-uses the macro to desugar
 # its `async fn provision` / `async fn cleanup`. Same version as
-# `mixos-lib-daemon` so the workspace keeps a single async-trait
+# `mix-lib-daemon` so the workspace keeps a single async-trait
 # resolution.
 async-trait = "0.1"
 # Content-hash filenames for filesystem-backed CMS image uploads
 # (media.rs): `blake3(bytes)` → a collision-resistant, unguessable on-disk
 # name (a 128-bit prefix is stored). Already in the
-# workspace graph via mixos-lib-mix's `crypto` feature, so no new build.
+# workspace graph via mix-lib-mix's `crypto` feature, so no new build.
 blake3.workspace = true
 argon2 = "0.5"
 
@@ -139,7 +139,7 @@ hyper = { workspace = true, features = ["client", "http2"] }
 tracing-subscriber.workspace = true
 # Synthetic rejection-class chains for the LE-validator gauntlet on
 # the legacy and per-vhost configs (Bucket E). Same crates/versions
-# as mixos-lib-daemon's own `le_validator.rs` tests.
+# as mix-lib-daemon's own `le_validator.rs` tests.
 rcgen = "0.13"
 # Drive axum middleware (`host_router`, `plain_http_host_admit`) via
 # `ServiceExt::oneshot` for Bucket D's host-routing assertions.

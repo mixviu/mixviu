@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-vhost cache of rendered ANONYMOUS public responses.
 //!
 //! The authed-request win is [`crate::current_session_epoch`]'s epoch cache;
@@ -12,7 +12,7 @@
 //!
 //! An anonymous Mix-rendered page is NOT automatically safe to cache. The
 //! render pipeline injects a per-visitor `$CSRF` token and, on first contact,
-//! sets a `mixos_csrf` cookie; a route that embeds either is personalised and
+//! sets a `mix_csrf` cookie; a route that embeds either is personalised and
 //! must never be shared. Caching is therefore gated on an explicit
 //! `public_cache` capability that declares a route's anonymous SSR is a pure
 //! function of `(host, path, query)` — no cookie, `$CSRF`, `Authorization`,

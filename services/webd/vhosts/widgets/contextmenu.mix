@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- contextmenu.mix — shared SSR right-click (RMB) context-menu widget for the webd
 -- CMS/PIM tree. Sibling of widgets/datatable.mix + forms.mix + modals.mix +
 -- treeview.mix; same conventions.
@@ -32,7 +32,7 @@
 -- escaped-as-text; the menu id + an item's modal id are VALIDATED (cm_id_ok, die on bad —
 -- they flow into a DOM id + data-cm-menu + getElementById and MUST match on both sides).
 -- "" .. nil is the literal text "nil" — every value is nil-guarded before concat. NO
--- mix-0.20 syntax (?? / ?:): webd embeds its own mixos-lib-mix.
+-- mix-0.20 syntax (?? / ?:): webd embeds its own mix-lib-mix.
 --
 -- PUBLIC API:
 --   cm_menu($id, $items) -> the inert <template id="cm-<id>"> source for a menu.

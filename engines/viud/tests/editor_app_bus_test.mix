@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- New frontend commands against a private native broker and the real loader.
 -- Renderer/Ced/apps fixtures are boundaries; loader I/O and files are real.
 $here=dirname(realpath($0))
@@ -158,7 +158,7 @@ try
   $r=rpc("scenes","scenes.editor.action",{action:"remove",selection:$selection,state_token:$snap.state_token,confirmed:true})
   check($r.selection.scene==nil and not is_dir($tmp .. "/scenes/notes") and is_dir($tmp .. "/scenes/.recovery"),"confirmed native removal retains recovery data")
   $r=rpc("scenes","scenes.editor.open",{view:"arrange",first_run:true})
-  check($r.source=="application" and logs("apps","apps.launch")[0].args.uris[0]=="mixos-scene-editor:arrange/","default cold activation launches the desktop app")
+  check($r.source=="application" and logs("apps","apps.launch")[0].args.uris[0]=="mix-scene-editor:arrange/","default cold activation launches the desktop app")
   check(len(logs("shell","shell.dialog.show"))==0,"normal activation does not create the legacy compositor dialog")
   $failed=false
   for each $i in range(1,100)

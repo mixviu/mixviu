@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.15 `network.*`, `bluetooth.*`: a radio is per machine, so both
 //! switches are live. The connection lists are hostd's, not catalogued.
 use super::KeyDef as K;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `NOOP` — legal in any state. In Selected state (Phase 2+) NOOP
 //! returns untagged status updates; Phase 1 has no Selected state so

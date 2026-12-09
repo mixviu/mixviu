@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The consumer side of a cast: one PipeWire `Video/Source` node per session,
 //! fed by a capture thread. The node drives its own graph: each captured frame
 //! triggers one process cycle, which copies the newest frame into a PipeWire

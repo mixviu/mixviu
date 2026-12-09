@@ -125,7 +125,7 @@ async fn starttls_upload_activate_then_real_smtp_delivery_and_rejection() -> Res
         db,
         alice.id,
         "spam-check",
-        r#"if header :is "X-Mixos-Spam-Verdict" "SPAM" { keep; } else { discard; }"#,
+        r#"if header :is "X-Mix-Spam-Verdict" "SPAM" { keep; } else { discard; }"#,
         None,
     )
     .await?;
@@ -192,7 +192,7 @@ async fn starttls_upload_activate_then_real_smtp_delivery_and_rejection() -> Res
             .await?
             .starts_with("NO")
     );
-    let script = "require [\"fileinto\",\"mailbox\",\"imap4flags\"];\r\nif allof(header :is \"X-Mixos-Spam-Verdict\" \"UNKNOWN\",not exists \"X-Mixos-Sieve-Hop\") { fileinto :create :flags \"\\\\Seen\" \"Projects\"; } else { discard; }\r\n";
+    let script = "require [\"fileinto\",\"mailbox\",\"imap4flags\"];\r\nif allof(header :is \"X-Mix-Spam-Verdict\" \"UNKNOWN\",not exists \"X-Mix-Sieve-Hop\") { fileinto :create :flags \"\\\\Seen\" \"Projects\"; } else { discard; }\r\n";
     assert!(
         send(
             &mut io,
@@ -265,7 +265,7 @@ async fn starttls_upload_activate_then_real_smtp_delivery_and_rejection() -> Res
             let line = smtp_line(io).await?;
             ensure!(line.starts_with(code), "{line}");
         }
-        io.get_mut().write_all(b"From: sender@example.org\r\nTo: bob@example.com\r\nSubject: wire Sieve\r\nX-Mixos-Sieve-Hop: 999\r\n\r\nhello\r\n.\r\n").await?;
+        io.get_mut().write_all(b"From: sender@example.org\r\nTo: bob@example.com\r\nSubject: wire Sieve\r\nX-Mix-Sieve-Hop: 999\r\n\r\nhello\r\n.\r\n").await?;
         smtp_line(io).await
     }
     assert!(message(&mut smtp).await?.starts_with("250"));

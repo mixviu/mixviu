@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! LIST-EXTENDED, LIST-STATUS, SPECIAL-USE and hierarchical reference names.
 //! Selection options constrain matches; return options annotate them. Mailbox

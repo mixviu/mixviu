@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix --version --json` (0.63.0) — machine-readable build provenance.
 //! The release-B gate compares a recorded 40-hex source_commit against
 //! `git_sha_full`; these pins keep the contract shape stable.
@@ -24,7 +24,7 @@ fn version_json_shape_and_full_sha() {
         [
             "build_time",
             // Added with the substrate-wide --version contract: the JSON
-            // names its component like every other mixos binary's.
+            // names its component like every other mix binary's.
             "component",
             "git_dirty",
             "git_sha",
@@ -46,7 +46,7 @@ fn version_json_shape_and_full_sha() {
     }
 }
 
-/// The embedded provenance marker (mixos-lib-buildinfo `find_markers`): the
+/// The embedded provenance marker (mix-lib-buildinfo `find_markers`): the
 /// mix binary carries, as plain bytes, the same provenance its
 /// `--version --json` prints — readable without executing it. `component`
 /// is the one field that differs: the marker names the crate (`mix-shell`),

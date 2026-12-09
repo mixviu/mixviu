@@ -1012,7 +1012,11 @@ impl Eval<'_> {
                     for name in names {
                         self.step()?;
                         ensure!(self.steps <= MAX_STEPS, "header scan limit");
-                        if self.message.header(name.as_str()).is_none() {
+                        if !self
+                            .text_headers
+                            .iter()
+                            .any(|(actual, _)| header_name_eq(actual, name.as_str()))
+                        {
                             return Ok(false);
                         }
                     }
@@ -1037,7 +1041,7 @@ impl Eval<'_> {
                             let mut headers: Vec<&str> = self
                                 .text_headers
                                 .iter()
-                                .filter(|(name, _)| name.eq_ignore_ascii_case(n))
+                                .filter(|(name, _)| header_name_eq(name, n))
                                 .map(|(_, value)| value.as_str())
                                 .collect();
                             if let Some(index) = args.tag("index") {
@@ -1527,4 +1531,27 @@ fn glob(
         }
     }
     Ok(None)
+}
+
+fn header_name_eq(a: &str, b: &str) -> bool {
+    fn canonical(name: &str) -> String {
+        let name = name.to_ascii_lowercase();
+        name.strip_prefix("x-mixos-")
+            .map(|tail| format!("x-mix-{tail}"))
+            .unwrap_or(name)
+    }
+    canonical(a) == canonical(b)
+}
+
+#[cfg(test)]
+mod legacy_header_names {
+    #[test]
+    fn saved_sieve_tags_remain_readable() {
+        for tag in ["Sieve-Hop", "Spam-Verdict", "Spam-Score", "Spam-Debug"] {
+            assert!(super::header_name_eq(
+                &format!("X-Mixos-{tag}"),
+                &format!("X-Mix-{tag}")
+            ));
+        }
+    }
 }

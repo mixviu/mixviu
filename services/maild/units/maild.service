@@ -8,7 +8,7 @@
 [Unit]
 RequiresMountsFor=@{var}/maild @{run}/maild
 Description=MixViu mail service
-Documentation=https://mixos.dev/maild/
+Documentation=https://mixviu.ai/maild/
 After=network-online.target noded.service
 Wants=network-online.target noded.service
 

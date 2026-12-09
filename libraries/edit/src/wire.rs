@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `edit.v1` Bus contract as serde types (plan §4). One request and one
 //! reply type per command, one type per event kind, and the refusal body.
 //!

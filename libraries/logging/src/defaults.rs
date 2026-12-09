@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-binary defaults — the data the `main` function knows that
 //! `LogOpts` flags do not (binary identity, Bus service, default
 //! sinks for the binary's class).
@@ -12,9 +12,9 @@ use crate::opts::{LogFormat, LogLevel};
 
 /// File-rotation mode for the rolling-file sink.
 ///
-/// `Daily` matches `mixos-lib-daemon::init_tracing` byte-for-byte
+/// `Daily` matches `mix-lib-daemon::init_tracing` byte-for-byte
 /// (`<dir>/<identity>.YYYY-MM-DD.log`); `Never` matches
-/// `mixos-mcp`'s existing pattern (`<dir>/<identity>.log`).
+/// `mix-mcp`'s existing pattern (`<dir>/<identity>.log`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RotationMode {
     #[default]
@@ -30,11 +30,11 @@ pub enum RotationMode {
 #[derive(Debug, Clone)]
 pub struct LogDefaults {
     /// File-log prefix and journald `syslog_identifier`. Matches argv[0]
-    /// (e.g. `"mixos-maild"`, `"mixos-mcp"`).
+    /// (e.g. `"mix-maild"`, `"mix-mcp"`).
     pub identity: String,
 
     /// Default EnvFilter target (the compiled crate name, with hyphens
-    /// replaced by underscores — e.g. `"mixos_maild"`).
+    /// replaced by underscores — e.g. `"mix_maild"`).
     pub default_target: String,
 
     /// The `<svc>` in `<svc>.props.*` for binaries that opt into the
@@ -53,7 +53,7 @@ pub struct LogDefaults {
     /// directive is synthesised from `default_target` + `level`
     /// (`"{default_target}={level},bus=info"`). `Some(s)` lets a
     /// binary preserve a hand-tuned directive across the migration —
-    /// e.g. mixos-mcp's existing `"info,mixos_mcp=debug"`. The
+    /// e.g. mix-mcp's existing `"info,mix_mcp=debug"`. The
     /// CLI's `--log-filter` always layers on top via comma append.
     pub default_filter: Option<String>,
 
@@ -245,7 +245,7 @@ impl LogDefaults {
     }
 
     /// Set a hand-tuned baseline EnvFilter directive (e.g.
-    /// `"info,mixos_mcp=debug"` for mixos-mcp). Replaces the
+    /// `"info,mix_mcp=debug"` for mix-mcp). Replaces the
     /// `default_target=level` synthesis; `--log-filter` still layers
     /// on top.
     pub fn with_filter(mut self, directive: &str) -> Self {

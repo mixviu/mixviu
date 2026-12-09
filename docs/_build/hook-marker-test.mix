@@ -1,0 +1,9 @@
+-- version: 0.1.0
+$marker = require("hook-marker.mix")
+for $name in ["mix", "mixos"]
+  if not $marker.owned("#!/usr/bin/env mix\n-- " .. $name .. " site gate — installed by gen-site.mix\n") then
+    raise("TEST", "old and new site gate hooks must be recognised")
+  end
+end
+if $marker.owned("#!/usr/bin/env mix\n-- somebody else's hook\n") then raise("TEST", "foreign hook must remain protected") end
+print("site hook marker compatibility passed")

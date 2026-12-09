@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The ABP feed follows settingsd's contract 1.0.0. It subscribes to the
 //! `appearance` and `window` keys topics; a delivery on either, stamped by
 //! the broker as settingsd's or not, only asks for one authenticated read.

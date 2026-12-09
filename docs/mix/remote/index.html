@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/_web/brand/favicon-32-dark.png?v=adbeaa7141" media="(prefers-color-scheme: dark)">
     <link rel="apple-touch-icon" sizes="180x180" href="/_web/brand/apple-touch-icon.png?v=edebfa3825">
     <title>Remote execution (SSH) — MixViu</title>
-    <link rel="canonical" href="https://mixos.dev/mix/remote/">
+    <link rel="canonical" href="https://mixviu.ai/mix/remote/">
     <link rel="alternate" type="text/markdown" href="/mix/remote.md" title="Markdown source">
     <meta name="mixos-build" content="7af43e1ca197">
     <link rel="preload" href="/_web/fonts/sans.woff2?v=22f05185ef" as="font" type="font/woff2" crossorigin>
@@ -100,7 +100,7 @@
         <div class="carousel-nav">
             <button class="carousel-chevron" data-sidebar="left" data-dir="prev"><i data-lucide="chevron-left"></i></button>
             <div class="carousel-dots">
-                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="MixOS"></button>
+                <button class="carousel-dot active" data-sidebar="left" data-panel="0" title="Mix"></button>
             </div>
             <button class="carousel-chevron" data-sidebar="left" data-dir="next"><i data-lucide="chevron-right"></i></button>
         </div>
@@ -250,7 +250,7 @@
                         <a href="https://mixos.au/"><i data-lucide="globe"></i> mixos.au</a>
                         <a href="https://mixos.nexus/"><i data-lucide="share-2"></i> mixos.nexus</a>
                         <div class="sidebar-divider"></div>
-                        <a href="mailto:mc@mixos.dev"><i data-lucide="mail"></i> mc@mixos.dev</a>
+                        <a href="mailto:mc@mixviu.ai"><i data-lucide="mail"></i> mc@mixviu.ai</a>
                     </nav>
                 </div>
             </div>
@@ -758,8 +758,8 @@ under 3s? true
 <h2 id="remote-env-without-the-ps-leak-env--env_transport">Remote env without the ps leak (<code>env</code> + <code>env_transport</code>)</h2>
 <p>Naively, remote env means prefixing <code>export K='v'; </code> onto the command string — which makes the value one argv element of the local <code>ssh</code> <em>and</em> of the remote shell, so a secret is visible in <code>ps</code> output <strong>on both ends</strong>. That is now the opt-in legacy path, not the default. <code>env_transport</code> selects how <code>env</code> values travel (it is inert when <code>env</code> is empty):</p>
 <table><thead><tr><th>Transport</th><th>Mechanism</th><th>Visible in <code>ps</code>?</th><th>For</th></tr></thead><tbody>
-<tr><td><code>"mix"</code> (default)</td><td>A generated Mix driver ships over ssh <strong>stdin</strong> into <code>&lt;mix_bin&gt; -</code>: strict-data-escaped <code>export</code> lines, then <code>exit(run_stream(["sh", "-c", &lt;command&gt;]))</code>.</td><td><strong>No</strong> — local <code>ps</code> shows only <code>ssh … &lt;mix_bin&gt; -</code>; remote <code>ps</code> shows <code>sh -c &lt;command&gt;</code> (the command, never the env).</td><td>Every mixos-managed node, regardless of login shell. Requires mix on the remote at the <code>mix_bin</code> option, else local <code>MIX_REMOTE_EXE</code>, else <code>&lt;prefix&gt;/bin/mix</code> (see <a href="#ssh_mixhost-source-opts--map"><code>ssh_mix</code></a>).</td></tr>
-<tr><td><code>"sh"</code></td><td>A POSIX driver (<code>export K='v'</code> lines + the command) ships over stdin into <code>sh -s</code>.</td><td><strong>No</strong> — the script travels on stdin.</td><td>Arbitrary <strong>non-mixos</strong> POSIX hosts. <strong>Broken on mix-login-shell nodes</strong> — the remote <code>sh -s</code> misroutes through the Mix classifier.</td></tr>
+<tr><td><code>"mix"</code> (default)</td><td>A generated Mix driver ships over ssh <strong>stdin</strong> into <code>&lt;mix_bin&gt; -</code>: strict-data-escaped <code>export</code> lines, then <code>exit(run_stream(["sh", "-c", &lt;command&gt;]))</code>.</td><td><strong>No</strong> — local <code>ps</code> shows only <code>ssh … &lt;mix_bin&gt; -</code>; remote <code>ps</code> shows <code>sh -c &lt;command&gt;</code> (the command, never the env).</td><td>Every mix-managed node, regardless of login shell. Requires mix on the remote at the <code>mix_bin</code> option, else local <code>MIX_REMOTE_EXE</code>, else <code>&lt;prefix&gt;/bin/mix</code> (see <a href="#ssh_mixhost-source-opts--map"><code>ssh_mix</code></a>).</td></tr>
+<tr><td><code>"sh"</code></td><td>A POSIX driver (<code>export K='v'</code> lines + the command) ships over stdin into <code>sh -s</code>.</td><td><strong>No</strong> — the script travels on stdin.</td><td>Arbitrary <strong>non-mix</strong> POSIX hosts. <strong>Broken on mix-login-shell nodes</strong> — the remote <code>sh -s</code> misroutes through the Mix classifier.</td></tr>
 <tr><td><code>"argv"</code></td><td>The legacy <code>export K='v'; </code> command-string prefix.</td><td><strong>Yes, on both ends.</strong></td><td>Compatibility only. Never for secrets.</td></tr>
 </tbody></table>
 <pre><code class="language-mix">ssh_run("node1", "deploy.sh", { env: { API_TOKEN: $secret } })

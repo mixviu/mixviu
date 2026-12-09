@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Import a per-set tar archive produced by `Mds::export_set`.
 //!
 //! Phase 5.8 deliverable backing `mds import <TARBALL_PATH>`.
@@ -525,7 +525,7 @@ fn attach_blobs_db(conn: &Connection, blobs_path: &Path) -> Result<()> {
 }
 
 fn validate_manifest(m: &Manifest) -> Result<()> {
-    if m.format != FORMAT_TAG {
+    if m.format != FORMAT_TAG && m.format != "mixos-mds-set-export" {
         return Err(Error::Other(format!(
             "import: manifest.format {:?} is not {FORMAT_TAG:?}; re-export with the MixViu build",
             m.format

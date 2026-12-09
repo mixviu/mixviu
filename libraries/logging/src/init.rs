@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `init()` — the single entry point every MixViu binary calls.
 //!
 //! Resolves the pre-Bus precedence ladder for the bootstrap
@@ -473,11 +473,11 @@ fn install_stats_recorder(
 ///
 /// `RUST_LOG` (if set) wins outright — preserves the one-shot debug
 /// idiom. Otherwise the base directive is `default_filter` (if set,
-/// preserves hand-tuned per-binary filters like mixos-mcp's) or
+/// preserves hand-tuned per-binary filters like mix-mcp's) or
 /// synthesised from `default_target=<level>,bus=info`.
 /// `--log-filter` always layers on top via comma-append; EnvFilter
 /// applies later directives last, so a `--log-filter
-/// mixos_maild::scoring=debug` over `mixos_maild=info,bus=info`
+/// mix_maild::scoring=debug` over `mix_maild=info,bus=info`
 /// yields per-module debug without dropping the base.
 fn build_env_filter(
     opts: &LogOpts,
@@ -494,7 +494,7 @@ fn build_env_filter(
     //      `default_target=<level>,bus=info` (CLI wins over
     //      a binary's hand-tuned baseline; user requested a level).
     //   2. `LogDefaults.default_filter` → preserves hand-tuned
-    //      per-binary baselines (mixos-mcp's `info,mixos_mcp=debug`)
+    //      per-binary baselines (mix-mcp's `info,mix_mcp=debug`)
     //      when the user did NOT pass `--log-level`.
     //   3. Synthesise from `default_target=<defaults.level>,bus=info`
     //      → ordinary path for daemons/GUIs with no special baseline.
@@ -539,7 +539,7 @@ where
 {
     let dir = file_dir?;
     // Soft-fail: a mkdir-or-appender error logs to stderr and disables
-    // the file layer. Matches mixos-mcp's existing pattern; never
+    // the file layer. Matches mix-mcp's existing pattern; never
     // aborts startup over a logging sink.
     let dir_ok = std::fs::create_dir_all(&dir).map_err(|e| e.to_string());
     let appender_result = dir_ok.and_then(|()| {
@@ -550,7 +550,7 @@ where
         // Filename prefix per-mode matches the byte-for-byte targets:
         //   Daily  → `<identity>` (`rolling::daily(dir, identity)`
         //            produces `<identity>.YYYY-MM-DD`).
-        //   Never  → `<identity>.log` (matches mixos-mcp).
+        //   Never  → `<identity>.log` (matches mix-mcp).
         let prefix = match defaults.rotation {
             RotationMode::Daily => defaults.identity.clone(),
             RotationMode::Never => format!("{}.log", defaults.identity),

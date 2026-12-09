@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! History: every sample for the last ten minutes in memory, and minute
 //! and hour rollups of the durable series in SQLite.
 //!

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- Run inside the session environment, with its Bus and editd already running:
 -- mix app_reference.mix /absolute/reference.png [--comp comp] [--output NAME]
@@ -24,7 +24,7 @@ fn call($command, $body)
   return if type($result) == "string" then json_parse($result) else $result end
 end
 -- Refuse an existing ced window: never place another session's app.
-$before = call("comp.windows.list", {app_id: "dev.mixos.ced"})
+$before = call("comp.windows.list", {app_id: "dev.mix.ced"})
 if len($before.windows) != 0 then raise("APP_REFERENCE_EXISTS", "close existing ced windows before capturing") end
 send ced-reference ced.ping timeout=1 body="{}"
 if $rc == 0 then raise("APP_REFERENCE_EXISTS", "ced-reference service already exists") end
@@ -42,7 +42,7 @@ try
   $deadline = monotonic() + 25
   $row = nil
   while monotonic() < $deadline
-    $list = call("comp.windows.list", {app_id: "dev.mixos.ced"})
+    $list = call("comp.windows.list", {app_id: "dev.mix.ced"})
     if len($list.windows) == 1 and $list.windows[0].pid == $pid then $row = $list.windows[0]; break end
     if not process_alive($pid) then raise("APP_REFERENCE_EXIT", read_file($root .. "/app.log")) end
     sleep(0.05)
@@ -62,7 +62,7 @@ try
   if $frame.width != 800 or $frame.height != 560 or $frame.scale != 1 then
     raise("APP_REFERENCE_GEOMETRY", "reference requires 800x560 at scale 1: " .. json_encode($frame))
   end
-  $rows = call("comp.windows.list", {app_id: "dev.mixos.ced"})
+  $rows = call("comp.windows.list", {app_id: "dev.mix.ced"})
   print(json_encode({path: $path, geometry: $place, window: $target, row: $rows.windows[0],
     capture: $frame, pid: $pid, log: $root .. "/app.log", session: $root}))
   $handed_off = $g.opts.keep

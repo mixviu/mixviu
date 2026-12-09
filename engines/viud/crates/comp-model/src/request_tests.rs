@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The region, agent-control and agent-seat argument parsers, the engine-free
 // request tests, and the classify, error_code and key-order tests at the end.
 // The long-admission test reads `LongOp::admission_timeout` directly.
@@ -1649,7 +1649,7 @@ fn refused_reply_carries_code_and_detail() {
 fn window_wait_accepts_a_pid_filter() {
     let parsed = parse_window_command(
         "comp.window.wait",
-        &json!({"match":{"app_id":"dev.mixos.example","pid":123},"until":"mapped"}),
+        &json!({"match":{"app_id":"dev.mix.example","pid":123},"until":"mapped"}),
     )
     .unwrap();
     let WindowCommand::Long(LongOp::Wait(spec)) = parsed else {

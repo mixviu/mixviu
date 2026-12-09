@@ -344,7 +344,7 @@ try
   $st = act("editor.scene.edit", "btn_edit_scene", nil)
   check($st.last.kind == "edit", "edit ran: " .. json_encode($st.last))
   $launches = logged($apps_log, "apps.launch")
-  check(len($launches) == 1 and $launches[0].args.id == "dev.mixos.ced" and deep_eq($launches[0].args.uris, [$panel_scene]),
+  check(len($launches) == 1 and $launches[0].args.id == "dev.mix.ced" and deep_eq($launches[0].args.uris, [$panel_scene]),
     "apps.launch of ced on the absolute path: " .. json_encode($launches))
   $_ = until("edit hides the editor", "visible", false)
   check(len(logged($ced_log, "ced.open")) == 0, "no ced.open without ced")

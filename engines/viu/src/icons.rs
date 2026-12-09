@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Local freedesktop icon lookup for scene images, over the generic resolver
 //! (`crate::freedesktop`): the apps service usually supplies a path; names and
 //! missing paths also need a useful icon. `crate::images` decodes SVG/PNG at
@@ -80,7 +80,7 @@ mod tests {
             "Adwaita",
             [root.join("usr/local/share"), root.join("usr/share")],
         );
-        for id in ["bssh", "bvnc", "avahi-discover", "dev.mixos.media"] {
+        for id in ["bssh", "bvnc", "avahi-discover", "dev.mix.media"] {
             let path = lookup
                 .resolve("", 32, Some(id))
                 .unwrap_or_else(|| panic!("missing {id}"));

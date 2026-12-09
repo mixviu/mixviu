@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Authoritative DNS daemon. The default citizen adds node identity, logging
 //! and read-only Bus queries. Without defaults, explicit standalone listeners
 //! use the same DNS core without the citizen services.
@@ -232,7 +232,7 @@ pub fn main() -> ExitCode {
         .block_on(async_main())
 }
 
-/// The standalone arm pulls no mixos crate at runtime, but build.rs (an
+/// The standalone arm pulls no mix crate at runtime, but build.rs (an
 /// unconditional build-dependency) still emits the provenance env, so it
 /// answers with the same line and JSON shapes as `buildinfo`.
 /// Values are compile-time crate metadata (name, semver, hex sha, RFC 3339

@@ -152,7 +152,7 @@ mod tests {
             Arc::new(design::decorations::Resolver::new(
                 || design::decorations::SessionFacts {
                     wayland: true,
-                    desktops: "MixOS".into(),
+                    desktops: "Mix".into(),
                     decoration_global: Some(true),
                 },
                 || None,
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn foreign_ssd_keeps_menu_and_actions_in_the_app() {
-        for desktop in ["KDE", "GNOME", "MixOS", "KDE:mixos"] {
+        for desktop in ["KDE", "GNOME", "Mix", "KDE:mix"] {
             design::decorations::with_resolver(
                 Arc::new(design::decorations::Resolver::new(
                     move || design::decorations::SessionFacts {

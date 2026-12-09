@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The chrome theme: the `layout` style preset for the SHAPE, the design
-//! tokens for every COLOUR, the corner radius (mixos style) and the title font.
+//! tokens for every COLOUR, the corner radius (mix style) and the title font.
 //!
 //! The preset decides what exists and how big it is: titlebar height, button
 //! shape, side, order and spacing, border thickness, resize band, shadow
@@ -256,7 +256,7 @@ fn compile(source: &str) -> Option<UnstampedResolvedDesign> {
 
 fn scheme_of(_design: &UnstampedResolvedDesign) -> crate::layout::Scheme {
     // The compiled colours already carry the scheme; the deco scheme only
-    // seeds the mixos preset's accent, which `apply_tokens` replaces.
+    // seeds the mix preset's accent, which `apply_tokens` replaces.
     crate::layout::Scheme::default()
 }
 
@@ -308,7 +308,7 @@ fn recolour_button(button: &mut ButtonColors, fill: Option<Srgba>, glyph: Option
     recolour(&mut button.glyph_hover, glyph);
 }
 
-/// Every colour from the tokens; the radius (mixos style) and the title font
+/// Every colour from the tokens; the radius (mix style) and the title font
 /// from the design. The token names are the design library's resolved roles:
 /// text pairs `card` (focused titlebar), `muted` (unfocused), `destructive`
 /// (close), `accent`; non-text `border` and `ring` (focus); primitives
@@ -341,7 +341,7 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
     recolour(&mut c.titlebar_divider, non_text("border"));
     recolour(&mut c.border_unfocused, non_text("border"));
     let focus_border = match theme.style {
-        ChromeStyle::Mixos => non_text("ring"),
+        ChromeStyle::Mix => non_text("ring"),
         _ => non_text("border"),
     };
     recolour(&mut c.border_focused, focus_border);
@@ -362,10 +362,10 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
         _ => {
             let glyph = foreground("card");
             // Idle and unfocused fills are translucent overlays of the text
-            // colour; hover takes the accent (mixos) or the text overlay
+            // colour; hover takes the accent (mix) or the text overlay
             // (win11), close hover the destructive pair.
             let hover = match theme.style {
-                ChromeStyle::Mixos => surface("accent"),
+                ChromeStyle::Mix => surface("accent"),
                 _ => glyph,
             };
             for button in [&mut b.minimize, &mut b.maximize, &mut b.menu] {
@@ -386,7 +386,7 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
     }
 
     // The preset picks the shape family; the theme's radius wins for the
-    // mixos style (mac and win11 keep their platform radius).
+    // mix style (mac and win11 keep their platform radius).
     theme.metrics.corner_radius = design::frame::resolve_corner_radius(
         theme.style,
         theme.metrics.corner_radius,
@@ -495,11 +495,11 @@ mod tests {
     #[test]
     fn the_embedded_default_compiled_as_a_file_is_the_same_theme() {
         let file =
-            ChromeTheme::from_source(ChromeStyle::Mixos, Some(design::EMBEDDED_DEFAULT_SOURCE));
+            ChromeTheme::from_source(ChromeStyle::Mix, Some(design::EMBEDDED_DEFAULT_SOURCE));
         assert_eq!(file.tokens, TokenSource::File);
         assert_eq!(
             file.deco,
-            ChromeTheme::from_source(ChromeStyle::Mixos, None).deco
+            ChromeTheme::from_source(ChromeStyle::Mix, None).deco
         );
     }
 
@@ -558,11 +558,11 @@ mod tests {
     #[test]
     fn overlays_keep_the_preset_alpha() {
         let preset = presets::resolve(
-            ChromeStyle::Mixos,
+            ChromeStyle::Mix,
             crate::layout::Scheme::Ocean,
             crate::layout::Mode::Light,
         );
-        let theme = ChromeTheme::from_source(ChromeStyle::Mixos, None).deco;
+        let theme = ChromeTheme::from_source(ChromeStyle::Mix, None).deco;
         assert!(
             (theme.buttons.minimize.fill_hover.a - preset.buttons.minimize.fill_hover.a).abs()
                 < 1e-6
@@ -614,7 +614,7 @@ mod tests {
     fn close_hover_is_the_destructive_pair_and_mac_lights_are_status_colours() {
         let design = embedded();
         let colours = &design.dictionary().colours;
-        for style in [ChromeStyle::Win11, ChromeStyle::Mixos] {
+        for style in [ChromeStyle::Win11, ChromeStyle::Mix] {
             let theme = ChromeTheme::from_source(style, None).deco;
             let hover = theme.buttons.close.fill_hover;
             assert!(close(
@@ -635,13 +635,13 @@ mod tests {
         }
     }
 
-    /// The theme radius wins for the mixos style only.
+    /// The theme radius wins for the mix style only.
     #[test]
-    fn only_the_mixos_style_takes_the_theme_radius() {
+    fn only_the_mix_style_takes_the_theme_radius() {
         let design = embedded();
         let radius = design.dictionary().metrics["radius"].value as f32;
         assert_eq!(
-            ChromeTheme::from_source(ChromeStyle::Mixos, None)
+            ChromeTheme::from_source(ChromeStyle::Mix, None)
                 .deco
                 .metrics
                 .corner_radius,

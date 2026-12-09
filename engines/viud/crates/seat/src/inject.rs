@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bus-injected input (`comp.input.*`), with explicit seat ownership.
 //!
 //! An injected human event is delivered exactly as a device event, so it

@@ -14,8 +14,8 @@ to Mark Constable's instructions.
 
 | Path | What |
 |---|---|
-| `logos/mixos-black-transparent.svg` | black mark, transparent background and node holes |
-| `logos/mixos-white-transparent.svg` | white mark, transparent background and node holes |
+| `logos/mix-black-transparent.svg` | black mark, transparent background and node holes |
+| `logos/mix-white-transparent.svg` | white mark, transparent background and node holes |
 | `logos/alien-cyclops.svg` | Alien Cyclops, the MixViu Desktop mascot and default launcher icon: the one-eyed alien "C", white ring and pure red eye (`#FF0000`), each with a 4 px black outline (at 512 px), on transparent, 512 × 512. MIT OR Apache-2.0, © 2026 Mark Constable (SPDX header in the file); `install.mix` pins its sha256 |
 | `logos/alien-cyclops-1024.png` | `alien-cyclops.svg` rendered at 1024 × 1024, transparent (8 px outline at that size): the GitHub avatar and organisation logo |
 | `logos/alien-cyclops-512.webp` | `alien-cyclops.svg` rendered at 512 × 512, lossless WebP with alpha (smallest encoding of the set, about 13 KB): for web pages and READMEs |
@@ -44,15 +44,15 @@ and vector/raster consistency, but not on physical Apple devices.
 ## Using it on the desktop
 
 `mix share/brand/install.mix --root <prefix>/share` installs
-`logos/alien-cyclops.svg` as the full-colour `dev.mixos` (in `scalable/apps`) and the
-transparent M as `dev.mixos-symbolic` (in `symbolic/apps`), in MixViu and hicolor.
+`logos/alien-cyclops.svg` as the full-colour `dev.mix` (in `scalable/apps`) and the
+transparent M as `dev.mix-symbolic` (in `symbolic/apps`), in MixViu and hicolor.
 `--check` validates the sources and indexes and writes nothing. A fresh image
 gets the small theme indexes needed for lookup; an existing index is preserved,
 with a warning when it omits a directory the installer writes. Include the
 share root in `XDG_DATA_DIRS`.
 
-`dev.mixos` is the launcher on both bars: the bottom panel's launcher button
-and the top bar's apps button ask for it first, then `dev.mixos-symbolic`, then
+`dev.mix` is the launcher on both bars: the bottom panel's launcher button
+and the top bar's apps button ask for it first, then `dev.mix-symbolic`, then
 the start-here icons. It is deliberately not symbolic: scene-host tints
 `*-symbolic` SVGs with the foreground colour, which would lose the red eye.
 
@@ -75,4 +75,4 @@ Copy one favicon folder into the site's public root and add, inside `<head>`:
 Adjust the paths for a subfolder. Apple's PNG Web Clip sizes are documented in
 [Configuring Web Applications](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/SafariWebContent/ConfiguringWebApplications/ConfiguringWebApplications.html).
 
-mixos.dev does not use this set yet: the older gradient favicon is outside this source tree. Wiring `docs/_build/gen-site.mix` to copy from here is pending.
+mixviu.ai does not use this set yet: the older gradient favicon is outside this source tree. Wiring `docs/_build/gen-site.mix` to copy from here is pending.

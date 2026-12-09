@@ -46,7 +46,7 @@ on desk.pair desc "Term left, Ced right on the current output and workspace; foc
   end
 end
 
-$apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIXOS")
+$apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIX")
 $icon_ctx = $a.icon_ctx()
 $icon_theme = $a.default_theme()
 $terminal_cmd = "mix:prefix/bin/term --"
@@ -507,7 +507,7 @@ on apps.history desc "local operator history {since?,until?,limit?}: newest N ro
 end
 
 on "apps.reload" desc "rescan the desktop-entry directories now"
-  $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIXOS")
+  $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIX")
   -- Installed/replaced themes must clear cached misses as well as entries.
   $icon_ctx = $a.icon_ctx()
   publish(serve_name() .. ".changed", json_encode({reason: "reload", count: len($apps)}), {command: "apps.changed"})
@@ -523,7 +523,7 @@ on fs.changed
   end
   if $rescan then
     $watches = arm($watches)
-    $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIXOS")
+    $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIX")
     $icon_ctx = $a.icon_ctx()
     publish(serve_name() .. ".changed", json_encode({reason: "watch", count: len($apps)}), {command: "apps.changed"})
   end

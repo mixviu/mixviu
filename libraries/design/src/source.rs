@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Strict-data source envelope and schema-version dispatch.
 
 use std::collections::BTreeMap;
@@ -890,13 +890,35 @@ pub fn parse_design_source(
             "missing design.v1 section",
         )
     })?;
-    let v1 = strict::from_value(v1_value).map_err(|error| {
+    let mut v1: DesignV1Source = strict::from_value(v1_value).map_err(|error| {
         DesignSourceError::new(
             &identity,
             DesignSourceErrorCode::InvalidVersionedSource,
             error.to_string(),
         )
     })?;
+    // Canonicalise only scheme selectors at the read boundary. The authored
+    // source bytes and all arbitrary token names remain unchanged.
+    if let Some(style) = v1.families.style.as_mut()
+        && let Some(old) = style.schemes.remove("mixos")
+    {
+        style.schemes.entry("mix".into()).or_insert(old);
+    }
+    for mode in ["light", "dark"] {
+        if let Some(old) = v1.families.terminal.remove(&format!("mixos.{mode}")) {
+            v1.families
+                .terminal
+                .entry(format!("mix.{mode}"))
+                .or_insert(old);
+        }
+    }
+    for modifier in &mut v1.modifiers {
+        if let Some(name) = modifier.when.get_mut(&ModifierAxis::Scheme)
+            && name == "mixos"
+        {
+            *name = "mix".into();
+        }
+    }
     let legacy = strict::from_value(&value).map_err(|error| {
         DesignSourceError::new(
             &identity,
@@ -969,6 +991,26 @@ design: {
 
     fn parse(source: &str) -> Result<DesignSourceDocument, DesignSourceError> {
         parse_design_source(SourceIdentity::new("test"), source)
+    }
+
+    #[test]
+    fn old_scheme_bindings_and_terminal_keys_keep_their_authored_values() {
+        let current = crate::EMBEDDED_DEFAULT_SOURCE;
+        let old = current
+            .replace("\"mix\":", "\"mixos\":")
+            .replace("mix: ", "mixos: ")
+            .replace("\"mix.light\"", "\"mixos.light\"")
+            .replace("\"mix.dark\"", "\"mixos.dark\"");
+        assert_ne!(old, current);
+        assert_eq!(parse(&old).unwrap().v1, parse(current).unwrap().v1);
+        let old_modifier = MINIMAL.replace(
+            "kind: \"base\",",
+            "kind: \"base\", modifiers: [{when: {scheme: \"mixos\"}}],",
+        );
+        assert_eq!(
+            parse(&old_modifier).unwrap().v1.modifiers[0].when[&ModifierAxis::Scheme],
+            "mix"
+        );
     }
 
     #[test]

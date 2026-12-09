@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SMTP session state machine.
 //!
@@ -1010,8 +1010,7 @@ async fn authenticate(
 fn dummy_bcrypt_hash() -> &'static str {
     static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DUMMY.get_or_init(|| {
-        bcrypt::hash("mixos-timing-equalizer", bcrypt::DEFAULT_COST)
-            .unwrap_or_else(|_| String::new())
+        bcrypt::hash("mix-timing-equalizer", bcrypt::DEFAULT_COST).unwrap_or_else(|_| String::new())
     })
 }
 

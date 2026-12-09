@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Small histories drawn with the newest sample at the right edge.
 //! Painted directly so grids of small histories stay cheap.
 //!

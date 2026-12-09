@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Generic per-interface listener-set manager.
 //!
 //! A [`ListenerSet`] binds N logical listeners — each to one or more
 //! interface addresses — and runs an accept loop per bind. It owns the
-//! cross-cutting concerns every mixos daemon shares: binding specific
+//! cross-cutting concerns every mix daemon shares: binding specific
 //! interfaces (the WG-only-by-construction / explicit-public-opt-in
 //! posture), a TCP-level [`GuardPolicy`], optional TLS termination via
 //! the shared [`SniCertResolver`], connection tagging, and a live

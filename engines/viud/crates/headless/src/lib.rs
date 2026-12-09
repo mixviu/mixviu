@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! headless: viud's render-node backend with a virtual output and no seat.
 //!
 //! GBM/EGL owns only a render node. Frames are full repaints into two

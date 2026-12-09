@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Data tables: a header of sortable, resizable columns over virtualised
 //! one-line rows, with a pager footer, keyboard navigation and a drive
 //! surface for agents. Built on `egui_extras`' table for layout, scrolling

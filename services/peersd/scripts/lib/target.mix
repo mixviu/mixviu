@@ -1,17 +1,17 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- target: which peersd a client on this node talks to. The CLI and the
 -- hooks share it.
 --
 -- $PEERS_TARGET wins (tests run a private peersd). Otherwise
--- $XDG_CONFIG_HOME/mixos/peers.conf.mix may name a hub node, {hub: "NODE"}:
+-- $XDG_CONFIG_HOME/mix/peers.conf.mix may name a hub node, {hub: "NODE"}:
 -- every node but the hub then reaches the hub's peersd as peers.NODE.bus,
 -- so one registry serves a group of nodes. With no conf (or on the hub
 -- itself) the target is this node's own peers service.
 
 fn conf_file()
-  return env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mixos/peers.conf.mix"
+  return env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mix/peers.conf.mix"
 end
 
 -- The hub named in the conf, or "" (no conf, or one that does not parse).

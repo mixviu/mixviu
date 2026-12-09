@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 [Unit]
 RequiresMountsFor=@{var}/webd @{run}/webd
 Description=MixViu web service
-Documentation=https://mixos.dev/webd/
+Documentation=https://mixviu.ai/webd/
 After=network-online.target noded.service
 Wants=network-online.target noded.service
 
@@ -50,8 +50,8 @@ LogRateLimitIntervalSec=30s
 LogRateLimitBurst=10000
 
 # Webd binds the privileged HTTPS port (443). CAP_NET_BIND_SERVICE keeps the
-# unit non-root. TLS keys are shared through the mixos-tls group, so the
-# private key must be root:mixos-tls 0640 and both tls_cert and tls_key must
+# unit non-root. TLS keys are shared through the mix-tls group, so the
+# private key must be root:mix-tls 0640 and both tls_cert and tls_key must
 # be set in the node config. Without both, webd falls back to cleartext HTTP.
 NoNewPrivileges=yes
 ProtectSystem=strict

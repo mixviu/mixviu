@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Validation and normalisation of one value against its [`Kind`]. A value
 //! that passes comes back in canonical form: whole numbers as integers,
 //! colours in lower case.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix agent ...` runs agentd's CLI script (<prefix>/lib/agentd/agent_cli.mix)
 //! with the same binary, passes the arguments through, and returns the
 //! script's own exit code (the CLI uses 2 for "waiting on a human").

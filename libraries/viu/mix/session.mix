@@ -60,7 +60,7 @@ fn session_appearance($values,$app)
     $value=$values["apps."..$app.."."..$key]
     if $value!=nil and not ($key=="contrast" and $out.contrast=="high") then $out[$key]=$value end
   end
-  if contains(["adwaita","breeze","pro","studio","classic","mixos"],$out.scheme) then $out.scheme="mono" end
+  if contains(["adwaita","breeze","pro","studio","classic","mix"],$out.scheme) then $out.scheme="mono" end
   $out.text_scale=$values["apps."..$app..".text_scale"] ?? $values["accessibility.text_scale"] ?? 1
   $out.density=$values["appearance.density"] ?? "comfortable"
   $out.roundness=$values["appearance.roundness"] ?? "round"

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Synthetic key and pointer input for `input.key` and `input.pointer.*`,
 //! through a uinput device of its own, independent of any grab or reader.
 

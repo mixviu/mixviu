@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 {
   "compat": {
     "fallback": [
@@ -125,10 +125,10 @@
       },
       "styles": {},
       "schemes": {
-        "mixos": "adwaita"
+        "mix": "adwaita"
       },
       "terminal": {
-        "mixos.light": {
+        "mix.light": {
           "ansi": [
             "#393a3d",
             "#ff1261",
@@ -151,7 +151,7 @@
           "background": "#0f0d0e",
           "cursor": "invert"
         },
-        "mixos.dark": {
+        "mix.dark": {
           "ansi": [
             "#393a3d",
             "#ff1261",

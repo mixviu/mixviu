@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The standalone `noded` binary, for development builds. The daemon lives in
 //! the `noded` library; the shipped `noded` is the mixd engine's personality.
 

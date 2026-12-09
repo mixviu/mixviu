@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Phase 0 placeholder for the migration tool. The full tool, which
 //! converts a spamlite v0.4.1 database into the maild-bayesian

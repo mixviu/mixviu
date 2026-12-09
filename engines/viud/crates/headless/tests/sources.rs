@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Protocol-level regression for strict per-capture sources, without a GPU.
 use smithay::backend::renderer::{Bind, pixman::PixmanRenderer};
 use smithay::reexports::pixman::{FormatCode, Image};

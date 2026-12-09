@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Stateful IMAP command dispatch. Preserve rev1 response forms until ENABLE
 //! IMAP4rev2, retain the selected mailbox's visible UID order, and keep saved

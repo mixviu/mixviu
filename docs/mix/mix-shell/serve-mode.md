@@ -26,7 +26,7 @@ citizen.mix        -> citizen
 alpha.worker.mix   -> alpha.worker
 ```
 
-A leading `mixos-` prefix is removed from either the explicit name or derived
+A leading `mix-` prefix is removed from either the explicit name or derived
 file stem. Empty names and names beginning with `.` are rejected before the
 broker connection. The broker performs the remaining identifier validation.
 

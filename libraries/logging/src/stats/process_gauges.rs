@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Built-in process gauges (plan §3 "built-in counters" group).
 //!
 //! `update_process_gauges` is invoked at the top of every
 //! `perform_rollup` call (after `rollup_lock` is held) so the
 //! recorder's `built_in_gauges` side map carries fresh readings
-//! for `mixos_process_uptime_seconds`, `mixos_process_memory_kb`,
-//! and `mixos_process_open_fds` whenever a sink reads the
+//! for `mix_process_uptime_seconds`, `mix_process_memory_kb`,
+//! and `mix_process_open_fds` whenever a sink reads the
 //! period.
 //!
 //! # Why a side map (Codex round-5 MAJOR)
@@ -50,24 +50,24 @@ pub(crate) fn update_process_gauges(inner: &Arc<RecorderInner>) {
     g.clear();
 
     let uptime = inner.process_start.elapsed().as_secs_f64();
-    g.insert("mixos_process_uptime_seconds", uptime);
-    fan_to_prometheus(inner, "mixos_process_uptime_seconds", uptime);
+    g.insert("mix_process_uptime_seconds", uptime);
+    fan_to_prometheus(inner, "mix_process_uptime_seconds", uptime);
 
     if let Some(rss_kb) = read_vm_rss_kb() {
         let v = rss_kb as f64;
-        g.insert("mixos_process_memory_kb", v);
-        fan_to_prometheus(inner, "mixos_process_memory_kb", v);
+        g.insert("mix_process_memory_kb", v);
+        fan_to_prometheus(inner, "mix_process_memory_kb", v);
     }
 
     if let Some(open_fds) = count_open_fds() {
         let v = open_fds as f64;
-        g.insert("mixos_process_open_fds", v);
-        fan_to_prometheus(inner, "mixos_process_open_fds", v);
+        g.insert("mix_process_open_fds", v);
+        fan_to_prometheus(inner, "mix_process_open_fds", v);
     }
 
     if let Some(cpu_s) = read_cpu_seconds_total() {
-        g.insert("mixos_process_cpu_seconds_total", cpu_s);
-        fan_to_prometheus(inner, "mixos_process_cpu_seconds_total", cpu_s);
+        g.insert("mix_process_cpu_seconds_total", cpu_s);
+        fan_to_prometheus(inner, "mix_process_cpu_seconds_total", cpu_s);
     }
 }
 
@@ -180,13 +180,13 @@ mod tests {
             .map(|f| f.name.as_str())
             .collect();
         assert!(
-            names.contains(&"mixos_process_uptime_seconds"),
+            names.contains(&"mix_process_uptime_seconds"),
             "uptime gauge missing; saw {names:?}"
         );
         // On non-Linux or sandboxed CI, memory_kb and open_fds may be
         // skipped — the uptime gauge is the only one guaranteed.
         for family in &snap.metrics {
-            if family.name == "mixos_process_uptime_seconds" {
+            if family.name == "mix_process_uptime_seconds" {
                 let series = &family.series[0];
                 if let SeriesValue::Gauge(v) = &series.value {
                     assert!(*v >= 0.0);
@@ -208,7 +208,7 @@ mod tests {
         {
             let mut g = rec.inner.built_in_gauges.lock().unwrap();
             g.insert("ghost_gauge_from_a_prior_period", 999.0);
-            g.insert("mixos_process_uptime_seconds", 0.0);
+            g.insert("mix_process_uptime_seconds", 0.0);
         }
         update_process_gauges(&rec.inner);
         let snap = rec.inner.built_in_gauge_snapshot();
@@ -219,8 +219,7 @@ mod tests {
             "stale gauge from a prior period must not survive the clear"
         );
         assert!(
-            snap.iter()
-                .any(|(n, _)| *n == "mixos_process_uptime_seconds"),
+            snap.iter().any(|(n, _)| *n == "mix_process_uptime_seconds"),
             "uptime must be re-inserted after the clear"
         );
     }

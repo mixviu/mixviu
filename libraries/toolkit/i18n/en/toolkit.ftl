@@ -86,7 +86,7 @@ markdown-image-hover = { $url } (not loaded)
 
 toolkit-theme-breeze = Breeze
 toolkit-theme-adwaita = Adwaita
-toolkit-theme-mixos = MixViu
+toolkit-theme-mix = MixViu
 toolkit-style-breeze = Breeze style
 toolkit-style-adwaita = Adwaita style
 macros-new = New macro…

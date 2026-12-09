@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The decoration engine: chrome styles, the decoration model, layout and
 //! hit-testing. Pure data and maths: it renders nothing and reads no files.
 //!
@@ -455,7 +455,7 @@ mod tests {
             v.push(presets::mac(mode));
             v.push(presets::win11(mode));
             for scheme in Scheme::ALL {
-                v.push(presets::mixos(scheme, mode));
+                v.push(presets::mix(scheme, mode));
             }
         }
         v

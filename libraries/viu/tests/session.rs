@@ -122,7 +122,7 @@ fn session_notice_reports_mode_axis_instead_of_chrome_luminance() {
 #[test]
 fn settings_authority_loss_keeps_the_accepted_palette_and_geometry() {
     let file = toolkit::Theme::embedded();
-    let mut snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":"light","appearance.scheme":"mixos","appearance.density":"compact","appearance.roundness":"square","appearance.font_size":18}}});
+    let mut snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":"light","appearance.scheme":"mix","appearance.density":"compact","appearance.roundness":"square","appearance.font_size":18}}});
     let (accepted, ui) =
         viu::appearance::session_base(&snapshot, "backdrop", &file, &Default::default()).unwrap();
     let ctx = egui::Context::default();

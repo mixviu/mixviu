@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- tools_exec.mix — the DAEMON-SIDE half of the tool registry: the argv templates and the
 -- fail-closed exec preconditions. Lives ONLY on the toolsd node
 -- (/opt/mix/lib/toolsd/lib/tools_exec.mix); webd never sees it.

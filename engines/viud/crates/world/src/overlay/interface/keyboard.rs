@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use model::environment::keybinding::base::{KeyBindings, KeyRow};
 use slots::library::input::keyboard::combo::KeyCombo;
 use slots::library::input::keyboard::format;

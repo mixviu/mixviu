@@ -462,7 +462,7 @@ on email.show
   $token=$event.headers["viu-call"]
   if not viu_reply("hold",$token,{}) then reply(10,json_encode({error_code:"BUSY",message:"Request receipt unavailable"}));return end
   $path=path_join(dirname(script_path()),"desktop-job.mix")
-  send "viu-local" "jobs.start" id="show-"..$compose_ids.mint() owner={desktop:$token} path=$path source=read_file($path) command="job.run" args={comp:env("MIX_COMP_SERVICE","viud"),app_id:"dev.mixos.email",pid:$ctx.pid}
+  send "viu-local" "jobs.start" id="show-"..$compose_ids.mint() owner={desktop:$token} path=$path source=read_file($path) command="job.run" args={comp:env("MIX_COMP_SERVICE","viud"),app_id:"dev.mix.email",pid:$ctx.pid}
   if $rc!=0 then viu_reply("finish",$token,{rc:10,body:{error_code:"SERVER",message:"Desktop worker unavailable"}}) end
   reply(0,"{}")
 end

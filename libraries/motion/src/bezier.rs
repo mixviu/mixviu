@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cubic-bezier timing with CSS semantics. The curve runs from (0,0) to
 //! (1,1); `x1` and `x2` must lie in [0,1] so time never runs backwards, and
 //! `y1` and `y2` may leave [0,1] to overshoot.

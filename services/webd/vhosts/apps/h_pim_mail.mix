@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- h_pim_mail.mix — SHARED SSR webmail READ view for /pim/mail. Defines
 -- pim_mail_main(); the per-vhost stub includes site.conf.mix + lib.mix + this,
 -- then `return pim_mail_main()`. Vhost-agnostic: identity is the maild session,
@@ -1309,7 +1309,7 @@ function m_html_to_text($html)
 end
 
 -- A compact integer-KB size label (no math builtin — truncate the float string at the dot,
--- so it works on whatever mixos-lib-mix webd embeds). "" when size is absent.
+-- so it works on whatever mix-lib-mix webd embeds). "" when size is absent.
 function m_size_kb($n)
   if $n == nil then
     return ""

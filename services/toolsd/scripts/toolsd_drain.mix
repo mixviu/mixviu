@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- toolsd_drain.mix — the toolsd DRAIN: claim a tool run, execute it, report the output.
 --
 -- Runs as the UNPRIVILEGED `toolsd` user under a systemd oneshot (flock'd), woken

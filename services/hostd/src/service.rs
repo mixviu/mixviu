@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command table and dispatch. Every command is closed and typed: no command runs
 //! a caller-supplied command, script or shell string.
 use crate::{

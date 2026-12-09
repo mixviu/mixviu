@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `BusCallHandler` seam (`bus_call`). Mirrors the `JmapHandler` /
 //! `DbHandler` host-seam pattern: a stub handler is injected, the `bus_call`
 //! builtin dispatches to it with the command + args, and the

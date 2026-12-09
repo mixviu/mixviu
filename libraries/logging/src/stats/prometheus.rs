@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Redaction-first Prometheus child recorder (plan §3.3.2 + §8.1).
 //!
 //! `PrometheusChild` wraps a `metrics-exporter-prometheus`
@@ -180,7 +180,7 @@ impl PrometheusChild {
 
     /// Fan an internal recorder-owned gauge write to the Prometheus
     /// child. Used by `process_gauges::update_process_gauges` for the
-    /// built-in `mixos_process_*` gauges, which live in a recorder
+    /// built-in `mix_process_*` gauges, which live in a recorder
     /// side map (not the `metrics::Registry`) so the public
     /// `register_gauge` fan-out path never sees them. Re-registering
     /// the gauge per period is correct because the underlying

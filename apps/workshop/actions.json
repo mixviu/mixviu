@@ -201,7 +201,7 @@
     "checked": false,
     "class": "intent",
     "enabled": true,
-    "id": "view.theme.mixos",
+    "id": "view.theme.mix",
     "label": "MixViu",
     "menu": "View",
     "reason": null,

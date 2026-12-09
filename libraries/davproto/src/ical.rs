@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! JSCalendar (RFC 8984) → iCalendar VEVENT (RFC 5545) emit.
 //!
@@ -19,7 +19,9 @@ use icalendar::{
 /// lossless round-trip (alarms, RRULE, X-props the v1 mapper doesn't
 /// model survive); JSCalendar objects created via JMAP have no such key
 /// and are emitted from their fields.
-pub const RAW_ICAL_KEY: &str = "mixos:rawICalendar";
+pub const RAW_ICAL_KEY: &str = "mix:rawICalendar";
+/// Previous storage spelling, accepted by readers during the rename.
+pub const LEGACY_ICAL_KEY: &str = "mixos:rawICalendar";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -29,7 +31,10 @@ pub const RETIRED_ICAL_KEY: &str = "cosmix:rawICalendar";
 /// Read the verbatim representation, rejecting retired keys before any fallback.
 pub fn raw_ical(data: &serde_json::Value) -> anyhow::Result<Option<&str>> {
     crate::validate_raw_keys(data)?;
-    Ok(data.get(RAW_ICAL_KEY).and_then(|v| v.as_str()))
+    Ok(data
+        .get(RAW_ICAL_KEY)
+        .or_else(|| data.get(LEGACY_ICAL_KEY))
+        .and_then(|v| v.as_str()))
 }
 
 /// Build a single-VEVENT `VCALENDAR` string from an event's indexed
@@ -82,7 +87,7 @@ pub fn event_to_ics(
 
     let mut cal = Calendar::new();
     cal.push(event);
-    cal.name("MixOS");
+    cal.name("Mix");
     Ok(cal.done().to_string())
 }
 

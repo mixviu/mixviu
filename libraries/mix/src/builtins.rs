@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::builtin_table;
 use crate::contract;
 use crate::error::{MixError, MixResult};
@@ -4946,7 +4946,7 @@ pub mod owned_spawns {
     /// the creating THREAD and the registry is process-wide, so the facility
     /// is only sound when a host owns a long-lived evaluator thread and sweeps
     /// on it. Embedders that evaluate on pooled threads (tokio
-    /// `spawn_blocking` in webd, mixos-mcp, mixos-claud) never call
+    /// `spawn_blocking` in webd, mix-mcp, mix-claud) never call
     /// [`enable`]; there a pool thread retiring would SIGKILL a helper while
     /// the daemon lives, and one request's sweep would end another's helpers.
     static HOST: std::sync::OnceLock<std::thread::ThreadId> = std::sync::OnceLock::new();
@@ -17452,7 +17452,7 @@ fn builtin_project_info(args: Vec<Value>) -> MixResult<Option<Value>> {
         .or_else(|| {
             std::env::var("HOME")
                 .ok()
-                .map(|h| format!("{h}/Projects/mixos"))
+                .map(|h| format!("{h}/Projects/mix"))
         })
         .unwrap_or_else(|| ".".to_string());
     let src = std::path::Path::new(&root).join("src");
@@ -19895,7 +19895,7 @@ fn builtin_url_parse(args: Vec<Value>) -> MixResult<Option<Value>> {
 
 // --- URL percent-coding (always available; no `url` crate) ---
 //
-// Hand-rolled so a build without the `url` feature (e.g. mixos-webd's
+// Hand-rolled so a build without the `url` feature (e.g. mix-webd's
 // `json`-only mix) can still decode form/query input and
 // encode output. Operates on bytes and returns UTF-8 lossily — correct
 // for the ASCII-dominant form/query case and never panics on a stray
@@ -22853,7 +22853,7 @@ fn builtin_http_post_multipart(args: Vec<Value>) -> MixResult<Option<Value>> {
 
     // Boundary: unique enough per call without crypto randomness.
     let boundary = format!(
-        "----mixos-{}",
+        "----mix-{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -31409,12 +31409,12 @@ mod sqlopen_mode_tests {
 // map ready to write to disk + paste into a DNS TXT record:
 //   {algorithm, private_pem, public_b64, dns_txt_record}
 //
-// Uses `mail-auth` directly rather than `mixos-maild-auth::keygen`
-// to avoid a cargo dep cycle (mixos-maild-auth ↔ mix via
-// optional mixos-lib-client → mixos-lib-config → mix
+// Uses `mail-auth` directly rather than `mix-maild-auth::keygen`
+// to avoid a cargo dep cycle (mix-maild-auth ↔ mix via
+// optional mix-lib-client → mix-lib-config → mix
 // edges; cargo's cycle check is feature-blind across optional deps).
 // The PEM envelope + DNS record shape is intentionally identical to
-// `mixos-maild-auth::keygen` so files generated here load straight
+// `mix-maild-auth::keygen` so files generated here load straight
 // into `MailAuthSigner` via `PrivateKeyDer::from_pem_slice`.
 
 #[cfg(feature = "dkim")]
@@ -31437,7 +31437,7 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
         "rsa" => {
             // Default 2048; second arg overrides. Cap at 4096 to keep
             // a single keygen well under a second; refuse < 1024 to
-            // match mixos-maild-auth::keygen's floor (anything weaker
+            // match mix-maild-auth::keygen's floor (anything weaker
             // is rejected by modern receivers anyway).
             let bits = if args.len() >= 2 {
                 let n =
@@ -31523,7 +31523,7 @@ fn builtin_dkim_keygen(args: Vec<Value>) -> MixResult<Option<Value>> {
 /// Wrap DER bytes in a 64-char-wrapped PEM envelope matching OpenSSL's
 /// output. `label` is the `-----BEGIN <label>-----` content (e.g.
 /// `"RSA PRIVATE KEY"` for PKCS1, `"PRIVATE KEY"` for PKCS8). Must
-/// stay byte-identical to `mixos-maild-auth::keygen::pem_encode` so
+/// stay byte-identical to `mix-maild-auth::keygen::pem_encode` so
 /// files produced here re-load via the same PEM decoder path.
 #[cfg(feature = "dkim")]
 fn dkim_pem_encode(label: &str, der: &[u8]) -> String {
@@ -38481,7 +38481,7 @@ mod bytes_tests {
 
     /// clean_urls (GitHub Pages parity): /foo serves /foo.html when the
     /// pre-rendered page exists — the fix for a stub/page-per-route site
-    /// like mixos.dev, distinct from and tried before the SPA shell.
+    /// like mixviu.ai, distinct from and tried before the SPA shell.
     #[test]
     fn http_serve_clean_urls_resolves_dot_html() {
         let dir = std::env::temp_dir().join(format!("mix-http-clean-{}", std::process::id()));

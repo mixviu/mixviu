@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compositor-owned edge dwell. Clients never arbitrate its deadline or verdict.
 use crate::state::Loop;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;

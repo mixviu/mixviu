@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::wire::color::{
     ImageDescData, ParamsState, chromaticity, output_description, preferred, primaries_from,
     send_info, send_ready, set_pending_color, track_feedback, track_output, transfer_from, wenum,

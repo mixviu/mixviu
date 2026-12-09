@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- dlna_test: dlnad's wire formats, offline. Builds a fixture media tree and
 -- drives lib/dlna.mix and lib/http.mix directly: Browse (children, paging,
 -- metadata, hidden and unknown files, subtitles, bad ids), SOAP parsing and

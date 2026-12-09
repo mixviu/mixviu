@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The Theme menu every app can add ([`Registry::theme_menu`]): a "Theme"
 //! submenu of choice commands that picks the window's scheme, style, mode
 //! and framing directly, each group ticking its current entry.
@@ -40,7 +40,7 @@ pub const fn scheme_id(scheme: Scheme) -> &'static str {
         Scheme::Classic => "view.theme.classic",
         Scheme::Breeze => "view.theme.breeze",
         Scheme::Adwaita => "view.theme.adwaita",
-        Scheme::Mixos => "view.theme.mixos",
+        Scheme::Mix => "view.theme.mix",
     }
 }
 
@@ -57,7 +57,7 @@ const fn scheme_label(scheme: Scheme) -> &'static str {
         Scheme::Classic => "toolkit-theme-classic",
         Scheme::Breeze => "toolkit-theme-breeze",
         Scheme::Adwaita => "toolkit-theme-adwaita",
-        Scheme::Mixos => "toolkit-theme-mixos",
+        Scheme::Mix => "toolkit-theme-mix",
     }
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The derivation's primitives (spec §4.1): `Ramp`, `Idx`, `Surface`,
 //! `Small`, `Text`, the non-standard `Over` and WCAG contrast. Colours are
 //! gamma-encoded sRGB with straight alpha; lightness is OKLab, converted

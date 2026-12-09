@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 mod acme_provisioner;
 mod blob_lane;
 mod blob_reference;
@@ -473,7 +473,7 @@ pub(crate) struct VhostState {
     docs_dir: Option<PathBuf>,
     /// DEV-ONLY auto-session identity, from `[[webd.vhost]] dev_session_*`.
     /// `Some` ⇒ on a non-external listener, a request with no valid
-    /// `mixos_session` cookie is treated as this maild identity (Basic auth
+    /// `mix_session` cookie is treated as this maild identity (Basic auth
     /// to maild for `jmap()`). `None` for every non-dev vhost. The HARD gate
     /// is the per-request `!scope.external` check in `serve_static`; as
     /// defense-in-depth `resolve_node_state` additionally refuses at startup
@@ -643,11 +643,11 @@ mod schema_and_path_tests {
         // produce the same key (so the uniqueness check catches the alias) —
         // including a `..` in the non-existent tail.
         let base = std::env::temp_dir();
-        let a = base.join("mixos_dbkey_test/db.sqlite");
-        let b = base.join("mixos_dbkey_test/missing/../db.sqlite");
-        std::fs::create_dir_all(base.join("mixos_dbkey_test")).unwrap();
+        let a = base.join("mix_dbkey_test/db.sqlite");
+        let b = base.join("mix_dbkey_test/missing/../db.sqlite");
+        std::fs::create_dir_all(base.join("mix_dbkey_test")).unwrap();
         assert_eq!(canonical_db_key(&a), canonical_db_key(&b));
-        std::fs::remove_dir_all(base.join("mixos_dbkey_test")).ok();
+        std::fs::remove_dir_all(base.join("mix_dbkey_test")).ok();
     }
 }
 
@@ -925,13 +925,13 @@ struct NodeState {
     /// runtime state, shared across runtimes via the `Arc`. See [`login_throttle`].
     login_throttle: Arc<login_throttle::ThrottleMap>,
     /// P3 — email-2FA in-flight second factors, keyed by an opaque pending-id
-    /// (the HttpOnly `mixos_login_pending` cookie). Holds the live maild bearer
+    /// (the HttpOnly `mix_login_pending` cookie). Holds the live maild bearer
     /// and the emitted code's hash until the second factor passes. Ephemeral
     /// runtime state, shared across runtimes via the `Arc`. See [`login_pending`].
     login_pending: Arc<login_pending::PendingMap>,
     /// SSR PIM Phase 2 — per-node AEAD sealer for stateless session
     /// cookies. The `/auth/login` handler seals a maild bearer token into
-    /// the `mixos_session` cookie; `serve_static`'s `jmap()` seam
+    /// the `mix_session` cookie; `serve_static`'s `jmap()` seam
     /// unseals it to authorise SSR page navigations. Loaded (or
     /// generated) from `/var/lib/mix/webd/session.key` on the serving
     /// node; an ephemeral key on the bootstrap / test fixtures (which
@@ -2432,7 +2432,7 @@ fn init_db(path: &std::path::Path) -> Result<()> {
 /// CSRF uses the double-submit pattern: the request must carry an
 /// `X-CSRF-Token` header equal to the session-bound token (the JSON API
 /// has no form field to carry it, unlike `logout_post`). The browser
-/// sends the `mixos_session` cookie automatically, so the header — which
+/// sends the `mix_session` cookie automatically, so the header — which
 /// a cross-origin attacker cannot read or set to the victim's token — is
 /// the CSRF defence. Compared in constant time via `session::csrf_eq`.
 /// CMS role rank from the unified maild session via the per-vhost `users`
@@ -4121,7 +4121,7 @@ async fn serve_static(
         // (symlinks from public/ aside; see derive_handler_root).
         let handler_root = mix_handler::derive_handler_root(&vhost.www_dir);
         // CSRF defence for state-changing SSR handler requests (Codex D8 #1,
-        // mixos-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
+        // mix-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
         // fleet regression). `SameSite=Lax` on the session cookie does NOT block a
         // same-SITE cross-ORIGIN POST — a sibling `*.registrable` vhost (or any
         // co-hosted subdomain) can auto-submit a form to this vhost and ride the
@@ -4244,7 +4244,7 @@ async fn serve_static(
         let db = if m.wants_db { vhost.db.clone() } else { None };
         // `jmap`: the vhost's maild upstream + the bearer token unsealed
         // from the session cookie (Phase 2). The SSR `jmap()` seam
-        // authorises from the sealed `mixos_session` cookie ONLY — never
+        // authorises from the sealed `mix_session` cookie ONLY — never
         // a forwarded `Authorization` header (the `/jmap` reverse-proxy
         // keeps that client-side path; a same-site browser POST must not
         // gain maild authority just by riding the cookie). A page
@@ -4399,7 +4399,7 @@ async fn serve_static(
             .await
         };
         // The double-submit CSRF token to inject as `$CSRF` and mirror into the
-        // readable `mixos_csrf` cookie, so a Mix-rendered form (the login modal, the
+        // readable `mix_csrf` cookie, so a Mix-rendered form (the login modal, the
         // logout form, any future form) can embed a hidden field that matches what Rust
         // will check. CSRF *generation* stays Rust-owned (OsRng); the handler only
         // *consumes* the value, and the double-submit *check* stays in the Rust
@@ -4633,6 +4633,14 @@ fn redirect_with_cookies(location: &str, cookies: &[String]) -> Response {
         .header(axum::http::header::LOCATION, location);
     for c in cookies {
         b = b.header(axum::http::header::SET_COOKIE, c);
+        if let Some(tail) = c.strip_prefix("mix_")
+            && let Some((name, _)) = tail.split_once('=')
+        {
+            b = b.header(
+                axum::http::header::SET_COOKIE,
+                clear_cookie(&format!("mixos_{name}"), name != "csrf"),
+            );
+        }
     }
     b.body(Body::empty())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -6273,6 +6281,10 @@ fn build_per_vhost_router(node: Arc<NodeState>) -> Router {
             "/_mixos/assets/{set_id}/{*path}",
             axum::routing::get(shared_assets::serve),
         )
+        .route(
+            "/_mix/assets/{set_id}/{*path}",
+            axum::routing::get(shared_assets::serve),
+        )
         .fallback(serve_static)
         // Inner layer: records the response status against the per-vhost
         // counters. The `Extension<Arc<VhostState>>` it pulls is injected
@@ -6818,7 +6830,7 @@ impl QueryRowOptional for Result<Post, rusqlite::Error> {
 /// (`vhosts_namespace.rs::spec`), so `Remove` follows the pre-get +
 /// `if_version` shape the substrate requires:
 /// substrate enforces `if_version` BEFORE row existence
-/// (`mixos-lib-props-store/src/runtime.rs`), so a naive
+/// (`mix-lib-props-store/src/runtime.rs`), so a naive
 /// delete-without-`if_version` fails for both existing AND missing
 /// rows.
 async fn run_vhost_cli(action: VhostAction) -> Result<()> {
@@ -8865,9 +8877,9 @@ mod vhost_tests {
     //! - **E**: Legacy compat + LE-only enforcement on the legacy pair.
     //!
     //! Rejection-class chains are rcgen-synthesised at test time
-    //! (same approach as `mixos-lib-daemon/tests/le_validator.rs`).
+    //! (same approach as `mix-lib-daemon/tests/le_validator.rs`).
     //! The acceptance-class chain is the real LE-issued fixture
-    //! committed under `mixos-lib-daemon/tests/fixtures/` — relative
+    //! committed under `mix-lib-daemon/tests/fixtures/` — relative
     //! `include_bytes!` keeps the fixture in one place.
     use super::*;
 
@@ -8919,7 +8931,7 @@ mod vhost_tests {
         unix(2026, time::Month::May, 15)
     }
 
-    // ── rcgen helpers (mirrors mixos-lib-daemon's helpers) ─────────
+    // ── rcgen helpers (mirrors mix-lib-daemon's helpers) ─────────
 
     fn synth_selfsigned_pem(cn: &str, sans: &[&str]) -> Vec<u8> {
         let key = KeyPair::generate().expect("rcgen keypair");
@@ -10157,8 +10169,8 @@ vhost: [
         let td = TempDir::new().unwrap();
         let www = mkdir(&td, "www");
         let pem = synth_chain_pem(
-            "MixOS Internal Root CA",
-            "MixOS Internal Issuing CA",
+            "Mix Internal Root CA",
+            "Mix Internal Issuing CA",
             "internal.example",
             &["internal.example"],
         );
@@ -11684,7 +11696,7 @@ mod jmap_proxy_tests {
             .method("POST")
             .uri("/jmap")
             .header("authorization", "Bearer tok")
-            .header("cookie", "mixos_session=secret")
+            .header("cookie", "mix_session=secret")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"using":[],"methodCalls":[]}"#))
             .unwrap();

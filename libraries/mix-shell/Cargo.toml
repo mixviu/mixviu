@@ -65,7 +65,7 @@ serde_json.workspace = true
 glob = "0.3"
 indexmap = "2"
 tracing = "0.1"
-# `mix man` resolves the canonical manual from mixos.dev. This matches
+# `mix man` resolves the canonical manual from mixviu.ai. This matches
 # mix's existing ureq 2 dependency, so Cargo unifies the HTTP/TLS
 # stack rather than adding another client.
 ureq = "2"
@@ -98,7 +98,7 @@ tracing-log = "0.2"
 tracing-subscriber.workspace = true
 # Property-based testing for the shell-dispatch tokenizer (P0 of the mix
 # tokenizer fuzz/property corpus — see _doc/planned/mix-tokenizer-fuzz-corpus.md
-# in the mixos hub). Test-only; never linked into the shipped binary.
+# in the mix hub). Test-only; never linked into the shipped binary.
 proptest = "1"
 tempfile = "3"
 test-broker = { path = "../../libraries/test-broker" }

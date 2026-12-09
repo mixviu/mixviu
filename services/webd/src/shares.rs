@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Public-share management and bounded password work. Bus callers are mesh-trusted;
 //! HTTP callers can create only paths beneath their session account's configured root.
 use crate::{NodeState, VhostState, blob_lane, blob_reference, file_share, session};
@@ -1477,7 +1477,7 @@ pub(crate) mod tests {
                 .header("content-type", "application/json")
                 .header(
                     "cookie",
-                    format!("mixos_session={}", cookie(&node, kind, epoch)),
+                    format!("mix_session={}", cookie(&node, kind, epoch)),
                 )
                 .header("x-csrf-token", csrf)
                 .body(axum::body::Body::from(r#"{"rel_path":"file"}"#))

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.4.0
 -- releases: the logic behind releasesd and the `releases` CLI. Follows the
 -- GitHub repositories in a catalogue, compares the installed version with the
@@ -30,7 +30,7 @@
 --   <root>/opt/<app>/current         symlink to the active version
 --   <root>/opt/<app>/meta.json       name, repo, version, previous
 --   <root>/opt/<app>/.verified-<v>.json   the proof of each managed version
---   <share>/mixos/releases/<app>.links.json   what was made in this target
+--   <share>/mix/releases/<app>.links.json   what was made in this target
 
 -- App names and versions become path components: keep them boring.
 $NAME_RE = "^[a-z0-9][a-z0-9-]{0,63}$"
@@ -91,13 +91,17 @@ fn desktop_arg($s)
 end
 
 -- Load and check a catalogue document. A missing file is an empty catalogue.
--- With no catalogue file, MixOS follows its own releases (release.yml in
+-- With no catalogue file, Mix follows its own releases (release.yml in
 -- markc/mixos): the desktop and the headless services, one tarball each.
 -- A catalogue file replaces this list; keep these entries in it to keep them.
 $DEFAULT_APPS = [
-  {name: "mixos-desktop", repo: "markc/mixos", tag_prefix: "mixos-desktop-v", category: "mixos-desktop"},
-  {name: "mixos-server", repo: "markc/mixos", tag_prefix: "mixos-server-v", category: "mixos-server"}
+  {name: "mix-desktop", repo: "markc/mixos", tag_prefix: "mixos-desktop-v", category: "mix-desktop"},
+  {name: "mix-server", repo: "markc/mixos", tag_prefix: "mixos-server-v", category: "mix-server"}
 ]
+
+fn category_name($name)
+  return if $name == "mixos-desktop" then "mix-desktop" elif $name == "mixos-server" then "mix-server" else $name end
+end
 
 fn load_catalogue($path)
   if not is_file($path) then return $DEFAULT_APPS end
@@ -110,19 +114,21 @@ fn load_catalogue($path)
   if type($categories) != "map" then raise("CATALOGUE", $path .. ": categories must be a map") end
   for $category in keys($categories)
     $label = $categories[$category]
-    if not contains(["mixos-desktop", "mixos-server", "creative", "other"], $category) or type($label) != "string" or trim($label) == "" or len($label) > 64 or re_match($label, "[\\x00-\\x1f\\x7f]") then
+    if not contains(["mix-desktop", "mix-server", "creative", "other"], category_name($category)) or type($label) != "string" or trim($label) == "" or len($label) > 64 or re_match($label, "[\\x00-\\x1f\\x7f]") then
       raise("CATALOGUE", $path .. ": categories need supported group keys and non-empty labels of at most 64 characters without control characters")
     end
+    if category_name($category) != $category and $categories[category_name($category)] == nil then $categories[category_name($category)] = $label end
   end
   $out = []
   for $a in $doc.apps
     if type($a) != "map" or not valid_name($a.name) or type($a.repo) != "string" or not re_match($a.repo, $REPO_RE) then
       raise("CATALOGUE", $path .. ": each app needs a name matching " .. $NAME_RE .. " and a repo owner/name: " .. json_encode($a))
     end
+    if $a.category != nil then $a.category = category_name($a.category) end
     if $a.asset != nil and type($a.asset) != "string" then raise("CATALOGUE", $path .. ": " .. $a.name .. ".asset must be a regex string") end
     if $a.tag_prefix != nil and (not valid_tag($a.tag_prefix)) then raise("CATALOGUE", "invalid tag_prefix") end
-    if $a.category != nil and not contains(["mixos-desktop", "mixos-server", "creative", "other"], $a.category) then
-      raise("CATALOGUE", $path .. ": " .. $a.name .. ".category must be mixos-desktop, mixos-server, creative or other")
+    if $a.category != nil and not contains(["mix-desktop", "mix-server", "creative", "other"], $a.category) then
+      raise("CATALOGUE", $path .. ": " .. $a.name .. ".category must be mix-desktop, mix-server, creative or other")
     end
     if $a.signer != nil and (type($a.signer) != "string" or not re_match($a.signer, "^[0-9A-Fa-f]{40}$")) then
       raise("CATALOGUE", $path .. ": " .. $a.name .. ".signer must be an OpenPGP primary key fingerprint (40 hex digits)")
@@ -190,8 +196,8 @@ end
 -- Environment: MIX_RELEASESD_ROOT (~/.local), MIX_RELEASESD_VIEW (the root
 -- as the apps will see it, for installs into a container; default the root),
 -- MIX_RELEASESD_SHARE (<root>/share), MIX_RELEASESD_BIN (<root>/bin),
--- MIX_RELEASESD_CATALOGUE ($XDG_CONFIG_HOME/mixos/releases.mx),
--- MIX_RELEASESD_STATE ($XDG_STATE_HOME/mixos/releases), MIX_RELEASESD_API
+-- MIX_RELEASESD_CATALOGUE ($XDG_CONFIG_HOME/mix/releases.mx),
+-- MIX_RELEASESD_STATE ($XDG_STATE_HOME/mix/releases), MIX_RELEASESD_API
 -- (https://api.github.com; tests point it at a local server), GITHUB_TOKEN.
 -- (Not named context(): `mix --serve` has a builtin of that name, and it
 -- wins even over a module member call; see TODO-mix.)
@@ -207,8 +213,8 @@ fn new_context($over)
     view_opt: ($over.view ?? _env_or("MIX_RELEASESD_VIEW", $root)) .. "/opt",
     share_dir: $over.share ?? _env_or("MIX_RELEASESD_SHARE", _default_share($over, $root)),
     bin_dir: $over.bin ?? _env_or("MIX_RELEASESD_BIN", $root .. "/bin"),
-    state_dir: $over.state ?? _env_or("MIX_RELEASESD_STATE", $state_home .. "/mixos/releases"),
-    catalogue_path: $over.catalogue ?? _env_or("MIX_RELEASESD_CATALOGUE", $config_home .. "/mixos/releases.mx"),
+    state_dir: $over.state ?? _env_or("MIX_RELEASESD_STATE", $state_home .. "/mix/releases"),
+    catalogue_path: $over.catalogue ?? _env_or("MIX_RELEASESD_CATALOGUE", $config_home .. "/mix/releases.mx"),
     api: $over.api ?? _env_or("MIX_RELEASESD_API", "https://api.github.com"),
     arch: $arch,
     arch_re: if $arch == "x86_64" then "(x86_64|amd64|x64)" elif $arch == "aarch64" then "(aarch64|arm64)" else $arch end,
@@ -233,7 +239,7 @@ fn selected($ctx, $names)
 end
 
 fn _api_headers($ctx)
-  $h = {"Accept": "application/vnd.github+json", "User-Agent": "mixos-releasesd", "X-GitHub-Api-Version": "2022-11-28"}
+  $h = {"Accept": "application/vnd.github+json", "User-Agent": "mix-releasesd", "X-GitHub-Api-Version": "2022-11-28"}
   -- The token only ever goes to GitHub itself, never to an overridden API base.
   if $ctx.token != nil and $ctx.api == "https://api.github.com" then $h["Authorization"] = "Bearer " .. $ctx.token end
   return $h
@@ -504,7 +510,7 @@ fn _flip_current($appdir, $version)
 end
 
 fn manifest_path($ctx, $app)
-  return $ctx.share_dir .. "/mixos/releases/" .. $app.name .. ".links.json"
+  return $ctx.share_dir .. "/mix/releases/" .. $app.name .. ".links.json"
 end
 
 -- A manifest entry is used only if it names a path inside this target.
@@ -797,7 +803,7 @@ end
 -- by a random id kept in its own storage, never by its path: two mount
 -- namespaces can show different directories under the same path.
 fn _target_id_path($ctx)
-  return $ctx.share_dir .. "/mixos/releases/.target-id"
+  return $ctx.share_dir .. "/mix/releases/.target-id"
 end
 
 fn target_id($ctx, $create)
@@ -814,7 +820,7 @@ end
 
 -- Locks, always taken in this order: the installation (<opt>/.releases.lock,
 -- shared by every target using that opt, whatever its state directory),
--- then the target (<share>/mixos/releases/.lock).
+-- then the target (<share>/mix/releases/.lock).
 --   install, update, rollback, remove: both, or BUSY.
 --   link: the target, plus the installation when it can be opened; through a
 --   read-only opt it cannot, and the link then only reconciles its own links
@@ -822,7 +828,7 @@ end
 -- Returns {held, opt_locked}; the caller sets $ctx.opt_locked and calls
 -- release(held) when done.
 fn lock_paths($ctx)
-  return {install: $ctx.opt_dir .. "/.releases.lock", target: $ctx.share_dir .. "/mixos/releases/.lock"}
+  return {install: $ctx.opt_dir .. "/.releases.lock", target: $ctx.share_dir .. "/mix/releases/.lock"}
 end
 
 fn acquire($ctx, $cmd, $wait)

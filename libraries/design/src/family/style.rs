@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The style family: how application chrome is shaped, as one closed set of
 //! typed tokens. The chrome family says which colours the chrome is; a style
 //! says which forms it takes (tab strips or cards, checkboxes or switches,
@@ -1426,7 +1426,7 @@ mod tests {
                 Scheme::Studio => studio(),
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
-                Scheme::Adwaita | Scheme::Mixos => adwaita(),
+                Scheme::Adwaita | Scheme::Mix => adwaita(),
                 _ => adwaita(),
             };
             for mode in Mode::ALL {

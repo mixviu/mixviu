@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shared retained image-fill with original-pixel placement and crossfade.
 //! Composition/placement follow the pinned native toolkit raster contract.
 use crate::{

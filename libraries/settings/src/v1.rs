@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The frozen format-4 settings path: today's typed [`Desktop`] record, its
 //! write vocabulary ([`patch`] and its setter), its hand-written validation
 //! (in [`resolve_with_embedded_and_accents`]) and [`describe`].
@@ -647,12 +647,12 @@ mod tests {
     #[test]
     fn the_derived_scheme_is_not_writable_in_format_4() {
         let mut profile = Desktop::default();
-        profile.appearance.scheme = "mixos".into();
+        profile.appearance.scheme = "mix".into();
         let mut app = Desktop::default();
         app.apps.insert(
             "term".into(),
             crate::AppOverride {
-                scheme: Some("mixos".into()),
+                scheme: Some("mix".into()),
                 ..Default::default()
             },
         );

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Syntax highlighting for MixViu text editors: msedit's `lsh` — a small
 //! compiler from `definitions/*.lsh` to bytecode plus a line-oriented runtime
 //! — vendored from microsoft/edit@826b4c0 (MIT; `vendor/README.md`), with a
@@ -15,7 +15,7 @@
 //!   (1024, pinned in every profile — upstream used 16 under
 //!   `debug_assertions`) so random seeks cost at most one interval.
 //! - **Line numbers are 1-based** everywhere in this API, like
-//!   `mixos-edit-core` and the `edit` wire.
+//!   `mix-edit-core` and the `edit` wire.
 //! - No mutable statics anywhere in this crate or its vendored dependencies.
 
 pub mod cache;
@@ -63,7 +63,7 @@ pub mod compiler {
 
     const HEADER: &str = "\
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compiled lsh definitions: bytecode, strings, charsets, the language table
 //! and file associations.
 //!
@@ -118,7 +118,7 @@ pub mod compiler {
 /// A text store the highlighter can read from: returns the contiguous bytes
 /// starting at `offset` up to some chunk boundary (empty at/after the end).
 /// A line may span several chunks; the highlighter assembles it. Unlike
-/// `mixos-edit-core`'s measurement adapter, chunks may split grapheme
+/// `mix-edit-core`'s measurement adapter, chunks may split grapheme
 /// clusters — lsh works on bytes.
 pub trait LineSource {
     fn read_forward(&self, offset: usize) -> &[u8];

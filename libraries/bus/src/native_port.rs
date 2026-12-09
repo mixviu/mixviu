@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed calls to a local Bus port over a Unix socket.
 use crate::{PortReply, RC_ERROR, bus};
 use anyhow::Result;

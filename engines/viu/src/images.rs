@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Prepare small scene icons before drawing. Rasters are decoded here, before
 //! the pass that draws them, so the first frame already has pixels and
 //! dimensions; SVGs keep their bytes and are rasterised at the size they are
@@ -223,7 +223,7 @@ pub(crate) fn prepare(
 fn owned_icon(path: &Path) -> Option<viu::icons::Icon> {
     let context = path.parent()?;
     if context.parent()?.file_name()? != "scalable"
-        || context.parent()?.parent()?.file_name()? != "mixos"
+        || context.parent()?.parent()?.file_name()? != "mix"
         || context.parent()?.parent()?.parent()?.file_name()? != "icons"
     {
         return None;
@@ -587,7 +587,7 @@ mod tests {
     fn only_owned_manifest_aliases_take_stroke() {
         assert_eq!(
             owned_icon(Path::new(
-                "/usr/share/icons/mixos/scalable/status/notifications-symbolic.svg"
+                "/usr/share/icons/mix/scalable/status/notifications-symbolic.svg"
             )),
             Some(viu::icons::Icon::Bell)
         );
@@ -599,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             owned_icon(Path::new(
-                "/usr/share/icons/mixos/scalable/actions/window-close-symbolic.svg"
+                "/usr/share/icons/mix/scalable/actions/window-close-symbolic.svg"
             )),
             None
         );
@@ -765,7 +765,7 @@ citizen: test
 ```mix
 root: {widget: "column", children: ["apps"]}
 apps: {widget: "list", row: "app", row_height: 31, rows: [
-  {id: "dev.mixos.media.desktop", cells: []},
+  {id: "dev.mix.media.desktop", cells: []},
   {id: "bssh.desktop", cells: []},
   {id: "bvnc.desktop", cells: []},
   {id: "avahi-discover.desktop", cells: []}
@@ -796,7 +796,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "empty sources must not bypass recovery"
         );
         for id in [
-            "dev.mixos.media.desktop",
+            "dev.mix.media.desktop",
             "bssh.desktop",
             "bvnc.desktop",
             "avahi-discover.desktop",

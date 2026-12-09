@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The HDR composite's encode stage as a scene element, so an HDR output hands
 //! the scanout compositor the same element type an SDR output does. It draws
 //! through `SceneDispatch::draw_hdr_encode` (GLES only; blank elsewhere).

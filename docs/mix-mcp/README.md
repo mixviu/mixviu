@@ -11,7 +11,7 @@ Paths are resolved by `paths`; no installation path or setting value is
 compiled into this adapter. Script execution uses the prefix's `bin/mix`.
 
 `mix-mcp` is an MCP stdio server for agents. Install the binary at
-`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mixos` at cutover:
+`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mix` at cutover:
 renaming it changes every `mcp__<key>__*` permission rule.
 
 ## Connection
@@ -57,7 +57,7 @@ reconnecting.
 ```json
 {
   "mcpServers": {
-    "mixos": {
+    "mix": {
       "command": "<prefix>/bin/mix-mcp",
       "env": {
         "MIX_NODED_URL": "ws://192.0.2.10:4200/ws",
@@ -71,7 +71,7 @@ reconnecting.
 
 ## Tools
 
-With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code.
+With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 
 - `bus_call`, `bus_list_services`, `bus_node_info`, `bus_list_peers`, `noded_ping`
   (`bus_list_peers` leaves retired mesh members out unless `include_retired: true`)

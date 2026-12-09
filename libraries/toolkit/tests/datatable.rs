@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The data table driven through kittest: a header click sorts, a row
 //! click selects and hands the table the keyboard, the arrows move the
 //! selection and Enter activates, the pager pages, and the rows are

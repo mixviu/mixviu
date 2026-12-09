@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- wlcs v1.8.1: isolate each case so a protocol abort cannot hide later tests.
 -- Run from the repository root. This gate never builds or installs anything.
 -- mix engines/viud/tests/wlcs_gate.mix --wlcs /build/wlcs/build/wlcs

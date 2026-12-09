@@ -113,7 +113,7 @@ end
 fn desk_accounts_file_and_maild_string_sender_mount_before_and_after_connect() {
     let root = tempfile::tempdir().unwrap();
     let account_path = root.path().join("accounts.json");
-    std::fs::write(&account_path, json!({"accounts":[{"id":"local","label":"Desk local mail","password_file":root.path().join("password"),"submit_service":"maild","url":"http://127.0.0.1:4310","user":"mixos@example.test"}]}).to_string()).unwrap();
+    std::fs::write(&account_path, json!({"accounts":[{"id":"local","label":"Desk local mail","password_file":root.path().join("password"),"submit_service":"maild","url":"http://127.0.0.1:4310","user":"mix@example.test"}]}).to_string()).unwrap();
     let bundle = Bundle::load(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email"),
         &[account_path.to_str().unwrap().into()],
@@ -141,13 +141,13 @@ end
     viu::tree_table::validate(&initial["navigation"]["initial"]).unwrap();
     viu::gold_frame::mount(&bundle.scene, initial).unwrap();
     let mut messages = vec![
-        json!({"id":"inbox-1","from":"mixos@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
-        json!({"id":"sent-1","from":"mixos@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
+        json!({"id":"inbox-1","from":"mix@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
+        json!({"id":"sent-1","from":"mix@example.test","keywords":{},"receivedAt":"2026-11-06T14:26:33.705Z","subject":"Welcome to MixViu"}),
     ];
     for oversized in [false, true] {
         if oversized {
             messages[0]["subject"] = json!("😀".repeat(5000));
-            messages[0]["from"] = json!([{"name":"λ".repeat(5000),"email":"mixos@example.test"}]);
+            messages[0]["from"] = json!([{"name":"λ".repeat(5000),"email":"mix@example.test"}]);
         }
         runtime
             .event("test.desk".into(), json!({"messages":messages,"protocol":PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/email/protocol.mix")}))
@@ -161,7 +161,7 @@ end
         assert_eq!(cells.as_array().unwrap().len(), 3);
         if !oversized {
             assert_eq!(cells[0], "Welcome to MixViu");
-            assert_eq!(cells[1], "mixos@example.test");
+            assert_eq!(cells[1], "mix@example.test");
         } else {
             assert!(cells[0].as_str().unwrap().ends_with('…'));
             assert!(cells[0].as_str().unwrap().len() <= 4096);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! SPEC-12 property substrate for webd: the `vhosts` namespace.
 //!
 //! Phase 3 reshape — this file replaces the v0
@@ -39,7 +39,7 @@
 //!   secret annotations).
 //! * `register_vhosts_namespace(router, store)` mirroring the
 //!   `register_log_namespace` shape from
-//!   [`mixos-lib-log/src/props.rs:324`]. Constructs the provisioner
+//!   [`mix-lib-log/src/props.rs:324`]. Constructs the provisioner
 //!   event channel internally and returns the `Receiver` to the
 //!   caller. No row-seeding — C2-in-this-breakdown (rev-6 plan
 //!   §"Commit 3") lands the bootstrap-upsert path that materialises

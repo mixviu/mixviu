@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `edit` Bus citizen (ced E0). Owns text buffers for humans and agents
-//! alike; every buffer is a `mixos-edit-core` `Buffer` inside its own actor.
+//! alike; every buffer is a `mix-edit-core` `Buffer` inside its own actor.
 //!
 //! Design and frozen contracts: cmctl `_plan/2026-09-26-ced-e0-implementation.md`.
 //! Where each contract lives: refusal precedence + path/byte reservations →

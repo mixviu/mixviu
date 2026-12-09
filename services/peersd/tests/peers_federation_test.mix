@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- peers_federation_test: two nodes' peersd, one registry each, reached
 -- through the CLI's fan-out. A private noded runs three peersd instances
 -- that stand in for nodes "north", "south" and "west" (PEERS_NODE names

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The decoration model: one `DecoTheme` fully describes how viud lays out
 //! and draws a window's server-side chrome.
 //!
@@ -7,9 +7,9 @@
 //!
 //! * `ChromeStyle`: the shape of the chrome (button side, order and shape,
 //!   titlebar height, corner radius, shadow, hover behaviour): `mac`, `win11`
-//!   or `mixos`.
+//!   or `mix`.
 //! * `Scheme` x `Mode`: the palette. The mac and win11 styles are faithful to
-//!   their platforms and ignore the scheme; the mixos style keys its accent
+//!   their platforms and ignore the scheme; the mix style keys its accent
 //!   off it. In viud every colour is then replaced by the design tokens
 //!   (`crate::theme::apply_tokens`), so the preset palette only decides which
 //!   slots are drawn at all and with what alpha.
@@ -20,7 +20,7 @@ use super::geom::Srgba;
 
 pub use design::WindowStyle as ChromeStyle;
 
-/// The colour scheme the mixos preset takes its accent hue from.
+/// The colour scheme the mix preset takes its accent hue from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scheme {
     #[default]
@@ -90,7 +90,7 @@ pub enum ButtonSide {
 /// Caption button silhouette.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ButtonShape {
-    /// A circle of the given diameter, vertically centred (mac, mixos).
+    /// A circle of the given diameter, vertically centred (mac, mix).
     Circle { diameter: f32 },
     /// A rectangle of the given width spanning the full titlebar height
     /// (win11).
@@ -100,7 +100,7 @@ pub enum ButtonShape {
 /// When to draw the glyph inside a caption button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphPolicy {
-    /// Always visible (win11, mixos).
+    /// Always visible (win11, mix).
     Always,
     /// Only while the pointer is over any button in the cluster: the mac
     /// behaviour, so the hover flag for glyphs is cluster-wide, not
@@ -114,7 +114,7 @@ pub enum TitleAlign {
     /// Centred in the full titlebar width (mac).
     Center,
     /// Leading edge, after the button cluster if it is on that side (win11,
-    /// mixos). Titles follow an LTR desktop-chrome policy, independent of
+    /// mix). Titles follow an LTR desktop-chrome policy, independent of
     /// the title text's bidi direction.
     Leading,
 }
@@ -366,7 +366,7 @@ mod tests {
         for style in ChromeStyle::ALL {
             assert_eq!(ChromeStyle::from_name(style.name()), Some(style));
         }
-        assert_eq!(ChromeStyle::from_name("mixos"), Some(ChromeStyle::Mixos));
+        assert_eq!(ChromeStyle::from_name("mix"), Some(ChromeStyle::Mix));
         assert_eq!(ChromeStyle::from_name("unknown"), None);
         assert_eq!(ChromeStyle::default(), ChromeStyle::Mac);
     }
