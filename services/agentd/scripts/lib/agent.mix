@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- agent: the pure half of agentd, the ACP gateway
 -- (docs/docs/decisions/2026-10-30-acp-agent-sessions.md). It holds no
@@ -7,7 +7,7 @@
 --   - configuration and session-argument validation, including the
 --     workspace-root check (realpath, no symlink escape);
 --   - session ids (4-12 lowercase letters or digits, so they fit the
---     mixos-mcp Bus name mcp-s-<id>-<pid><nonce>);
+--     mix-mcp Bus name mcp-s-<id>-<pid><nonce>);
 --   - ACP JSON-RPC frame builders (client side, protocol v1);
 --   - mapping ACP session/update notifications to Bus topic events;
 --   - permission policy: which option an auto-policy or a timeout picks.
@@ -61,6 +61,9 @@ fn check_conf($conf)
     if type($timeout) != "number" or $timeout < 5 or $timeout > 86400 then _usage("agent " .. $name .. " permission_timeout_s must be 5 to 86400") end
     $env = $a.env ?? {}
     if type($env) != "map" then _usage("agent " .. $name .. " env must be a map") end
+    if $a.env_file != nil and (type($a.env_file) != "string" or not starts_with($a.env_file, "/") or not ends_with($a.env_file, ".conf.mix")) then
+      _usage("agent " .. $name .. " env_file must be an absolute .conf.mix path")
+    end
     if $a.mode != nil and type($a.mode) != "string" then _usage("agent " .. $name .. " mode must be a string") end
     if $a.close_on_done != nil and type($a.close_on_done) != "bool" then _usage("agent " .. $name .. " close_on_done must be a bool") end
     -- driver: how agentd talks to the program. acp (default) speaks ACP on
@@ -72,12 +75,64 @@ fn check_conf($conf)
       _usage("agent " .. $name .. " mode " .. to_string($a.mode) .. " is not a codex mode (read-only, auto, full-access)")
     end
     $out.agents[$name] = {argv: $a.argv, roots: $roots, policy: $policy, permission_timeout_s: $timeout, env: $env,
-      mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
+      env_file: $a.env_file, mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
   end
   return $out
 end
 
 -- Roots --------------------------------------------------------------------
+
+-- Read at every spawn, not conf load: rotation takes effect on resume too.
+-- Never propagate parser/I/O diagnostics, which can include secret source.
+fn check_env_file_stat($st)
+  if $st.is_symlink or not $st.is_file then _usage("env_file must be a direct regular file") end
+  if $st.uid != uid() then _usage("env_file must belong to agentd's uid") end
+  if not contains([0o600, 0o400], $st.perm) then _usage("env_file mode must be 0600 or 0400") end
+end
+
+fn instance_env($c)
+  if $c.env_file == nil then return {env: $c.env, secrets: []} end
+  $path = $c.env_file
+  $st = nil
+  try $st = stat($path, {follow_symlinks: false}) catch $m
+    _usage("env_file is missing or unreadable")
+  end
+  check_env_file_stat($st)
+  if realpath($path) != $path then _usage("env_file must be a direct regular file") end
+  $data = nil
+  try $data = load_data($path) catch $m
+    _usage("env_file must contain a strict-data map")
+  end
+  $after = nil
+  try $after = stat($path, {follow_symlinks: false}) catch $m
+    _usage("env_file changed while reading")
+  end
+  for each $field in ["ino", "dev", "uid", "mode", "size", "mtime", "mtime_nsec", "ctime", "ctime_nsec"]
+    if $after[$field] != $st[$field] then _usage("env_file changed while reading") end
+  end
+  if type($data) != "map" then _usage("env_file must contain a strict-data map") end
+  for each $name in keys($data)
+    if not re_match($name, "^[A-Z][A-Z0-9_]*$") or type($data[$name]) != "string" then
+      _usage("env_file entries need uppercase environment names and string values")
+    end
+  end
+  return {env: merge($c.env, $data), secrets: filter(values($data), fn($v) = $v != "")}
+end
+
+-- Scrub child diagnostics and protocol data before retention/publication.
+fn redact($value, $secrets)
+  if len($secrets) == 0 then return $value end
+  if type($value) == "string" then
+    for each $secret in $secrets $value = replace($value, $secret, "[redacted]") end
+  elif type($value) == "list" then
+    return map($value, fn($v) = redact($v, $secrets))
+  elif type($value) == "map" then
+    $out = {}
+    for each $k in keys($value) $out[redact($k, $secrets)] = redact($value[$k], $secrets) end
+    return $out
+  end
+  return $value
+end
 
 -- True when $path resolves (symlinks followed) to a root or below one. A
 -- path that does not exist is refused: realpath cannot prove where it goes.
@@ -283,7 +338,7 @@ fn valid_command_id($id)
 end
 
 -- A fresh id that is not in $taken (a map of id -> anything). Hex from a
--- v4 uuid: lowercase letters and digits only, as mixos-mcp requires.
+-- v4 uuid: lowercase letters and digits only, as mix-mcp requires.
 fn mint_session_id($taken)
   loop
     $id = slice(replace(uuid(), "-", ""), 0, $SESSION_ID_LEN)
@@ -304,7 +359,7 @@ fn initialize_frame($id)
     protocolVersion: $PROTOCOL_VERSION,
     -- fs/* inside the session's directories; terminal/* on pipes (headless).
     clientCapabilities: {fs: {readTextFile: true, writeTextFile: true}, terminal: true},
-    clientInfo: {name: "mixos-agentd", version: "0.1.0"}})
+    clientInfo: {name: "mix-agentd", version: "0.1.0"}})
 end
 
 -- The variables that decide which broker and layout a MixViu program finds
@@ -319,7 +374,7 @@ fn bus_env_names()
   return $BUS_ENV_NAMES
 end
 
--- The mixos-mcp entry every session gets: the bridge registers on the Bus
+-- The mix-mcp entry every session gets: the bridge registers on the Bus
 -- as mcp-s-<session>-..., so agentd can recognise its agents calling back.
 -- $bus_env: {NAME: value} of the set $BUS_ENV_NAMES from agentd's own env.
 fn mcp_entry($mcp_bin, $session, $bus_env)
@@ -329,7 +384,7 @@ fn mcp_entry($mcp_bin, $session, $bus_env)
       $env = concat($env, [{name: $n, value: $bus_env[$n]}])
     end
   end
-  return {name: "mixos", command: $mcp_bin, args: [], env: $env}
+  return {name: "mix", command: $mcp_bin, args: [], env: $env}
 end
 
 -- How a logged session can come back, from what its agent advertised at
@@ -346,7 +401,7 @@ fn resume_via($caps)
   return nil
 end
 
--- session/resume or session/load for $acp, with the same mixos-mcp entry
+-- session/resume or session/load for $acp, with the same mix-mcp entry
 -- (the agent would otherwise come back without the Bus).
 fn reopen_frame($id, $via, $acp, $cwd, $dirs, $mcp)
   $p = {sessionId: $acp, cwd: $cwd, mcpServers: [$mcp]}

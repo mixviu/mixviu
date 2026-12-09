@@ -50,7 +50,7 @@ fn argv($c, $resume)
   $out = $c.argv
   if len($out) == 0 or $out[len($out) - 1] != "app-server" then $out = concat($out, ["app-server"]) end
   return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {},
-    streamed: {}, mode: $c.mode, mcp_names: [], mcp_status: {}, starting: nil}}
+    streamed: {}, mode: $c.mode, model: nil, effort: nil, mcp_names: [], mcp_status: {}, starting: nil}}
 end
 
 -- One native request; remembers which ACP id (if any) waits on it.
@@ -129,11 +129,23 @@ fn egress($st, $f)
     if $MODES[$p.modeId] == nil then return {state: $st, lines: [], inject: [_error($id, -32602, "unknown mode " .. to_string($p.modeId) .. "; one of " .. join(sort(keys($MODES)), ", "))]} end
     $st.mode = $p.modeId
     return {state: $st, lines: [], inject: [_reply($id, {})]}
+  elif $m == "session/set_config_option" then
+    if not contains(["model", "reasoning_effort", "effort"], $p.configId) then
+      return {state: $st, lines: [], inject: [_error($id, -32602, "unknown codex configId " .. to_string($p.configId))]}
+    end
+    if type($p.value) != "string" or trim($p.value) == "" then
+      return {state: $st, lines: [], inject: [_error($id, -32602, "codex " .. $p.configId .. " value must be a non-empty string")]}
+    end
+    if $p.configId == "model" then $st.model = $p.value else $st.effort = $p.value end
+    return {state: $st, lines: [], inject: [_reply($id, {configOptions: []})]}
   elif $m == "session/prompt" then
     $st.prompt = $id
     $st.cancelling = false
     $s = mode_settings($st.mode)
-    $c = _call($st, "turn/start", {threadId: $st.thread, input: input($p.prompt), approvalPolicy: $s.approvalPolicy, sandboxPolicy: $s.sandboxPolicy}, nil, "turn")
+    $params = {threadId: $st.thread, input: input($p.prompt), approvalPolicy: $s.approvalPolicy, sandboxPolicy: $s.sandboxPolicy}
+    if $st.model != nil then $params.model = $st.model end
+    if $st.effort != nil then $params.effort = $st.effort end
+    $c = _call($st, "turn/start", $params, nil, "turn")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/cancel" then
     if $st.prompt == nil then return {state: $st, lines: [], inject: []} end
@@ -231,7 +243,7 @@ fn ingress($st, $line)
       if type($thread) != "string" then return {state: $st, lines: [], msgs: [_error($p.acp, -32603, "codex returned no thread id")]} end
       $st.thread = $thread
       -- A session is not ready until every MCP server it was given (the
-      -- mixos Bus bridge first) has started.
+      -- mix Bus bridge first) has started.
       $st.starting = {acp: $p.acp, answer: if $p.kind == "new" then {sessionId: $thread} else {} end}
       return _settle_start($st)
     elif $p.kind == "turn" then
