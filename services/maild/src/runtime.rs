@@ -821,6 +821,7 @@ pub async fn build_runtime_with_sockets(
 
     // State change broadcast channel for EventSource push.
     let (state_tx, _) = tokio::sync::broadcast::channel::<jmap::StateChange>(256);
+    mailstore.set_push_sender(state_tx.clone());
 
     let app_state = Arc::new(jmap::AppState {
         db: database,

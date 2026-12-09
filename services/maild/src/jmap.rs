@@ -257,40 +257,17 @@ pub async fn api(
                         }
                     }
                 }
-                // Emit state change for mutating methods.
-                //
-                // Phase 6 (JMAP→MDS migration): the `Email` state-token
-                // domain migrated to `MailStore::email_state` in Phase 3
-                // (–3.5b) — `Email/set` and `Email/import` no
-                // longer advance the legacy `db::changelog` "Email"
-                // channel, so reading `current_state(_, "Email")` here
-                // would yield a frozen value and EventSource clients
-                // would never receive a post-mutation push (the
-                // `changed[Email]` field of the SSE event would repeat
-                // the pre-mutation state). All other types
-                // (Mailbox / EmailSubmission / VacationResponse /
-                // Identity / Calendar / Contact /...) still flow
-                // through `db::changelog` until their own migration
-                // tasks land.
-                if method.ends_with("/set") || method.ends_with("/import") {
+                // Mail mutations are announced by the committed store transaction.
+                // PIM/submission types still use their legacy changelog.
+                if (method.ends_with("/set") || method.ends_with("/import"))
+                    && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
+                {
                     let object_type = method.split('/').next().unwrap_or("");
-                    let new_state_opt: Option<String> = if object_type == "Email" {
-                        let ms = state.mailstore.clone();
-                        match tokio::task::spawn_blocking(move || ms.email_state(account_id)).await
-                        {
-                            Ok(Ok(v)) => Some(v.to_string()),
-                            _ => None,
-                        }
-                    } else {
-                        db::changelog::current_state(&state.db.conn, account_id, object_type)
-                            .await
-                            .ok()
-                    };
-                    if let Some(new_state) = new_state_opt {
+                    if let Ok(new_state) =
+                        db::changelog::current_state(&state.db.conn, account_id, object_type).await
+                    {
                         let _ = state.state_tx.send(StateChange {
-                            account_id,
-                            object_type: object_type.to_string(),
-                            new_state,
+                            account_id, object_type: object_type.into(), new_state,
                         });
                     }
                 }
@@ -906,62 +883,110 @@ pub async fn eventsource(
     state.jmap_activity.touch(account_id);
 
     let close_after_state = params.close_after.as_deref() == Some("state");
-    let ping_secs = params.ping.unwrap_or(30).min(300);
+    let ping_secs = match params.ping { None | Some(0) => 0, Some(n) => n.clamp(30, 300) };
+    let type_filter: Option<Vec<String>> = params.types.filter(|t| t != "*")
+        .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect());
+    let rx = state.state_tx.subscribe();
+    Sse::new(state_stream(state, account_id, rx, type_filter, ping_secs, close_after_state)).into_response()
+}
 
-    // Parse which types to listen for
-    let type_filter: Option<Vec<String>> = params
-        .types
-        .filter(|t| t != "*")
-        .map(|t| t.split(',').map(|s| s.trim().to_string()).collect());
+/// Drop logging covers normal EOF, a disconnected client and an unpolled body.
+struct StreamHistory {
+    account: i32,
+    types: Option<Vec<String>>,
+    ping: u64,
+    opened: std::time::Instant,
+    events: u64,
+}
+impl Drop for StreamHistory {
+    fn drop(&mut self) {
+        tracing::debug!(account_id = self.account, types = ?self.types, ping = self.ping,
+            duration_ms = self.opened.elapsed().as_millis() as u64, events_sent = self.events,
+            "JMAP EventSource closed");
+    }
+}
 
-    let mut rx = state.state_tx.subscribe();
-
-    let stream = async_stream::stream! {
+fn state_stream(
+    state: Arc<AppState>,
+    account_id: i32,
+    mut rx: tokio::sync::broadcast::Receiver<StateChange>,
+    type_filter: Option<Vec<String>>,
+    ping_secs: u64,
+    close_after_state: bool,
+) -> impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>> {
+    tracing::debug!(account_id, types = ?type_filter, ping = ping_secs, "JMAP EventSource opened");
+    let mut history = StreamHistory { account: account_id, types: type_filter, ping: ping_secs,
+        opened: std::time::Instant::now(), events: 0 };
+    async_stream::stream! {
+        let mut pending = HashMap::<String, String>::new();
+        let mut deadline = None;
+        let mut sequence = 0u64;
+        let mut ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
         loop {
+            let far = tokio::time::Instant::now() + std::time::Duration::from_secs(86400);
             tokio::select! {
+                // Flush cannot be starved by a busy producer.
+                biased;
+                _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
+                    deadline = None;
+                    if pending.contains_key("Email") {
+                        // Same state sources as /get and /changes; refresh after
+                        // coalescing so out-of-order post-commit senders cannot regress.
+                        let ms = state.mailstore.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            Ok::<_, anyhow::Error>((ms.email_state(account_id)?, ms.mailbox_state(account_id)?))
+                        }).await {
+                            Ok(Ok((email, mailbox))) => {
+                                pending.insert("Email".into(), email.to_string());
+                                pending.insert("Mailbox".into(), mailbox);
+                            }
+                            error => tracing::warn!(account_id, ?error, "EventSource mail state read failed"),
+                        }
+                        if let Ok(thread) = db::changelog::current_state(&state.db.conn, account_id, "Thread").await {
+                            pending.insert("Thread".into(), thread);
+                        }
+                    }
+                    pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
+                    if pending.is_empty() { continue; }
+                    sequence += 1;
+                    let data = serde_json::json!({
+                        "@type": "StateChange", "changed": {account_id.to_string(): pending}
+                    });
+                    pending.clear();
+                    history.events += 1;
+                    ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
+                    yield Ok(Event::default().event("state")
+                        .id(format!("{account_id}-{sequence}")).data(data.to_string()));
+                    if close_after_state { break; }
+                }
                 result = rx.recv() => {
                     match result {
-                        Ok(change) => {
-                            if change.account_id != account_id {
-                                continue;
-                            }
-                            if let Some(ref types) = type_filter
-                                && !types.contains(&change.object_type) {
-                                    continue;
-                                }
-
-                            let data = serde_json::json!({
-                                "@type": "StateChange",
-                                "changed": {
-                                    change.account_id.to_string(): {
-                                        &change.object_type: &change.new_state
-                                    }
-                                }
-                            });
-
-                            yield Ok::<_, std::convert::Infallible>(
-                                Event::default()
-                                    .event("state")
-                                    .data(data.to_string())
-                            );
-
-                            if close_after_state {
-                                break;
-                            }
+                        Ok(change) if change.account_id == account_id => {
+                            // EmailDelivery is a monotonic email-state token from
+                            // new-item commits only; moves/flags never add it.
+                            let entry = pending.entry(change.object_type.clone()).or_default();
+                            if change.object_type != "EmailDelivery"
+                                || change.new_state.parse::<u64>().unwrap_or(0) > entry.parse::<u64>().unwrap_or(0)
+                            { *entry = change.new_state; }
+                            deadline.get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_millis(250));
                         }
+                        Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                            tracing::debug!(skipped = n, "EventSource client lagged");
-                            continue;
+                            tracing::warn!(account_id, skipped = n, "EventSource client lagged");
+                            // Mail state resync is safe and scoped to this account.
+                            pending.insert("Email".into(), String::new());
+                            deadline.get_or_insert(tokio::time::Instant::now());
                         }
                         Err(_) => break,
                     }
                 }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(ping_secs)), if ping_secs != 0 => {
-                    yield Ok(Event::default().comment("ping"));
+                _ = tokio::time::sleep_until(ping_at), if ping_secs != 0 => {
+                    history.events += 1;
+                    ping_at = tokio::time::Instant::now() + std::time::Duration::from_secs(ping_secs);
+                    yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
                 }
             }
         }
-    };
-
-    Sse::new(stream).into_response()
+    }
 }
+
