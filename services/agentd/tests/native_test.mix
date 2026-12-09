@@ -188,7 +188,7 @@ try
   $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
   $rows = []
   for each $table in ["sessions", "events", "commands"]
-    $rows = concat($rows, sqlquery($db_private, "SELECT * FROM " .. $table))
+    $rows = concat($rows, sqlexec($db_private, "SELECT * FROM " .. $table))
   end
   sqlclose($db_private)
   check("secret absent from every session and event/command log row", not contains(json_encode($rows), $secret))

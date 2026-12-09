@@ -121,6 +121,7 @@ end
 
 -- Scrub child diagnostics and protocol data before retention/publication.
 fn redact($value, $secrets)
+  if len($secrets) == 0 then return $value end
   if type($value) == "string" then
     for each $secret in $secrets $value = replace($value, $secret, "[redacted]") end
   elif type($value) == "list" then
