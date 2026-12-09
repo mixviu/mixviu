@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals active wire_data wire_generations mail_selection message mail_settings box
 -- Gold form policy lives with the Email runtime, including connection fences.
 $mail_form=nil;$form_serial=0;$form_pim=require("pim.mix")
 fn form_info()
@@ -20,6 +21,7 @@ fn form_open($kind,$ids=nil,$account=nil)
     if $f.book==nil then return wire_refuse("DISABLED","That command cannot run now") end
     $f.name="";$f.email="";$f.phone="";$f.organization=""
   else
+    $f.from=$d.box
     $f.ids=$ids ?? (if len($mail_selection)>0 then $mail_selection elif $message!=nil then [$message.id] else [] end)
     if len($f.ids)==0 then return wire_refuse("DISABLED","That command cannot run now") end
   end
@@ -44,8 +46,8 @@ fn form_submit($choice)
     elif $f.kind=="contact" then
       if trim($f.name)=="" then raise("INVALID_ARGUMENT","A name is needed") end
       $a=merge($a,{book:$f.book,name:trim($f.name),emails:[trim($f.email)],phones:[trim($f.phone)],org:trim($f.organization)});$command="email.contact.create"
-    elif $f.kind=="delete" then $a.ids=$f.ids;$command="email.delete"
-    elif $f.kind=="move" then $a.ids=$f.ids;$a.mailbox=$choice;$command="email.move"
+    elif $f.kind=="delete" then $a.ids=$f.ids;$a.from=$f.from;$command="email.delete"
+    elif $f.kind=="move" then $a.ids=$f.ids;$a.from=$f.from;$a.mailbox=$choice;$command="email.move"
     end
     $r=wire_start($command,$a,nil,"form")
     if $r.rc==0 then

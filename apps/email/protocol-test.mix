@@ -42,3 +42,61 @@ equal($p.emails([{id:"m",sentAt:nil,date:"legacy"}])[0].date,"legacy")
 equal($p.emails([{id:"m"}])[0].date,nil)
 for $field in ["from","to","cc","bcc","replyTo"] equal($p.emails([{id:"m"}])[0][$field],nil) end
 print("email protocol: URL templates, UTF-8 encoding, sentAt fallback and EmailAddress compatibility pass")
+-- Source the same policy with only its transport call replaced.
+source dirname(script_path()).."/protocol.mix"
+$calls=[];$mode="confirm";$email_protocol_transport={tokens:{},ambiguous:true}
+fn call($e,$s,$method,$args)
+  global $calls
+  push($calls,{method:$method,args:$args})
+  if $method=="Mailbox/get" then return {list:[{id:"C",role:"trash"},{id:"C",role:"junk"}]} end
+  if $method=="Email/query" then return {ids:[],total:0} end
+  if $method=="Email/get" then
+    if deep_eq($args.properties,["mailboxIds"]) then return {list:map($args.ids,fn($id)={id:$id,mailboxIds:{A:true,B:true}})} end
+    return if $mode=="gone" then {notFound:$args.ids} else {list:map($args.ids,fn($id)={id:$id})} end
+  end
+  if $mode!="confirm" then return {} end
+  return if $args.destroy!=nil then {destroyed:$args.destroy} else {updated:$args.update} end
+end
+$e={url:"https://example.test",email:"person@example.test",user:"person"}
+$s={token:"secret-token",raw:{apiUrl:"https://example.test/api",capabilities:{"urn:ietf:params:jmap:core":{maxObjectsInSet:50,maxObjectsInGet:30}}}}
+$r=batch($e,$s,"email.move",{ids:["m"],from:"A",mailbox:"C"})
+equal($calls,[{method:"Email/set",args:{update:{m:{"mailboxIds/A":nil,"mailboxIds/C":true}}}}])
+equal($r.done,["m"])
+$calls=[]
+$r=batch($e,$s,"email.move",{ids:["m"],mailbox:"C"})
+equal($calls[0],{method:"Email/get",args:{ids:["m"],properties:["mailboxIds"]}})
+equal($calls[1].args.update.m,{"mailboxIds/A":nil,"mailboxIds/B":nil,"mailboxIds/C":true})
+$calls=[]
+equal(batch($e,$s,"email.move",{ids:["m"],from:"C",mailbox:"C"}).done,["m"])
+equal($calls,[])
+$ids=[];for $i=1 to 120 push($ids,to_string($i)) end
+$calls=[]
+batch($e,$s,"email.move",{ids:$ids,from:"A",mailbox:"C"})
+equal(map($calls,fn($c)=len(keys($c.args.update))),[50,50,20])
+$ids=[];for $i=1 to 501 push($ids,to_string($i)) end
+$calls=[]
+batch($e,{},"email.mark",{ids:$ids,read:true})
+equal(map($calls,fn($c)=len(keys($c.args.update))),[500,1])
+for $n in [nil,0,-1,1.5,"50",true]
+  equal(object_limit({capabilities:{"urn:ietf:params:jmap:core":{maxObjectsInSet:$n}}},"maxObjectsInSet"),500)
+end
+$calls=[]
+list($e,$s,{limit:100})
+equal($calls[0].args.limit,30)
+for $mode in ["gone","present"]
+  for $destroy in [true,false]
+    $calls=[];$error=nil
+    try
+      $r=batch($e,$s,if $destroy then "email.delete" else "email.move" end,{ids:["m"],destroy:$destroy,from:"A",mailbox:"C"})
+    catch $message $error=$message end
+    equal($calls[1],{method:"Email/get",args:{ids:["m"],properties:["id"]}})
+    if $destroy and $mode=="gone" then equal($r.done,["m"])
+    elif $mode=="gone" then equal($error,"m (notFound)")
+    else equal($error,"m (unconfirmed: the server did not answer for this change)") end
+  end
+end
+$text="secret-token person@example.test https://example.test/api Basic dXNlcjpwYXNz Bearer other-token"
+$safe=redact($text,$e,$s)
+for $secret in ["secret-token","person@example.test","https://example.test/api","dXNlcjpwYXNz","other-token"] equal(contains($safe,$secret),false) end
+equal(len(redact(join(map(range(0,400),fn($i)="雪"),""),$e,$s)),300)
+print("email protocol: membership patches, limits, unconfirmed changes and redaction pass")
