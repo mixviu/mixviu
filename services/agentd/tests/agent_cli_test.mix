@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- agent_cli_test: the `mix agent` command line (scripts/agent_cli.mix)
 -- against agentd and the fake ACP agent on a private Bus: agents, start,
 -- send with and without --wait (exit 0, 2 waiting on a human, 124 timed

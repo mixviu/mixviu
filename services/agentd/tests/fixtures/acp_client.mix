@@ -43,7 +43,7 @@ on proc.line
     $S.sid = $m.result.sessionId
     prompt(3, "MCPSERVERS")
   elif $m.id == 3 then
-    check("native MCP and caller HTTP MCP both forwarded", contains($S.text, "mix,t3-code"))
+    check("native MCP and caller HTTP MCP both forwarded", contains($S.text, "mixos,t3-code"))
     input({id: 4, method: "session/set_config_option", params: {sessionId: $S.sid, configId: "model", value: "refused"}})
   elif $m.id == 4 then
     check("refused config returns its actual error", $m.error.message == "setting refused")
@@ -95,7 +95,7 @@ on proc.line
     check("closed native session resumes with caller MCP", $m.error == nil)
     prompt(17, "MCPSERVERS")
   elif $m.id == 17 then
-    check("caller MCP retained after resume", contains($S.text, "mix,t3-code"))
+    check("caller MCP retained after resume", contains($S.text, "mixos,t3-code"))
     exit(0)
   elif $m.error != nil then
     check("unexpected error: " .. json_encode($m.error), false)

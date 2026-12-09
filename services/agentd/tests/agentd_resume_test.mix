@@ -1,10 +1,10 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixviu.ai>
+-- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- agentd_resume_test: agent.session.resume over a real Bus, against the
 -- fake ACP agent in its resume, load and refuse modes.
 -- - Resume keeps the session id and continues its seq; the agent gets its
---   mix-mcp entry again; a retry replays the receipt; a live session is
+--   mixos-mcp entry again; a retry replays the receipt; a live session is
 --   refused.
 -- - Load drops the replayed history but keeps current-state updates.
 -- - A refused resume puts the session back to ended as it was.
@@ -124,7 +124,7 @@ try
   check("agentd answers", up())
   sleep(3)
 
-  -- Resume: same id, seq continues, mix-mcp comes back.
+  -- Resume: same id, seq continues, mixos-mcp comes back.
   $s = start("resumer")
   $listing = filter(agent("agent.agents", {}).v.agents, fn($x) = $x.agent == "resumer")[0]
   check("agent.agents lists instance settings", $listing.mode == "default" and $listing.close_on_done == false)
@@ -158,7 +158,7 @@ try
     len($res) == 1 and len($init) == 2 and $init[1].seq == $seq_before + 1 and $res[0].seq == $seq_before + 2)
   agent("agent.session.prompt", {session: $s, content: "MCP after"})
   check("the resumed agent answers a turn", saw("updated " .. $s .. " ", "echo:MCP after"))
-  check("with its mix-mcp entry again", count_seen("updated " .. $s .. " ", "mcp:" .. $s) == 2)
+  check("with its mixos-mcp entry again", count_seen("updated " .. $s .. " ", "mcp:" .. $s) == 2)
   $again = agent("agent.session.resume", {session: $s, id: "res-1"})
   check("a retried resume replays its receipt", $again.rc == 0 and $again.v.via == "resume")
   $live = agent("agent.session.resume", {session: $s})

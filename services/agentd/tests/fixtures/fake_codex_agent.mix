@@ -3,7 +3,7 @@
 -- stdio) for agentd's native-driver tests. No model. Prompt text drives it:
 --   PERMISSION  a commandExecution needing approval; echo perm:<decision>
 --   SLOW        hold the turn until turn/interrupt, then end it interrupted
---   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mix>
+--   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mixos>
 --   THREAD      echo thread:<thread id>:<started|resumed>
 --   FAIL        end the turn failed
 --   SANDBOX     echo sandbox:<sandboxPolicy.type>:<approvalPolicy> of this turn
@@ -70,10 +70,7 @@ loop
     answer($m.id, {turn: {id: $turn, status: "inProgress"}})
     $text = ""
     for each $b in $m.params.input if $b.type == "text" then $text = $text .. $b.text end end
-    if $text == "CONFIG" then
-      deltas($turn, "config", "config:" .. to_string($m.params.model) .. ":" .. to_string($m.params.effort))
-      complete($turn, "completed", nil)
-    elif $text == "PERMISSION" then
+    if $text == "PERMISSION" then
       note("item/started", {threadId: $thread, turnId: $turn, item: {type: "commandExecution", id: "cmd-1", command: "ls", cwd: "/x", status: "inProgress"}})
       out({id: 50, method: "item/commandExecution/requestApproval", params: {threadId: $thread, turnId: $turn, itemId: "cmd-1", command: "ls", startedAtMs: 1}})
       $decision = nil
@@ -97,7 +94,7 @@ loop
       end
       complete($turn, "interrupted", nil)
     elif $text == "MCP" then
-      $who = if $mcp.mix != nil then $mcp.mix.env.MIX_AGENTD_SESSION ?? "-" else "-" end
+      $who = if $mcp.mixos != nil then $mcp.mixos.env.MIX_AGENTD_SESSION ?? "-" else "-" end
       deltas($turn, "msg-m", "mcp:" .. join(sort(keys($mcp)), ",") .. ":" .. $who)
       complete($turn, "completed", nil)
     elif $text == "THREAD" then

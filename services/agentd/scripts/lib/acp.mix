@@ -16,11 +16,10 @@ fn check_mcp($servers)
   if type($servers) != "list" or len($servers) > 16 or len(json_encode($servers)) > 65536 then
     raise("USAGE", "MCP attachments must be a bounded list")
   end
-  -- Also fence the bridge name in retained attachments from older logs.
-  $names = ["mix", "mixos"]
+  $names = ["mixos"]
   for $s in $servers
     if type($s) != "map" or type($s.name) != "string" or len($s.name) < 1 or len($s.name) > 128 or contains($names, $s.name) then
-      raise("USAGE", "MCP names must be unique; mix is reserved")
+      raise("USAGE", "MCP names must be unique; mixos is reserved")
     end
     push($names, $s.name)
     if ($s.type ?? "stdio") == "stdio" then
