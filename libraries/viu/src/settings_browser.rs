@@ -2197,8 +2197,11 @@ mod colour_grid_tests {
                         .unwrap()
                         .0
                         .to_array(),
-                    authored.candidate.dictionary().colours.primitives["palette.accent.default"]
-                        .to_srgba8()
+                    design::desktop_palette::family_colour(
+                        scheme,
+                        authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                        false,
+                    ).to_srgba8()
                 );
             }
         }

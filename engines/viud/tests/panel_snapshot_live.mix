@@ -40,6 +40,8 @@ write_file($root .. "/managed.pid", to_string(pid()))
 $notices = []
 $outcome = {value:nil}
 $closing = false
+$agent_corner = {value:nil}
+$agent_dwell = {value:nil}
 $context_event = {value:nil}
 $popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
@@ -49,7 +51,12 @@ $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$ro
   SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
 if $config.case == "output-context" then
   write_file($root .. "/two-outputs", "fixture")
-  $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
+end
+if contains(["agent-seat","output-context"], $config.case) then $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "" end
+-- Keep the human pointer present: the shell must bind both seats' devices.
+if $config.case == "agent-seat" then
+  $vars.MIX_TEST_RECORD_FIXTURE = $root
+  write_file($root .. "/record-input", "seat-devices")
 end
 chmod($root, 0o700)
 if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
@@ -58,6 +65,20 @@ $_deadline = timer_once(90, "deadline")
 
 fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
+end
+
+on "corner.clicked.v2"
+  global $agent_corner
+  if $event.headers.topic != "comp-headless.corner.clicked.v2" then return end
+  print("AGENT_CORNER_EVENT " .. json_encode($event.args))
+  $agent_corner.value = $event.args
+end
+
+on "corner.entered"
+  global $agent_dwell
+  if $event.headers.topic != "comp-headless.corner.entered" then return end
+  print("AGENT_DWELL_EVENT " .. json_encode($event.args))
+  $agent_dwell.value = $event.args
 end
 
 on context.received
@@ -89,6 +110,55 @@ on scenes.install
   global $popup_calls
   $popup_calls.installs = $popup_calls.installs + 1
   reply(10, {error_code:"UNEXPECTED_INSTALL"})
+end
+
+fn agent_seat_case()
+  $until = monotonic() + 5
+  while ready("shell", "shell.props.get").panels.bottom.settings_revision == nil
+    check(monotonic() < $until, "shell did not adopt its settings snapshot")
+    sleep(0.025)
+  end
+  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Fixture, width: 1280, on_click: 'context.received'}\n```\n"
+  rpc("shell", "shell.scene.load", {source:$source})
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
+  $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:1,y:719})
+  print("AGENT_CORNER_STATE " .. json_encode(rpc("comp-headless", "comp.props.get", {path:"input"})))
+  print("AGENT_CORNER_OUTPUTS " .. json_encode(rpc("comp-headless", "comp.props.get", {path:"outputs"})))
+  $until = monotonic() + 5
+  while ($agent_dwell.value ?? {}).seat != "agent"
+    $truth = rpc("comp-headless", "viud.truth")
+    check(monotonic() < $until, "agent corner dwell timer did not publish its seat: " .. json_encode($truth.corners))
+    sleep(0.025)
+  end
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $until = monotonic() + 5
+  while rpc("shell", "shell.props.get").panels.bottom.mode != "pinned"
+    check(monotonic() < $until, "agent corner left click did not pin panel")
+    sleep(0.025)
+  end
+  check(($agent_corner.value ?? {}).seat == "agent", "corner event omitted agent identity")
+  check($agent_corner.value.button == "left", "wrong corner click event")
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"right",action:"click"})
+  $until = monotonic() + 5
+  while rpc("shell", "shell.props.get").panels.bottom.mode != "docked"
+    check(monotonic() < $until, "agent corner right click did not dock panel")
+    sleep(0.025)
+  end
+  check(($agent_corner.value ?? {}).seat == "agent" and $agent_corner.value.button == "right", "dock event omitted agent identity")
+  $until = monotonic() + 5
+  while $context_event.value == nil
+    check(monotonic() < $until, "agent click did not reach the public panel item")
+    $panels = filter(values(rpc("comp-headless", "comp.props.get", {path:"surfaces"})), fn($s) = $s.role == "layer" and $s.mapped == true and $s.width == 1280)
+    for each $panel in $panels
+      rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:$panel.x + 640,y:$panel.y + $panel.height / 2})
+      rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    end
+    sleep(0.05)
+  end
+  $after = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
+  check(deep_eq($before.human, $after.human), "agent input changed the human seat")
+  print("AGENT_CORNER_PIN_DOCK_AND_PUBLIC_PANEL_CLICK_PASSED")
 end
 
 fn output_context_case()
@@ -221,6 +291,51 @@ fn start_child($name, $argv)
   $children[$name] = spawn($argv, {exit_event:true,die_with_parent:true,tag:$name,clear_env:true,env:$vars,
     stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
   write_file($root .. "/children.json", json_encode($children))
+end
+
+fn settings_click_case()
+  global $vars
+  $vars.MIX_SETTINGS_INSTANCE = "side-percent"
+  start_child("settingsd", [$config.settingsd,"serve","--instance","side-percent","--root",$root .. "/profile"])
+  ready("settingsd", "HELP")
+  start_child("host", [$viu,"--host"])
+  ready("shell", "shell.ping")
+  rpc("shell", "shell.scene.load", {source:read_file($repo .. "/share/scenes/settings/scene.mix")})
+  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_SERVICE = "panel-snapshot-gate"
+  $vars.SCENE_GENERATION = "1"
+  start_child("behaviour", [$mix,"--serve",$repo .. "/share/scenes/settings/behaviour.mix","--name","scene-quoin-settings"])
+  ready("scene-quoin-settings", "HELP")
+  rpc("shell", "shell.panel.hold", {edge:"right",owner:"settings-click",held:true,page:"settings.appearance"})
+  $panel = nil
+  $until = monotonic() + 5
+  while $panel == nil
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.x > 0 and $s.height > 100 then $panel = $s end
+    end
+    check(monotonic() < $until, "Settings panel mapped: " .. json_encode($surfaces))
+    sleep(0.025)
+  end
+  $binding = {instance:"side-percent",profile:"default"}
+  $tiles = [{name:"ocean",col:0,row:0},{name:"crimson",col:0,row:1},{name:"stone",col:0,row:2},
+    {name:"forest",col:1,row:0},{name:"sunset",col:1,row:1},{name:"mono",col:1,row:2}]
+  for $tile in $tiles
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$panel.output,x:$panel.x + 80 + $tile.col * 210,y:$panel.y + 81 + $tile.row * 32})
+    sleep(0.1)
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    $until = monotonic() + 5
+    while rpc("settingsd", "settings.get", {binding:$binding,view:"values",keys:["appearance.scheme"]}).values["appearance.scheme"] != $tile.name
+      check(monotonic() < $until, "Pointer tile did not change scheme: " .. $tile.name)
+      sleep(0.05)
+    end
+  end
+  check(not contains(read_file($root .. "/behaviour.log"), "Settings click failed:"), "successful clicks must not log failures")
+  send scene-quoin-settings shell.settings.scheme body='{"node":"unknown-control"}' timeout=3
+  check($rc != 0, "unknown control must be refused")
+  $diagnostics = read_file($root .. "/behaviour.log")
+  check(len(split($diagnostics, "Settings click failed:")) == 2 and contains($diagnostics, "settings_node"), "one failure line must include the reason")
+  print("SETTINGS_POINTER_SIX_SCHEMES_CONFIRMED")
 end
 fn rpc($target, $command, $body = {})
   send $target $command body=json_encode($body) timeout=3
@@ -787,6 +902,11 @@ on snapshot.run async
     $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
     start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if $config.case == "settings-click" then
+      settings_click_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if contains(["mode","mode-owner","mode-echo"],$config.case) then
       mode_case()
       $outcome.value={ok:true}
@@ -802,13 +922,18 @@ on snapshot.run async
       $outcome.value = {ok:true}
       return
     end
-    if contains(["normal","publication","output-context"],$config.case) then
+    if contains(["normal","publication","output-context","agent-seat"],$config.case) then
       $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
       start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
       ready("settingsd","HELP")
     end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "agent-seat" then
+      agent_seat_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if $config.case == "output-context" then
       output_context_case()
       $outcome.value = {ok:true}
@@ -900,5 +1025,7 @@ on snapshot.run
   print("LIVE_RESULT " .. json_encode($outcome.value))
   finish(($outcome.value ?? {}).ok == true ? 0 : 1)
 end
+subscribe("comp-headless.corner.clicked.v2")
+subscribe("comp-headless.corner.entered")
 subscribe("shell.panel.changed")
 task_start("snapshot.run", "{}")

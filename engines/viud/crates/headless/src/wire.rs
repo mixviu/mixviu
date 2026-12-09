@@ -220,6 +220,12 @@ pub fn install(
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some() {
         state.state.seat.seat.add_pointer();
+    }
+    #[cfg(feature = "test-support")]
+    if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some_and(|root| {
+        !std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
+            .is_ok_and(|mode| mode == "seat-devices")
+    }) {
         let secondary = virtual_output(1);
         secondary.change_current_state(
             Some(mode),

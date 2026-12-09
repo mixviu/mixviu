@@ -14,6 +14,61 @@ use super::*;
 use crate::templates::PreparedLists;
 
 #[test]
+fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
+    let source = include_str!("../../../../share/scenes/settings/scene.mix");
+    let mut native = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    native.setup(&ctx);
+    for name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+        let id = format!("scheme_{name}");
+        let mut pos = egui::Pos2::ZERO;
+        let mut events = Vec::new();
+        for frame in 0..4 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440., 900.),
+                )),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if frame > 1 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: frame == 2,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(raw, |ui| {
+                let mut messages = Vec::new();
+                native.show(ui, &mut messages);
+                events.extend(
+                    messages
+                        .iter()
+                        .filter_map(event_of)
+                        .map(|(t, c, b)| (t.to_owned(), c.to_owned(), b)),
+                );
+            })
+            .drop_without_applying_deltas();
+            pos = native
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == id)
+                .expect("tile laid out")
+                .rect
+                .center();
+        }
+        assert_eq!(events.len(), 1, "{name}: {events:?}");
+        assert_eq!(events[0].0, "scene-quoin-settings");
+        assert_eq!(events[0].1, "shell.settings.scheme");
+        assert_eq!(events[0].2["node"], id);
+        assert_eq!(events[0].2["item"]["id"], "appearance");
+    }
+}
+
+#[test]
 fn list_row_press_routes_once_in_both_renderers() {
     let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
     for library in [false, true] {

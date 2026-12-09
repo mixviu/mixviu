@@ -90,7 +90,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
       $target=$model.resolve($s.layout,nil,$a.tab);$t=$s.layout.tabs[$model.tab_index($s.layout,$target.tab)];$lines=[]
       for $id in $model.leaves($t.tree)
         $p=$s.layout.panes[to_string($id)];$g=$p.geometry
-        push($lines,fmt("id=%d active=%s cols=%d rows=%d child_pid=%s x=%s y=%s w=%s h=%s tab=%d revision=%d instance=%d pid=%d binding=%s",$id,to_string($t.active_pane==$id),$p.cols,$p.rows,to_string($p.pid ?? (if $p.binding=="pending" then "pending" else "none" end)),to_string($g.x),to_string($g.y),to_string($g.w),to_string($g.h),$t.id,$s.layout.revision,$s.identity.instance,$s.identity.pid,$p.binding ?? "unavailable"))
+        push($lines,fmt("id=%d active=%s cols=%d rows=%d child_pid=%s x=%s y=%s w=%s h=%s tab=%d revision=%d instance=%d pid=%d binding=%s rebind=%s binding_reason=%s",$id,to_string($t.active_pane==$id),$p.cols,$p.rows,to_string($p.pid ?? (if $p.binding=="pending" then "pending" else "none" end)),to_string($g.x),to_string($g.y),to_string($g.w),to_string($g.h),$t.id,$s.layout.revision,$s.identity.instance,$s.identity.pid,$p.binding ?? "unavailable",$p.rebind ?? "none",json_encode($p.binding_reason)))
       end
       $body=join($lines,"\n")
     elif $command=="term.tab.new" or $command=="term.pane.split" then

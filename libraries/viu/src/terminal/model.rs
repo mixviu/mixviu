@@ -785,6 +785,10 @@ pub enum ScrollRequest {
 type TextDefaults = ([u8; 3], [u8; 3], Option<[[u8; 3]; 16]>);
 
 pub struct Terminal {
+    rebind_wake: Option<std::thread::Thread>,
+    default_shell: bool,
+    pub(crate) rebind_requested: bool,
+    pub(crate) rebind_attempted: bool,
     pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
     pub(crate) launch_notice: Option<String>,
     pub(crate) launch_created: Option<Instant>,
@@ -797,6 +801,7 @@ pub struct Terminal {
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
     default_colours: Mutex<Option<TextDefaults>>,
+    prompt_colour: Mutex<Option<[u8; 3]>>,
     captured_colours: Mutex<Option<TextDefaults>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
@@ -1012,6 +1017,10 @@ impl Terminal {
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            rebind_wake: None,
+            default_shell: false,
+            rebind_requested: false,
+            rebind_attempted: false,
             launch_notice: None,
             launch_created: None,
             pending_owner: None,
@@ -1023,6 +1032,7 @@ impl Terminal {
             grid,
             captured_offset: Mutex::new(0),
             default_colours: Mutex::new(None),
+            prompt_colour: Mutex::new(None),
             captured_colours: Mutex::new(None),
             damage: Mutex::new(rx),
             captured_cursor: Mutex::new(None),
@@ -1043,6 +1053,79 @@ impl Terminal {
 
     pub(crate) fn hold_launch(&self) {
         self.listener.writes.lock().unwrap().launching = true;
+    }
+
+    /// Called only before physical input is dispatched. The writer lock also
+    /// excludes an agent write racing this eligibility check.
+    pub(crate) fn physical_launch_input(&mut self) {
+        if self.rebind_attempted
+            || self.launching()
+            || !self.default_shell
+            || self.launch_notice.as_deref() != Some("no user presence at launch")
+            || !self
+                .pending_owner
+                .as_ref()
+                .is_some_and(|(native, id)| native.never_minted(*id))
+            || self.session.is_some()
+            || self.pid <= 0
+        {
+            return;
+        }
+        let mut writes = self.listener.writes.lock().unwrap();
+        if !writes.pending.is_empty()
+            || self.stats.lock().unwrap().bytes_written != 0
+            || !writes
+                .pty
+                .as_ref()
+                .is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid)
+        {
+            return;
+        }
+        // Hold before dispatching the triggering event, so it is queued first.
+        writes.launching = true;
+        self.rebind_attempted = true;
+        self.rebind_requested = true;
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
+        self.listener.wake();
+    }
+
+    pub(crate) fn arm_rebind_wake(&mut self) {
+        self.rebind_wake = Some(std::thread::current());
+    }
+
+    pub(crate) fn reset_for_rebind(&mut self, scrollback: usize) -> Result<(), String> {
+        let (cols, rows) = self.dimensions();
+        let wake = self.listener.wake.get().cloned();
+        let osc52 = self.listener.clipboard.read_allowed.load(Ordering::Acquire);
+        let (bytes, size) = {
+            let mut writes = self.listener.writes.lock().unwrap();
+            (std::mem::take(&mut writes.launch_bytes), writes.launch_size)
+        };
+        let pid = self.pid;
+        self.shutdown();
+        // Shutdown joins the Machine and reaps the shell. Fail closed if its
+        // bounded cleanup did not finish; never spawn over a surviving shell.
+        if unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        {
+            return Err("old shell cleanup incomplete".into());
+        }
+        let fresh = Self::empty(cols, rows, scrollback);
+        fresh.set_osc52_read(osc52);
+        if let Some(wake) = wake {
+            fresh.set_wake(wake);
+        }
+        {
+            let mut writes = fresh.listener.writes.lock().unwrap();
+            writes.launching = true;
+            writes.launch_bytes = bytes;
+            writes.launch_size = size;
+        }
+        *self = fresh;
+        self.rebind_attempted = true;
+        Ok(())
     }
 
     pub(crate) fn launching(&self) -> bool {
@@ -1114,6 +1197,7 @@ impl Terminal {
         let program = ::paths::bin("mix");
         #[cfg(test)]
         let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+        self.default_shell = true;
         self.launch_with(
             settings,
             native,
@@ -1242,6 +1326,7 @@ impl Terminal {
         let spawn = |dir: String| {
             let mut env = launch_settings.environment.clone();
             env.push(("TERM".into(), settings.term.clone()));
+            env.push((::paths::env::TERM_PROGRAM.into(), "MixViu-Term".into()));
             let mut args = vec!["-u".into(), "TERM_CWD".into()];
             // Never propagate a marker inherited by Term itself. The one
             // current launch marker is supplied explicitly after env's unsets.
@@ -1351,6 +1436,14 @@ impl Terminal {
     #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
         *self.default_colours.lock().unwrap() = Some((foreground, background, None));
+    }
+    pub(crate) fn set_prompt_colour(&self, colour: [u8; 3]) {
+        let mut previous = self.prompt_colour.lock().unwrap();
+        if *previous != Some(colour) {
+            *previous = Some(colour);
+            drop(previous);
+            self.grid.lock().mark_fully_damaged();
+        }
     }
     pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
         *self.default_colours.lock().unwrap() = Some((
@@ -1575,6 +1668,7 @@ impl Terminal {
                 (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let prompt_colour = *self.prompt_colour.lock().unwrap();
         let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
@@ -1612,7 +1706,16 @@ impl Terminal {
                     } else {
                         style.fg
                     };
-                    let mut fg = colour(fg_source);
+                    let mut fg = if style.flags.contains(StyleFlags::PROMPT)
+                        && style.fg
+                            == AnsiColor::Named(rio_vt::config::colors::NamedColor::Foreground)
+                        && term.colors()[rio_vt::config::colors::NamedColor::Foreground as usize]
+                            .is_none()
+                    {
+                        prompt_colour.unwrap_or_else(|| colour(fg_source))
+                    } else {
+                        colour(fg_source)
+                    };
                     let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
@@ -1867,6 +1970,9 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
         if let Some((native, id)) = &self.pending_owner {
             native.revoke_pane(*id);
         }
@@ -1952,6 +2058,122 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::config::Settings;
+    fn unbound_shell() -> (Terminal, crate::terminal::session_actor::Supervisor) {
+        let broker = test_broker::Broker::start();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let mut terminal = Terminal::start_session(
+            Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+        )
+        .unwrap();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.pending_owner = Some((supervisor.handle.clone(), 1));
+        (terminal, supervisor)
+    }
+
+    #[test]
+    fn rebind_ineligible_writes_keep_shell_human_paste_agent() {
+        for writer in ["human", "paste", "agent"] {
+            let (mut terminal, _supervisor) = unbound_shell();
+            let pid = terminal.pid;
+            match writer {
+                "human" => terminal
+                    .listener
+                    .key(crate::terminal::Key::Char('x'), Instant::now())
+                    .unwrap(),
+                "paste" => terminal.paste("x").unwrap(),
+                _ => terminal.listener.bus_text("x").unwrap(),
+            }
+            let deadline = Instant::now() + Duration::from_secs(1);
+            // Wait on the admission queue, independently of the byte counter:
+            // deleting the counter increment must make this test go red.
+            while !terminal.listener.writes.lock().unwrap().pending.is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            terminal.physical_launch_input();
+            assert!(
+                !terminal.rebind_requested,
+                "{writer} write must prevent replacement"
+            );
+            assert_eq!(terminal.pid, pid);
+            assert!(!terminal.launching());
+            assert_eq!(_supervisor.handle.creates_for_test(1), 0);
+        }
+    }
+
+    #[test]
+    fn rebind_requires_default_foreground_shell_and_only_runs_once() {
+        let (mut terminal, _supervisor) = unbound_shell();
+        let pid = terminal.pid;
+        terminal.default_shell = false;
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.default_shell = true;
+        // A failed foreground query must also fail closed.
+        let fd = terminal.listener.writes.lock().unwrap().pty.take();
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.listener.writes.lock().unwrap().pty = fd;
+        terminal.physical_launch_input();
+        assert!(terminal.rebind_requested);
+        terminal
+            .listener
+            .key(crate::terminal::Key::Char('x'), Instant::now())
+            .unwrap();
+        terminal.reset_for_rebind(1000).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(terminal.pid, 0);
+        assert!(terminal.rebind_attempted);
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
+        terminal.failed_launch();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+    }
+
+    #[test]
+    fn rebind_refuses_a_pane_id_that_ever_minted() {
+        let (mut terminal, supervisor) = unbound_shell();
+        supervisor.handle.mark_minted_for_test(1);
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+    }
+
+    #[test]
+    fn rebind_refuses_foreground_child_even_with_zero_byte_counter() {
+        let (mut terminal, supervisor) = unbound_shell();
+        terminal.listener.bus_text("sleep 2\n").unwrap();
+        let start = Instant::now();
+        loop {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let group = unsafe { libc::tcgetpgrp(writes.pty.as_ref().unwrap().as_raw_fd()) };
+            if group > 0 && group != terminal.pid {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(1));
+            drop(writes);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Isolate the foreground guard from the independently tested counter.
+        terminal.stats.lock().unwrap().bytes_written = 0;
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+        assert!(supervisor.handle.never_minted(1));
+    }
     use rio_vt::corcovado;
     use rio_vt::crosswords::{Mode, grid::Scroll};
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -2224,6 +2446,10 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                rebind_wake: None,
+                default_shell: false,
+                rebind_requested: false,
+                rebind_attempted: false,
                 launch_created: None,
                 launch_notice: None,
                 pending_owner: None,
@@ -2234,6 +2460,7 @@ mod tests {
                 grid,
                 captured_offset: Mutex::new(0),
                 default_colours: Mutex::new(None),
+                prompt_colour: Mutex::new(None),
                 captured_colours: Mutex::new(None),
                 damage: Mutex::new(rx),
                 captured_cursor: Mutex::new(None),
@@ -2400,6 +2627,35 @@ mod tests {
                 assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
             }
         }
+    }
+
+    #[test]
+    fn prompt_role_is_live_and_explicit_ansi_wins() {
+        let terminal = Terminal::from_test_vt(
+            20,
+            3,
+            b"\x1b]133;A\x07P\x1b[31mR\x1b[38;5;196mI\x1b[38;2;12;34;56mT\x1b[0mQ\x1b]133;B\x07X",
+        );
+        terminal.set_default_colours([230; 3], [16; 3]);
+        let baseline = terminal.grid_snapshot().screen;
+        terminal.set_prompt_colour([123, 180, 210]);
+        let first = terminal.grid_snapshot();
+        assert!(first.dirty_rows.iter().all(|d| *d));
+        for i in [0, 4] {
+            assert_eq!(first.screen.cells[i].fg, [123, 180, 210]);
+        }
+        for i in [1, 2, 3, 5] {
+            assert_eq!(first.screen.cells[i].fg, baseline.cells[i].fg);
+        }
+        assert_eq!(first.screen.cells[3].fg, [12, 34, 56]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        let second = terminal.grid_snapshot();
+        assert!(second.dirty_rows.iter().all(|d| *d));
+        assert_eq!(second.screen.cells[0].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[4].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[5].fg, [230; 3]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        assert!(terminal.grid_snapshot().dirty_rows.iter().all(|d| !*d));
     }
 
     #[test]

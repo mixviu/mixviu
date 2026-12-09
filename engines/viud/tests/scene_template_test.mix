@@ -33,6 +33,64 @@ end
 fn check($ok, $message)
   if not $ok then raise("SCENE_TEMPLATE_TEST", $message) end
 end
+-- Execute the topbar's real lifecycle and icon lookup policy. Notifications
+-- can precede seating, repeat, or arrive after a manual hide; only a new
+-- host incarnation should restore the default. Failed pins remain retryable.
+$topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
+$lifecycle = "fn restore_default($snapshot, $call)" .. before(after($topbar_source, "fn restore_default($snapshot, $call)"), "fn restore_initial()")
+$icon_lookup = "fn icon_path($name)" .. before(after($topbar_source, "fn icon_path($name)"), "-- The launcher mark")
+$button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds")
+$probe = trim(run_argv_must(["mktemp", "/tmp/topbar-lifetime.XXXXXXXX.mix"]))
+try
+  write_file($probe, '$state={hosts:{},icons:{}}
+$ctx={name:"topbar",host:"shell"}
+$calls={rows:[],ok:true,icons:0}
+fn check($ok)
+  if not $ok then raise("TOPBAR_TEST","lifecycle or icon policy failed") end
+end
+fn rpc($t,$c,$a)
+  $calls.rows=concat($calls.rows,[{target:$t,command:$c,args:$a}])
+  return {ok:$calls.ok,value:{}}
+end
+fn apps_icon($name,$size)
+  $calls.icons=$calls.icons+1
+  return ""
+end
+' .. $lifecycle .. $icon_lookup .. $button .. '
+$rpc=fn($t,$c,$a)=rpc($t,$c,$a)
+$snap={output:"screen",generation:"host1",panels:{top:{page:nil,mode:"hidden"}}}
+restore_default({},$rpc)
+restore_default($snap,$rpc)
+check(len($calls.rows)==0)
+$snap.panels.top.page="scene-topbar"
+restore_default($snap,$rpc)
+check(deep_eq($calls.rows,[{target:"shell",command:"shell.panel.pin",args:{edge:"top",output:"screen"}}]))
+restore_default($snap,$rpc)
+check(len($calls.rows)==1) -- repeated notice and manual hide do not repin
+$snap.output="other"
+restore_default($snap,$rpc)
+check(len($calls.rows)==2)
+$snap.generation="host2"
+$calls.ok=false
+restore_default($snap,$rpc)
+check($state.hosts.other=="host1")
+$calls.ok=true
+restore_default($snap,$rpc)
+check($state.hosts.other=="host2" and len($calls.rows)==4)
+$snap.generation="host3"
+$snap.panels.top.mode="docked"
+restore_default($snap,$rpc)
+check($state.hosts.other=="host3" and len($calls.rows)==4)
+$term=button("Term","icon:file-terminal","Term")
+check($term.has_icon and $term.icon=="icon:file-terminal" and $calls.icons==0)
+$missing=button("Missing","not-an-installed-icon","Missing")
+check(not $missing.has_icon and $missing.label=="Missing" and $calls.icons==1)
+print("PASS topbar host incarnations, manual hide, seating, failed pin and icon fallback")
+')
+  print(run_argv_must([$test_bins.binary("mix"), $probe], {timeout:4}))
+finally
+  run_argv_must(["rm", "--", $probe])
+end
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
