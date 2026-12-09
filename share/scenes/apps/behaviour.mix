@@ -1,0 +1,291 @@
+-- version: 0.2.0
+-- The Apps panel: MixViu's own apps (the registry's entries under the MixViu
+-- prefix) and the Craft apps releasesd follows (its shipped catalogue), in
+-- one list with two views, Installed and Available.
+--
+-- It owns no state beyond the view. Every action goes to the owner:
+-- apps.launch to open, releases.install/update/remove for Craft apps,
+-- apps.running (viud's windows) for what is running. It refreshes when the
+-- loader shows it (scenes.changed), when releasesd changes something
+-- (releases.changed) and when the registry changes (apps.changed);
+-- releases.progress drives the status line during an install.
+$LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
+$r = require($LIB .. "/runtime.mix")
+$ctx = $r.scene_context("quoin-apps")
+$APPS = env("APPS_SERVICE", "apps")
+$REL = env("RELEASES_SERVICE", "releases")
+$mix_apps_dir = env("MIX_PREFIX", "/opt/mix") .. "/share/applications/"
+$state = {query: "", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+  open: false, sequence: 0, queued: false, ready: false}
+
+fn running_ids()
+  $out = $r.call($APPS, "apps.running", {})
+  $ids = []
+  if $out.ok and type($out.value) == "list" then
+    for each $row in $out.value
+      if type($row) == "map" and type($row.id) == "string" then push($ids, $row.id) end
+    end
+  end
+  return $ids
+end
+
+-- releasesd's desktop entries run <root>/opt/<app>/current/bin/...
+fn entry_for($apps, $name)
+  for each $a in $apps
+    if contains($a.exec ?? "", "/opt/" .. $name .. "/current/") then return $a end
+  end
+  return nil
+end
+
+fn icon_path($name)
+  if $name == nil or $name == "" then return "" end
+  if not has_key($state.icons, $name) then
+    $hit = $r.call($APPS, "apps.icon", {name: $name, size: 48})
+    $state.icons[$name] = if $hit.ok and type($hit.value) == "map" and type($hit.value.path) == "string" then $hit.value.path else "" end
+  end
+  return $state.icons[$name]
+end
+
+-- One entry per app: {key, kind (mixviu|craft), title, sub, icon, badge,
+-- installed, launch_id, app, update, libs}.
+fn collect()
+  $listed = $r.call($APPS, "apps.list", {})
+  if not $listed.ok then return $listed end
+  $apps = $listed.value
+  $running = running_ids()
+  $entries = []
+  for each $a in $apps
+    if starts_with($a.path ?? "", $mix_apps_dir) then
+      $sub = $a.generic_name ?? ""
+      if $sub == "" then $sub = $a.comment ?? "" end
+      push($entries, {key: "mixviu:" .. $a.id, kind: "mixviu", title: $a.name ?? $a.id, sub: "MixViu" .. ($sub != "" ? " · " .. $sub : ""),
+        icon: icon_path($a.icon), badge: contains($running, $a.id) ? "Running" : "", installed: true, launch_id: $a.id, app: nil, update: nil, libs: []})
+    end
+  end
+  $note = ""
+  $rel = $r.call($REL, "releases.list", {})
+  if not $rel.ok then
+    $note = "Craft apps unavailable: releasesd is not answering"
+  elif type($rel.value) == "list" then
+    for each $row in $rel.value
+      if $row.category != "creative" then continue end
+      $e = if $row.installed != nil then entry_for($apps, $row.app) else nil end
+      $title = $row.title ?? $row.app
+      $update = if $row.status == "update" then $row.latest else nil end
+      if $e != nil then
+        $badge = contains($running, $e.id) ? "Running" : ($update != nil ? "Update" : "")
+        push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $title, sub: "Craft app · " .. $row.installed, icon: icon_path($e.icon),
+          badge: $badge, installed: true, launch_id: $e.id, app: $row.app, update: $update, libs: $row.missing_libs ?? []})
+      else
+        $badge = if $state.busy == $row.app then "Installing…" else "" end
+        push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $title,
+          sub: "Craft app · " .. ($row.latest != nil ? "latest " .. $row.latest : $row.repo), icon: "icon:package",
+          badge: $badge, installed: false, launch_id: nil, app: $row.app, update: nil, libs: []})
+      end
+    end
+  end
+  $entries = sort_by($entries, fn($e) = ($e.kind == "mixviu" ? "0" : "1") .. lower($e.title))
+  return {ok: true, rc: 0, value: {entries: $entries, note: $note}}
+end
+
+fn selected_entry()
+  for each $e in $state.entries
+    if $e.key == $state.selected then return $e end
+  end
+  return nil
+end
+
+fn chip($on)
+  return {background: $on ? "panel.selected" : "panel.raised", bold: $on, color: $on ? "panel.selected-foreground" : "panel.foreground"}
+end
+
+fn model()
+  $q = lower($state.query)
+  $rows = []
+  for each $e in $state.entries
+    $in_view = ($state.view == "installed") == $e.installed
+    -- A search looks through both views, so nothing is out of reach.
+    if ($q == "" and $in_view) or ($q != "" and (contains(lower($e.title), $q) or contains(lower($e.sub), $q))) then
+      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $e.badge]})
+    end
+  end
+  $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
+  $e = selected_entry()
+  if $e != nil then
+    $sel.hidden = false
+    $sel.icon = $e.icon
+    $sel.name = $e.title
+    $sel.sub = $e.sub
+    $sel.primary = if $e.installed then "Open" elif $state.busy == $e.app then "Installing…" else "Install" end
+    $sel.primary_hidden = $state.busy != "" and not $e.installed
+    $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end
+    $sel.update_hidden = $e.update == nil or $state.busy != ""
+    $sel.remove_hidden = $e.kind != "craft" or not $e.installed or $state.busy != ""
+    if len($e.libs) > 0 then
+      $sel.libs = "This computer lacks " .. join($e.libs, ", ") .. "; parts of the app (such as sound) may not work."
+      $sel.libs_hidden = false
+    end
+  end
+  -- The last operation's result outlives refreshes; collect() owns only note.
+  $status = if $state.result != "" then $state.result else $state.note end
+  if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
+  if $status == "" then $status = if $state.view == "installed" then "Click an app for details; Open starts it" else "Craft apps from their own signed releases, installed for you" end end
+  return {query: $state.query, view: $state.view, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
+    chips: {installed: chip($state.view == "installed"), available: chip($state.view == "available")}}
+end
+
+fn publish_view()
+  return $r.publish_model($ctx, model())
+end
+
+fn schedule()
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  $state.sequence = $state.sequence + 1
+  if $state.ready and not $state.queued then
+    $state.queued = true
+    try
+      emit $ctx.citizen refresh
+    catch $message, $error
+      $state.queued = false
+      raise($error.code, $message, $error.details)
+    end
+  end
+end
+
+fn refresh()
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  $got = collect()
+  if not $got.ok then return $got end
+  $state.entries = $got.value.entries
+  if $state.busy == "" then $state.note = $got.value.note end
+  return publish_view()
+end
+
+-- Long releasesd calls (install, update) answer when done; progress arrives
+-- as releases.progress meanwhile.
+fn releases_op($op, $app)
+  if $state.busy != "" then return $r.failure("busy", "Already working on " .. $state.busy) end
+  $state.busy = $app
+  $state.phase = ""
+  $state.result = ""
+  publish_view()
+  $command = "releases." .. $op
+  -- releases.update takes {apps}; install and remove take {app}.
+  $payload = if $op == "update" then {apps: [$app]} else {app: $app} end
+  send $REL $command body=json_encode($payload) timeout=1800
+  $code = $rc
+  $body = $result
+  $state.busy = ""
+  $state.phase = ""
+  $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. slice(to_string($body.message ?? $body), 0, 160) end
+  schedule()
+  return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {op: $op, app: $app, rc: $code}}
+end
+
+fn primary()
+  $e = selected_entry()
+  if $e == nil then return $r.failure("no_selection", "Select an app first") end
+  if $e.installed then
+    $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
+    if not $out.ok then return $out end
+    schedule()
+    return {ok: true, rc: 0, value: {launched: $e.launch_id}}
+  end
+  return releases_op("install", $e.app)
+end
+
+on refresh async
+  $state.queued = false
+  $r.respond($r.refresh_result(fn() = refresh()))
+end
+on filter
+  $a = $r.event_args($event)
+  if type($a.value) != "string" then $r.respond($r.failure("invalid_args", "value must be a string")); return end
+  $state.query = slice($a.value, 0, 128)
+  publish_view()
+  reply(0, "{}")
+end
+on view
+  $node = $r.event_args($event).node ?? ""
+  if not contains(["view_installed", "view_available"], $node) then $r.respond($r.failure("invalid_args", "node must name a view chip")); return end
+  $state.view = slice($node, 5)
+  $state.selected = ""
+  publish_view()
+  reply(0, "{}")
+end
+on pick
+  $id = $r.item_id($event)
+  if type($id) != "string" then $r.respond($r.failure("invalid_args", "no row id")); return end
+  $state.selected = if $state.selected == $id then "" else $id end
+  publish_view()
+  reply(0, "{}")
+end
+on primary async
+  $r.respond(primary())
+end
+on update async
+  $e = selected_entry()
+  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  $r.respond(releases_op("update", $e.app))
+end
+on remove async
+  $e = selected_entry()
+  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  $r.respond(releases_op("remove", $e.app))
+end
+-- Bus surface for agents and tests: the same actions without clicks.
+on quoin-apps.state
+  reply(0, json_encode(model()))
+end
+on quoin-apps.refresh async
+  $r.respond($r.refresh_result(fn() = refresh()))
+end
+on quoin-apps.select
+  $a = $r.event_args($event)
+  if type($a.id) != "string" then $r.respond($r.failure("invalid_args", "id is required")); return end
+  $state.selected = $a.id
+  if $a.view != nil and contains(["installed", "available"], $a.view) then $state.view = $a.view end
+  publish_view()
+  reply(0, json_encode(model().sel))
+end
+on quoin-apps async
+  schedule()
+  $r.respond($r.popup($ctx, "toggle"))
+end
+on scenes.changed
+  $a = $r.event_args($event)
+  $open = false
+  for each $row in $a.scenes ?? []
+    if type($row) == "map" and $row.name == $ctx.name and $row.open == true then $open = true end
+  end
+  if $open and not $state.open then schedule() end
+  $state.open = $open
+end
+on releases.changed
+  schedule()
+end
+on releases.progress
+  $a = $r.event_args($event)
+  if type($a.app) == "string" and $a.app == $state.busy then
+    $state.phase = to_string($a.phase ?? "")
+    publish_view()
+  end
+end
+on apps.changed
+  $state.icons = {}
+  schedule()
+end
+on bus.connected
+  $state.ready = false
+  $ready = $r.ready($ctx)
+  $state.ready = $ready.ok
+  schedule()
+end
+subscribe($APPS .. ".changed")
+subscribe("scenes.changed")
+subscribe("releases.changed")
+subscribe("releases.progress")
+$ready = $r.ready($ctx)
+$state.ready = $ready.ok
+if $state.ready then schedule() end
