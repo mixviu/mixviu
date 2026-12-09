@@ -9,6 +9,7 @@ pub mod cache;
 pub mod env;
 pub mod filechooser;
 pub mod live;
+pub mod notifications;
 pub mod openuri;
 pub mod portal;
 pub mod screencast;
@@ -41,12 +42,20 @@ pub async fn run(
     let (client, incoming) = service::connect(&noded_url)?;
     screencast::consent::set_client(client.clone());
     let chooser = filechooser::Bridge::new(client.clone());
+    let notifications = notifications::Notifications::new(client.clone());
+    let (notify_outcomes, notify_received) = mpsc::channel(1024);
     let (outcomes, chooser_outcomes) = mpsc::channel(64);
     let feed = tokio::spawn(async move {
         if let Err(error) = service::run(
             feed_binding,
             client,
-            filechooser::Source { incoming, outcomes },
+            filechooser::Source {
+                incoming: notifications::Source {
+                    incoming,
+                    outcomes: notify_outcomes,
+                },
+                outcomes,
+            },
             projections,
             feed_status,
         )
@@ -62,6 +71,7 @@ pub async fn run(
             binding,
             screencast,
             filechooser: Some((chooser, chooser_outcomes)),
+            notifications: Some((notifications, notify_received)),
         },
         received,
         status,
