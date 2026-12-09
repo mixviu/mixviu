@@ -120,9 +120,7 @@ mod tests {
         let out = parse(&[b"event: ignored\n\nid: old\nid\nretry: -1\nretry: 1x\nretry: 9999999999999999999999\ndata\n\ndata: \xff\n\n"]);
         assert_eq!(
             out,
-            vec![
-                json!({"kind":"event","event":"message","data":"�","last_id":""})
-            ]
+            vec![json!({"kind":"event","event":"message","data":"�","last_id":""})]
         );
     }
     #[test]
