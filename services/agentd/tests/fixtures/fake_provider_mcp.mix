@@ -31,12 +31,14 @@ loop
         {name: "unmarked", inputSchema: {type: "object", properties: {}}},
         {name: "error.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
         {name: "slow.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
-        {name: "crash.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}}
+        {name: "crash.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
+        {name: "large.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}}
       ]}})
     end
   elif $m.method == "tools/call" then
     if $m.params.name == "crash.tool" then exit(25) end
     if $m.params.name == "slow.tool" then sleep(0.8) end
+    if $m.params.name == "large.tool" then write_stdout(repeat("x", 1048577) .. "\n"); continue end
     out({id: "unrelated", result: {content: [{type: "text", text: "wrong response"}]}})
     out({id: $m.id, result: {content: [{type: "text", text: if $m.params.name == "error.tool" then "deliberate error" else "bus result" end},
       {type: "image", data: "aW1hZ2U=", mimeType: "image/png"}, {type: "resource", resource: {uri: "example://result", text: "resource"}}],

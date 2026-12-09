@@ -135,6 +135,9 @@ fn line($w, $text)
         if type($t.name) != "string" or type($t.inputSchema) != "map" then raise("MCP", "invalid tool") end
         $name = tool_name($s.name, $t.name, $s.identity)
         if $MCP_CLIENT_STATE.servers[$w].tools[$name] != nil then raise("MCP", "duplicate tool") end
+        for $other in $MCP_CLIENT_STATE.sessions[$s.sid].watches
+          if $other != $w and $MCP_CLIENT_STATE.servers[$other].tools[$name] != nil then raise("MCP", "tool name collision") end
+        end
         $MCP_CLIENT_STATE.servers[$w].tools[$name] = {name: $name, real_name: $t.name, watch: $w, description: slice(to_string($t.description ?? $t.name), 0, 4096),
           schema: $t.inputSchema, read_only: ($t.annotations ?? {}).readOnlyHint == true}
         if len(keys($MCP_CLIENT_STATE.servers[$w].tools)) > 128 then raise("MCP", "tool count limit") end

@@ -92,7 +92,9 @@ timeouts, malformed discovery or crashes retire it for the rest of the session,
 with one warning and an error result for any outstanding tool call. No failed
 call is replayed. Healthy servers survive turn completion. `session/close`, turn
 cancellation and whole-agent disconnect stop their processes and cancel timers;
-after cancellation they stay unavailable until a new session.
+after cancellation or any abnormal turn stop they stay unavailable until a new
+session. Abnormal stops also stop in-flight discovery/calls, so late results
+cannot settle a subsequent prompt.
 
 Names are `bus__<safe-server>__<safe-tool>__<hash>`, at most 55 ASCII characters.
 The hash covers the session/server ordinal and original tool name. Duplicate

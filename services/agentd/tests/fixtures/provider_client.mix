@@ -59,7 +59,7 @@ on proc.line
     elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
     elif $case == "limit" then check("model call limit", $m.result.stopReason == "max_turn_requests")
     elif $case == "tokens" then check("token limit", $m.result.stopReason == "max_tokens")
-    elif $case == "wall" then check("wall limit", $m.result._meta.providerStopReason == "wall_clock_limit")
+    elif $case == "wall" or $case == "mcp_wall" then check("wall limit", $m.result._meta.providerStopReason == "wall_clock_limit")
     elif $case == "toolcount" then check("tool call count limit", $m.result._meta.providerStopReason == "tool_call_limit")
     elif $case == "ambiguous" then check("no ambiguous retry", $m.result._meta.providerStopReason == "http_503")
     else

@@ -29,6 +29,7 @@ end
 fn finish($sid, $reason)
   $s = $S.sessions[$sid]
   if $s.prompt == nil then return nil end
+  if $reason != "end_turn" then $mcp.stop($sid) end
   if $s.watch != nil then
     $unused = process_unwatch($s.watch)
     $S.watches = delete($S.watches, $s.watch)
