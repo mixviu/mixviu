@@ -45,11 +45,11 @@ fn run_cases($cases)
         PROVIDER_MAX_CALLS: if $case == "limit" then "1" else "8" end,
         PROVIDER_MAX_TOKENS: if $case == "tokens" then "1" else "32768" end,
         PROVIDER_TOOL_OUTPUT_BYTES: if $case == "truncate" then "4" else "16384" end,
-        PROVIDER_WALL_SECONDS: if $case == "wall" then "0.05" elif $case == "mcp_wall" then "0.2" else "3" end}
+        PROVIDER_WALL_SECONDS: if $case == "wall" then "0.05" elif $case == "mcp_wall" then "0.5" else "3" end}
       if $case == "budget" then $env.PROVIDER_BUDGET_HOOK = json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "deny"]) end
       if $case != "budget" then $env.PROVIDER_BUDGET_HOOK = json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "allow"]) end
       if starts_with($case, "mcp_") then
-        $env.PROVIDER_MCP_TIMEOUT_SECONDS = "0.3"
+        $env.PROVIDER_MCP_TIMEOUT_SECONDS = if $case == "mcp_wall" then "1.5" else "0.3" end
         $env.MCP_TEST_PARENT_SECRET = "parent-only"
         $env.PROVIDER_TEST_MCP = json_encode([{name: "bus!", command: $mix, args: [realpath("services/agentd/tests/fixtures/fake_provider_mcp.mix")],
           env: [{name: "MCP_TEST_PID", value: $prefix .. ".pid"}, {name: "MCP_TEST_LOG", value: $prefix .. ".mcp"}, {name: "MCP_OWN_SECRET", value: "server-only"}]},
