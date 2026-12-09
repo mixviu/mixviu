@@ -9,6 +9,10 @@
 /tools/ci/quarantine.conf.mix     @markc
 /deny.toml                        @markc
 etc/release/**                    @markc
+# Public installer and release staging (signature checks)
+/tools/install.mix                @markc
+/tools/release_stage.mix          @markc
+/tools/release_stage_check.mix    @markc
 
 # mixd and its network personalities
 /engines/mixd/                    @markc
