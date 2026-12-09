@@ -55,6 +55,11 @@ check("ini get reads its section only", $T.ini_get($next, "Other", "gtk-font-nam
 check("ini remove", $T.ini_get($T.ini_set($next, "Settings", [["other", nil]]), "Settings", "other") == nil)
 check("ini new section", $T.ini_set("", "Fonts", [["general", "\"Inter,10\""]]) == "[Fonts]\ngeneral=\"Inter,10\"\n")
 check("ini unchanged text stays byte-equal", $T.ini_set($next, "Settings", [["other", "1"]]) == $next)
+for $old_scheme in ["MixOSDark", "MixOSLight"]
+  $old = "[Appearance]\nmixos_qt_version=1\ncolor_scheme_path=/c/qt5ct/colors/" .. $old_scheme .. ".conf\n"
+  check("old Qt export stamp remains readable", $T.ini_get($old, "Appearance", "mixos_qt_version") == "1")
+  check("old Qt scheme " .. $old_scheme .. " remains readable", ends_with($T.ini_get($old, "Appearance", "color_scheme_path"), $old_scheme .. ".conf"))
+end
 
 $pal = {}
 for $m in ["dark", "light"]
