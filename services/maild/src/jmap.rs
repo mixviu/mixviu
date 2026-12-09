@@ -89,7 +89,10 @@ impl StateChannels {
     }
 
     pub fn subscribe(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
-        let mut senders = self.senders.lock().unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
+        let mut senders = self
+            .senders
+            .lock()
+            .unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
         senders.retain(|_, sender| sender.receiver_count() != 0);
         let sender = senders
             .entry(account)
@@ -105,7 +108,10 @@ impl StateChannels {
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
         let sender = {
-            let mut senders = self.senders.lock().unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
+            let mut senders = self
+                .senders
+                .lock()
+                .unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
             let account = change.account_id;
             let Some(sender) = senders.get(&account) else {
                 return Ok(0);
@@ -1315,12 +1321,23 @@ mod push_tests {
         for token in tokens {
             state
                 .state_tx
-                .send(StateChange::single(1, "EmailDelivery".into(), (*token).into()))
+                .send(StateChange::single(
+                    1,
+                    "EmailDelivery".into(),
+                    (*token).into(),
+                ))
                 .unwrap();
         }
         // Both changes are ready before polling, so they share one 250 ms window.
         // Keep the stream open on failure: only state_read may terminate it.
-        let stream = state_stream(state, 1, rx, Some(vec!["EmailDelivery".into()]), 0, !fail_read);
+        let stream = state_stream(
+            state,
+            1,
+            rx,
+            Some(vec!["EmailDelivery".into()]),
+            0,
+            !fail_read,
+        );
         let body = Sse::new(stream).into_response().into_body();
         let bytes = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1331,7 +1348,10 @@ mod push_tests {
         .unwrap();
         let wire = std::str::from_utf8(&bytes).unwrap();
         if fail_read {
-            assert!(wire.is_empty(), "failed state read must close without an event");
+            assert!(
+                wire.is_empty(),
+                "failed state read must close without an event"
+            );
             return;
         }
         assert_eq!(wire.matches("event: state").count(), 1);

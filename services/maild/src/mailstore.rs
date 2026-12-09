@@ -1675,10 +1675,9 @@ impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
-        *self
-            .push
-            .write()
-            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error)) = Some(sender);
+        *self.push.write().unwrap_or_else(|error| {
+            crate::jmap::recover_push_lock("SqliteMailStore::push", error)
+        }) = Some(sender);
     }
 
     fn push_states(
@@ -1762,7 +1761,9 @@ impl SqliteMailStore {
                 if let Some(sender) = self
                     .push
                     .read()
-                    .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error))
+                    .unwrap_or_else(|error| {
+                        crate::jmap::recover_push_lock("SqliteMailStore::push", error)
+                    })
                     .as_ref()
                 {
                     let _ = sender.send(crate::jmap::StateChange {
