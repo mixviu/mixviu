@@ -133,6 +133,10 @@ fn payload(app: &str, owner: &str, summary: &str, body: &str, actions: &[String]
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Notifications {
+    #[zbus(signal)]
+    async fn action_invoked(emitter: &zbus::object_server::SignalEmitter<'_>, id: u32, action: &str) -> zbus::Result<()>;
+    #[zbus(signal)]
+    async fn notification_closed(emitter: &zbus::object_server::SignalEmitter<'_>, id: u32, reason: u32) -> zbus::Result<()>;
     fn get_capabilities(&self) -> Vec<&str> { vec!["actions", "body"] }
     fn get_server_information(&self) -> (&str, &str, &str, &str) { ("MixViu", "MixViu", env!("CARGO_PKG_VERSION"), "1.2") }
     #[allow(clippy::too_many_arguments)]
@@ -140,7 +144,20 @@ impl Notifications {
         let _ = app_icon;
         let owner = sender(&header)?;
         let mut registry = self.registry.lock().await;
-        let replacing = registry.entries.get(&replaces_id).is_some_and(|e| e.owner == owner);
+        let mut replacing = registry.entries.get(&replaces_id).is_some_and(|e| e.owner == owner);
+        if replacing {
+            let old = registry.entries.get(&replaces_id).unwrap().native;
+            let current = self.call("notify.get", json!({"id":old})).await?;
+            if !current["outcome"].is_null() {
+                let entry = registry.entries.remove(&replaces_id).unwrap();
+                let kind = current["outcome"]["kind"].as_str().unwrap_or("closed");
+                if kind == "action" && let Some(action) = current["outcome"]["action"].as_str() {
+                    let _ = connection.emit_signal(Some(entry.owner.as_str()), OBJECT_PATH, BUS_NAME, "ActionInvoked", &(replaces_id, action)).await;
+                }
+                Self::closed(connection, replaces_id, &entry, match kind { "expired" => 1, "action" | "dismissed" => 2, _ => 3 }).await;
+                replacing = false;
+            }
+        }
         if !replacing && (registry.entries.len() >= 1024 || registry.entries.values().filter(|e| e.owner == owner).count() >= 256) {
             return Err(zbus::fdo::Error::LimitsExceeded("Notifications: live mapping limit".into()));
         }
