@@ -1671,11 +1671,18 @@ pub struct SqliteMailStore {
     push: std::sync::RwLock<Option<crate::jmap::StateChannels>>,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // Fail the Nth snapshot after ending its transaction, on this test's thread only.
+    static ROLLBACK_SNAPSHOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
     pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
         *self.push.write().unwrap_or_else(|error| {
+            self.push.clear_poison();
             crate::jmap::recover_push_lock("SqliteMailStore::push", error)
         }) = Some(sender);
     }
@@ -1690,7 +1697,10 @@ impl SqliteMailStore {
         let push = self
             .push
             .read()
-            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error));
+            .unwrap_or_else(|error| {
+                self.push.clear_poison();
+                crate::jmap::recover_push_lock("SqliteMailStore::push", error)
+            });
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
         if before.0 != after.0 {
@@ -1719,6 +1729,15 @@ impl SqliteMailStore {
     /// The one Email/Mailbox token encoding, shared by readers and writers.
     /// Keep the lifecycle half above its pruning floor even with no live rows.
     fn mail_states(tx: &mds::SqliteSetTx<'_>) -> mds::Result<(u64, String)> {
+        #[cfg(test)]
+        if ROLLBACK_SNAPSHOT.with(|remaining| {
+            let n = remaining.get();
+            remaining.set(n.saturating_sub(1));
+            n == 1
+        }) {
+            tx.tx().execute_batch("ROLLBACK").unwrap();
+            return Err(mds::Error::Other("mail state snapshot: forced rollback".into()));
+        }
         tx.tx().query_row(
             "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state WHERE set_id = ?1",
             [tx.set().0.to_string()],
@@ -1739,9 +1758,15 @@ impl SqliteMailStore {
         f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
     ) -> mds::Result<R> {
         let (result, before, after) = self.mds.with_set_tx(set, |tx| {
-            let before = Self::mail_states(tx);
+            let before = match Self::mail_states(tx) {
+                Err(error) if tx.tx().is_autocommit() => return Err(error),
+                snapshot => snapshot,
+            };
             let result = f(tx)?;
-            let after = Self::mail_states(tx);
+            let after = match Self::mail_states(tx) {
+                Err(error) if tx.tx().is_autocommit() => return Err(error),
+                snapshot => snapshot,
+            };
             Ok((result, before, after))
         })?;
         match (before, after) {
@@ -1754,6 +1779,8 @@ impl SqliteMailStore {
                     "push mail state snapshot failed"
                 );
                 // A failed snapshot cannot prove which tokens stayed unchanged.
+                // Even a no-op announces Email, Mailbox and Thread (plus
+                // EmailDelivery for delivery): truthful tokens let clients refetch.
                 let mut kinds = vec!["Email", "Mailbox", "Thread"];
                 if delivery {
                     kinds.push("EmailDelivery");
@@ -1762,6 +1789,7 @@ impl SqliteMailStore {
                     .push
                     .read()
                     .unwrap_or_else(|error| {
+                        self.push.clear_poison();
                         crate::jmap::recover_push_lock("SqliteMailStore::push", error)
                     })
                     .as_ref()
@@ -1807,7 +1835,10 @@ impl SqliteMailStore {
         if let Some(sender) = self
             .push
             .read()
-            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error))
+            .unwrap_or_else(|error| {
+                self.push.clear_poison();
+                crate::jmap::recover_push_lock("SqliteMailStore::push", error)
+            })
             .as_ref()
         {
             let _ = sender.send(crate::jmap::StateChange {

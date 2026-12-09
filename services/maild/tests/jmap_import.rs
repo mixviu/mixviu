@@ -283,7 +283,8 @@ async fn push_imap_wire_append_copy_move_expunge() {
     }
     command(&mut io, "SELECT Archive").await;
     command(&mut io, "STORE 1 +FLAGS (\\Deleted)").await;
-    events.state().await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
     events.quiet().await;
     command(&mut io, "EXPUNGE").await;
     let changed = events.state().await;

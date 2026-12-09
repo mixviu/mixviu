@@ -92,7 +92,10 @@ impl StateChannels {
         let mut senders = self
             .senders
             .lock()
-            .unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
+            .unwrap_or_else(|error| {
+                self.senders.clear_poison();
+                recover_push_lock("StateChannels::senders", error)
+            });
         senders.retain(|_, sender| sender.receiver_count() != 0);
         let sender = senders
             .entry(account)
@@ -111,7 +114,10 @@ impl StateChannels {
             let mut senders = self
                 .senders
                 .lock()
-                .unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
+                .unwrap_or_else(|error| {
+                self.senders.clear_poison();
+                recover_push_lock("StateChannels::senders", error)
+            });
             let account = change.account_id;
             let Some(sender) = senders.get(&account) else {
                 return Ok(0);
@@ -1197,6 +1203,7 @@ mod push_tests {
             panic!("force poison");
         }));
         let _other = channels.subscribe(1).unwrap();
+        assert!(!channels.senders.is_poisoned());
         channels
             .send(StateChange::single(1, "Email".into(), "1".into()))
             .unwrap();
