@@ -931,8 +931,17 @@ fn ping_interval(requested: Option<u64>) -> u64 {
 }
 
 const PUSH_TYPES: &[&str] = &[
-    "Email", "Mailbox", "Thread", "EmailDelivery", "Calendar", "CalendarEvent",
-    "AddressBook", "Contact", "Identity", "EmailSubmission", "VacationResponse",
+    "Email",
+    "Mailbox",
+    "Thread",
+    "EmailDelivery",
+    "Calendar",
+    "CalendarEvent",
+    "AddressBook",
+    "Contact",
+    "Identity",
+    "EmailSubmission",
+    "VacationResponse",
 ];
 
 fn push_type(kind: &str) -> bool {
@@ -1070,39 +1079,101 @@ mod push_tests {
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
         let built = crate::runtime::build_runtime(
             &crate::config::Config {
-                database_path: path("db"), blob_dir: path("blobs"), mds_dir: path("mds"),
-                spam_db_dir: Some(path("spam")), rule_stats_dir: Some(path("rules")),
-                smtp_inbound: None, ..Default::default()
+                database_path: path("db"),
+                blob_dir: path("blobs"),
+                mds_dir: path("mds"),
+                spam_db_dir: Some(path("spam")),
+                rule_stats_dir: Some(path("rules")),
+                smtp_inbound: None,
+                ..Default::default()
             },
             crate::runtime::RuntimeOpts {
-                enable_bus: false, disable_outbound_delivery: true, ..Default::default()
+                enable_bus: false,
+                disable_outbound_delivery: true,
+                ..Default::default()
             },
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let state = built.app_state.clone();
         let ms = &state.mailstore;
-        let mailbox = ms.create_mailbox(1, "Inbox", None, mds::ContainerAttrs {
-            special_use: None, subscribed: true, extra: serde_json::json!({}),
-        }).unwrap();
-        let blob = ms.put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody").unwrap();
-        ms.create_email(1, mailbox, blob, crate::mailstore::EmailEnvelope {
-            from: "sender@example.org".into(), to: vec![], cc: vec![], bcc: vec![], reply_to: vec![],
-            subject: "lag".into(), date: 0, message_id: None,
-        }, &[], mds::Flags(0), mds::Tags::default(), 0).unwrap();
-        db::changelog::record(&state.db.conn, 1, "Contact", uuid::Uuid::new_v4(), "created").await.unwrap();
-        db::changelog::record(&state.db.conn, 2, "Contact", uuid::Uuid::new_v4(), "created").await.unwrap();
+        let mailbox = ms
+            .create_mailbox(
+                1,
+                "Inbox",
+                None,
+                mds::ContainerAttrs {
+                    special_use: None,
+                    subscribed: true,
+                    extra: serde_json::json!({}),
+                },
+            )
+            .unwrap();
+        let blob = ms
+            .put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody")
+            .unwrap();
+        ms.create_email(
+            1,
+            mailbox,
+            blob,
+            crate::mailstore::EmailEnvelope {
+                from: "sender@example.org".into(),
+                to: vec![],
+                cc: vec![],
+                bcc: vec![],
+                reply_to: vec![],
+                subject: "lag".into(),
+                date: 0,
+                message_id: None,
+            },
+            &[],
+            mds::Flags(0),
+            mds::Tags::default(),
+            0,
+        )
+        .unwrap();
+        db::changelog::record(
+            &state.db.conn,
+            1,
+            "Contact",
+            uuid::Uuid::new_v4(),
+            "created",
+        )
+        .await
+        .unwrap();
+        db::changelog::record(
+            &state.db.conn,
+            2,
+            "Contact",
+            uuid::Uuid::new_v4(),
+            "created",
+        )
+        .await
+        .unwrap();
 
         // Exercise both wildcard and restricted streams. Only foreign-account
         // notifications survive; recovery must not depend on another A change.
-        for filter in [None, Some(vec!["Email".into(), "Mailbox".into(), "Contact".into()])] {
+        for filter in [
+            None,
+            Some(vec!["Email".into(), "Mailbox".into(), "Contact".into()]),
+        ] {
             let (tx, rx) = tokio::sync::broadcast::channel(2);
-            tx.send(StateChange::single(1, "Email".into(), "lost".into())).unwrap();
+            tx.send(StateChange::single(1, "Email".into(), "lost".into()))
+                .unwrap();
             for _ in 0..3 {
-                tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+                tx.send(StateChange::single(2, "Email".into(), "foreign".into()))
+                    .unwrap();
             }
             assert!(rx.len() > 2, "the stream must encounter Lagged");
             let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
             let body = Sse::new(stream).into_response().into_body();
-            let bytes = tokio::time::timeout(std::time::Duration::from_secs(5), axum::body::to_bytes(body, 8192)).await.unwrap().unwrap();
+            let bytes = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                axum::body::to_bytes(body, 8192),
+            )
+            .await
+            .unwrap()
+            .unwrap();
             let wire = std::str::from_utf8(&bytes).unwrap();
             assert_eq!(wire.matches("event: state").count(), 1);
             let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
@@ -1113,9 +1184,19 @@ mod push_tests {
             assert_eq!(changed["Mailbox"], ms.mailbox_state(1).unwrap());
             assert!(!changed.contains_key("EmailDelivery"));
             for &kind in PUSH_TYPES {
-                if matches!(kind, "Email" | "Mailbox" | "EmailDelivery") { continue; }
-                if filter.as_ref().is_none_or(|types| types.iter().any(|t| t == kind)) {
-                    assert_eq!(changed[kind], db::changelog::current_state(&state.db.conn, 1, kind).await.unwrap());
+                if matches!(kind, "Email" | "Mailbox" | "EmailDelivery") {
+                    continue;
+                }
+                if filter
+                    .as_ref()
+                    .is_none_or(|types| types.iter().any(|t| t == kind))
+                {
+                    assert_eq!(
+                        changed[kind],
+                        db::changelog::current_state(&state.db.conn, 1, kind)
+                            .await
+                            .unwrap()
+                    );
                 } else {
                     assert!(!changed.contains_key(kind));
                 }
