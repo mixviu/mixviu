@@ -1177,37 +1177,69 @@ mod push_tests {
         for filter in [None, Some(vec!["EmailDelivery".into()])] {
             let channels = StateChannels::with_capacity(2);
             let rx = channels.subscribe(1).unwrap();
-            let mut stream = Box::pin(state_stream(state.clone(), 1, rx, filter.clone(), 30, false));
+            let mut stream = Box::pin(state_stream(
+                state.clone(),
+                1,
+                rx,
+                filter.clone(),
+                30,
+                false,
+            ));
             if queue_pending {
-                channels.send(StateChange::single(1, "EmailDelivery".into(), "1".into())).unwrap();
+                channels
+                    .send(StateChange::single(1, "EmailDelivery".into(), "1".into()))
+                    .unwrap();
                 // Consume the delivery into pending without reaching its flush.
-                assert!(tokio::time::timeout(std::time::Duration::from_millis(10), stream.next()).await.is_err());
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(10), stream.next())
+                        .await
+                        .is_err()
+                );
             }
             for value in ["2", "3", "4", "5"] {
-                channels.send(StateChange::single(1, "EmailDelivery".into(), value.into())).unwrap();
+                channels
+                    .send(StateChange::single(1, "EmailDelivery".into(), value.into()))
+                    .unwrap();
             }
             // Overflow this account's own channel, including lost deliveries.
             let body = Sse::new(stream).into_response().into_body();
             let bytes = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 axum::body::to_bytes(body, 8192),
-            ).await.unwrap().unwrap();
-            assert!(bytes.is_empty(), "lag must close without a state event or ping");
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                bytes.is_empty(),
+                "lag must close without a state event or ping"
+            );
 
             // A fresh subscription has no lost notifications and works normally.
             let rx = channels.subscribe(1).unwrap();
             let stream = state_stream(state.clone(), 1, rx, filter.clone(), 0, true);
-            channels.send(StateChange::single(1, "EmailDelivery".into(), "6".into())).unwrap();
+            channels
+                .send(StateChange::single(1, "EmailDelivery".into(), "6".into()))
+                .unwrap();
             let body = Sse::new(stream).into_response().into_body();
             let bytes = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 axum::body::to_bytes(body, 8192),
-            ).await.unwrap().unwrap();
+            )
+            .await
+            .unwrap()
+            .unwrap();
             let wire = std::str::from_utf8(&bytes).unwrap();
             assert_eq!(wire.matches("event: state").count(), 1);
-            let data = wire.lines().find_map(|line| line.strip_prefix("data: ")).unwrap();
+            let data = wire
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap();
             let value: serde_json::Value = serde_json::from_str(data).unwrap();
-            assert_eq!(value["changed"]["1"], serde_json::json!({"EmailDelivery": "6"}));
+            assert_eq!(
+                value["changed"]["1"],
+                serde_json::json!({"EmailDelivery": "6"})
+            );
         }
     }
 
