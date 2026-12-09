@@ -258,3 +258,11 @@ fn not_found() -> Response {
 fn server_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
+
+#[cfg(test)]
+mod legacy_sync_token {
+    #[test]
+    fn old_sync_uri_is_read() {
+        assert_eq!(super::parse_sync_token(Some("https://mixos.invalid/ns/sync/42")), Some(42));
+    }
+}

@@ -4633,6 +4633,11 @@ fn redirect_with_cookies(location: &str, cookies: &[String]) -> Response {
         .header(axum::http::header::LOCATION, location);
     for c in cookies {
         b = b.header(axum::http::header::SET_COOKIE, c);
+        if let Some(tail) = c.strip_prefix("mix_")
+            && let Some((name, _)) = tail.split_once('=')
+        {
+            b = b.header(axum::http::header::SET_COOKIE, clear_cookie(&format!("mixos_{name}"), name != "csrf"));
+        }
     }
     b.body(Body::empty())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
