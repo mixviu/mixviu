@@ -42,7 +42,8 @@ impl<I> Source<I> {
         {
             if command.headers.get("broker_service").map(String::as_str) == Some("notify") {
                 if let Ok(value) = serde_json::from_str(&command.body)
-                    && self.outcomes.try_send((command.generation, value)).is_err() {
+                    && self.outcomes.try_send((command.generation, value)).is_err()
+                {
                     tracing::warn!("notify.changed lane full; reconciling on next sweep");
                 }
             } else {
@@ -114,10 +115,11 @@ impl Notifications {
             _ => return,
         };
         let mut registry = self.registry.lock().await;
-        let id = registry
-            .entries
-            .iter()
-            .find_map(|(id, e)| (e.native == native && Some(e.generation) == settings::native::live_generation(&self.client)).then_some(*id));
+        let id = registry.entries.iter().find_map(|(id, e)| {
+            (e.native == native
+                && Some(e.generation) == settings::native::live_generation(&self.client))
+            .then_some(*id)
+        });
         if let Some(id) = id {
             let entry = registry.entries.remove(&id).unwrap();
             if kind == "action"
@@ -270,7 +272,8 @@ impl Notifications {
         let _ = app_icon;
         let owner = sender(&header)?;
         let mut registry = self.registry.lock().await;
-        let generation = settings::native::live_generation(&self.client).ok_or_else(|| zbus::fdo::Error::Failed("notifyd: native Bus unavailable".into()))?;
+        let generation = settings::native::live_generation(&self.client)
+            .ok_or_else(|| zbus::fdo::Error::Failed("notifyd: native Bus unavailable".into()))?;
         let mut replacing = registry
             .entries
             .get(&replaces_id)
@@ -349,7 +352,9 @@ impl Notifications {
             .filter(|v| *v != 0)
             .ok_or_else(|| zbus::fdo::Error::Failed("notifyd: notify.send missing id".into()))?;
         if settings::native::live_generation(&self.client) != Some(generation) {
-            return Err(zbus::fdo::Error::Failed("notifyd: native Bus changed during Notify".into()));
+            return Err(zbus::fdo::Error::Failed(
+                "notifyd: native Bus changed during Notify".into(),
+            ));
         }
         let id = if replacing {
             replaces_id
@@ -372,7 +377,14 @@ impl Notifications {
                 "Notifications: sender disconnected".into(),
             ));
         }
-        registry.entries.insert(id, Entry { owner, native, generation });
+        registry.entries.insert(
+            id,
+            Entry {
+                owner,
+                native,
+                generation,
+            },
+        );
         Ok(id)
     }
     async fn close_notification(
