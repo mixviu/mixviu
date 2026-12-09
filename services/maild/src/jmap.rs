@@ -1092,10 +1092,11 @@ mod push_tests {
         );
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         let event = stream.next().await.unwrap().unwrap();
-        let wire = format!("{event:?}");
-        assert!(wire.contains("event: ping"), "{wire}");
-        assert!(wire.contains("interval"), "{wire}");
-        assert!(wire.contains("30"), "{wire}");
+        let one = tokio_stream::once(Ok::<_, std::convert::Infallible>(event));
+        let body = Sse::new(one).into_response().into_body();
+        let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
+        let wire = std::str::from_utf8(&bytes).unwrap();
+        assert_eq!(wire, "event: ping\ndata: {\"interval\":30}\n\n");
         for ping in [Some(0), None] {
             let disabled = state_stream(
                 state.clone(),
