@@ -1080,7 +1080,9 @@ mod push_tests {
         ).await.unwrap();
         let state = built.app_state.clone();
         let ms = &state.mailstore;
-        let mailbox = ms.create_mailbox(1, "Inbox", None, mds::ContainerAttrs::default()).unwrap();
+        let mailbox = ms.create_mailbox(1, "Inbox", None, mds::ContainerAttrs {
+            special_use: None, subscribed: true, extra: serde_json::json!({}),
+        }).unwrap();
         let blob = ms.put_blob(b"From: sender@example.org\r\nSubject: lag\r\n\r\nBody").unwrap();
         ms.create_email(1, mailbox, blob, crate::mailstore::EmailEnvelope {
             from: "sender@example.org".into(), to: vec![], cc: vec![], bcc: vec![], reply_to: vec![],
