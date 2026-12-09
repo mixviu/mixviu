@@ -31,7 +31,10 @@ pub const RETIRED_ICAL_KEY: &str = "cosmix:rawICalendar";
 /// Read the verbatim representation, rejecting retired keys before any fallback.
 pub fn raw_ical(data: &serde_json::Value) -> anyhow::Result<Option<&str>> {
     crate::validate_raw_keys(data)?;
-    Ok(data.get(RAW_ICAL_KEY).or_else(|| data.get(LEGACY_ICAL_KEY)).and_then(|v| v.as_str()))
+    Ok(data
+        .get(RAW_ICAL_KEY)
+        .or_else(|| data.get(LEGACY_ICAL_KEY))
+        .and_then(|v| v.as_str()))
 }
 
 /// Build a single-VEVENT `VCALENDAR` string from an event's indexed

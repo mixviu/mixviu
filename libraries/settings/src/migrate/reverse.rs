@@ -286,8 +286,13 @@ mod legacy_scheme_tests {
     #[test]
     fn old_derived_scheme_still_blocks_a_lossy_reverse_migration() {
         for name in ["mixos", "mix"] {
-            let values = super::Values::from([("appearance.scheme".into(), serde_json::json!(name))]);
-            assert!(super::reverse(&values).blocking.contains(&"appearance.scheme".to_owned()));
+            let values =
+                super::Values::from([("appearance.scheme".into(), serde_json::json!(name))]);
+            assert!(
+                super::reverse(&values)
+                    .blocking
+                    .contains(&"appearance.scheme".to_owned())
+            );
         }
     }
 }

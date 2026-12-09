@@ -419,7 +419,9 @@ pub async fn contact_set(
                 let patched =
                     vcard::patch_vcf(raw, patch_full, patch_email, patch_company, patch_phone);
                 data[vcard::RAW_VCARD_KEY] = serde_json::Value::String(patched);
-                if let Some(object) = data.as_object_mut() { object.remove(vcard::LEGACY_VCARD_KEY); }
+                if let Some(object) = data.as_object_mut() {
+                    object.remove(vcard::LEGACY_VCARD_KEY);
+                }
             }
             if db::contact::update_contact(
                 &db.conn, account_id, id, &data, full_name, email, company,
