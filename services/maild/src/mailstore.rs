@@ -1678,7 +1678,7 @@ impl SqliteMailStore {
         *self
             .push
             .write()
-            .unwrap_or_else(crate::jmap::recover_push_lock) = Some(sender);
+            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error)) = Some(sender);
     }
 
     fn push_states(
@@ -1691,7 +1691,7 @@ impl SqliteMailStore {
         let push = self
             .push
             .read()
-            .unwrap_or_else(crate::jmap::recover_push_lock);
+            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error));
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
         if before.0 != after.0 {
@@ -1762,7 +1762,7 @@ impl SqliteMailStore {
                 if let Some(sender) = self
                     .push
                     .read()
-                    .unwrap_or_else(crate::jmap::recover_push_lock)
+                    .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error))
                     .as_ref()
                 {
                     let _ = sender.send(crate::jmap::StateChange {
@@ -1806,7 +1806,7 @@ impl SqliteMailStore {
         if let Some(sender) = self
             .push
             .read()
-            .unwrap_or_else(crate::jmap::recover_push_lock)
+            .unwrap_or_else(|error| crate::jmap::recover_push_lock("SqliteMailStore::push", error))
             .as_ref()
         {
             let _ = sender.send(crate::jmap::StateChange {

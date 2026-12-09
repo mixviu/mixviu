@@ -33,9 +33,20 @@ use types::*;
 const PUSH_CHANNEL_CAPACITY: usize = 256;
 
 /// Push is advisory: poisoned locks must never fail an already committed write.
-pub(crate) fn recover_push_lock<T>(error: std::sync::PoisonError<T>) -> T {
-    static WARN: std::sync::Once = std::sync::Once::new();
-    WARN.call_once(|| tracing::warn!("push lock poisoned; recovering guard"));
+pub(crate) fn recover_push_lock<T>(name: &'static str, error: std::sync::PoisonError<T>) -> T {
+    static WARNED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let first = {
+        let mut warned = WARNED.lock().unwrap_or_else(|error| error.into_inner());
+        if warned.contains(&name) {
+            false
+        } else {
+            warned.push(name);
+            true
+        }
+    };
+    if first {
+        tracing::warn!(lock = name, "push lock poisoned; recovering guard");
+    }
     error.into_inner()
 }
 
@@ -78,7 +89,7 @@ impl StateChannels {
     }
 
     pub fn subscribe(&self, account: i32) -> Option<tokio::sync::broadcast::Receiver<StateChange>> {
-        let mut senders = self.senders.lock().unwrap_or_else(recover_push_lock);
+        let mut senders = self.senders.lock().unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
         senders.retain(|_, sender| sender.receiver_count() != 0);
         let sender = senders
             .entry(account)
@@ -94,7 +105,7 @@ impl StateChannels {
         change: StateChange,
     ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
         let sender = {
-            let mut senders = self.senders.lock().unwrap_or_else(recover_push_lock);
+            let mut senders = self.senders.lock().unwrap_or_else(|error| recover_push_lock("StateChannels::senders", error));
             let account = change.account_id;
             let Some(sender) = senders.get(&account) else {
                 return Ok(0);
@@ -1055,6 +1066,7 @@ fn state_stream(
     };
     async_stream::stream! {
         let mut pending = HashMap::<String, String>::new();
+        let mut delivery_refresh_requested = false;
         let mut deadline = None;
         let mut sequence = 0u64;
         let mut delivery_high_water = 0u64;
@@ -1066,9 +1078,10 @@ fn state_stream(
                 biased;
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
+                    let refresh_delivery = std::mem::take(&mut delivery_refresh_requested);
                     pending.retain(|kind, _| history.types.as_ref().is_none_or(|types| types.contains(kind)));
                     if pending.is_empty() { continue; }
-                    let refresh_delivery = pending.get("EmailDelivery").is_some_and(String::is_empty);
+                    let refresh_delivery = refresh_delivery || pending.get("EmailDelivery").is_some_and(String::is_empty);
                     if pending.contains_key("Email") || pending.contains_key("Mailbox") || refresh_delivery {
                         // Same state sources as /get and /changes; refresh after
                         // coalescing so out-of-order post-commit senders cannot regress.
@@ -1136,8 +1149,11 @@ fn state_stream(
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
                             let entry = pending.entry(kind.clone()).or_default();
+                            if kind == "EmailDelivery" && new_state.is_empty() {
+                                delivery_refresh_requested = true;
+                            }
                             if kind != "EmailDelivery"
-                                || new_state.parse::<u64>().unwrap_or(0) > entry.parse::<u64>().unwrap_or(0)
+                                || (!new_state.is_empty() && new_state.parse::<u64>().unwrap_or(0) > entry.parse::<u64>().unwrap_or(0))
                             { *entry = new_state; }
                             deadline.get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_millis(250));
                             }
@@ -1148,6 +1164,7 @@ fn state_stream(
                             // Lost delivery notifications cannot be reconstructed
                             // from Email state. Reconnecting lets the client resync.
                             pending.clear();
+                            delivery_refresh_requested = false;
                             history.reason = "lagged";
                             break;
                         }
@@ -1229,6 +1246,30 @@ mod push_tests {
 
     #[tokio::test]
     async fn empty_delivery_marker_resolves_at_flush() {
+        assert_delivery_refresh(&[""], false).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_token_then_refresh_marker_resolves_at_flush() {
+        assert_delivery_refresh(&["5", ""], false).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_refresh_marker_then_token_resolves_at_flush() {
+        assert_delivery_refresh(&["", "4"], false).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_token_then_refresh_marker_failed_read_closes_stream() {
+        assert_delivery_refresh(&["5", ""], true).await;
+    }
+
+    #[tokio::test]
+    async fn delivery_refresh_marker_then_token_failed_read_closes_stream() {
+        assert_delivery_refresh(&["", "4"], true).await;
+    }
+
+    async fn assert_delivery_refresh(tokens: &[&str], fail_read: bool) {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
         let mailbox = state
@@ -1261,16 +1302,25 @@ mod push_tests {
         .unwrap();
         let expected = state.mailstore.email_state(1).unwrap().to_string();
         assert_ne!(expected, "0");
-        let rx = state.state_tx.subscribe(1).unwrap();
-        state
-            .state_tx
-            .send(StateChange::single(
-                1,
-                "EmailDelivery".into(),
-                String::new(),
-            ))
+        assert!(!tokens.contains(&expected.as_str()));
+        if fail_read {
+            mds.with_set_tx(&set, |tx| {
+                tx.tx()
+                    .execute_batch("ALTER TABLE container_change_set RENAME TO hidden_lifecycle")
+                    .map_err(|e| mds::Error::Other(e.to_string()))
+            })
             .unwrap();
-        let stream = state_stream(state, 1, rx, None, 0, true);
+        }
+        let rx = state.state_tx.subscribe(1).unwrap();
+        for token in tokens {
+            state
+                .state_tx
+                .send(StateChange::single(1, "EmailDelivery".into(), (*token).into()))
+                .unwrap();
+        }
+        // Both changes are ready before polling, so they share one 250 ms window.
+        // Keep the stream open on failure: only state_read may terminate it.
+        let stream = state_stream(state, 1, rx, Some(vec!["EmailDelivery".into()]), 0, !fail_read);
         let body = Sse::new(stream).into_response().into_body();
         let bytes = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1280,6 +1330,11 @@ mod push_tests {
         .unwrap()
         .unwrap();
         let wire = std::str::from_utf8(&bytes).unwrap();
+        if fail_read {
+            assert!(wire.is_empty(), "failed state read must close without an event");
+            return;
+        }
+        assert_eq!(wire.matches("event: state").count(), 1);
         let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
         assert_eq!(data["changed"]["1"]["EmailDelivery"], expected);
