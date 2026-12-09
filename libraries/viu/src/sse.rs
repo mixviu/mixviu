@@ -50,11 +50,14 @@ impl Parser {
         if line.is_empty() {
             if !self.data.is_empty() {
                 self.data.pop(); // The field algorithm appends one LF per data line.
-                let mut event = json!({"kind":"event", "event": if self.event.is_empty() {"message"} else {&self.event}, "data":self.data, "last_id":self.last_id});
-                if let Some(retry) = self.retry {
-                    event["retry"] = json!(retry);
+                // The viu stream contract suppresses empty-data events.
+                if !self.data.is_empty() {
+                    let mut event = json!({"kind":"event", "event": if self.event.is_empty() {"message"} else {&self.event}, "data":self.data, "last_id":self.last_id});
+                    if let Some(retry) = self.retry {
+                        event["retry"] = json!(retry);
+                    }
+                    emit(event);
                 }
-                emit(event);
             }
             self.data.clear();
             self.event.clear();
@@ -118,7 +121,6 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                json!({"kind":"event","event":"message","data":"","last_id":""}),
                 json!({"kind":"event","event":"message","data":"�","last_id":""})
             ]
         );

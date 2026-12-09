@@ -199,7 +199,7 @@ The native owner delivers `viu.http.stream` bodies in order:
   server data, URLs and credentials.
 
 UTF-8 decoding replaces malformed sequences; a leading BOM is skipped. CR,
-LF and CRLF delimit lines. Partial events at EOF are discarded. Bounds are
+LF and CRLF delimit lines. Empty-data events are suppressed. Partial events at EOF are discarded. Bounds are
 8 KiB per line (excluding terminators), 64 KiB of field bytes per event,
 four active streams per app, and 128 queued delivery messages (plus terminal
 messages for active streams). A stalled delivery closes the stream rather
