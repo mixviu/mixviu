@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$shape = env("PROVIDER_TEST_SHAPE")
+$case = env("PROVIDER_TEST_CASE", "tool")
+$S = {watch: nil, sid: nil, text: "", usage: [], permissions: 0, reads: 0}
+fn check($name, $ok)
+  print((if $ok then "PASS " else "FAIL " end) .. $shape .. " " .. $case .. " " .. $name)
+  if not $ok then exit(1) end
+end
+fn input($m)
+  $m.jsonrpc = "2.0"
+  $ok = process_write($S.watch, json_encode($m) .. "\n")
+end
+on proc.line
+  if $event.args.stream == "stderr" then eprint($event.args.line); return nil end
+  $line = $event.args.line
+  append_file(env("PROVIDER_TEST_FRAMES"), $line .. "\n")
+  check("key absent", not contains($line, "test-api-secret"))
+  $m = json_parse($line)
+  if $m.method == "session/update" then
+    if $m.params.update.sessionUpdate == "agent_message_chunk" then $S.text = $S.text .. $m.params.update.content.text end
+    if $m.params.update.sessionUpdate == "usage_update" then $S.usage = concat($S.usage, [$m.params.update._meta.providerUsage]) end
+  elif $m.method == "fs/read_text_file" then
+    $S.reads = $S.reads + 1
+    input({id: $m.id, result: {content: "file contents test-api-secret"}})
+  elif $m.method == "session/request_permission" then
+    $S.permissions = $S.permissions + 1
+    input({id: $m.id, result: {outcome: {outcome: "selected", optionId: "deny"}}})
+  elif $m.method != nil then check("no unapproved effects", false)
+  elif $m.id == 1 then
+    check("initialize", $m.result.protocolVersion == 1)
+    input({id: 2, method: "session/new", params: {cwd: "/tmp", mcpServers: []}})
+  elif $m.id == 2 then
+    $S.sid = $m.result.sessionId
+    input({id: 3, method: "session/set_config_option", params: {sessionId: $S.sid, configId: "model", value: "fake-model"}})
+  elif $m.id == 3 then
+    check("model setting", $m.error == nil)
+    input({id: 4, method: "session/prompt", params: {sessionId: $S.sid, prompt: [{type: "text", text: "test"}]}})
+    if $case == "cancel" then input({method: "session/cancel", params: {sessionId: $S.sid}}) end
+  elif $m.id == 4 then
+    if $case == "cancel" then check("cancel", $m.result.stopReason == "cancelled")
+    elif $case == "budget" then check("budget refusal", $m.result._meta.providerStopReason == "budget")
+    elif $case == "limit" then check("model call limit", $m.result.stopReason == "max_turn_requests")
+    elif $case == "tokens" then check("token limit", $m.result.stopReason == "max_tokens")
+    elif $case == "wall" then check("wall limit", $m.result._meta.providerStopReason == "wall_clock_limit")
+    elif $case == "ambiguous" then check("no ambiguous retry", $m.result._meta.providerStopReason == "http_503")
+    else
+      check("completed", $m.result.stopReason == "end_turn")
+      check("text", contains($S.text, "hello"))
+      check("usage", len($S.usage) > 0 and $S.usage[0].input_tokens == 10)
+      if $case == "tool" then check("file round trip", $S.reads == 1) end
+      if $case == "deny" then check("write and run refused", $S.permissions == 2 and $S.reads == 0) end
+    end
+    exit(0)
+  elif $m.error != nil then check("unexpected error", false) end
+end
+on proc.watch_exited
+  check("agent stays alive", false)
+end
+$S.watch = process_watch([$mix, dirname(script_path()) .. "/../../scripts/provider_agent.mix", "--provider", $shape],
+  {stdin: "pipe", stderr: "lines", overflow: "block", max_line: 8388608})
+input({id: 1, method: "initialize", params: {protocolVersion: 1}})

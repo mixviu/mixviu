@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn request($model, $history, $tools, $effort, $cap)
+  $body = {model: $model, max_tokens: $cap, messages: [], stream: false}
+  for $m in $history
+    if $m.role == "assistant" then
+      $blocks = []
+      if $m.text != "" then push($blocks, {type: "text", text: $m.text}) end
+      for $c in $m.calls push($blocks, {type: "tool_use", id: $c.id, name: $c.name, input: $c.input}) end
+      $msg = {role: "assistant", content: $blocks}
+    elif $m.role == "tool" then
+      $msg = {role: "user", content: [{type: "tool_result", tool_use_id: $m.id, content: $m.text}]}
+    else
+      $msg = {role: "user", content: $m.text}
+    end
+    $body.messages = concat($body.messages, [$msg])
+  end
+  if len($tools) > 0 then $body.tools = map($tools, fn($t) = {name: $t.name, description: $t.description, input_schema: $t.schema}) end
+  -- Messages-compatible endpoints do not share a reasoning contract.
+  if $effort != "none" then raise("EFFORT", "anthropic-compatible effort is unsupported; use none") end
+  return {path: "/v1/messages", body: $body}
+end
+fn response($r)
+  $text = ""
+  $calls = []
+  for $b in $r.content ?? []
+    if $b.type == "text" then $text = $text .. $b.text end
+    if $b.type == "tool_use" then push($calls, {id: $b.id, name: $b.name, input: $b.input}) end
+  end
+  return {text: $text, calls: $calls, input_tokens: $r.usage.input_tokens ?? 0,
+    output_tokens: $r.usage.output_tokens ?? 0, cached_tokens: $r.usage.cache_read_input_tokens ?? 0,
+    exhausted: $r.stop_reason == "max_tokens"}
+end

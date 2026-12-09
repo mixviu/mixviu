@@ -1,0 +1,217 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$http = require("lib/provider_http.mix")
+$tools = require("lib/provider_tools.mix")
+$mix = realpath("/proc/self/exe")
+$here = dirname(script_path())
+$S = {sessions: {}, seq: 0, rpc: 0, pending: {}, watches: {}}
+
+fn frame($m)
+  $m.jsonrpc = "2.0"
+  write_stdout($http.scrub(json_encode($m)) .. "\n")
+end
+fn update($sid, $u)
+  frame({method: "session/update", params: {sessionId: $sid, update: $u}})
+end
+fn response($id, $r)
+  frame({id: $id, result: $r})
+end
+fn failure($id, $text)
+  if $id != nil then frame({id: $id, error: {code: -32602, message: $text}}) end
+end
+fn options($s)
+  return [{id: "model", name: "Model", type: "select", currentValue: $s.model, options: [{value: $s.model, name: $s.model}]},
+    {id: "effort", name: "Effort", type: "select", currentValue: $s.effort,
+      options: map(if env("PROVIDER_SHAPE") == "anthropic" then ["none"] else ["none", "low", "medium", "high"] end, fn($v) = {value: $v, name: $v})}]
+end
+fn finish($sid, $reason)
+  $s = $S.sessions[$sid]
+  if $s.prompt == nil then return nil end
+  if $s.watch != nil then
+    process_unwatch($s.watch)
+    $S.watches = delete($S.watches, $s.watch)
+  end
+  if $s.terminal != nil then client($sid, "terminal/release", {terminalId: $s.terminal}, "cleanup") end
+  $unused = cancel_timer($s.timer)
+  if $s.tool_timer != nil then $unused = cancel_timer($s.tool_timer) end
+  -- Invalid ACP stop enums would poison agentd's turn. Detail travels in _meta.
+  $stop = if contains(["cancelled", "max_tokens", "end_turn", "max_turn_requests"], $reason) then $reason else "refusal" end
+  update($sid, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: "\n[stop: " .. $reason .. "]"}})
+  response($s.prompt, {stopReason: $stop, _meta: {providerStopReason: $reason, usage: $s.usage}})
+  $S.sessions[$sid].prompt = nil
+  $S.sessions[$sid].watch = nil
+  $S.sessions[$sid].terminal = nil
+  for $k in keys($S.pending)
+    if $S.pending[$k].sid == $sid then $S.pending = delete($S.pending, $k) end
+  end
+end
+fn client($sid, $method, $p, $stage)
+  $S.rpc = $S.rpc + 1
+  $id = "provider-client-" .. to_string($S.rpc)
+  $p.sessionId = $sid
+  $S.pending[$id] = {sid: $sid, stage: $stage}
+  frame({id: $id, method: $method, params: $p})
+end
+fn model_call($sid)
+  $s = $S.sessions[$sid]
+  if $s.calls >= $s.max_calls then finish($sid, "max_turn_requests"); return nil end
+  if $s.tokens >= $s.max_tokens then finish($sid, "max_tokens"); return nil end
+  $S.sessions[$sid].calls = $s.calls + 1
+  $watch = process_watch([$mix, $here .. "/provider_call.mix"], {stdin: "pipe", stderr: "null", max_line: 8388608, overflow: "block"})
+  $S.watches[$watch] = $sid
+  $S.sessions[$sid].watch = $watch
+  $ok = process_write($watch, json_encode({provider: env("PROVIDER_SHAPE"), model: $s.model, effort: $s.effort,
+    history: $s.history, tools: if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then [] else $tools.definitions() end,
+    cap: min(4096, $s.max_tokens - $s.tokens), timeout: 30}) .. "\n")
+  $ok = process_close_stdin($watch)
+end
+fn tool_done($sid, $text, $failed)
+  $s = $S.sessions[$sid]
+  $c = $s.queue[0]
+  $text = $tools.bounded($text, $s.output_limit)
+  update($sid, {sessionUpdate: "tool_call_update", toolCallId: $c.id, status: if $failed then "failed" else "completed" end,
+    content: [{type: "content", content: {type: "text", text: $text}}]})
+  $S.sessions[$sid].history = concat($s.history, [{role: "tool", id: $c.id, name: $c.name, text: $text}])
+  $S.sessions[$sid].queue = slice($s.queue, 1)
+  next_tool($sid)
+end
+fn execute_tool($sid)
+  $s = $S.sessions[$sid]
+  $c = $s.queue[0]
+  $a = $c.input
+  if $c.name == "read_file" or $c.name == "edit_file" then
+    client($sid, "fs/read_text_file", {path: $a.path}, if $c.name == "edit_file" then "edit_read" else "read" end)
+  elif $c.name == "write_file" then
+    client($sid, "fs/write_text_file", {path: $a.path, content: $a.content}, "write")
+  else
+    $command = $a.command
+    $argv = $a.args
+    if $c.name == "glob" then $command = $mix; $argv = [$here .. "/provider_glob.mix", $a.pattern] end
+    client($sid, "terminal/create", {command: $command, args: $argv, cwd: $s.cwd, outputByteLimit: $s.output_limit}, "created")
+  end
+end
+fn next_tool($sid)
+  $s = $S.sessions[$sid]
+  if len($s.queue) == 0 then model_call($sid); return nil end
+  $c = $s.queue[0]
+  $kind = if $c.name == "read_file" then "read" elif contains(["write_file", "edit_file"], $c.name) then "edit" else "execute" end
+  update($sid, {sessionUpdate: "tool_call", toolCallId: $c.id, title: $c.name, kind: $kind, status: "pending", rawInput: $c.input})
+  if $s.mode == "read-only" or env("PROVIDER_TOOLS") == "none" then tool_done($sid, "Tools disabled", true); return nil end
+  if not contains(map($tools.definitions(), fn($t) = $t.name), $c.name) then tool_done($sid, "Unknown tool", true); return nil end
+  if $kind != "read" then
+    client($sid, "session/request_permission", {toolCall: {toolCallId: $c.id, title: $c.name, kind: $kind},
+      options: [{optionId: "allow", name: "Allow once", kind: "allow_once"}, {optionId: "deny", name: "Reject", kind: "reject_once"}]}, "permission")
+  else execute_tool($sid) end
+end
+fn client_reply($m)
+  $p = $S.pending[to_string($m.id)]
+  if $p == nil then return nil end
+  $S.pending = delete($S.pending, to_string($m.id))
+  $sid = $p.sid
+  $s = $S.sessions[$sid]
+  if $s.prompt == nil or $p.stage == "cleanup" then return nil end
+  if $m.error != nil then tool_done($sid, "ACP client refused " .. $p.stage, true); return nil end
+  $r = $m.result
+  $c = $s.queue[0]
+  if $p.stage == "permission" then
+    if $r.outcome.outcome == "selected" and $r.outcome.optionId == "allow" then execute_tool($sid)
+    else tool_done($sid, "Permission denied", true) end
+  elif $p.stage == "read" then tool_done($sid, $r.content, false)
+  elif $p.stage == "write" then tool_done($sid, "File written", false)
+  elif $p.stage == "edit_read" then
+    $a = $c.input
+    if type($a.old) != "string" or $a.old == "" or len(split($r.content, $a.old)) != 2 then tool_done($sid, "edit_file requires one unique non-empty match", true)
+    else client($sid, "fs/write_text_file", {path: $a.path, content: replace($r.content, $a.old, $a.new)}, "write") end
+  elif $p.stage == "created" then
+    $S.sessions[$sid].terminal = $r.terminalId
+    $S.sessions[$sid].tool_timer = timer_once(10, "terminal:" .. $sid)
+    client($sid, "terminal/wait_for_exit", {terminalId: $r.terminalId}, "waited")
+  elif $p.stage == "waited" then
+    $unused = cancel_timer($s.tool_timer)
+    client($sid, "terminal/output", {terminalId: $s.terminal}, "output")
+  elif $p.stage == "output" then
+    client($sid, "terminal/release", {terminalId: $s.terminal}, "released")
+    $S.sessions[$sid].tool_output = json_encode($r)
+  elif $p.stage == "released" then
+    $S.sessions[$sid].terminal = nil
+    tool_done($sid, $s.tool_output, false)
+  end
+end
+on proc.line
+  $sid = $S.watches[$event.args.watch]
+  if $sid == nil then return nil end
+  $s = $S.sessions[$sid]
+  try
+    $r = json_parse($event.args.line)
+    $S.sessions[$sid].watch = nil
+    $S.watches = delete($S.watches, $event.args.watch)
+    if $r.usage != nil then
+      $S.sessions[$sid].usage = concat($s.usage, [$r.usage])
+      $S.sessions[$sid].tokens = $s.tokens + $r.usage.input_tokens + $r.usage.output_tokens
+      update($sid, {sessionUpdate: "usage_update", _meta: {providerUsage: $r.usage}})
+    end
+    if $r.stop != nil then finish($sid, $r.stop); return nil end
+    $a = $r.answer
+    $S.sessions[$sid].history = concat($s.history, [merge($a, {role: "assistant"})])
+    if $a.text != "" then update($sid, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: $a.text}}) end
+    if $S.sessions[$sid].tokens >= $s.max_tokens or $a.exhausted then finish($sid, "max_tokens")
+    elif len($a.calls) == 0 then finish($sid, "end_turn")
+    else $S.sessions[$sid].queue = $a.calls; next_tool($sid) end
+  catch $message
+    finish($sid, "invalid_provider_result")
+  end
+end
+on proc.watch_exited
+  $sid = $S.watches[$event.args.watch]
+  if $sid != nil then finish($sid, "provider_child_failed") end
+end
+on timer.tick
+  $tag = $event.args.tag
+  if starts_with($tag, "wall:") then finish(after($tag, "wall:"), "wall_clock_limit")
+  elif starts_with($tag, "terminal:") then finish(after($tag, "terminal:"), "terminal_timeout") end
+end
+on provider.input
+  $m = $event.args.frame
+  $p = $m.params ?? {}
+  $sid = $p.sessionId
+  $s = $S.sessions[$sid]
+  if $m.jsonrpc != "2.0" then reply({}); return nil end
+  try
+    if $m.method == nil then client_reply($m)
+    elif $m.method == "initialize" then response($m.id, {protocolVersion: 1, agentCapabilities: {}, agentInfo: {name: "mix-provider", version: "0.1.0"}, authMethods: []})
+    elif $m.method == "session/new" then
+      $S.seq = $S.seq + 1
+      $sid = "provider-session-" .. to_string($S.seq)
+      $S.sessions[$sid] = {cwd: $p.cwd, model: env("PROVIDER_MODEL"), effort: "none", mode: "default", history: [], prompt: nil}
+      response($m.id, {sessionId: $sid, configOptions: options($S.sessions[$sid]), modes: {currentModeId: "default", availableModes: [{id: "default", name: "Ask"}, {id: "read-only", name: "No tools"}]}})
+    elif $s == nil then failure($m.id, "unknown sessionId")
+    elif $m.method == "session/cancel" then finish($sid, "cancelled")
+    elif $s.prompt != nil then failure($m.id, "session busy")
+    elif $m.method == "session/set_mode" then
+      if not contains(["default", "read-only", "plan"], $p.modeId) then failure($m.id, "unsupported modeId")
+      else $S.sessions[$sid].mode = if $p.modeId == "plan" then "read-only" else $p.modeId end; response($m.id, {}) end
+    elif $m.method == "session/set_config_option" then
+      if $p.configId == "model" and type($p.value) == "string" and $p.value != "" then $S.sessions[$sid].model = $p.value
+      elif $p.configId == "effort" and contains(["none", "low", "medium", "high"], $p.value) and (env("PROVIDER_SHAPE") != "anthropic" or $p.value == "none") then $S.sessions[$sid].effort = $p.value
+      else failure($m.id, "unsupported model or effort value"); reply({}); return nil end
+      response($m.id, {configOptions: options($S.sessions[$sid])})
+    elif $m.method == "session/prompt" then
+      $text = ""
+      for $b in $p.prompt ?? []
+        if $b.type != "text" then raise("INPUT", "only text prompts supported") end
+        $text = $text .. $b.text
+      end
+      $s.history = concat($s.history, [{role: "user", text: $text}])
+      $s.prompt = $m.id
+      $s.calls = 0; $s.tokens = 0; $s.usage = []; $s.watch = nil; $s.terminal = nil; $s.tool_timer = nil
+      $s.max_calls = max(1, min(64, to_number(env("PROVIDER_MAX_CALLS", "8"))))
+      $s.max_tokens = max(1, to_number(env("PROVIDER_MAX_TOKENS", "32768")))
+      $s.output_limit = max(1, min(1048576, to_number(env("PROVIDER_TOOL_OUTPUT_BYTES", "16384"))))
+      $s.timer = timer_once(max(0.01, min(600, to_number(env("PROVIDER_WALL_SECONDS", "120")))), "wall:" .. $sid)
+      $S.sessions[$sid] = $s
+      model_call($sid)
+    else failure($m.id, "unsupported ACP method") end
+  catch $message
+    failure($m.id, "provider input failed")
+  end
+  reply({})
+end

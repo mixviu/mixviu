@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$pb = require("../../../../tests/lib/private_bus.mix")
+fn run_cases($cases)
+  $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+  $tmp = "/tmp/provider-test-" .. uuid()
+  mkdir($tmp)
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "provider-test"})
+  try
+    for $spec in $cases
+      $shape = $spec[0]; $case = $spec[1]
+      $calls = []
+      if contains(["tool", "limit"], $case) then $calls = [{id: "call-17", name: "read_file", input: {path: "/tmp/example"}}] end
+      if $case == "deny" then $calls = [{id: "w", name: "write_file", input: {path: "/tmp/example", content: "x"}}, {id: "r", name: "run", input: {command: "mix", args: ["-c", "print(1)"]}}] end
+      $answers = []
+      for $cs in [$calls, []]
+        if $shape == "anthropic" then
+          $answer = {content: concat([{type: "text", text: "hello test-api-secret"}], map($cs, fn($c) = {type: "tool_use", id: $c.id, name: $c.name, input: $c.input})), usage: {input_tokens: 10, output_tokens: 5}}
+        elif $shape == "openai" then
+          $answer = {choices: [{message: {content: "hello test-api-secret", tool_calls: map($cs, fn($c) = {id: $c.id, "function": {name: $c.name, arguments: json_encode($c.input)}})}}], usage: {prompt_tokens: 10, completion_tokens: 5}}
+        else
+          $answer = {candidates: [{content: {parts: concat([{text: "hello test-api-secret"}], map($cs, fn($c) = {functionCall: {name: $c.name, args: $c.input}, thoughtSignature: "preserve-me"}))}}], usageMetadata: {promptTokenCount: 10, candidatesTokenCount: 5}}
+        end
+        push($answers, {status: 200, body: json_encode($answer), content_type: "application/json"})
+      end
+      if $case == "retry" then $answers = concat([{status: 429, body: "rate limited", headers: {"Retry-After": "0"}}], slice($answers, 0, 1)) end
+      if $case == "ambiguous" then $answers = [{status: 503, body: "may have processed"}] end
+      if $case == "tokens" then $answers = slice($answers, 0, 1) end
+      $prefix = $tmp .. "/" .. $shape .. "-" .. $case
+      write_file($prefix .. ".responses", json_encode($answers))
+      $port = random(48000, 56000)
+      $env = {PROVIDER_MODEL: "fake-model", PROVIDER_BASE_URL: "http://127.0.0.1:" .. to_string($port), PROVIDER_API_KEY: "test-api-secret",
+        PROVIDER_TEST_SHAPE: $shape, PROVIDER_TEST_CASE: $case, PROVIDER_TEST_RESPONSES: $prefix .. ".responses", PROVIDER_TEST_PORT: to_string($port),
+        PROVIDER_TEST_REQUESTS: $prefix .. ".requests", PROVIDER_TEST_FRAMES: $prefix .. ".frames", PROVIDER_TEST_HOOK_LOG: $prefix .. ".hooks",
+        PROVIDER_USAGE_HOOK: json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "usage"]),
+        PROVIDER_MAX_CALLS: if $case == "limit" then "1" else "8" end,
+        PROVIDER_MAX_TOKENS: if $case == "tokens" then "1" else "32768" end,
+        PROVIDER_WALL_SECONDS: if $case == "wall" then "0.05" else "3" end}
+      if $case == "budget" then $env.PROVIDER_BUDGET_HOOK = json_encode([$mix, realpath("services/agentd/tests/fixtures/provider_hook.mix"), "deny"]) end
+      $server = nil
+      if not contains(["budget", "cancel", "wall"], $case) then
+        $server = spawn([$mix, "services/agentd/tests/fixtures/provider_server.mix"], {env: $env, die_with_parent: true})
+        sleep(0.04)
+      end
+      try
+        $r = run_argv([$mix, "services/agentd/tests/fixtures/provider_client.mix"], {env: $env, timeout: 4, max_output: 1048576})
+        print($r.stdout)
+        if not $r.ok then raise("PROVIDER_TEST", $r.stderr .. " " .. $shape .. " " .. $case) end
+        if is_file($prefix .. ".requests") then
+          $requests = lines(trim(read_file($prefix .. ".requests")))
+          if $case == "tool" then
+            $second = json_parse($requests[1])
+            $body = json_parse($second.body)
+            if $shape == "openai" and $body.messages[2].tool_call_id != "call-17" then raise("ID", "OpenAI tool id lost") end
+            if $shape == "gemini" and ($body.contents[1].parts[1].thoughtSignature != "preserve-me" or $body.contents[2].parts[0].functionResponse.name != "read_file") then raise("ID", "Gemini tool round trip lost") end
+            print("PASS " .. $shape .. " wire tool round trip")
+          end
+          if $case == "retry" and len($requests) != 2 then raise("RETRY", "refused send not retried once") end
+          if $case == "ambiguous" and len($requests) != 1 then raise("RETRY", "ambiguous send replayed") end
+        end
+      finally
+        if $server != nil and process_alive($server) then $k = kill($server, 15) end
+      end
+    end
+  finally
+    $pb.stop($bus)
+    run_argv_must(["rm", "-rf", $tmp])
+  end
+end

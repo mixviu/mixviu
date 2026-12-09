@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn request($model, $history, $tools, $effort, $cap)
+  $body = {contents: [], generationConfig: {maxOutputTokens: $cap}}
+  for $m in $history
+    $parts = []
+    if $m.role == "tool" then
+      push($parts, {functionResponse: {name: $m.name, response: {result: $m.text}}})
+    else
+      if $m.text != "" then push($parts, {text: $m.text}) end
+      for $c in $m.calls ?? [] push($parts, {functionCall: {name: $c.name, args: $c.input}}) end
+    end
+    if $m.role == "assistant" and $m.parts != nil then $parts = $m.parts end
+    $body.contents = concat($body.contents, [{role: if $m.role == "assistant" then "model" else "user" end, parts: $parts}])
+  end
+  if len($tools) > 0 then $body.tools = [{functionDeclarations: map($tools, fn($t) = {name: $t.name, description: $t.description, parameters: $t.schema})}] end
+  if $effort != "none" then
+    $budgets = {low: 1024, medium: 4096, high: 8192}
+    $body.generationConfig.thinkingConfig = {thinkingBudget: $budgets[$effort]}
+  end
+  return {path: "/v1beta/models/" .. url_encode($model) .. ":generateContent", body: $body}
+end
+fn response($r)
+  $text = ""
+  $calls = []
+  for $p in $r.candidates[0].content.parts ?? []
+    if $p.text != nil then $text = $text .. $p.text end
+    if $p.functionCall != nil then push($calls, {id: "gemini-" .. to_string(len($calls)), name: $p.functionCall.name, input: $p.functionCall.args ?? {}}) end
+  end
+  return {text: $text, calls: $calls, parts: $r.candidates[0].content.parts, input_tokens: $r.usageMetadata.promptTokenCount ?? 0,
+    output_tokens: ($r.usageMetadata.candidatesTokenCount ?? 0) + ($r.usageMetadata.thoughtsTokenCount ?? 0),
+    cached_tokens: $r.usageMetadata.cachedContentTokenCount ?? 0, exhausted: $r.candidates[0].finishReason == "MAX_TOKENS"}
+end

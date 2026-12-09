@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn request($model, $history, $tools, $effort, $cap)
+  $body = {model: $model, messages: [], max_tokens: $cap, stream: false}
+  for $m in $history
+    if $m.role == "assistant" then
+      $msg = {role: "assistant", content: $m.text}
+      if len($m.calls) > 0 then
+        $msg.tool_calls = map($m.calls, fn($c) = {id: $c.id, type: "function", "function": {name: $c.name, arguments: json_encode($c.input)}})
+      end
+    elif $m.role == "tool" then
+      $msg = {role: "tool", tool_call_id: $m.id, content: $m.text}
+    else
+      $msg = {role: "user", content: $m.text}
+    end
+    $body.messages = concat($body.messages, [$msg])
+  end
+  if len($tools) > 0 then $body.tools = map($tools, fn($t) = {type: "function", "function": {name: $t.name, description: $t.description, parameters: $t.schema}}) end
+  if $effort != "none" then $body.reasoning_effort = $effort end
+  return {path: "/v1/chat/completions", body: $body}
+end
+fn response($r)
+  $m = $r.choices[0].message
+  $calls = []
+  for $c in $m.tool_calls ?? []
+    push($calls, {id: $c.id, name: $c["function"].name, input: json_parse($c["function"].arguments)})
+  end
+  return {text: $m.content ?? "", calls: $calls, input_tokens: $r.usage.prompt_tokens ?? 0,
+    output_tokens: $r.usage.completion_tokens ?? 0, cached_tokens: $r.usage.prompt_tokens_details.cached_tokens ?? 0,
+    exhausted: $r.choices[0].finish_reason == "length"}
+end

@@ -1,0 +1,9 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Private child protocol: no credentials in requests, output or diagnostics.
+$http = require("lib/provider_http.mix")
+try
+  $result = $http.call_model(json_parse(readline()))
+  write_stdout($http.scrub(json_encode($result)) .. "\n")
+catch $message
+  write_stdout(json_encode({stop: "provider_call_failed"}) .. "\n")
+end

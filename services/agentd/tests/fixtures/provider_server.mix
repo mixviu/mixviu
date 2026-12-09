@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$responses = json_parse(read_file(env("PROVIDER_TEST_RESPONSES")))
+for $response in $responses
+  $r = http_recv(to_number(env("PROVIDER_TEST_PORT")), {timeout: 3, max: 4194304, respond: $response})
+  if $r == nil then exit(1) end
+  append_file(env("PROVIDER_TEST_REQUESTS"), json_encode($r) .. "\n")
+end
