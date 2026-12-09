@@ -243,7 +243,8 @@ fn ingress($st, $line)
       if $w.option != nil then $st[$w.option] = $w.value end
       return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]}
     end
-    return {state: $st, lines: [], msgs: [_error($w.acp, -32603, to_string($m.response.error ?? "claude refused the request"))]}
+    return {state: $st, lines: [], msgs: [_error($w.acp, -32603,
+      (if $w.option != nil then "claude " .. $w.option .. ": " else "" end) .. to_string($m.response.error ?? "claude refused the request"))]}
   end
   -- system, rate_limit_event, stream_event: not session events
   return $none
