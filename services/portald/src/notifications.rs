@@ -44,7 +44,7 @@ impl<I> Source<I> {
                 if let Ok(value) = serde_json::from_str(&command.body)
                     && self.outcomes.try_send((command.generation, value)).is_err()
                 {
-                    tracing::warn!("notify.changed lane full; reconciling on next sweep");
+                    tracing::warn!("notify.changed lane full; outcome dropped");
                 }
             } else {
                 tracing::warn!("notify.changed without notify owner stamp ignored");
@@ -164,8 +164,6 @@ impl Notifications {
         }
         let mut lifecycle = self.client.subscribe_state();
         let mut generation = settings::native::live_generation(&self.client);
-        let mut sweep = tokio::time::interval(Duration::from_secs(30));
-        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = connection.closed() => return Ok(()),
@@ -189,18 +187,6 @@ impl Notifications {
                         drop(registry);
                         for (id, e) in entries { Self::closed(&connection, id, &e, 3).await; }
                         generation = now;
-                    }
-                }
-                _ = sweep.tick() => {
-                    if self.registry.lock().await.entries.is_empty() { continue; }
-                    if let Ok(Ok(names)) = tokio::time::timeout(TIMEOUT, proxy.list_names()).await {
-                        self.registry.lock().await.entries.retain(|_, e| names.iter().any(|name| name.as_str() == e.owner));
-                    }
-                    // One bounded authority read recovers a missed burst without
-                    // one Bus round trip per notification. No polling while idle.
-                    if let Ok(value) = self.call("notify.list", json!({"all":true})).await
-                        && let Some(records) = value.as_array() {
-                        for record in records { self.outcome(&connection, record).await; }
                     }
                 }
             }

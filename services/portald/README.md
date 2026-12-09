@@ -33,5 +33,6 @@ IDs are private to portald and replacement and close require the creating
 D-Bus sender. ActionInvoked and NotificationClosed are unicast to that sender.
 Mappings are removed on settlement or sender disconnect, with limits of 256
 per sender and 1024 total. notifyd failures return errors naming notifyd.
-Summary and body text are never logged. A 30-second sweep recovers missed
-outcomes and sender departures; native Bus reconnect retires old mappings.
+Summary and body text are never logged. Sender departures are handled by
+`NameOwnerChanged`; native Bus lifecycle events retire stale mappings.
+Notification state follows events without periodic reads.
