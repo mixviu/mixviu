@@ -3110,7 +3110,7 @@ mod serve_name_tests {
             "foo"
         );
         assert_eq!(
-            derive_serve_name(None, "/opt/mixos-statecache.mix").unwrap(),
+            derive_serve_name(None, "/opt/mix/mixos-statecache.mix").unwrap(),
             "statecache"
         );
     }
