@@ -15,11 +15,13 @@ fn install_plan($target,$enabled,$sessions)
     return {enable:[$session_broker],mask:["noded.service"],exclude:["noded.service"]}
   end
   if not deep_eq($sessions,[$t.session]) then fail("desk-server requires exactly its one desktop session") end
+  $agents = 0
   for $unit in $enabled
+    if $unit == "agentd.service" or re_match($unit,"^agentd@[0-9]+\\.service$") then $agents = $agents + 1 end
     if re_match($unit,"^noded@[0-9]+\\.service$") or re_match($unit,"^maild@[0-9]+\\.service$") or contains(["clipd.service","settingsd.service","settingsd-seat.service"],$unit) then fail("desk-server forbids enabled " .. $unit) end
     if re_match($unit,"^session@[0-9]+\\.target$") and $unit != "session@" .. to_string($t.session) .. ".target" then fail("second desktop session") end
   end
-  if contains($enabled,"agentd.service") and any($enabled,fn($unit)=re_match($unit,"^agentd@[0-9]+\\.service$")) then fail("two agent owners") end
+  if $agents > 1 then fail("two agent owners") end
   return {enable:["noded.service"],mask:[$session_broker,"maild@" .. to_string($t.session) .. ".service"],exclude:["clipd.service","settingsd.service","settingsd-seat.service"]}
 end
 

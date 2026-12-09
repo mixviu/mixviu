@@ -80,7 +80,8 @@ fn call($base, $operation, $extra, $program, $executor)
   $job.mix_bin = $base.mix_bin
   $job.operation = $operation
   if $executor == nil and has_key($extra,"token") then
-    print("DESK_TRANSACTION " .. $base.target.node .. " " .. $operation .. " receipt=" .. $base.target.profile .. "/.mesh-rollout/" .. $extra.token .. "/receipt.json")
+    $root = if $base.target.kind == "desk-server" then $base.target.var .. "/noded" else $base.target.profile end
+    print("DESK_TRANSACTION " .. $base.target.node .. " " .. $operation .. " receipt=" .. $root .. "/.mesh-rollout/" .. $extra.token .. "/receipt.json")
   end
   $result = if $executor == nil then live_execute($job) else $executor($job) end
   if not $result.ok or $result.stdout_truncated or $result.stderr_truncated then fail("native " .. $operation .. " transport refused or truncated") end

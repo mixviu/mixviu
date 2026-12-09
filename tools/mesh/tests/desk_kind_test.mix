@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $targets = require("../_lib/targets.mix")
 $kind = require("../_lib/desk_kind.mix")
+$worker = require("../_lib/desk_worker.mix")
 fn check($ok,$message)
   if not $ok then raise("TEST",$message) end
 end
@@ -45,6 +46,21 @@ for $key in ["MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"]
 end
 check($selected.MIX_NODE_CONFIG == $t.client_config,"public config selected")
 check(deep_eq($kind.client_config($t),{node:"node-a",noded:{unix_socket:"/run/example/noded/bus.sock",account:"noded"}}),"public config has no private state")
+$node_config = $kind.node_config($t,{node:"node-a",noded:{admission:"observe"}})
+check(deep_eq($node_config.noded.name_owners,$kind.name_owners()),"installer writes name_owners by name")
+check($node_config.noded.account == "noded" and $node_config.noded.unix_socket == "/run/example/noded/bus.sock","private node endpoint")
+check(not has_key($node_config.noded.name_owners,"settingsd") and not has_key($node_config.noded.name_owners,"clipd") and not has_key($node_config.noded.name_owners,"agent"),"session and desk-account names remain unbound")
+check($worker.transaction_root($t) == "/var/lib/example/noded/.mesh-rollout","transactions remain broker-private")
+$properties = {Type:"simple",KillMode:"control-group",RuntimeDirectory:"",User:"noded",EnvironmentFiles:"/etc/example/noded/service.env (ignore_errors=no)",UnsetEnvironment:"",ExecStart:"{ path=/srv/example/bin/noded ; argv[]=noded serve --no-monitor ; ignore_errors=no ; pid=42 }"}
+$service_env = "EXAMPLE_ETC=/etc/example\nEXAMPLE_VAR=/var/lib/example\nEXAMPLE_NODE_CONFIG=/etc/example/node.conf.mix\nEXAMPLE_RUN=/run/example\nEXAMPLE_BROKER_ACCOUNT=noded\nEXAMPLE_NODED_URL=\n"
+$state = {present:true,uid:0,gid:500,perm:0o640}
+$worker.validate_service($t,500,$state,$properties,$service_env)
+$bad_properties = $properties
+$bad_properties.User = "desktop"
+check(refused(fn()=$worker.validate_service($t,500,$state,$bad_properties,$service_env)),"broker must run as noded")
+$bad_properties = $properties
+$bad_properties.ExecStart = replace($properties.ExecStart,"serve --no-monitor","serve --node other")
+check(refused(fn()=$worker.validate_service($t,500,$state,$bad_properties,$service_env)),"identity override refused")
 check(deep_eq($kind.session_environment($plain,$env),$env),"plain desk unchanged")
 $env.MIX_SESSION_FD = "7"
 check(deep_eq($kind.session_environment($t,$env),$env),"issuing broker handoff retained")

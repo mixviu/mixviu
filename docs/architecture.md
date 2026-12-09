@@ -172,4 +172,3 @@ reference/rollback while new desktop components are developed.
 `desk-server` uses one node-owned `noded.service`; its single desktop session
 is a local client with separate runtime and state. Plain `desk` nodes keep
 their session broker. See [the kind and operations contract](desk-server.md).
-
