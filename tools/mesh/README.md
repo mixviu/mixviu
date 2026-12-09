@@ -171,7 +171,7 @@ query only noded.info and noded.peers as the session account. It requires an
 node settings raise `MESH_LAYOUT`. Process success is reported separately from Bus
 reply codes; neither is an admission or deployment verdict. The version1
 schema has `project` and a nonempty `targets` list. Each target has `node`,
-`host` (an SSH alias) and `kind` (`system`, `desk` or `desk-server`). A desk also names its
+`host` (an SSH alias) and `kind` (`system` or `desk`). A desk also names its
 `machine`, `account`, integer `session` from1 to6, and `profile` as one direct
 child of `/var/lib/<project>`. See `tests/targets.conf.mix`.
 

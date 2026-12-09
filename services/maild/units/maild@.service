@@ -3,9 +3,9 @@
 RequiresMountsFor=@{var}/maild/%i @{run}/maild/%i
 Description=MixViu mail service using broker instance %i
 Documentation=https://mixos.dev/maild/
-After=network-online.target noded.service noded@%i.service maild-prepare@%i.service
+After=network-online.target noded@%i.service maild-prepare@%i.service
 Wants=network-online.target
-Requires=maild-prepare@%i.service
+Requires=noded@%i.service maild-prepare@%i.service
 
 [Service]
 ReadWritePaths=@{var}/maild/%i @{run}/maild/%i
