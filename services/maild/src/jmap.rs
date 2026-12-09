@@ -1170,7 +1170,7 @@ fn state_stream(
                             // Lost delivery notifications cannot be reconstructed
                             // from Email state. Reconnecting lets the client resync.
                             pending.clear();
-                            delivery_refresh_requested = false;
+                            let _ = std::mem::take(&mut delivery_refresh_requested);
                             history.reason = "lagged";
                             break;
                         }
