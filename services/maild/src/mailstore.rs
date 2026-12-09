@@ -1674,11 +1674,20 @@ pub struct SqliteMailStore {
 impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
-    pub fn set_push_sender(&self, sender: tokio::sync::broadcast::Sender<crate::jmap::StateChange>) {
+    pub fn set_push_sender(
+        &self,
+        sender: tokio::sync::broadcast::Sender<crate::jmap::StateChange>,
+    ) {
         *self.push.write().unwrap() = Some(sender);
     }
 
-    fn push_states(&self, account: AccountId, before: (u64, String), after: (u64, String), delivery: bool) {
+    fn push_states(
+        &self,
+        account: AccountId,
+        before: (u64, String),
+        after: (u64, String),
+        delivery: bool,
+    ) {
         let push = self.push.read().unwrap();
         let Some(sender) = push.as_ref() else { return };
         let mut states = Vec::new();
@@ -1687,16 +1696,28 @@ impl SqliteMailStore {
             // Thread still uses the legacy changelog; the stream resolves
             // this marker from that source, never from the Email token.
             states.push(("Thread", String::new()));
-            if delivery { states.push(("EmailDelivery", after.0.to_string())); }
+            if delivery {
+                states.push(("EmailDelivery", after.0.to_string()));
+            }
         }
-        if before.1 != after.1 { states.push(("Mailbox", after.1)); }
-        for (kind, new_state) in states {
-            let _ = sender.send(crate::jmap::StateChange { account_id: account, object_type: kind.into(), new_state });
+        if before.1 != after.1 {
+            states.push(("Mailbox", after.1));
+        }
+        if !states.is_empty() {
+            let _ = sender.send(crate::jmap::StateChange {
+                account_id: account,
+                changed: states.into_iter().map(|(kind, value)| (kind.into(), value)).collect(),
+            });
         }
     }
 
-    fn with_mail_tx<R>(&self, account: AccountId, delivery: bool, set: &SetId,
-        f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>) -> mds::Result<R> {
+    fn with_mail_tx<R>(
+        &self,
+        account: AccountId,
+        delivery: bool,
+        set: &SetId,
+        f: impl FnOnce(&mut mds::SqliteSetTx<'_>) -> mds::Result<R>,
+    ) -> mds::Result<R> {
         fn snapshot(tx: &mds::SqliteSetTx<'_>) -> mds::Result<(u64, String)> {
             tx.tx().query_row(
                 "SELECT set_change_seq, MAX(COALESCE((SELECT MAX(container_change_set_seq) FROM container_change_set), 0), container_change_set_floor) FROM set_state",
@@ -1718,13 +1739,25 @@ impl SqliteMailStore {
     // SqliteSetTx equivalent. Observe its committed state with the same
     // comparison, without turning a post-commit notification error into a
     // failed write response.
-    fn with_keyword_write<R>(&self, account: AccountId, f: impl FnOnce() -> mds::Result<R>) -> mds::Result<R> {
-        let before = self.email_state(account).and_then(|e| Ok((e, self.mailbox_state(account)?)));
+    fn with_keyword_write<R>(
+        &self,
+        account: AccountId,
+        f: impl FnOnce() -> mds::Result<R>,
+    ) -> mds::Result<R> {
+        let before = self
+            .email_state(account)
+            .and_then(|e| Ok((e, self.mailbox_state(account)?)));
         let result = f()?;
-        let after = self.email_state(account).and_then(|e| Ok((e, self.mailbox_state(account)?)));
+        let after = self
+            .email_state(account)
+            .and_then(|e| Ok((e, self.mailbox_state(account)?)));
         match (before, after) {
             (Ok(before), Ok(after)) => self.push_states(account, before, after, false),
-            error => tracing::warn!(account_id = account, ?error, "push keyword state read failed"),
+            error => tracing::warn!(
+                account_id = account,
+                ?error,
+                "push keyword state read failed"
+            ),
         }
         Ok(result)
     }
@@ -1768,7 +1801,10 @@ impl SqliteMailStore {
     }
 
     pub fn new(mds: Arc<SqliteCasMds>) -> Self {
-        Self { mds, push: std::sync::RwLock::new(None) }
+        Self {
+            mds,
+            push: std::sync::RwLock::new(None),
+        }
     }
 
     pub fn mds(&self) -> &Arc<SqliteCasMds> {
@@ -4435,7 +4471,9 @@ impl MailStore for SqliteMailStore {
         // window): JMAP has no addressable target, so we surface a
         // single `"email not found"` sentinel — *stricter* than
         // `get_email`, matching the previous contract.
-        let changed = self.with_keyword_write(account, || self.mds.store_item_keywords(&set, &id, keywords, tags));
+        let changed = self.with_keyword_write(account, || {
+            self.mds.store_item_keywords(&set, &id, keywords, tags)
+        });
         match changed {
             Ok(touched) if touched.is_empty() => Err(anyhow!("email not found: {id}", id = id.0)),
             Ok(_) => Ok(()),
@@ -4471,9 +4509,10 @@ impl MailStore for SqliteMailStore {
         // mailbox-parametric MailStore command — and the second to
         // "email not found", so existing error-prefix matchers keep
         // working.
-        match self.with_keyword_write(account, || self.mds
-            .store_membership_keywords(&set, &id, &mailbox, keywords, tags))
-        {
+        match self.with_keyword_write(account, || {
+            self.mds
+                .store_membership_keywords(&set, &id, &mailbox, keywords, tags)
+        }) {
             Ok(_) => Ok(()),
             Err(mds::Error::SetNotFound(_)) => Err(anyhow!(
                 "mailbox not found: account {account} unprovisioned"
@@ -4496,30 +4535,31 @@ impl MailStore for SqliteMailStore {
         bits: Flags,
     ) -> Result<Flags> {
         let set = account_id_to_setid(account);
-        let result: std::result::Result<Flags, mds::Error> = self.with_mail_tx(account, false, &set, |tx| {
-            // Read-modify-write under the per-set transaction so
-            // any peer session's intervening STORE is honoured
-            // rather than clobbered.
-            let memberships = tx.item_memberships(&id)?;
-            let cur = memberships
-                .iter()
-                .find(|(m, _, _)| *m == mailbox)
-                .map(|(_, f, _)| *f)
-                .ok_or_else(|| {
-                    mds::Error::Other(format!(
-                        "membership {id}/{mb} not present",
-                        id = id.0,
-                        mb = mailbox.0
-                    ))
-                })?;
-            let merged = Flags(cur.0 | bits.0);
-            if merged == cur {
-                // Idempotent no-op — skip the notifier wakeup.
-                return Ok(cur);
-            }
-            tx.store_flags(&id, &mailbox, merged)?;
-            Ok(merged)
-        });
+        let result: std::result::Result<Flags, mds::Error> =
+            self.with_mail_tx(account, false, &set, |tx| {
+                // Read-modify-write under the per-set transaction so
+                // any peer session's intervening STORE is honoured
+                // rather than clobbered.
+                let memberships = tx.item_memberships(&id)?;
+                let cur = memberships
+                    .iter()
+                    .find(|(m, _, _)| *m == mailbox)
+                    .map(|(_, f, _)| *f)
+                    .ok_or_else(|| {
+                        mds::Error::Other(format!(
+                            "membership {id}/{mb} not present",
+                            id = id.0,
+                            mb = mailbox.0
+                        ))
+                    })?;
+                let merged = Flags(cur.0 | bits.0);
+                if merged == cur {
+                    // Idempotent no-op — skip the notifier wakeup.
+                    return Ok(cur);
+                }
+                tx.store_flags(&id, &mailbox, merged)?;
+                Ok(merged)
+            });
 
         match result {
             Ok(f) => Ok(f),

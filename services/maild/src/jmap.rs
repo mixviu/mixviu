@@ -34,8 +34,13 @@ use types::*;
 #[derive(Clone, Debug)]
 pub struct StateChange {
     pub account_id: i32,
-    pub object_type: String,
-    pub new_state: String,
+    pub changed: HashMap<String, String>,
+}
+
+impl StateChange {
+    pub fn single(account_id: i32, object_type: String, new_state: String) -> Self {
+        Self { account_id, changed: HashMap::from([(object_type, new_state)]) }
+    }
 }
 
 /// Shared application state.
@@ -266,9 +271,11 @@ pub async fn api(
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
-                        let _ = state.state_tx.send(StateChange {
-                            account_id, object_type: object_type.into(), new_state,
-                        });
+                        let _ = state.state_tx.send(StateChange::single(
+                            account_id,
+                            object_type.into(),
+                            new_state,
+                        ));
                     }
                 }
                 responses.push(MethodResponse(method.clone(), value, call_id.clone()));
@@ -884,10 +891,20 @@ pub async fn eventsource(
 
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
-    let type_filter: Option<Vec<String>> = params.types.filter(|t| t != "*")
+    let type_filter: Option<Vec<String>> = params
+        .types
+        .filter(|t| t != "*")
         .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect());
     let rx = state.state_tx.subscribe();
-    Sse::new(state_stream(state, account_id, rx, type_filter, ping_secs, close_after_state)).into_response()
+    Sse::new(state_stream(
+        state,
+        account_id,
+        rx,
+        type_filter,
+        ping_secs,
+        close_after_state,
+    ))
+    .into_response()
 }
 
 /// Drop logging covers normal EOF, a disconnected client and an unpolled body.
@@ -900,7 +917,10 @@ struct StreamHistory {
 }
 
 fn ping_interval(requested: Option<u64>) -> u64 {
-    match requested { None | Some(0) => 0, Some(n) => n.clamp(30, 300) }
+    match requested {
+        None | Some(0) => 0,
+        Some(n) => n.clamp(30, 300),
+    }
 }
 impl Drop for StreamHistory {
     fn drop(&mut self) {
@@ -919,8 +939,13 @@ fn state_stream(
     close_after_state: bool,
 ) -> impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>> {
     tracing::debug!(account_id, types = ?type_filter, ping = ping_secs, "JMAP EventSource opened");
-    let mut history = StreamHistory { account: account_id, types: type_filter, ping: ping_secs,
-        opened: std::time::Instant::now(), events: 0 };
+    let mut history = StreamHistory {
+        account: account_id,
+        types: type_filter,
+        ping: ping_secs,
+        opened: std::time::Instant::now(),
+        events: 0,
+    };
     async_stream::stream! {
         let mut pending = HashMap::<String, String>::new();
         let mut deadline = None;
@@ -933,7 +958,7 @@ fn state_stream(
                 biased;
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
                     deadline = None;
-                    if pending.contains_key("Email") {
+                    if pending.contains_key("Email") || pending.contains_key("Mailbox") {
                         // Same state sources as /get and /changes; refresh after
                         // coalescing so out-of-order post-commit senders cannot regress.
                         let ms = state.mailstore.clone();
@@ -941,7 +966,7 @@ fn state_stream(
                             Ok::<_, anyhow::Error>((ms.email_state(account_id)?, ms.mailbox_state(account_id)?))
                         }).await {
                             Ok(Ok((email, mailbox))) => {
-                                pending.insert("Email".into(), email.to_string());
+                                if pending.contains_key("Email") { pending.insert("Email".into(), email.to_string()); }
                                 if pending.contains_key("Mailbox") { pending.insert("Mailbox".into(), mailbox); }
                             }
                             error => tracing::warn!(account_id, ?error, "EventSource mail state read failed"),
@@ -967,15 +992,17 @@ fn state_stream(
                 result = rx.recv() => {
                     match result {
                         Ok(change) if change.account_id == account_id => {
-                            if !matches!(change.object_type.as_str(), "Email" | "Mailbox" | "Thread" | "EmailDelivery"
+                            for (kind, new_state) in change.changed {
+                            if !matches!(kind.as_str(), "Email" | "Mailbox" | "Thread" | "EmailDelivery"
                                 | "Calendar" | "CalendarEvent" | "AddressBook" | "Contact" | "Identity" | "EmailSubmission" | "VacationResponse") { continue; }
                             // EmailDelivery is a monotonic email-state token from
                             // new-item commits only; moves/flags never add it.
-                            let entry = pending.entry(change.object_type.clone()).or_default();
-                            if change.object_type != "EmailDelivery"
-                                || change.new_state.parse::<u64>().unwrap_or(0) > entry.parse::<u64>().unwrap_or(0)
-                            { *entry = change.new_state; }
+                            let entry = pending.entry(kind.clone()).or_default();
+                            if kind != "EmailDelivery"
+                                || new_state.parse::<u64>().unwrap_or(0) > entry.parse::<u64>().unwrap_or(0)
+                            { *entry = new_state; }
                             deadline.get_or_insert_with(|| tokio::time::Instant::now() + std::time::Duration::from_millis(250));
+                            }
                         }
                         Ok(_) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
@@ -1007,16 +1034,40 @@ mod push_tests {
         assert_eq!(ping_interval(None), 0);
         let dir = tempfile::tempdir().unwrap();
         let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
-        let built = crate::runtime::build_runtime(&crate::config::Config {
-            database_path: path("db"), blob_dir: path("blobs"), mds_dir: path("mds"),
-            spam_db_dir: Some(path("spam")), rule_stats_dir: Some(path("rules")),
-            smtp_inbound: None, ..Default::default()
-        }, crate::runtime::RuntimeOpts { enable_bus: false, disable_outbound_delivery: true, ..Default::default() }).await.unwrap();
+        let built = crate::runtime::build_runtime(
+            &crate::config::Config {
+                database_path: path("db"),
+                blob_dir: path("blobs"),
+                mds_dir: path("mds"),
+                spam_db_dir: Some(path("spam")),
+                rule_stats_dir: Some(path("rules")),
+                smtp_inbound: None,
+                ..Default::default()
+            },
+            crate::runtime::RuntimeOpts {
+                enable_bus: false,
+                disable_outbound_delivery: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         tokio::time::pause();
         let state = built.app_state.clone();
-        let stream = state_stream(state.clone(), 1, state.state_tx.subscribe(), None, ping_interval(Some(5)), false);
+        let stream = state_stream(
+            state.clone(),
+            1,
+            state.state_tx.subscribe(),
+            None,
+            ping_interval(Some(5)),
+            false,
+        );
         tokio::pin!(stream);
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(29), stream.next()).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(29), stream.next())
+                .await
+                .is_err()
+        );
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         let event = stream.next().await.unwrap().unwrap();
         let wire = format!("{event:?}");
@@ -1024,10 +1075,20 @@ mod push_tests {
         assert!(wire.contains("interval"), "{wire}");
         assert!(wire.contains("30"), "{wire}");
         for ping in [Some(0), None] {
-            let disabled = state_stream(state.clone(), 1, state.state_tx.subscribe(), None, ping_interval(ping), false);
+            let disabled = state_stream(
+                state.clone(),
+                1,
+                state.state_tx.subscribe(),
+                None,
+                ping_interval(ping),
+                false,
+            );
             tokio::pin!(disabled);
-            assert!(tokio::time::timeout(std::time::Duration::from_secs(301), disabled.next()).await.is_err());
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(301), disabled.next())
+                    .await
+                    .is_err()
+            );
         }
     }
 }
-

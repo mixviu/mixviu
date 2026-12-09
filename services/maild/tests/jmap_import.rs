@@ -29,9 +29,18 @@ impl Events {
             if let Some(end) = self.buffer.find("\n\n") {
                 let event = self.buffer[..end].to_owned();
                 self.buffer.drain(..end + 2);
-                let kind = event.lines().find_map(|l| l.strip_prefix("event: ")).unwrap().to_owned();
-                let data = event.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();
-                if kind == "state" { assert!(event.lines().any(|l| l.starts_with("id: "))); }
+                let kind = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event: "))
+                    .unwrap()
+                    .to_owned();
+                let data = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .unwrap();
+                if kind == "state" {
+                    assert!(event.lines().any(|l| l.starts_with("id: ")));
+                }
                 return Some((kind, serde_json::from_str(data).unwrap()));
             }
             let chunk = self.response.chunk().await.unwrap()?;
@@ -39,30 +48,50 @@ impl Events {
         }
     }
     async fn state(&mut self) -> Value {
-        let (kind, value) = tokio::time::timeout(Duration::from_secs(5), self.next()).await.unwrap().unwrap();
+        let (kind, value) = tokio::time::timeout(Duration::from_secs(5), self.next())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(kind, "state");
         value["changed"]["1"].clone()
     }
     async fn quiet(&mut self) {
-        assert!(tokio::time::timeout(Duration::from_millis(550), self.next()).await.is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(550), self.next())
+                .await
+                .is_err()
+        );
     }
 }
 impl Fixture {
     async fn events(&self, query: &str) -> Events {
-        let response = reqwest::Client::new().get(format!("{}/jmap/eventsource?{query}", self.url))
-            .basic_auth("alice@example.com", Some("password")).send().await.unwrap().error_for_status().unwrap();
-        Events { response, buffer: String::new() }
+        let response = reqwest::Client::new()
+            .get(format!("{}/jmap/eventsource?{query}", self.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        Events {
+            response,
+            buffer: String::new(),
+        }
     }
     async fn smtp_delivery(&self) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        let socket = tokio::net::TcpStream::connect(self.built.smtp_handle.inbound_addrs[0]).await.unwrap();
+        let socket = tokio::net::TcpStream::connect(self.built.smtp_handle.inbound_addrs[0])
+            .await
+            .unwrap();
         let mut io = BufReader::new(socket);
         async fn reply(io: &mut BufReader<tokio::net::TcpStream>, code: &str) {
             loop {
                 let mut line = String::new();
                 assert!(io.read_line(&mut line).await.unwrap() > 0);
                 assert!(line.starts_with(code), "{line}");
-                if line.as_bytes()[3] == b' ' { break; }
+                if line.as_bytes()[3] == b' ' {
+                    break;
+                }
             }
         }
         reply(&mut io, "220").await;
@@ -71,10 +100,15 @@ impl Fixture {
             ("MAIL FROM:<sender@example.org>\r\n", "250"),
             ("RCPT TO:<alice@example.com>\r\n", "250"),
             ("DATA\r\n", "354"),
-            ("From: sender@example.org\r\nTo: alice@example.com\r\nSubject: push\r\nMessage-ID: <push@example.org>\r\n\r\nBody\r\n.\r\n", "250"),
+            (
+                "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: push\r\nMessage-ID: <push@example.org>\r\n\r\nBody\r\n.\r\n",
+                "250",
+            ),
         ] {
             io.get_mut().write_all(command.as_bytes()).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(30), reply(&mut io, code)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), reply(&mut io, code))
+                .await
+                .unwrap();
         }
     }
 }
@@ -90,17 +124,35 @@ async fn push_smtp_imap_jmap_states_and_no_duplicates() {
     assert_eq!(delivered["Email"], emails["state"]);
     assert_eq!(delivered["EmailDelivery"], emails["state"]);
     assert_eq!(delivered["Mailbox"], mailboxes["state"]);
-    assert_eq!(delivered["Thread"], f.call("Thread/get", json!({})).await["state"]);
+    assert_eq!(
+        delivered["Thread"],
+        f.call("Thread/get", json!({})).await["state"]
+    );
     events.quiet().await;
     let id = emails["list"][0]["id"].as_str().unwrap();
     // The exact per-mailbox store operation used by IMAP STORE.
-    f.built.app_state.mailstore.set_keywords_in_mailbox(1,
-        mds::ItemId(id.parse().unwrap()), mds::ContainerId(f.inbox.parse().unwrap()),
-        mds::Flags(mds::Flags::SEEN), mds::Tags::default()).unwrap();
+    f.built
+        .app_state
+        .mailstore
+        .set_keywords_in_mailbox(
+            1,
+            mds::ItemId(id.parse().unwrap()),
+            mds::ContainerId(f.inbox.parse().unwrap()),
+            mds::Flags(mds::Flags::SEEN),
+            mds::Tags::default(),
+        )
+        .unwrap();
     let flags = events.state().await;
     assert!(flags.get("EmailDelivery").is_none());
-    assert_eq!(flags["Email"], f.call("Email/get", json!({})).await["state"]);
-    f.call("Email/set", json!({"update": {id: {"keywords": {"$flagged":true}}}})).await;
+    assert_eq!(
+        flags["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    f.call(
+        "Email/set",
+        json!({"update": {id: {"keywords": {"$flagged":true}}}}),
+    )
+    .await;
     let changed = events.state().await;
     assert!(changed.get("EmailDelivery").is_none());
     events.quiet().await;
@@ -112,22 +164,33 @@ async fn push_burst_filter_close_and_account_isolation() {
     let mut events = f.events("types=*&ping=0").await;
     let blob = f.upload("burst").await;
     let mut create = serde_json::Map::new();
-    for n in 0..100 { create.insert(format!("e{n}"), json!({"blobId": blob, "mailboxIds": {&f.inbox:true}})); }
+    for n in 0..100 {
+        create.insert(
+            format!("e{n}"),
+            json!({"blobId": blob, "mailboxIds": {&f.inbox:true}}),
+        );
+    }
     let result = f.call("Email/set", json!({"create": create})).await;
     assert_eq!(result["created"].as_object().unwrap().len(), 100);
     let mut count = 0;
-    while let Ok(Some((kind, _))) = tokio::time::timeout(Duration::from_millis(600), events.next()).await {
-        assert_eq!(kind, "state"); count += 1;
+    while let Ok(Some((kind, _))) =
+        tokio::time::timeout(Duration::from_millis(600), events.next()).await
+    {
+        assert_eq!(kind, "state");
+        count += 1;
     }
     eprintln!("PUSH_BURST messages=100 events={count}");
     assert!((1..=2).contains(&count));
 
-    let mut filtered = f.events("types=Mailbox,Unknown&ping=0&closeafter=state").await;
+    let mut filtered = f
+        .events("types=Mailbox,Unknown&ping=0&closeafter=state")
+        .await;
     // Email-only changes must not leak through a Mailbox subscription.
     let tx = &f.built.app_state.state_tx;
-    let send = |account, kind: &str| { tx.send(maild::jmap::StateChange {
-        account_id:account, object_type:kind.into(), new_state:"test".into()
-    }).unwrap(); };
+    let send = |account, kind: &str| {
+        tx.send(maild::jmap::StateChange::single(account, kind.into(), "test".into()))
+        .unwrap();
+    };
     send(2, "Mailbox");
     send(1, "Unknown");
     send(1, "Email");
@@ -144,13 +207,21 @@ async fn push_dav_put_has_one_contact_event() {
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
     let mut events = f.events("types=Contact&ping=0").await;
-    f.client.put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
+    f.client
+        .put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
         .basic_auth("alice@example.com", Some("password"))
         .header("Content-Type", "text/vcard")
         .body("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:push\r\nFN:Push Test\r\nEND:VCARD\r\n")
-        .send().await.unwrap().error_for_status().unwrap();
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
     let changed = events.state().await;
-    assert_eq!(changed["Contact"], f.call("Contact/get", json!({})).await["state"]);
+    assert_eq!(
+        changed["Contact"],
+        f.call("Contact/get", json!({})).await["state"]
+    );
     assert_eq!(changed.as_object().unwrap().len(), 1);
     events.quiet().await;
 }
@@ -356,11 +427,9 @@ async fn legacy_using_and_eventsource_ping_contract() {
             .unwrap();
         assert_eq!(response.status(), 200, "ping={ping}");
         let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
-        if ping == "1" {
-            assert!(String::from_utf8_lossy(&chunk.unwrap().unwrap().unwrap()).contains("ping"));
-        } else {
-            assert!(chunk.is_err(), "ping={ping} must not ping after one second");
-        }
+        // Positive values below 30 seconds are now clamped by the
+        // RFC-permitted minimum; named pings are tested with paused time.
+        assert!(chunk.is_err(), "ping={ping} must not ping after one second");
     }
 }
 

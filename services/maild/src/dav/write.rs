@@ -291,11 +291,11 @@ async fn notify_state(state: &Arc<AppState>, account: i32, object_type: &str) {
     if let Ok(new_state) = db::changelog::current_state(&state.db.conn, account, object_type).await
     {
         // `send` errs only when there are no subscribers — ignore.
-        let _ = state.state_tx.send(StateChange {
-            account_id: account,
-            object_type: object_type.to_string(),
+        let _ = state.state_tx.send(StateChange::single(
+            account,
+            object_type.to_string(),
             new_state,
-        });
+        ));
     }
 }
 
