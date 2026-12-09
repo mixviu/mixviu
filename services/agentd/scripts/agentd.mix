@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- agentd: coding agents as Bus sessions, over ACP (Agent Client Protocol),
 -- natively or through a driver (see driver: below).
 -- Bus callers start and drive sessions; agentd runs each agent as a child
 -- on a two-way pipe, speaks ACP v1 to it, republishes its updates on Bus
 -- topics, asks the human through notifyd when the agent wants permission,
--- and gives every session mixos-mcp so the agent can use the Bus in turn.
+-- and gives every session mix-mcp so the agent can use the Bus in turn.
 -- Decision: docs/docs/decisions/2026-10-30-acp-agent-sessions.md. The pure
 -- rules are lib/agent.mix; this file is the Bus surface and the pipes.
 --
@@ -45,6 +45,19 @@
 --   agents: {claude: {argv: [...], roots: ["/home/user/src"],
 --     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
+-- An instance may set env_file: an absolute .conf.mix strict-data map of
+-- uppercase environment names to strings, owned by this uid, mode 0600 or
+-- 0400, with no symlinks. Read afresh at each spawn and merged over env;
+-- put provider credentials there, never in the conf or argv. agent.agents
+-- lists only its path. Values are scrubbed from retained child output.
+-- Claude-compatible providers use ANTHROPIC_BASE_URL (for example
+-- https://llm.example.com/anthropic) with ANTHROPIC_AUTH_TOKEN (Bearer) or
+-- ANTHROPIC_API_KEY (X-Api-Key). ANTHROPIC_MODEL selects the model;
+-- ANTHROPIC_DEFAULT_MODEL defaults new sessions, while
+-- ANTHROPIC_DEFAULT_OPUS_MODEL / ANTHROPIC_DEFAULT_SONNET_MODEL /
+-- ANTHROPIC_DEFAULT_HAIKU_MODEL pin aliases (Haiku also handles background
+-- work). ANTHROPIC_SMALL_FAST_MODEL is deprecated. --model overrides env.
+-- Contracts: https://code.claude.com/docs/en/env-vars and /en/model-config.
 -- driver: acp (default; argv speaks ACP on stdio), claude (argv is the
 -- Claude Code binary, run in stream-JSON mode) or codex (argv is the codex
 -- binary, run as app-server). The native drivers translate to ACP at the
@@ -176,7 +189,7 @@ fn sender()
   return $h.from ?? $h.broker_service ?? ""
 end
 
--- The agentd session a sender belongs to (its mixos-mcp bridge), or nil.
+-- The agentd session a sender belongs to (its mix-mcp bridge), or nil.
 fn sender_session($from)
   $m = re_find($from, "^mcp-s-([a-z0-9]{4,12})-")
   if len($m) == 0 then return nil end
@@ -260,7 +273,7 @@ end
 -- Log, then publish, one event. seq is strictly increasing per session.
 fn emit_event($id, $fields)
   $S.sessions[$id].seq = $S.sessions[$id].seq + 1
-  $e = $fields
+  $e = $a.redact($fields, $S.sessions[$id].secrets ?? [])
   if $e.turn == nil then $e.turn = $S.sessions[$id].turn end
   if $e.request == nil then $e.request = $S.sessions[$id].request end
   if $e.origin == nil then $e.origin = $S.sessions[$id].origin end
@@ -334,7 +347,7 @@ on agent.agents desc "configured agents: name, argv[0], roots, policy"
   for each $name in keys($CONF.agents)
     $c = $CONF.agents[$name]
     push($out, {agent: $name, program: $c.argv[0], roots: $c.roots, policy: $c.policy,
-      mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
+      env_file: $c.env_file, mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
   end
   reply(0, json_encode({agents: $out, live: live_count(), max_live: $CONF.max_live}))
 end
@@ -344,7 +357,8 @@ end
 -- a new session); $reopen is nil, or {via, acp, prior} for a resume.
 fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
   $c = $CONF.agents[$req.agent]
-  $env = $c.env
+  $private = $a.instance_env($c)
+  $env = $private.env
   $env.MIX_AGENTD_SESSION = $id
   $argv = $c.argv
   $drv = nil
@@ -354,8 +368,13 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     $drv = $start.state
   end
   -- lint: ignore MIX-E1102
-  $watch = process_watch($argv, {stdin: "pipe", overflow: "block", max_line: $MAX_LINE,
-    stderr: "lines", tag: $id, cwd: $req.cwd, env: $env})
+  $watch = nil
+  try
+    $watch = process_watch($argv, {stdin: "pipe", overflow: "block", max_line: $MAX_LINE,
+      stderr: "lines", tag: $id, cwd: $req.cwd, env: $env})
+  catch $m
+    raise("USAGE", $a.redact($m, $private.secrets))
+  end
   $S.sessions[$id] = {id: $id, agent: $req.agent, cwd: $req.cwd, dirs: $req.additional_dirs,
     mode: $req.mode ?? $c.mode, options: if $reopen != nil then $reopen.prior.options ?? {} else {} end,
     parent: $parent, sender: $sender, watch: $watch, acp: nil,
@@ -363,7 +382,7 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     set_seq: 0, stored_sets: {},
     mcp_ref: $req.mcp_ref, extra_mcp: $req.mcp ?? [], request: nil, origin: nil, queued_request: nil,
     created_at: $created_at, stderr_tail: [], reopen: $reopen, replaying: false,
-    driver: $c.driver, drv: $drv, inbox: []}
+    secrets: $private.secrets, driver: $c.driver, drv: $drv, inbox: []}
   $rpc = next_rpc()
   $S.sessions[$id].pending[to_string($rpc)] = {kind: "initialize"}
   write_frame($id, $a.initialize_frame($rpc))
@@ -1106,7 +1125,7 @@ on proc.line
   $id = $event.args.tag
   if $S.sessions[$id] != nil then
     if $event.args.stream == "stderr" then
-      $tail = concat($S.sessions[$id].stderr_tail, [slice($event.args.line, 0, 400)])
+      $tail = concat($S.sessions[$id].stderr_tail, [slice($a.redact($event.args.line, $S.sessions[$id].secrets ?? []), 0, 400)])
       if len($tail) > 20 then $tail = slice($tail, len($tail) - 20) end
       $S.sessions[$id].stderr_tail = $tail
     else
@@ -1136,6 +1155,8 @@ end
 -- One ACP message from the agent of session $id (straight from the pipe, or
 -- translated by its driver).
 fn handle_message($id, $msg, $raw)
+  $msg = $a.redact($msg, $S.sessions[$id].secrets ?? [])
+  $raw = $a.redact($raw, $S.sessions[$id].secrets ?? [])
   $c = $a.classify($msg)
   if $c.kind == "reply" then
     on_reply($id, $c)

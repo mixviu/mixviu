@@ -3,7 +3,7 @@
 -- stdio) for agentd's native-driver tests. No model. Prompt text drives it:
 --   PERMISSION  a commandExecution needing approval; echo perm:<decision>
 --   SLOW        hold the turn until turn/interrupt, then end it interrupted
---   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mixos>
+--   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mix>
 --   THREAD      echo thread:<thread id>:<started|resumed>
 --   FAIL        end the turn failed
 --   SANDBOX     echo sandbox:<sandboxPolicy.type>:<approvalPolicy> of this turn
@@ -97,7 +97,7 @@ loop
       end
       complete($turn, "interrupted", nil)
     elif $text == "MCP" then
-      $who = if $mcp.mixos != nil then $mcp.mixos.env.MIX_AGENTD_SESSION ?? "-" else "-" end
+      $who = if $mcp.mix != nil then $mcp.mix.env.MIX_AGENTD_SESSION ?? "-" else "-" end
       deltas($turn, "msg-m", "mcp:" .. join(sort(keys($mcp)), ",") .. ":" .. $who)
       complete($turn, "completed", nil)
     elif $text == "THREAD" then

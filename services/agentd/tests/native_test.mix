@@ -4,7 +4,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- app-server) over a real Bus, against fake native peers
 -- (fixtures/fake_claude_agent.mix, fixtures/fake_codex_agent.mix).
 -- - A private noded broker, the real notifyd, a topic listener and agentd.
--- - Per driver: ready, a turn's text and stop reason, the mixos MCP entry
+-- - Per driver: ready, a turn's text and stop reason, the mix MCP entry
 --   reaching the native config, a permission answered over the Bus, cancel,
 --   close and resume onto the same native session. Plus: claude's thinking
 --   and tool calls; codex's streamed text not repeated by its completed
@@ -100,7 +100,7 @@ fn exercise($name, $allow)
   check($name .. ": the turn ends with end_turn", saw($u($s), "stop end_turn"))
   check($name .. ": thinking arrives as a thought", saw($u($s), "agent_thought_chunk"))
   agent("agent.session.prompt", {session: $s, content: "MCP"})
-  check($name .. ": the mixos MCP entry reaches the native config with this session", saw($u($s), "agent_message_chunk mcp:mixos:" .. $s))
+  check($name .. ": the mix MCP entry reaches the native config with this session", saw($u($s), "agent_message_chunk mcp:mix:" .. $s))
   saw($u($s), "stop end_turn")
   sleep(0.3)
   agent("agent.session.prompt", {session: $s, content: "PERMISSION"})
@@ -141,7 +141,11 @@ mkdir($tmp .. "/ws", {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-native-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
+  $secret = "fake-provider-secret-7249"
+  write_file($tmp .. "/provider.conf.mix", data_encode({ANTHROPIC_AUTH_TOKEN: $secret, ANTHROPIC_BASE_URL: "https://llm.example.com/anthropic"}))
+  chmod($tmp .. "/provider.conf.mix", 0o600)
   $conf = {max_live: 4, agents: {
+    provider: {driver: "claude", argv: [$mix, $fake_claude, "--model", "example-model"], env: {KEEP: "base-env", ANTHROPIC_AUTH_TOKEN: "overridden"}, env_file: $tmp .. "/provider.conf.mix", roots: [$tmp .. "/ws"]},
     claude: {driver: "claude", argv: [$mix, $fake_claude], mode: "acceptEdits", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
     codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
     claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]},
@@ -163,7 +167,30 @@ try
   check("agentd answers agent.agents", $up)
   sleep(3)
   $ag = agent("agent.agents", {}).v.agents
-  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 4)
+  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 5)
+  $listed = filter($ag, fn($x) = $x.agent == "provider")[0]
+  check("agents list only the env_file path", $listed.env_file == $tmp .. "/provider.conf.mix" and not contains(json_encode($ag), $secret))
+  chmod($tmp .. "/provider.conf.mix", 0o644)
+  $bad_env = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"})
+  check("unsafe env_file refuses spawn synchronously", $bad_env.rc != 0 and contains(json_encode($bad_env.v), "env_file"))
+  chmod($tmp .. "/provider.conf.mix", 0o600)
+  $provider = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"}).v.session
+  check("provider instance ready", saw("updated " .. $provider .. " ", " ready "))
+  agent("agent.session.prompt", {session: $provider, content: "PROVIDER"})
+  check("env_file overrides env in native child and model argv is retained", saw("updated " .. $provider .. " ", "provider:true:example-model:true"))
+  check("echoed provider secret is redacted", saw("updated " .. $provider .. " ", "diagnostic:[redacted]"))
+  sleep(0.3)
+  $provider_read = agent("agent.session.read", {session: $provider, since: 0}).v
+  check("secret absent from published session events and stderr", not contains(join(events(), "\n"), $secret) and not contains(json_encode($provider_read), $secret))
+  agent("agent.session.close", {session: $provider})
+  saw("ended " .. $provider, "")
+  $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
+  $rows = []
+  for each $table in ["sessions", "events", "commands"]
+    $rows = concat($rows, sqlquery($db_private, "SELECT * FROM " .. $table))
+  end
+  sqlclose($db_private)
+  check("secret absent from every session and event/command log row", not contains(json_encode($rows), $secret))
 
   -- claude
   $sc = exercise("claude", "allow")
@@ -224,7 +251,7 @@ try
   agent("agent.session.prompt", {session: $nb.v.session, content: "hello"})
   check("claude: per-server MCP failures end the session", saw("ended " .. $nb.v.session, ""))
   $nb_err = filter(agent("agent.session.read", {session: $nb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
-  check("claude: with an error naming the server", len($nb_err) == 1 and contains(json_encode($nb_err[0].error), "mixos"))
+  check("claude: with an error naming the server", len($nb_err) == 1 and contains(json_encode($nb_err[0].error), "mix"))
   sleep(0.5)
   check("claude: and it never became ready or ran its prompt",
     len(filter(events(), fn($l) = starts_with($l, "updated " .. $nb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)
@@ -279,7 +306,7 @@ try
   agent("agent.session.prompt", {session: $xb.v.session, content: "hello"})
   check("codex: an MCP server that fails to start ends the session", saw("ended " .. $xb.v.session, ""))
   $xb_err = filter(agent("agent.session.read", {session: $xb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
-  check("codex: with an error naming the server", len($xb_err) == 1 and contains(json_encode($xb_err[0].error), "mixos"))
+  check("codex: with an error naming the server", len($xb_err) == 1 and contains(json_encode($xb_err[0].error), "mix"))
   sleep(0.5)
   check("codex: and it never became ready or ran its prompt",
     len(filter(events(), fn($l) = starts_with($l, "updated " .. $xb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)

@@ -243,7 +243,7 @@ fn ingress($st, $line)
       if type($thread) != "string" then return {state: $st, lines: [], msgs: [_error($p.acp, -32603, "codex returned no thread id")]} end
       $st.thread = $thread
       -- A session is not ready until every MCP server it was given (the
-      -- mixos Bus bridge first) has started.
+      -- mix Bus bridge first) has started.
       $st.starting = {acp: $p.acp, answer: if $p.kind == "new" then {sessionId: $thread} else {} end}
       return _settle_start($st)
     elif $p.kind == "turn" then
