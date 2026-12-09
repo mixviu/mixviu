@@ -188,6 +188,9 @@ end
 
 fn _file_header($response, $key)
   $values = $response.headers[$key]
+  if $values == nil and starts_with($key, "x-mix-") then
+    $values = $response.headers[replace($key, "x-mix-", "x-mixos-")]
+  end
   if type($values) != "list" or length($values) != 1 then return nil end
   return $values[0]
 end
@@ -260,14 +263,14 @@ end
 
 fn _file_status_response($h, $record)
   if $h.status != 200 then return _file_error($h) end
-  $name = _file_header($h, "x-mixos-name")
+  $name = _file_header($h, "x-mix-name")
   if $name != nil then $name = url_decode(replace($name, "+", "%2B")) end
-  if _file_header($h, "x-mixos-owner") != $record.owner or _file_header_uint($h, "x-mixos-size") != $record.size or _file_header($h, "x-mixos-expect") != "b3:" .. $record.blake3 or _file_header($h, "x-mixos-upload-key") != $record.key or _file_header($h, "x-mixos-mime") != $record.mime or $name != $record.name then
+  if _file_header($h, "x-mix-owner") != $record.owner or _file_header_uint($h, "x-mix-size") != $record.size or _file_header($h, "x-mix-expect") != "b3:" .. $record.blake3 or _file_header($h, "x-mix-upload-key") != $record.key or _file_header($h, "x-mix-mime") != $record.mime or $name != $record.name then
     return _file_error("session identity differs from resume record")
   end
-  $offset = _file_header_uint($h, "x-mixos-offset")
+  $offset = _file_header_uint($h, "x-mix-offset")
   if $offset > $record.size then return _file_error("session offset exceeds declared size") end
-  $state = _file_header($h, "x-mixos-state")
+  $state = _file_header($h, "x-mix-state")
   if not contains(["active", "committing", "complete"], $state) then return _file_error("session is " .. to_string($state)) end
   return {ok: true, rc: 0, result: {offset: $offset, state: $state}}
 end
@@ -339,8 +342,8 @@ fn _blob_upload_file($path, $opts)
   if not $lane.ok then return $lane end
   -- Replaying create is safe, including a lost create reply, an old upload ID,
   -- or a swept expiry. Same owner/key returns the durable matching session.
-  $headers = {"X-MixOS-Owner": $owner, "X-MixOS-Size": to_string($size), "X-MixOS-Expect": "b3:" .. $hash, "X-MixOS-Upload-Key": $record.key, "X-MixOS-Mime": $record.mime}
-  if $record.name != nil then $headers["X-MixOS-Name"] = url_encode($record.name) end
+  $headers = {"X-Mix-Owner": $owner, "X-Mix-Size": to_string($size), "X-Mix-Expect": "b3:" .. $hash, "X-Mix-Upload-Key": $record.key, "X-Mix-Mime": $record.mime}
+  if $record.name != nil then $headers["X-Mix-Name"] = url_encode($record.name) end
   $created = http_request("POST", $lane.result .. "/blob/uploads", nil, $headers, _file_options($opts, true))
   if $created.status != 200 and $created.status != 201 then return _file_error($created) end
   $session = json_parse($created.body)
@@ -601,10 +604,10 @@ if env("BLOBD_MIX_SELFTEST") != "" then
   _t(_file_same_record($saved, $identity), "matching persisted identity")
   $saved.owner = "different"
   _t(not _file_same_record($saved, $identity), "owner mismatch refuses resume")
-  $header = {headers: {"x-mixos-offset": ["4"]}}
-  _t(_file_header_uint($header, "x-mixos-offset") == 4, "durable header integer")
-  $header.headers["x-mixos-offset"] = ["4", "5"]
-  _t(_file_header($header, "x-mixos-offset") == nil, "duplicate offset refused")
+  $header = {headers: {"x-mix-offset": ["4"]}}
+  _t(_file_header_uint($header, "x-mix-offset") == 4, "durable header integer")
+  $header.headers["x-mix-offset"] = ["4", "5"]
+  _t(_file_header($header, "x-mix-offset") == nil, "duplicate offset refused")
   $w = blob_upload_file("unused", {})
   _t(not $w.ok and $w.rc == 10, "file upload validates before Bus traffic")
   $w = blob_download_file("bad", "unused", {})

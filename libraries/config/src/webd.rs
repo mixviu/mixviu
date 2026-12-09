@@ -311,7 +311,7 @@ pub struct WebdVhostConfig {
     /// no `/docs/` route.
     pub docs_dir: Option<String>,
     /// DEV-ONLY auto-session identity (email + password — set BOTH or neither).
-    /// When set, a request to this vhost that carries no valid `mixos_session`
+    /// When set, a request to this vhost that carries no valid `mix_session`
     /// cookie is treated as this maild identity — `$SESSION.authenticated` is
     /// true and the `jmap()` seam authenticates to maild via HTTP Basic.
     /// Honoured ONLY on an internal listener: the hard gate is per-request

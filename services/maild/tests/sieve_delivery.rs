@@ -429,7 +429,7 @@ async fn doorway_generated_replies_and_remote_redirects_obey_account_guards() ->
 async fn forged_hop_is_ignored_and_exhausted_received_drops_only_redirects() -> Result<()> {
     let f = Fixture::new().await?;
     f.script(r#"require ["fileinto","mailbox","vacation"]; fileinto :create "Filed"; redirect "alice@example.com"; vacation "Away";"#).await?;
-    let mut bytes = b"X-Mixos-Sieve-Hop: 999\r\n".to_vec();
+    let mut bytes = b"X-Mix-Sieve-Hop: 999\r\n".to_vec();
     bytes.extend_from_slice(MESSAGE);
     f.deliver(&bytes, false, false).await?;
     assert_eq!(f.count("Filed"), 1);
@@ -517,13 +517,13 @@ async fn local_redirect_budget_preserves_each_recipients_filing_plan() -> Result
 async fn offsite_redirect_strips_private_headers_and_adds_received_trace() -> Result<()> {
     let f = Fixture::new().await?;
     f.script(r#"redirect "remote@example.net";"#).await?;
-    let mut bytes = b"X-Mixos-Sieve-Hop: 1\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Score: 0\r\nX-Mixos-Spam-Debug: private\r\n\tcontinued private\r\nReceived: from old.example.org by old.example.net; date\r\n".to_vec();
+    let mut bytes = b"X-Mix-Sieve-Hop: 1\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Score: 0\r\nX-Mix-Spam-Debug: private\r\n\tcontinued private\r\nReceived: from old.example.org by old.example.net; date\r\n".to_vec();
     bytes.extend_from_slice(MESSAGE);
     f.deliver(&bytes, true, false).await?;
     let queue = maild::smtp::queue::list(&f.db.conn, 10).await?;
     let bytes = f.ms.mds().get_blob(&queue[0].blob_hash.unwrap())?;
     let raw = String::from_utf8_lossy(&bytes);
-    assert!(!raw.to_ascii_lowercase().contains("x-mixos-"));
+    assert!(!raw.to_ascii_lowercase().contains("x-mix-"));
     assert!(!raw.contains("continued private"));
     let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
     assert_eq!(parsed.header_values("Received").count(), 2);
@@ -1008,8 +1008,8 @@ return "Inbox""#,
             extra: serde_json::json!({}),
         },
     )?;
-    f.script(r#"if allof(header :is "X-Mixos-Spam-Verdict" "UNKNOWN",header :is "X-Mixos-Spam-Score" "0.0000") { keep; } else { discard; }"#).await?;
-    let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Verdict: SPAM\r\nX-Mixos-Spam-Score: 99\r\n\r\nbody";
+    f.script(r#"if allof(header :is "X-Mix-Spam-Verdict" "UNKNOWN",header :is "X-Mix-Spam-Score" "0.0000") { keep; } else { discard; }"#).await?;
+    let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mix-Spam-Verdict: HAM\r\nX-Mix-Spam-Verdict: SPAM\r\nX-Mix-Spam-Score: 99\r\n\r\nbody";
     let hash = f.ms.mds().put_blob(bytes)?;
     let drafts = f.ms.mailbox_by_role(2, MailboxRole::Drafts)?.unwrap();
     let (item, _) = f.ms.create_email(
@@ -1051,10 +1051,10 @@ return "Inbox""#,
         f.ms.list_emails_in_mailbox(1, mailbox, ListOpts::default())?;
     let bytes = f.ms.mds().get_blob(&records[0].blob_hash)?;
     let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
-    assert_eq!(parsed.header_values("X-Mixos-Spam-Verdict").count(), 1);
+    assert_eq!(parsed.header_values("X-Mix-Spam-Verdict").count(), 1);
     assert_eq!(
         parsed
-            .header("X-Mixos-Spam-Verdict")
+            .header("X-Mix-Spam-Verdict")
             .and_then(|h| h.as_text()),
         Some("UNKNOWN")
     );
@@ -1142,11 +1142,11 @@ async fn outbound_failure_after_keep_does_not_request_duplicate_delivery() -> Re
 #[test]
 fn daemon_spam_verdict_replaces_forged_headers() {
     let bytes = delivery::stamp_spam(
-        b"X-Mixos-Spam-Verdict: HAM\r\nSubject: test\r\nX-Mixos-Spam-Score: 0\r\n\r\nBody\r\n",
+        b"X-Mix-Spam-Verdict: HAM\r\nSubject: test\r\nX-Mix-Spam-Score: 0\r\n\r\nBody\r\n",
         "SPAM",
         0.99,
     );
-    let plan = maild::sieve::compile(r#"if header :is "X-Mixos-Spam-Verdict" "HAM" { discard; }"#)
+    let plan = maild::sieve::compile(r#"if header :is "X-Mix-Spam-Verdict" "HAM" { discard; }"#)
         .unwrap()
         .evaluate(maild::sieve::Context {
             data: &bytes,

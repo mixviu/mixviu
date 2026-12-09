@@ -1501,8 +1501,8 @@ mod tests {
         let base = format!("http://{addr}/blob/uploads");
         let session: Value = client
             .post(&base)
-            .header("X-Mixos-Owner", "tester")
-            .header("X-Mixos-Size", "2")
+            .header("X-Mix-Owner", "tester")
+            .header("X-Mix-Size", "2")
             .send()
             .await
             .unwrap()

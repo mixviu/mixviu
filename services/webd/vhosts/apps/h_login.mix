@@ -3,9 +3,9 @@
 -- h_login.mix — the unified maild login UI, Mix-rendered (P1 of the login revamp).
 --
 -- webd still OWNS the auth logic: POST /auth/login (the form action) exchanges
--- email+password for a maild bearer and seals the mixos_session cookie; this
+-- email+password for a maild bearer and seals the mix_session cookie; this
 -- handler only RENDERS the form. CSRF stays Rust-owned too — webd mints the
--- double-submit token and injects it as $CSRF (matching the readable mixos_csrf
+-- double-submit token and injects it as $CSRF (matching the readable mix_csrf
 -- cookie it set); we just embed it in a hidden field.
 --
 -- Two render modes off ONE form:

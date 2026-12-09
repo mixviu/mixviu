@@ -97,6 +97,7 @@ impl Scheme {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name == "mixos" { "mix" } else { name };
         Self::ALL.into_iter().find(|scheme| scheme.name() == name)
     }
 }
@@ -626,6 +627,7 @@ impl MenuStyle {
 
 impl WindowStyle {
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name == "mixos" { "mix" } else { name };
         Self::ALL.into_iter().find(|style| style.name() == name)
     }
 
@@ -699,6 +701,8 @@ mod window_style_tests {
 
     #[test]
     fn registry_names_labels_and_fallback() {
+        assert_eq!(WindowStyle::from_name("mixos"), Some(WindowStyle::Mix));
+        assert_eq!(super::Scheme::from_name("mixos"), Some(super::Scheme::Mix));
         for style in WindowStyle::ALL {
             assert!(WindowStyle::valid_name(style.name()));
             assert_eq!(WindowStyle::from_name(style.name()), Some(style));

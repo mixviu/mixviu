@@ -230,7 +230,7 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
             if t.is_empty() {
                 return Some(0);
             }
-            let num = t.strip_prefix(SYNC_TOKEN_PREFIX).unwrap_or(t);
+            let num = t.strip_prefix(SYNC_TOKEN_PREFIX).or_else(|| t.strip_prefix("https://mixos.invalid/ns/sync/")).unwrap_or(t);
             num.parse::<i64>().ok()
         }
     }

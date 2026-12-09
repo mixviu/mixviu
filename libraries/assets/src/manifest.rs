@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::error::{Result, invalid};
 
 /// The one manifest schema this crate accepts.
-pub const SCHEMA: &str = "mixos.static-assets.v1";
+pub const SCHEMA: &str = "mix.static-assets.v1";
 
 /// The manifest's file name inside a published set.
 pub const MANIFEST_FILE: &str = "manifest.conf.mix";
@@ -100,7 +100,7 @@ pub fn valid_relative_path(path: &str) -> bool {
 
 /// The rules a parsed manifest must satisfy before its set is opened.
 pub(crate) fn validate(manifest: &Manifest, id: &str) -> Result<()> {
-    if manifest.schema != SCHEMA {
+    if manifest.schema != SCHEMA && manifest.schema != "mixos.static-assets.v1" {
         return Err(invalid(format!(
             "unsupported asset manifest schema {:?} (expected {SCHEMA:?})",
             manifest.schema

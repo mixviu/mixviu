@@ -13,7 +13,7 @@
 //! gates *whether* it may, this struct bounds *where* it can go.
 //!
 //! **Auth (Phase 2):** the `auth` field carries `Bearer <maild-token>`
-//! unsealed from the `mixos_session` cookie by `serve_static` (see
+//! unsealed from the `mix_session` cookie by `serve_static` (see
 //! `main.rs`), so plain page *navigations* (which carry no
 //! `Authorization`) authorize. `None` ⇒ no session ⇒ maild 401 ⇒ a
 //! transport error here, which the SSR handler renders as a login

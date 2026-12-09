@@ -525,7 +525,7 @@ fn attach_blobs_db(conn: &Connection, blobs_path: &Path) -> Result<()> {
 }
 
 fn validate_manifest(m: &Manifest) -> Result<()> {
-    if m.format != FORMAT_TAG {
+    if m.format != FORMAT_TAG && m.format != "mixos-mds-set-export" {
         return Err(Error::Other(format!(
             "import: manifest.format {:?} is not {FORMAT_TAG:?}; re-export with the MixViu build",
             m.format

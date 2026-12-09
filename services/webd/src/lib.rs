@@ -473,7 +473,7 @@ pub(crate) struct VhostState {
     docs_dir: Option<PathBuf>,
     /// DEV-ONLY auto-session identity, from `[[webd.vhost]] dev_session_*`.
     /// `Some` ⇒ on a non-external listener, a request with no valid
-    /// `mixos_session` cookie is treated as this maild identity (Basic auth
+    /// `mix_session` cookie is treated as this maild identity (Basic auth
     /// to maild for `jmap()`). `None` for every non-dev vhost. The HARD gate
     /// is the per-request `!scope.external` check in `serve_static`; as
     /// defense-in-depth `resolve_node_state` additionally refuses at startup
@@ -925,13 +925,13 @@ struct NodeState {
     /// runtime state, shared across runtimes via the `Arc`. See [`login_throttle`].
     login_throttle: Arc<login_throttle::ThrottleMap>,
     /// P3 — email-2FA in-flight second factors, keyed by an opaque pending-id
-    /// (the HttpOnly `mixos_login_pending` cookie). Holds the live maild bearer
+    /// (the HttpOnly `mix_login_pending` cookie). Holds the live maild bearer
     /// and the emitted code's hash until the second factor passes. Ephemeral
     /// runtime state, shared across runtimes via the `Arc`. See [`login_pending`].
     login_pending: Arc<login_pending::PendingMap>,
     /// SSR PIM Phase 2 — per-node AEAD sealer for stateless session
     /// cookies. The `/auth/login` handler seals a maild bearer token into
-    /// the `mixos_session` cookie; `serve_static`'s `jmap()` seam
+    /// the `mix_session` cookie; `serve_static`'s `jmap()` seam
     /// unseals it to authorise SSR page navigations. Loaded (or
     /// generated) from `/var/lib/mix/webd/session.key` on the serving
     /// node; an ephemeral key on the bootstrap / test fixtures (which
@@ -2432,7 +2432,7 @@ fn init_db(path: &std::path::Path) -> Result<()> {
 /// CSRF uses the double-submit pattern: the request must carry an
 /// `X-CSRF-Token` header equal to the session-bound token (the JSON API
 /// has no form field to carry it, unlike `logout_post`). The browser
-/// sends the `mixos_session` cookie automatically, so the header — which
+/// sends the `mix_session` cookie automatically, so the header — which
 /// a cross-origin attacker cannot read or set to the victim's token — is
 /// the CSRF defence. Compared in constant time via `session::csrf_eq`.
 /// CMS role rank from the unified maild session via the per-vhost `users`
@@ -4244,7 +4244,7 @@ async fn serve_static(
         let db = if m.wants_db { vhost.db.clone() } else { None };
         // `jmap`: the vhost's maild upstream + the bearer token unsealed
         // from the session cookie (Phase 2). The SSR `jmap()` seam
-        // authorises from the sealed `mixos_session` cookie ONLY — never
+        // authorises from the sealed `mix_session` cookie ONLY — never
         // a forwarded `Authorization` header (the `/jmap` reverse-proxy
         // keeps that client-side path; a same-site browser POST must not
         // gain maild authority just by riding the cookie). A page
@@ -4399,7 +4399,7 @@ async fn serve_static(
             .await
         };
         // The double-submit CSRF token to inject as `$CSRF` and mirror into the
-        // readable `mixos_csrf` cookie, so a Mix-rendered form (the login modal, the
+        // readable `mix_csrf` cookie, so a Mix-rendered form (the login modal, the
         // logout form, any future form) can embed a hidden field that matches what Rust
         // will check. CSRF *generation* stays Rust-owned (OsRng); the handler only
         // *consumes* the value, and the double-submit *check* stays in the Rust
@@ -11684,7 +11684,7 @@ mod jmap_proxy_tests {
             .method("POST")
             .uri("/jmap")
             .header("authorization", "Bearer tok")
-            .header("cookie", "mixos_session=secret")
+            .header("cookie", "mix_session=secret")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"using":[],"methodCalls":[]}"#))
             .unwrap();

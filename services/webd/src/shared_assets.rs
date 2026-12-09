@@ -266,7 +266,7 @@ mod tests {
         std::fs::write(root.join("fonts/Test.ttf"), FONT).unwrap();
         std::fs::write(root.join("fonts.css"), CSS).unwrap();
         let manifest = serde_json::json!({
-            "schema": "mixos.static-assets.v1",
+            "schema": "mix.static-assets.v1",
             "set_id": SET,
             "fonts": {"sans": "fonts/Test.ttf"},
             "files": [{

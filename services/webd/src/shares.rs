@@ -1477,7 +1477,7 @@ pub(crate) mod tests {
                 .header("content-type", "application/json")
                 .header(
                     "cookie",
-                    format!("mixos_session={}", cookie(&node, kind, epoch)),
+                    format!("mix_session={}", cookie(&node, kind, epoch)),
                 )
                 .header("x-csrf-token", csrf)
                 .body(axum::body::Body::from(r#"{"rel_path":"file"}"#))

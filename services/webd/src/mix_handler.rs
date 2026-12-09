@@ -628,7 +628,7 @@ pub async fn run_with_caps(
     // as `$SESSION.kind`; Mix caps a "customer" session at rank-1.
     session_kind: Option<String>,
     // The double-submit CSRF token for this request, injected to the handler as
-    // `$CSRF` (the value the caller mirrored into the readable `mixos_csrf`
+    // `$CSRF` (the value the caller mirrored into the readable `mix_csrf`
     // cookie). Lets a Mix-rendered form (e.g. the login modal) embed a hidden
     // `csrf` field that matches the cookie — CSRF generation stays Rust-owned;
     // the handler only consumes the token.
@@ -862,7 +862,7 @@ async fn run_with_limits(
             .unwrap_or(Value::Nil);
             eval.set_global("SESSION", session_value);
             // `$CSRF` — the per-request double-submit token (matches the readable
-            // `mixos_csrf` cookie the caller set). A handler embeds it as a hidden
+            // `mix_csrf` cookie the caller set). A handler embeds it as a hidden
             // form field so a same-origin POST to a Rust `/auth/*` endpoint passes
             // the double-submit check. Empty string when the route carried none.
             eval.set_global("CSRF", Value::String(csrf.unwrap_or_default()));

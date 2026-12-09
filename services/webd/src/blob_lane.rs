@@ -327,11 +327,11 @@ impl Lane {
             .http
             .put(format!("http://{}/blob/{hash}", checked_bind(bind)?))
             .header(header::CONTENT_LENGTH, size)
-            .header("X-MixOS-Owner", owner)
-            .header("X-MixOS-Mime", mime)
+            .header("X-Mix-Owner", owner)
+            .header("X-Mix-Mime", mime)
             .body(reqwest::Body::wrap_stream(body));
         if let Some(name) = name.and_then(encoded_name) {
-            request = request.header("X-MixOS-Name", name);
+            request = request.header("X-Mix-Name", name);
         }
         let response = upload_response(request.send(), receiver, self.io_timeout).await?;
         if ![200, 201].contains(&response.status().as_u16()) {
@@ -1052,8 +1052,8 @@ mod tests {
             );
             let request = (&mut server.request).await.unwrap().to_ascii_lowercase();
             assert!(request.starts_with(&format!("put /blob/{} ", blob_hex(&r.blob).unwrap())));
-            assert!(request.contains("x-mixos-owner: owner\r\n"));
-            assert!(request.contains("x-mixos-name: a%20b%25%c3%a9\r\n"));
+            assert!(request.contains("x-mix-owner: owner\r\n"));
+            assert!(request.contains("x-mix-name: a%20b%25%c3%a9\r\n"));
             assert!(fake.calls.lock().unwrap()[0].starts_with("stat:b3:"));
         }
     }
