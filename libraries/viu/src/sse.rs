@@ -27,6 +27,9 @@ impl Parser {
             } else {
                 if self.line.len() >= 8192 { return Err("line"); }
                 self.line.push(b);
+                if self.line.first() != Some(&b':') && self.size + self.line.len() > 65536 {
+                    return Err("event");
+                }
             }
         }
         Ok(())
