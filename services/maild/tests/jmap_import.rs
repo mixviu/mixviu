@@ -167,18 +167,32 @@ async fn push_burst_filter_close_and_account_isolation() {
     // Hold the burst inside one coalescing window regardless of CBC speed.
     // A runnable task prevents paused time auto-advancing during HTTP I/O.
     tokio::time::pause();
-    let hold_clock = tokio::spawn(async { loop { tokio::task::yield_now().await; } });
+    let hold_clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
     let mut sent = 0;
     for _ in 0..100 {
-        let result = f.call("Email/set", json!({"create": {"one": {
-            "blobId": blob, "mailboxIds": {&f.inbox:true}
-        }}})).await;
+        let result = f
+            .call(
+                "Email/set",
+                json!({"create": {"one": {
+                    "blobId": blob, "mailboxIds": {&f.inbox:true}
+                }}}),
+            )
+            .await;
         assert_eq!(result["created"].as_object().unwrap().len(), 1);
-        let change = notifications.try_recv().expect("one store notification per commit");
+        let change = notifications
+            .try_recv()
+            .expect("one store notification per commit");
         assert_eq!(change.account_id, 1);
         assert!(change.changed.contains_key("Email"));
         sent += 1;
-        assert!(matches!(notifications.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(matches!(
+            notifications.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
     }
     hold_clock.abort();
     tokio::time::resume();

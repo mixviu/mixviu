@@ -62,19 +62,30 @@ impl Default for StateChannels {
 
 impl StateChannels {
     fn with_capacity(capacity: usize) -> Self {
-        Self { senders: Arc::default(), capacity }
+        Self {
+            senders: Arc::default(),
+            capacity,
+        }
     }
 
     pub fn subscribe(&self, account: i32) -> tokio::sync::broadcast::Receiver<StateChange> {
         let mut senders = self.senders.lock().unwrap();
         senders.retain(|_, sender| sender.receiver_count() != 0);
-        senders.entry(account).or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0).subscribe()
+        senders
+            .entry(account)
+            .or_insert_with(|| tokio::sync::broadcast::channel(self.capacity).0)
+            .subscribe()
     }
 
-    pub fn send(&self, change: StateChange) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
+    pub fn send(
+        &self,
+        change: StateChange,
+    ) -> Result<usize, tokio::sync::broadcast::error::SendError<StateChange>> {
         let mut senders = self.senders.lock().unwrap();
         let account = change.account_id;
-        let Some(sender) = senders.get(&account) else { return Ok(0) };
+        let Some(sender) = senders.get(&account) else {
+            return Ok(0);
+        };
         if sender.receiver_count() == 0 {
             senders.remove(&account);
             return Ok(0);
@@ -985,7 +996,9 @@ fn push_filter(requested: Option<&str>) -> Option<Vec<String>> {
         for kind in types.split(',').map(str::trim) {
             if push_type(kind) && !known.iter().any(|s| s == kind) {
                 known.push(kind.to_owned());
-                if known.len() == 16 { break; }
+                if known.len() == 16 {
+                    break;
+                }
             }
         }
         known
@@ -1132,7 +1145,9 @@ mod push_tests {
     #[test]
     fn account_channels_are_lazy_and_prune_empty_entries() {
         let channels = StateChannels::default();
-        channels.send(StateChange::single(2, "Email".into(), "1".into())).unwrap();
+        channels
+            .send(StateChange::single(2, "Email".into(), "1".into()))
+            .unwrap();
         assert!(channels.senders.lock().unwrap().is_empty());
         let first = channels.subscribe(1);
         let second = channels.subscribe(1);
@@ -1149,7 +1164,10 @@ mod push_tests {
     #[test]
     fn push_types_are_known_unique_and_capped() {
         let input = format!("{},Unknown,Mailbox,Mailbox", "Email,".repeat(1000));
-        assert_eq!(push_filter(Some(&input)), Some(vec!["Email".into(), "Mailbox".into()]));
+        assert_eq!(
+            push_filter(Some(&input)),
+            Some(vec!["Email".into(), "Mailbox".into()])
+        );
         let all = push_filter(Some(&PUSH_TYPES.join(","))).unwrap();
         assert!(all.len() <= 16);
         assert!(all.iter().all(|kind| push_type(kind)));
@@ -1164,23 +1182,45 @@ mod push_tests {
         let mut b = state.state_tx.subscribe(2);
         tokio::time::pause();
         for _ in 0..1000 {
-            state.state_tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+            state
+                .state_tx
+                .send(StateChange::single(2, "Email".into(), "foreign".into()))
+                .unwrap();
         }
-        assert!(matches!(a.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
-        assert!(matches!(b.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
+        assert!(matches!(
+            a.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            b.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
         let stream = state_stream(state, 1, a, None, 30, false);
         tokio::pin!(stream);
         let started = tokio::time::Instant::now();
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(29), stream.next()).await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(29), stream.next())
+                .await
+                .is_err()
+        );
         // B remains busy at A's ping deadline, without waking A's receiver.
         for _ in 0..1000 {
-            built.app_state.state_tx.send(StateChange::single(2, "Email".into(), "foreign".into())).unwrap();
+            built
+                .app_state
+                .state_tx
+                .send(StateChange::single(2, "Email".into(), "foreign".into()))
+                .unwrap();
         }
         let event = stream.next().await.unwrap().unwrap();
         assert_eq!(started.elapsed(), std::time::Duration::from_secs(30));
-        let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event))).into_response().into_body();
+        let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event)))
+            .into_response()
+            .into_body();
         let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
-        assert_eq!(std::str::from_utf8(&bytes).unwrap(), "event: ping\ndata: {\"interval\":30}\n\n");
+        assert_eq!(
+            std::str::from_utf8(&bytes).unwrap(),
+            "event: ping\ndata: {\"interval\":30}\n\n"
+        );
     }
 
     #[tokio::test]
@@ -1188,15 +1228,35 @@ mod push_tests {
         let (_dir, built) = push_test_runtime().await;
         let state = built.app_state.clone();
         let rx = state.state_tx.subscribe(1);
-        let stream = state_stream(state.clone(), 1, rx, Some(vec!["EmailDelivery".into()]), 0, false);
+        let stream = state_stream(
+            state.clone(),
+            1,
+            rx,
+            Some(vec!["EmailDelivery".into()]),
+            0,
+            false,
+        );
         tokio::pin!(stream);
         for value in ["6", "5", "7"] {
-            state.state_tx.send(StateChange::single(1, "EmailDelivery".into(), value.into())).unwrap();
+            state
+                .state_tx
+                .send(StateChange::single(1, "EmailDelivery".into(), value.into()))
+                .unwrap();
             if value == "5" {
-                assert!(tokio::time::timeout(std::time::Duration::from_millis(400), stream.next()).await.is_err());
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(400), stream.next())
+                        .await
+                        .is_err()
+                );
             } else {
-                let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await.unwrap().unwrap().unwrap();
-                let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event))).into_response().into_body();
+                let event = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                let body = Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(event)))
+                    .into_response()
+                    .into_body();
                 let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
                 let wire = std::str::from_utf8(&bytes).unwrap();
                 let data = wire.lines().find_map(|l| l.strip_prefix("data: ")).unwrap();

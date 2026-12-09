@@ -1674,10 +1674,7 @@ pub struct SqliteMailStore {
 impl SqliteMailStore {
     /// Shared by SMTP/Sieve, IMAP and JMAP. Notifications leave only after
     /// MDS has committed and replayed its IMAP IDLE container events.
-    pub fn set_push_sender(
-        &self,
-        sender: crate::jmap::StateChannels,
-    ) {
+    pub fn set_push_sender(&self, sender: crate::jmap::StateChannels) {
         *self.push.write().unwrap() = Some(sender);
     }
 
@@ -4935,7 +4932,9 @@ impl MailStore for SqliteMailStore {
 
     fn email_state(&self, account: AccountId) -> Result<u64> {
         let set = account_id_to_setid(account);
-        let result = self.mds.with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.0));
+        let result = self
+            .mds
+            .with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.0));
 
         match result {
             Ok(seq) => Ok(seq),
@@ -4951,7 +4950,9 @@ impl MailStore for SqliteMailStore {
 
     fn mailbox_state(&self, account: AccountId) -> Result<String> {
         let set = account_id_to_setid(account);
-        let result = self.mds.with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.1));
+        let result = self
+            .mds
+            .with_set_tx(&set, |tx| Ok(Self::mail_states(tx)?.1));
 
         match result {
             Ok(state) => Ok(state),
