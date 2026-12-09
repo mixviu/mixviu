@@ -164,7 +164,9 @@ pub(crate) fn prepare(request: &Value, stream: bool) -> mix::MixResult<Prepared>
                     .ok_or_else(|| error("HTTP header must be text"))?,
             )
             .map_err(|_| error("Invalid HTTP header value"))?;
-            call = call.header(name, value);
+            if !stream || name != reqwest::header::ACCEPT {
+                call = call.header(name, value);
+            }
         }
     }
     if stream { call = call.header(reqwest::header::ACCEPT, "text/event-stream"); }
