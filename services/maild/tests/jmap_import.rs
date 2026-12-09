@@ -139,6 +139,23 @@ async fn push_burst_filter_close_and_account_isolation() {
 }
 
 #[tokio::test]
+async fn push_dav_put_has_one_contact_event() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let mut events = f.events("types=Contact&ping=0").await;
+    f.client.put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .header("Content-Type", "text/vcard")
+        .body("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:push\r\nFN:Push Test\r\nEND:VCARD\r\n")
+        .send().await.unwrap().error_for_status().unwrap();
+    let changed = events.state().await;
+    assert_eq!(changed["Contact"], f.call("Contact/get", json!({})).await["state"]);
+    assert_eq!(changed.as_object().unwrap().len(), 1);
+    events.quiet().await;
+}
+
+#[tokio::test]
 async fn session_and_download_contract() {
     let f = Fixture::new().await;
     let session = || {

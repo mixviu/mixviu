@@ -883,7 +883,7 @@ pub async fn eventsource(
     state.jmap_activity.touch(account_id);
 
     let close_after_state = params.close_after.as_deref() == Some("state");
-    let ping_secs = match params.ping { None | Some(0) => 0, Some(n) => n.clamp(30, 300) };
+    let ping_secs = ping_interval(params.ping);
     let type_filter: Option<Vec<String>> = params.types.filter(|t| t != "*")
         .map(|t| t.split(',').map(|s| s.trim().to_owned()).collect());
     let rx = state.state_tx.subscribe();
@@ -897,6 +897,10 @@ struct StreamHistory {
     ping: u64,
     opened: std::time::Instant,
     events: u64,
+}
+
+fn ping_interval(requested: Option<u64>) -> u64 {
+    match requested { None | Some(0) => 0, Some(n) => n.clamp(30, 300) }
 }
 impl Drop for StreamHistory {
     fn drop(&mut self) {
@@ -986,6 +990,43 @@ fn state_stream(
                     yield Ok(Event::default().event("ping").data(serde_json::json!({"interval": ping_secs}).to_string()));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    use tokio_stream::StreamExt;
+
+    #[tokio::test]
+    async fn named_ping_and_disabled_ping_with_paused_clock() {
+        assert_eq!(ping_interval(Some(5)), 30);
+        assert_eq!(ping_interval(Some(999)), 300);
+        assert_eq!(ping_interval(Some(0)), 0);
+        assert_eq!(ping_interval(None), 0);
+        let dir = tempfile::tempdir().unwrap();
+        let path = |s| dir.path().join(s).to_str().unwrap().to_owned();
+        let built = crate::runtime::build_runtime(&crate::config::Config {
+            database_path: path("db"), blob_dir: path("blobs"), mds_dir: path("mds"),
+            spam_db_dir: Some(path("spam")), rule_stats_dir: Some(path("rules")),
+            smtp_inbound: None, ..Default::default()
+        }, crate::runtime::RuntimeOpts { enable_bus: false, disable_outbound_delivery: true, ..Default::default() }).await.unwrap();
+        tokio::time::pause();
+        let state = built.app_state.clone();
+        let stream = state_stream(state.clone(), 1, state.state_tx.subscribe(), None, ping_interval(Some(5)), false);
+        tokio::pin!(stream);
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(29), stream.next()).await.is_err());
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        let event = stream.next().await.unwrap().unwrap();
+        let wire = format!("{event:?}");
+        assert!(wire.contains("event: ping"), "{wire}");
+        assert!(wire.contains("interval"), "{wire}");
+        assert!(wire.contains("30"), "{wire}");
+        for ping in [Some(0), None] {
+            let disabled = state_stream(state.clone(), 1, state.state_tx.subscribe(), None, ping_interval(ping), false);
+            tokio::pin!(disabled);
+            assert!(tokio::time::timeout(std::time::Duration::from_secs(301), disabled.next()).await.is_err());
         }
     }
 }
