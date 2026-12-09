@@ -14,24 +14,24 @@
 -- is blob-only, so the raw RFC822 is uploaded first, then referenced by blobId. The
 -- To/Subject header values are CRLF-stripped before the build (no header injection);
 -- CSRF = the house SameSite=Lax session cookie + CSP form-action 'self'.
--- maild projects `from` as a bare addr string and `to` as an array of bare
--- strings (RFC 8621 [EmailAddress] objects are substrate-pending), so render
--- them as text. Email/query returns a full `total`; Email/get does NOT preserve
+-- Accept legacy address strings and RFC 8621 EmailAddress objects/lists.
+-- Email/query returns a full `total`; Email/get does NOT preserve
 -- query order, so results are reordered to the query's id order (newest first).
 
--- esc'd bare address string, "" when absent.
+-- Address rendering accepts both legacy strings and JMAP objects/lists.
 include (mix_path("prefix") .. "/vhosts/shared/widgets/datatable.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/admin_resource.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/forms.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/modals.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/contextmenu.mix")
 include (mix_path("prefix") .. "/vhosts/shared/widgets/reader.mix")
+include "../lib/email_address.mix"
 
 function m_addr($v)
   if $v == nil then
     return ""
   end
-  return esc("" .. $v)
+  return esc(mail_address_text($v))
 end
 
 -- Datatable cell: sender (Inbox/Trash) or first recipient (Sent), bold when
@@ -58,9 +58,10 @@ function m_who_text($e, $box)
     if $to == nil or length($to) == 0 then
       return ""
     end
-    return "" .. $to[0]
+    if type($to) == "list" then return mail_address_text($to[0]) end
+    return mail_address_text($to)
   end
-  return "" .. fm_or($e["from"], "")
+  return mail_address_text($e["from"])
 end
 
 -- Datatable cell: the subject text, bold when unread, "(no subject)" fallback. NO inline
@@ -77,32 +78,19 @@ function m_subj_html($e)
   return $subj
 end
 
--- First recipient of a `to` array (bare strings), "" when absent.
+-- First recipient of a `to` list, "" when absent.
 function m_to_first($e)
   $to = $e["to"]
   if $to == nil or length($to) == 0 then
     return ""
   end
-  return esc("" .. $to[0])
+  if type($to) == "list" then return esc(mail_address_text($to[0])) end
+  return esc(mail_address_text($to))
 end
 
--- Join a `to` array (bare strings) for the detail header.
+-- Join a `to` list for the detail header.
 function m_to_join($e)
-  $to = $e["to"]
-  if $to == nil or length($to) == 0 then
-    return ""
-  end
-  $out = ""
-  $first = true
-  for each $a in $to
-    if $first then
-      $out = esc("" .. $a)
-      $first = false
-    else
-      $out = $out .. ", " .. esc("" .. $a)
-    end
-  end
-  return $out
+  return esc(mail_address_text($e["to"]))
 end
 
 -- Trim a JMAP UTCDate ("2026-06-14T12:34:56Z") to "2026-06-14 12:34", "" if nil — RAW (not
@@ -1366,10 +1354,10 @@ function m_read_spec($e, $cur, $curname)
     $subj = "(no subject)"
   end
   $meta = []
-  push($meta, { "label": "From", value: "" .. cms_or($e["from"], "") })
+  push($meta, { "label": "From", value: mail_address_text($e["from"]) })
   $tolist = $e["to"]
   if $tolist != nil and length($tolist) > 0 then
-    push($meta, { "label": "To", value: join($tolist, ", ") })
+    push($meta, { "label": "To", value: mail_address_text($tolist) })
   end
   push($meta, { "label": "Date", value: "" .. m_date_raw($e["receivedAt"]) })
   $bt = m_body_text($e)
@@ -1472,10 +1460,9 @@ end
 -- "Re: …" (no double-prefix), body = the quoted original under an attribution line. Reply and
 -- Reply All both use this; Reply All adds Cc on top. ("to" is a reserved word → quoted key.)
 function m_reply_prefill($src)
-  $to = ""
-  if $src["from"] != nil then
-    $to = m_hdr_clean("" .. $src["from"])
-  end
+  $to = mail_address_text($src["replyTo"])
+  if $to == "" then $to = mail_address_text($src["from"]) end
+  if $to == "" then $to = mail_address_text($src["sender"]) end
   $body = ""
   $obody = m_body_text($src)
   if $obody != "" then
@@ -1499,7 +1486,7 @@ end
 -- Reply-All recipient split → {to, cc}. Candidates = the sender, then the original To, then
 -- the original Cc — deduped case-insensitively on the email key, MINUS the user's own identity.
 -- The FIRST candidate is the reply target (To); the rest become Cc (a comma-joined string, the
--- compose Cc field format). maild projects to/cc as arrays of bare address strings. When the
+-- compose Cc field format). Both address strings and objects are accepted. When the
 -- sender IS the user (a Reply All from Sent), the sender drops out and the first original
 -- recipient becomes To — so the user never addresses themselves (Codex). {to:""} only when
 -- there is no other party at all (e.g. a self-only message); the caller then keeps the
@@ -1510,13 +1497,14 @@ function m_replyall_recipients($src, $selfemail)
     $seen[m_addr_key($selfemail)] = true
   end
   $all = []
-  if $src["from"] != nil then
-    push($all, m_hdr_clean("" .. $src["from"]))
-  end
-  for each $lst in [$src["to"], $src["cc"]]
+  $reply = $src["replyTo"]
+  if mail_address_text($reply) == "" then $reply = $src["from"] end
+  if mail_address_text($reply) == "" then $reply = $src["sender"] end
+  for each $lst in [$reply, $src["to"], $src["cc"]]
     if $lst != nil then
+      if type($lst) != "list" then $lst = [$lst] end
       for each $a in $lst
-        push($all, m_hdr_clean("" .. $a))
+        push($all, mail_address_text($a))
       end
     end
   end
@@ -1551,17 +1539,7 @@ end
 
 -- Plain comma-joined recipient list (CRLF-stripped, empties dropped) for a forward body.
 function m_addr_list_plain($lst)
-  if $lst == nil then
-    return ""
-  end
-  $parts = []
-  for each $a in $lst
-    $t = m_hdr_clean("" .. $a)
-    if $t != "" then
-      push($parts, $t)
-    end
-  end
-  return join($parts, ", ")
+  return mail_address_text($lst)
 end
 
 -- Plain-text attachment summary line for a forward body (NO blob carry in v1 — names + sizes
@@ -1603,7 +1581,7 @@ function m_forward_prefill($src)
   end
   $from = ""
   if $src["from"] != nil then
-    $from = m_hdr_clean("" .. $src["from"])
+    $from = mail_address_text($src["from"])
   end
   $hdr = "---------- Forwarded message ---------\n"
   $hdr = $hdr .. "From: " .. $from .. "\n"
@@ -1828,7 +1806,7 @@ function mail_compose_form($user, $q)
       $srcid = "" .. $fwid
     end
     if $srcid != "" then
-      $gr = jmap("Email/get", { ids: [$srcid], properties: ["from", "to", "cc", "subject", "receivedAt", "textBody", "bodyValues", "attachments"], fetchTextBodyValues: true })
+      $gr = jmap("Email/get", { ids: [$srcid], properties: ["from", "to", "cc", "replyTo", "sender", "subject", "receivedAt", "textBody", "bodyValues", "attachments"], fetchTextBodyValues: true })
       $gl = $gr["list"]
       if $gl != nil and length($gl) > 0 then
         $src = $gl[0]
