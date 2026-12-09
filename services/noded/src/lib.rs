@@ -138,7 +138,13 @@ async fn async_main() -> Result<()> {
         };
 
     // Load node.conf.mix, then apply CLI overrides
-    let node_cfg = config::node::require_node_config()?;
+    let (config_path, config_source) = config::node::NodeConfigSearch::capture()
+        .read()?.ok_or_else(|| anyhow::anyhow!("node config not found"))?;
+    let node_cfg: config::node::NodeConfig = config::from_conf_mix_str(&config_source)?;
+    let raw: serde_json::Value = config::from_conf_mix_str(&config_source)?;
+    if raw.get("noded").and_then(|n| n.get("name_owners")).is_some() {
+        check_name_owners_config(&config_path)?;
+    }
     let listen = cli_listen.unwrap_or_else(|| node_cfg.noded_listen());
     let node = cli_node.unwrap_or_else(|| node_cfg.node.clone());
     let mesh_config = cli_mesh_config.or_else(|| node_cfg.noded.mesh_config.clone());
@@ -275,6 +281,18 @@ async fn async_main() -> Result<()> {
     }
 
     tracing::info!("noded stopped");
+    Ok(())
+}
+
+fn check_name_owners_config(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path)?;
+    let own_uid = unsafe { libc::geteuid() };
+    anyhow::ensure!(metadata.is_file()
+        && (metadata.uid() == 0 || metadata.uid() == own_uid)
+        && metadata.mode() & 0o022 == 0,
+        "noded.name_owners: {} must be owned by root or noded and not group/other writable",
+        path.display());
     Ok(())
 }
 

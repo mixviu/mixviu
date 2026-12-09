@@ -266,3 +266,26 @@ uninstalled.
 The fixture needs Linux subordinate UID/GID mappings and native `unshare`,
 `chroot`, `mount`, `ip`, `readelf`, `ldconfig` and `pidwait` facilities; unsupported
 namespace policy is a fixture environment failure, not a noded regression.
+# Fixed registration owners
+
+The startup node config may bind fixed legacy names to operating-system accounts:
+
+```mix
+noded: {
+  name_owners: {maild: "maild", webd: "webd"}
+}
+```
+
+Only a local Unix peer with the owner's kernel UID, or root, may register a
+listed name. Other transports are always refused with `reserved_name`.
+Missing accounts prevent startup. An absent or empty table preserves existing
+registration behaviour. Names use the normal service-name grammar; accounts
+use letters, digits, underscores and hyphens, starting with a letter or underscore.
+This table grants no command authority and does not change native-session leases.
+
+When the field is present, noded refuses a config owned by anyone except root
+or its effective UID, or writable by group or others (including a writable
+POSIX ACL mask). Protect the config's parent directories from replacement too.
+Refusals carry only configured name, kernel UID/PID and transport in Bus history
+and a warning in the journal, including with `--no-log`.
+
