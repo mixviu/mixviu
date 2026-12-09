@@ -40,6 +40,7 @@ pub struct Services {
     pub platform: Option<crate::platform::Platform>,
     pub ui_state: Option<crate::ui_state::UiState>,
     pub calls: Option<crate::calls::Calls>,
+    pub http_streams: Option<crate::http_stream::Streams>,
     pub timers: Option<crate::timers::Timers>,
     pub documents: Option<crate::documents::Documents>,
     pub rasters: Option<crate::raster::Rasters>,
@@ -304,6 +305,7 @@ impl Runtime {
                         eval.register("viu_image",crate::native_primitives::image_file());
                         eval.register("viu_preview",crate::media_preview::binding());
                         eval.register("viu_http",crate::http::binding());
+                        if let Some(streams)=&services.http_streams { let (open,close)=streams.bindings(generation); eval.register("viu_http_stream",open); eval.register("viu_http_stream_close",close); }
                         let raster=services.annotations.clone().binding();
                         let text=services.documents.clone().map(|d|d.binding()).unwrap_or_else(||mix::sync_ext(|_|Err(failure("text document facility unavailable"))));
                         eval.register("viu_document",Rc::new(move|args| if args.len()==2 {raster(args)}else{text(args)}));

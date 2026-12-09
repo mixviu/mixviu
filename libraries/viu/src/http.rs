@@ -26,7 +26,13 @@ pub fn binding() -> mix::evaluator::ExtFn {
         })
     })
 }
-pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
+pub(crate) struct Prepared {
+    pub call: reqwest::RequestBuilder,
+    max_response: usize,
+    destination: Option<String>,
+    timeout: u64,
+}
+pub(crate) fn prepare(request: &Value, stream: bool) -> mix::MixResult<Prepared> {
     if !request.is_object()
         || (!request["body"].is_null() && !request["body"].is_string())
         || (!request["headers"].is_null() && !request["headers"].is_object())
@@ -66,6 +72,9 @@ pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
         "POST" => reqwest::Method::POST,
         _ => return Err(error("HTTP method must be GET or POST")),
     };
+    if stream && method != reqwest::Method::GET {
+        return Err(error("HTTP stream method must be GET"));
+    }
     let limit = |key: &str, default: u64| -> mix::MixResult<usize> {
         match request.get(key) {
             None => Ok(default as usize),
@@ -116,8 +125,8 @@ pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(timeout));
+        .connect_timeout(Duration::from_secs(15));
+    if !stream { builder = builder.timeout(Duration::from_secs(timeout)); }
     if let Some(pem) = request["ca_pem"].as_str() {
         if pem.len() > 1024 * 1024 {
             return Err(error("HTTP CA exceeds 1 MiB"));
@@ -158,6 +167,11 @@ pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
             call = call.header(name, value);
         }
     }
+    if stream { call = call.header(reqwest::header::ACCEPT, "text/event-stream"); }
+    Ok(Prepared {call, max_response, destination: destination.map(str::to_owned), timeout})
+}
+pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
+    let Prepared {call, max_response, destination, timeout} = prepare(request, false)?;
     tokio::time::timeout(Duration::from_secs(timeout), async {
         let mut response = call
             .send()

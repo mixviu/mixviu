@@ -38,6 +38,8 @@ pub mod furniture_palette;
 pub mod gold_frame;
 pub mod hosting;
 pub mod http;
+pub mod http_stream;
+mod sse;
 pub mod icons;
 pub mod image_view;
 pub mod jobs;
