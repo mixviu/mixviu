@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Gold's bounded retained-operation store. The control lane serialises
 //! admission/check/commit; a retained result is checked before pane liveness.
 use super::protocol::{Reply, Target, mismatch, retired};

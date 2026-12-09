@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Native Bus registration, bounded concurrent dispatch and reconnect.
 use crate::Engine;
 use ::bus::{CommandDescriptor, RegisterProvenance, native_client::NodedClient};

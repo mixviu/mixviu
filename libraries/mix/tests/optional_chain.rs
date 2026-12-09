@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `?.` optional field access: nil on a nil left side, a raise on any other
 //! non-map, one step per `?.`, never an assignment target, never a method
 //! call, and the ternary `?` and `??` keep their old meaning.

@@ -2,7 +2,7 @@
 [Unit]
 RequiresMountsFor=@{var}/maild/%i @{run}/maild/%i
 Description=MixViu mail service using broker instance %i
-Documentation=https://mixos.dev/maild/
+Documentation=https://mixviu.ai/maild/
 After=network-online.target noded@%i.service maild-prepare@%i.service
 Wants=network-online.target
 Requires=noded@%i.service maild-prepare@%i.service

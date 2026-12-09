@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Explicit inherited-descriptor fake seat. Only enabled by the registered
 //! test variable; it never opens a seat or performs a KMS ioctl. Renderer
 //! transfer, GPU_BINDING borrowing, frame timers and session edges are real.

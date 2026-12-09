@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The pure migration from format 4 to key space v2 (design §4.1, §4.2).
 //!
 //! [`migrate`] turns the format-4 [`Desktop`] record, with its terminal,

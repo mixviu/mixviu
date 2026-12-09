@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Loader-side wiring for the launch executor: `install` builds the Executor, stores it
 //! as driver data, registers its calloop sources (the outcome receiver and the reaper),

@@ -9,7 +9,7 @@
 [Unit]
 RequiresMountsFor=@{var}/noded @{run}/noded @{var}/log/noded
 Description=MixViu per-node Bus broker (noded)
-Documentation=https://mixos.dev/noded/
+Documentation=https://mixviu.ai/noded/
 After=network-online.target
 Wants=network-online.target
 

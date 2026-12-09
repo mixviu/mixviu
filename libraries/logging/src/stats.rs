@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Stats subsystem — full P5 surface.
 //!
 //! Plan: `_doc/planned/logging-stats.md`. This module owns

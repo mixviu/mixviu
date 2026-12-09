@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! BROKER-019's private, anonymous launch handoff. Never log these contents.
 //! The issuing socket travels as parent-side metadata, outside the sealed wire payload.
 use ::bus::native_client::session::GrantResult;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Inert mail documents using the ABP framing, never live Bus requests.
 //!
-//! See the [manual](https://mixos.dev/maildoc/) for the format, normalisation
+//! See the [manual](https://mixviu.ai/maildoc/) for the format, normalisation
 //! and the canonical document requirements of [`write`]. No file is read and
 //! no message is sent by this library. Email checks identities and validates
 //! real mail addresses at send time.

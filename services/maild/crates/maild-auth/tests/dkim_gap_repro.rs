@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Reproduce apparent missing DKIM results without publishing private mail.
 //! For the ignored test, set DKIM_GAP_FIXTURES to a directory containing three

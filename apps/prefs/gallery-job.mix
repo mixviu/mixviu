@@ -1,6 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Bounded traversal is application policy; byte-preserving directory and
 -- metadata operations use the shared native file primitives on this worker.
 on job.run

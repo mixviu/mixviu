@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix lint` `handlers` field: every `on <command>` declaration the native
 //! parser built, reported as structural evidence. Lint never runs a fixture,
 //! so each fixture writes a sentinel file that must still be absent after

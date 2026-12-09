@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Markdown, parsed once and drawn natively.
 //!
 //! [`Document::parse`] turns CommonMark (with GFM tables, strikethrough and
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn only_web_and_mail_links_open() {
-        assert!(openable("https://mixos.dev/"));
+        assert!(openable("https://mixviu.ai/"));
         assert!(openable("HTTP://example.invalid"));
         assert!(openable("mailto:ann@example.invalid"));
         for url in [

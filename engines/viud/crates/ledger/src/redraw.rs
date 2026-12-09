@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The trace event it emits uses the frame_trace record format.
 
 //! Why viud drew a frame. Every redraw request names a [`RedrawReason`];

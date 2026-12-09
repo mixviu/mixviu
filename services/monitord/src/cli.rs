@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command line. `serve` is the daemon; the rest work with no daemon
 //! running, reading the kernel in process (or the history database), so a
 //! person on a node's console or an agent over ssh gets an answer either

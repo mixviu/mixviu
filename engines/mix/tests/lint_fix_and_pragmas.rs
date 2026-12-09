@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix lint` CLI pins for 0.117.0: `--fix` applies the bareword-null quick
 //! fix, `--json` reports it, `-- lint:` pragmas let a file lint clean on its
 //! own, and the binary's shell extensions are known callables.

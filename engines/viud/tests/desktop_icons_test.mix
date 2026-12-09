@@ -4,7 +4,7 @@
 -- /proc/self/exe reuses that same mix for child fixtures and installers,
 -- including the shared bundle harness, without depending on PATH or gold.
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- The Lucide icon bundle on real files in an off-tree share: the installer's
 -- source checks, publish, drift detection and rollback; the native lookup through
 -- apps.mix; the default theme; and the brand installer beside it. Nothing here

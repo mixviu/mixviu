@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! recorder: the screen-capture session. Ties the capture registry to the
 //! compositor: the overlay UIs, the region and window capture modes, the
 //! per-frame projection of the capture region, and video encoding.

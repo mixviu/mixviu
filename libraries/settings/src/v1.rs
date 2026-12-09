@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The frozen format-4 settings path: today's typed [`Desktop`] record, its
 //! write vocabulary ([`patch`] and its setter), its hand-written validation
 //! (in [`resolve_with_embedded_and_accents`]) and [`describe`].

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bounded streaming HTTP transfers. No dependency on the daemon layer.
 use super::*;
 use indexmap::IndexMap;

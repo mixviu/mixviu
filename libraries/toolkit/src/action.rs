@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command registry: every action an application offers is a
 //! [`Action`] with a stable id, and the menus, shortcuts, palette and Bus
 //! surface are generated from the registry. The UI, the `mix` command line

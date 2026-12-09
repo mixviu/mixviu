@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed views of the authored [`Values`] (key space v2, §1.6): what the Rust
 //! consumers read instead of parsing dotted paths at every use. Each view is
 //! decoded from the values with the registry's defaults filled, so a key

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- h_logout.mix — legacy /logout. Under the unified maild login the real sign-out
 -- is the profile widget's POST /auth/logout (webd built-in, clears the sealed
 -- mixos_session + revokes the maild token). A GET can't clear an HttpOnly sealed

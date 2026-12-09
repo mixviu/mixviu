@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Syntax highlighting for MixViu text editors: msedit's `lsh` — a small
 //! compiler from `definitions/*.lsh` to bytecode plus a line-oriented runtime
 //! — vendored from microsoft/edit@826b4c0 (MIT; `vendor/README.md`), with a
@@ -63,7 +63,7 @@ pub mod compiler {
 
     const HEADER: &str = "\
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compiled lsh definitions: bytecode, strings, charsets, the language table
 //! and file associations.
 //!

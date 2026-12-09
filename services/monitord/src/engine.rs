@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! monitord's state: the latest snapshot, the live ring, the history store
 //! and the process sampler, and the one tick that moves them all forward.
 use crate::history::{self, Live, Retention, Store};

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Filtered statistics snapshots, available to every Bus caller.
 //! Label sensitivity still governs on-disk logging; Bus snapshots return raw labels.
 

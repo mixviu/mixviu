@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! ACME / Let's Encrypt **policy** — the structurally-unbypassable
 //! gate that proves a webd node has accepted the Let's Encrypt

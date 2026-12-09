@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One serialized authority, bounded native input, blocking work off Tokio.
 //!
 //! The same loop serves both roles (F1, design §5.4). The authority

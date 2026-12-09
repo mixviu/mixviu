@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.3.0
 -- claude_code_hook: the Claude Code hook for Bus peer sessions (peersd).
 -- One script, registered for SessionStart, UserPromptSubmit, PostToolUse

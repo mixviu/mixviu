@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The environment portald is started with. The unit passes the session bus
 //! address through `EnvironmentFile=`; portald keeps it.
 use std::path::PathBuf;

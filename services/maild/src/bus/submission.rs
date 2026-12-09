@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Typed native administrative submission through the existing mail pipeline.
 //! A durable reservation prevents an uncertain response from duplicating mail.

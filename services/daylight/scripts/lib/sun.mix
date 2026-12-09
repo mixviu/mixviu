@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- sun.mix: sunrise and sunset for a place, and the zone table. Pure: no
 -- clock, no Bus, no files except load_zones().
 --
