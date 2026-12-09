@@ -151,7 +151,7 @@ try
     claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]},
     codexbroken: {driver: "codex", argv: [$mix, $fake_codex, "mcp-broken"], roots: [$tmp .. "/ws"]}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
-  push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events"}), "listener.log"))
+  push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events", AGENT_RAW_EVENTS: $tmp .. "/raw-events"}), "listener.log"))
   push($pids, citizen($notifyd, "notify", $env, "notifyd.log"))
   $agentd_env = merge($env, {MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix",
     MIX_AGENTD_MCP_EXE: "/bin/true", MIX_AGENTD_DB: $tmp .. "/state/sessions.db"})
@@ -173,6 +173,7 @@ try
   chmod($tmp .. "/provider.conf.mix", 0o644)
   $bad_env = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"})
   check("unsafe env_file refuses spawn synchronously", $bad_env.rc != 0 and contains(json_encode($bad_env.v), "env_file"))
+  check("unsafe env_file leaves no live child", agent("agent.agents", {}).v.live == 0)
   chmod($tmp .. "/provider.conf.mix", 0o600)
   $provider = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"}).v.session
   check("provider instance ready", saw("updated " .. $provider .. " ", " ready "))
@@ -181,7 +182,7 @@ try
   check("echoed provider secret is redacted", saw("updated " .. $provider .. " ", "diagnostic:[redacted]"))
   sleep(0.3)
   $provider_read = agent("agent.session.read", {session: $provider, since: 0}).v
-  check("secret absent from published session events and stderr", not contains(join(events(), "\n"), $secret) and not contains(json_encode($provider_read), $secret))
+  check("secret absent from every published event and stderr", not contains(read_file($tmp .. "/raw-events"), $secret) and not contains(json_encode($provider_read), $secret))
   agent("agent.session.close", {session: $provider})
   saw("ended " .. $provider, "")
   $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
