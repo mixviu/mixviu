@@ -5189,6 +5189,9 @@ async fn handle_noded_command(
             let alias_changed = service_name
                 .as_ref()
                 .is_some_and(|old_name| old_name != &from);
+            // A bridge name taken over from an older session of the same
+            // member: that session's channel, closed once the lock is released.
+            let mut superseded_bridge: Option<mpsc::Sender<String>> = None;
             {
                 let (_fence, mut reg) = fenced_registry_write(state).await;
                 if origin == Origin::Bridge
@@ -5196,6 +5199,20 @@ async fn handle_noded_command(
                 {
                     let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
                     return;
+                }
+                // A member whose old session never closed (moved, failed over
+                // or restarted without a FIN reaching us) proves itself again on
+                // a new session. Both are authenticated as the same member, so
+                // the newest proof wins: take the name over here and close the
+                // old session below. Without this the new bridge is refused
+                // NameTaken and every frame on it is `bridge-not-registered`.
+                if origin == Origin::Bridge
+                    && let Some(existing) = reg.get(&from)
+                    && existing.origin == Origin::Bridge
+                    && !existing.same_channel(tx)
+                {
+                    superseded_bridge = Some(existing.tx.clone());
+                    reg.remove(&from);
                 }
                 // Reject if some OTHER connection holds the target name.
                 // The same-name-same-connection refresh case is a no-op
@@ -5205,6 +5222,14 @@ async fn handle_noded_command(
                     && !existing.same_channel(tx)
                 {
                     drop(reg);
+                    if from.starts_with("bridge-") {
+                        tracing::warn!(
+                            event = "bridge.register_refused",
+                            service = %from,
+                            holder = ?existing_origin_label(origin),
+                            "bridge registration refused: name held by another connection"
+                        );
+                    }
                     let mut resp = respond("10");
                     resp.set(
                         "error",
