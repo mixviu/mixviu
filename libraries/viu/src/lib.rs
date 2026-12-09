@@ -39,7 +39,6 @@ pub mod gold_frame;
 pub mod hosting;
 pub mod http;
 pub mod http_stream;
-mod sse;
 pub mod icons;
 pub mod image_view;
 pub mod jobs;
@@ -59,6 +58,7 @@ pub mod raster_fill;
 pub mod raster_fit;
 #[cfg(test)]
 mod registry_tests;
+mod sse;
 pub mod svg_image;
 
 pub(crate) mod model_patch;

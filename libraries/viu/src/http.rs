@@ -126,7 +126,9 @@ pub(crate) fn prepare(request: &Value, stream: bool) -> mix::MixResult<Prepared>
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .connect_timeout(Duration::from_secs(15));
-    if !stream { builder = builder.timeout(Duration::from_secs(timeout)); }
+    if !stream {
+        builder = builder.timeout(Duration::from_secs(timeout));
+    }
     if let Some(pem) = request["ca_pem"].as_str() {
         if pem.len() > 1024 * 1024 {
             return Err(error("HTTP CA exceeds 1 MiB"));
@@ -169,11 +171,23 @@ pub(crate) fn prepare(request: &Value, stream: bool) -> mix::MixResult<Prepared>
             }
         }
     }
-    if stream { call = call.header(reqwest::header::ACCEPT, "text/event-stream"); }
-    Ok(Prepared {call, max_response, destination: destination.map(str::to_owned), timeout})
+    if stream {
+        call = call.header(reqwest::header::ACCEPT, "text/event-stream");
+    }
+    Ok(Prepared {
+        call,
+        max_response,
+        destination: destination.map(str::to_owned),
+        timeout,
+    })
 }
 pub async fn text_request(request: &Value) -> mix::MixResult<Value> {
-    let Prepared {call, max_response, destination, timeout} = prepare(request, false)?;
+    let Prepared {
+        call,
+        max_response,
+        destination,
+        timeout,
+    } = prepare(request, false)?;
     tokio::time::timeout(Duration::from_secs(timeout), async {
         let mut response = call
             .send()

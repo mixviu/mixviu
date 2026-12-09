@@ -166,7 +166,7 @@ selection, formatting, persistence and any larger-text paging policy.
 
 Embedded Mix can call `viu_http({url, method, body, headers, timeout, basic,
 ca_pem})`. Only `url` is required. Optional fields are typed: GET/POST method,
-UTF-8 body, string-valued headers, integer timeout 1..30 seconds (default 10),
+UTF-8 body, string-valued headers, integer timeout 1..300 seconds (default 10),
 `basic:{username,password}` and PEM trust text. HTTPS is required except for
 loopback HTTP. URL credentials/fragments, redirects and ambient proxies are
 refused/disabled. Request body/CA budgets are 1 MiB each; headers are at most

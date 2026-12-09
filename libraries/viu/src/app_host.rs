@@ -1070,7 +1070,10 @@ impl Host {
                 .runtime
                 .notify("viu.call.cancelled".into(), json!({"token":token}));
         }
-        self.http_streams.deliver(self.runtime.generation(), |body| self.runtime.notify("viu.http.stream".into(), body).is_ok());
+        self.http_streams
+            .deliver(self.runtime.generation(), |body| {
+                self.runtime.notify("viu.http.stream".into(), body).is_ok()
+            });
         let (due, deadline) = self.timers.poll();
         self.timer_results.extend(due);
         if let Some(at) = deadline {
