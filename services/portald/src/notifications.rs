@@ -274,7 +274,7 @@ impl Notifications {
         let mut replacing = registry
             .entries
             .get(&replaces_id)
-            .is_some_and(|e| e.owner == owner);
+            .is_some_and(|e| e.owner == owner && e.generation == generation);
         if replacing {
             let old = registry.entries.get(&replaces_id).unwrap().native;
             let current = self.call("notify.get", json!({"id":old})).await?;
@@ -390,6 +390,11 @@ impl Notifications {
             return Err(zbus::fdo::Error::AccessDenied(
                 "Notifications: id belongs to another sender".into(),
             ));
+        }
+        if settings::native::live_generation(&self.client) != Some(entry.generation) {
+            let entry = registry.entries.remove(&id).unwrap();
+            Self::closed(connection, id, &entry, 3).await;
+            return Ok(());
         }
         self.call("notify.close", json!({"id":entry.native}))
             .await?;
