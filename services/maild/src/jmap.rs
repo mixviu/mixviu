@@ -894,10 +894,13 @@ pub async fn eventsource(
 
     let close_after_state = params.close_after.as_deref() == Some("state");
     let ping_secs = ping_interval(params.ping);
-    let type_filter: Option<Vec<String>> = params
-        .types
-        .filter(|t| t != "*")
-        .map(|t| t.split(',').map(str::trim).filter(|s| push_type(s)).map(str::to_owned).collect());
+    let type_filter: Option<Vec<String>> = params.types.filter(|t| t != "*").map(|t| {
+        t.split(',')
+            .map(str::trim)
+            .filter(|s| push_type(s))
+            .map(str::to_owned)
+            .collect()
+    });
     let rx = state.state_tx.subscribe();
     Sse::new(state_stream(
         state,
@@ -927,9 +930,20 @@ fn ping_interval(requested: Option<u64>) -> u64 {
 }
 
 fn push_type(kind: &str) -> bool {
-    matches!(kind, "Email" | "Mailbox" | "Thread" | "EmailDelivery"
-        | "Calendar" | "CalendarEvent" | "AddressBook" | "Contact"
-        | "Identity" | "EmailSubmission" | "VacationResponse")
+    matches!(
+        kind,
+        "Email"
+            | "Mailbox"
+            | "Thread"
+            | "EmailDelivery"
+            | "Calendar"
+            | "CalendarEvent"
+            | "AddressBook"
+            | "Contact"
+            | "Identity"
+            | "EmailSubmission"
+            | "VacationResponse"
+    )
 }
 impl Drop for StreamHistory {
     fn drop(&mut self) {

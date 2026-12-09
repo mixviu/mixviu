@@ -199,7 +199,12 @@ async fn push_burst_filter_close_and_account_isolation() {
     send(1, "Unknown");
     send(1, "Email");
     filtered.quiet().await;
-    let created = f.call("Mailbox/set", json!({"create":{"push":{"name":"Push folder"}}})).await;
+    let created = f
+        .call(
+            "Mailbox/set",
+            json!({"create":{"push":{"name":"Push folder"}}}),
+        )
+        .await;
     let value = filtered.state().await;
     assert_eq!(value, json!({"Mailbox":created["newState"]}));
     assert!(filtered.next().await.is_none());
