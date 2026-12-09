@@ -268,7 +268,10 @@ mod tests {
             "include (mix_path(\"prefix\") .. \"/vhosts/shared/",
             "include (\"../",
         );
-        let source = format!("{}\n{}", library, r#"
+        let source = format!(
+            "{}\n{}",
+            library,
+            r#"
 for $tag in ["flash", "csrf"]
   $HEADERS = {cookie: "mixos_" .. $tag .. "=success%7Clegacy"}
   if cookie_get($HEADERS, "mix_" .. $tag) != "success%7Clegacy" then raise("TEST", "old cookie unreadable: " .. $tag) end
@@ -278,7 +281,8 @@ for $name in ["mix_flash", "mixos_flash"]
   $flash = flash_consume()
   if not starts_with($flash.clear, $name .. "=;") or not contains($flash.clear, "Max-Age=0") or not contains($flash.html, "legacy") then raise("TEST", "flash must read then expire its own cookie name") end
 end
-"#);
+"#
+        );
         let tokens = Lexer::new(&source).tokenize().unwrap();
         let ast = Parser::new(tokens, &source).parse_program().unwrap();
         let mut eval = Evaluator::with_output(Box::new(Vec::new()), Box::new(Vec::new()));
