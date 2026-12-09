@@ -344,6 +344,9 @@ fn _blob_upload_file($path, $opts)
   -- or a swept expiry. Same owner/key returns the durable matching session.
   $headers = {"X-Mix-Owner": $owner, "X-Mix-Size": to_string($size), "X-Mix-Expect": "b3:" .. $hash, "X-Mix-Upload-Key": $record.key, "X-Mix-Mime": $record.mime}
   if $record.name != nil then $headers["X-Mix-Name"] = url_encode($record.name) end
+  for $key in keys($headers)
+    $headers[replace($key, "X-Mix-", "X-MixOS-")] = $headers[$key]
+  end
   $created = http_request("POST", $lane.result .. "/blob/uploads", nil, $headers, _file_options($opts, true))
   if $created.status != 200 and $created.status != 201 then return _file_error($created) end
   $session = json_parse($created.body)

@@ -26,19 +26,7 @@ async fn control<T: Send + 'static>(
 }
 
 fn text_header(headers: &HeaderMap, name: &str, required: bool) -> Result<Option<String>> {
-    let legacy = name
-        .strip_prefix("x-mix-")
-        .map(|tail| format!("x-mixos-{tail}"));
-    let mut values = headers.get_all(name).iter().chain(
-        legacy
-            .as_deref()
-            .into_iter()
-            .flat_map(|old| headers.get_all(old).iter()),
-    );
-    let value = values.next();
-    if values.next().is_some() {
-        return Err(StoreError::BadRequest(format!("duplicate {name}")));
-    }
+    let value = compat_header(headers, name)?;
     match value {
         Some(value) => {
             let value = value
@@ -115,6 +103,8 @@ fn metadata_headers(mut response: Response, s: &UploadSession) -> Response {
     }
     for (name, value) in headers {
         if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            let legacy = axum::http::HeaderName::from_bytes(name.replace("x-mix-", "x-mixos-").as_bytes()).expect("fixed header name");
+            response.headers_mut().insert(legacy, value.clone());
             response.headers_mut().insert(name, value);
         }
     }
@@ -160,6 +150,10 @@ fn error(error: StoreError) -> Response {
         );
         response.headers_mut().insert(
             "x-mix-offset",
+            offset.to_string().parse().expect("integer header"),
+        );
+        response.headers_mut().insert(
+            "x-mixos-offset",
             offset.to_string().parse().expect("integer header"),
         );
     }
@@ -462,9 +456,9 @@ mod tests {
         let base = format!("http://{addr}/blob/uploads");
         let created = client
             .post(&base)
-            .header("X-Mix-Owner", "tester")
-            .header("X-Mix-Size", "3")
-            .header("X-Mix-Upload-Key", "one")
+            .header("X-Mixos-Owner", "tester")
+            .header("X-Mixos-Size", "3")
+            .header("X-Mixos-Upload-Key", "one")
             .send()
             .await
             .unwrap();
@@ -490,6 +484,9 @@ mod tests {
             409
         );
         let head = client.head(&url).send().await.unwrap();
+        for tag in ["offset", "size", "expires", "state", "owner", "mime", "upload-key"] {
+            assert_eq!(head.headers()[format!("x-mix-{tag}")], head.headers()[format!("x-mixos-{tag}")], "{tag}");
+        }
         assert_eq!(head.headers()["x-mix-offset"], "0");
         assert_eq!(head.headers()["x-mix-state"], "active");
         assert_eq!(head.headers()["cache-control"], "no-store");
@@ -502,6 +499,7 @@ mod tests {
             .unwrap();
         assert_eq!(patch.status(), 200);
         assert_eq!(patch.headers()["x-mix-offset"], "3");
+        assert_eq!(patch.headers()["x-mixos-offset"], "3");
         let replay = client
             .patch(&url)
             .header("Content-Range", "bytes 0-2/3")
@@ -511,6 +509,7 @@ mod tests {
             .unwrap();
         assert_eq!(replay.status(), 409);
         assert_eq!(replay.headers()["x-mix-offset"], "3");
+        assert_eq!(replay.headers()["x-mixos-offset"], "3");
         let first = client.post(format!("{url}/commit")).send().await.unwrap();
         assert_eq!(first.status(), 201);
         let reference: serde_json::Value = first.json().await.unwrap();
@@ -774,12 +773,20 @@ mod legacy_headers {
             );
             headers.insert(
                 axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            assert_eq!(text_header(&headers, &name, true).unwrap().as_deref(), Some("123"));
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
                 "456".parse().unwrap(),
             );
             assert!(
                 text_header(&headers, &name, true).is_err(),
                 "duplicate aliases: {tag}"
             );
+            headers.insert(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), "123".parse().unwrap());
+            headers.append(axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(), "123".parse().unwrap());
+            assert!(text_header(&headers, &name, true).is_err(), "duplicate canonical field: {tag}");
         }
         for (tag, value) in [("name", "caf%C3%A9.txt"), ("mime", "text/plain")] {
             let mut headers = HeaderMap::new();

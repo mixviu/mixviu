@@ -851,13 +851,41 @@ fn stream_into_store(
 /// `lane:<peer ip>` unless `X-Mix-Owner` names a more specific
 /// owner (non-empty, bounded length — it is a pin row key).
 fn lane_owner(headers: &HeaderMap, peer: SocketAddr) -> String {
-    headers
-        .get("x-mix-owner")
-        .or_else(|| headers.get("x-mixos-owner"))
+    compat_header(headers, "x-mix-owner")
+        .ok()
+        .flatten()
         .and_then(|v| v.to_str().ok())
         .filter(|s| !s.is_empty() && s.len() <= MAX_OWNER_HEADER)
         .map(str::to_string)
         .unwrap_or_else(|| format!("lane:{}", peer.ip()))
+}
+
+/// During the header rename, peers may send both spellings of one value.
+/// Duplicate fields or disagreeing aliases remain invalid.
+fn compat_header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> std::result::Result<Option<&'a axum::http::HeaderValue>, StoreError> {
+    fn single<'a>(headers: &'a HeaderMap, name: &str) -> std::result::Result<Option<&'a axum::http::HeaderValue>, StoreError> {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next();
+        if values.next().is_some() {
+            return Err(StoreError::BadRequest(format!("duplicate {name}")));
+        }
+        Ok(value)
+    }
+    let current = single(headers, name)?;
+    let legacy = name.strip_prefix("x-mix-").map(|tail| format!("x-mixos-{tail}"));
+    let old = match legacy.as_deref() {
+        Some(old) => single(headers, old)?,
+        None => None,
+    };
+    if let (Some(current), Some(old)) = (current, old)
+        && current != old
+    {
+        return Err(StoreError::BadRequest(format!("conflicting aliases for {name}")));
+    }
+    Ok(current.or(old))
 }
 
 fn string_header(
@@ -865,21 +893,9 @@ fn string_header(
     name: &str,
 ) -> std::result::Result<Option<String>, StoreError> {
     let invalid = || StoreError::BadRequest(format!("invalid {name}"));
-    let legacy = name
-        .strip_prefix("x-mix-")
-        .map(|tail| format!("x-mixos-{tail}"));
-    let mut values = headers.get_all(name).iter().chain(
-        legacy
-            .as_deref()
-            .into_iter()
-            .flat_map(|old| headers.get_all(old).iter()),
-    );
-    let Some(value) = values.next() else {
+    let Some(value) = compat_header(headers, name)? else {
         return Ok(None);
     };
-    if values.next().is_some() {
-        return Err(invalid());
-    }
     let value = value.to_str().map_err(|_| invalid())?;
     let decoded = if name == "x-mix-name" {
         // RFC 3986: '+' is literal, never form-encoded whitespace.
