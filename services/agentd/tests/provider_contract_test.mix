@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$anthropic = require("../scripts/lib/provider_anthropic.mix")
+$openai = require("../scripts/lib/provider_openai.mix")
+$gemini = require("../scripts/lib/provider_gemini.mix")
+$tools = require("../scripts/lib/provider_tools.mix")
+fn check($name, $ok)
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+  if not $ok then exit(1) end
+end
+$h = [{role: "user", text: "hello"}]
+check("OpenAI one shot no tools", $openai.request("test", $h, [], "none", 99).body.tools == nil)
+check("Gemini one shot no tools", $gemini.request("test", $h, [], "none", 99).body.tools == nil)
+check("Anthropic one shot no tools", $anthropic.request("test", $h, [], "none", 99).body.tools == nil)
+check("OpenAI reasoning effort", $openai.request("test", $h, [], "high", 99).body.reasoning_effort == "high")
+check("Gemini thinking budget", $gemini.request("test", $h, [], "low", 99).body.generationConfig.thinkingConfig.thinkingBudget == 1024)
+$refused = false
+try $anthropic.request("test", $h, [], "high", 99) catch $message $refused = true end
+check("Messages incompatible effort clearly refused", $refused)
+check("bounded tool output", $tools.bounded("123456789", 3) == "...")
+check("UTF-8 output byte cap", bytes_len(string_to_bytes($tools.bounded(repeat("é", 30), 16))) <= 16)
