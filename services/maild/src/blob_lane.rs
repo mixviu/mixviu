@@ -626,12 +626,15 @@ mod tests {
             assert_eq!(bytes, b"hello");
             let head = head.to_ascii_lowercase();
             assert!(head.contains("x-mix-owner: maild:7"));
+            assert!(head.contains("x-mixos-owner: maild:7"));
             assert!(head.contains("x-mix-mime: text/plain"));
+            assert!(head.contains("x-mixos-mime: text/plain"));
             assert!(!head.contains("transfer-encoding"));
             if name.len() > 128 {
                 assert!(!head.contains("x-mix-name"));
             } else {
                 assert!(head.contains("x-mix-name: caf%c3%a9%25%20file.bin"));
+                assert!(head.contains("x-mixos-name: caf%c3%a9%25%20file.bin"));
             }
         }
     }

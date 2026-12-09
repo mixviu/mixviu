@@ -1055,7 +1055,9 @@ mod tests {
             let request = (&mut server.request).await.unwrap().to_ascii_lowercase();
             assert!(request.starts_with(&format!("put /blob/{} ", blob_hex(&r.blob).unwrap())));
             assert!(request.contains("x-mix-owner: owner\r\n"));
+            assert!(request.contains("x-mixos-owner: owner\r\n"));
             assert!(request.contains("x-mix-name: a%20b%25%c3%a9\r\n"));
+            assert!(request.contains("x-mixos-name: a%20b%25%c3%a9\r\n"));
             assert!(fake.calls.lock().unwrap()[0].starts_with("stat:b3:"));
         }
     }

@@ -240,9 +240,10 @@ async fn blob_upload_lost_create_reply_persisted_key_409_head_and_commit_replay(
             }
             assert_eq!(saved["key"], key);
             let metadata = |offset| {
+                // An older blobd only emits the original header names.
                 format!(
                     "X-Mix-Offset: {offset}\r\nX-Mix-Size: 4\r\nX-Mix-Owner: tester\r\nX-Mix-Mime: application/octet-stream\r\nX-Mix-Expect: b3:{hash}\r\nX-Mix-Upload-Key: {key}\r\nX-Mix-State: active\r\n"
-                )
+                ).replace("X-Mix-", "X-MixOS-")
             };
             match step {
                 0 => {
@@ -493,6 +494,7 @@ async fn blob_upload_empty_unicode_name_commits_without_patch() {
                         head.to_ascii_lowercase()
                             .contains("x-mix-name: caf%c3%a9%2b%20%25.txt")
                     );
+                    assert!(head.to_ascii_lowercase().contains("x-mixos-name: caf%c3%a9%2b%20%25.txt"));
                     reply(&mut socket, 201, "", &format!("{{\"upload\":\"{ID}\"}}"));
                 }
                 1 => {
