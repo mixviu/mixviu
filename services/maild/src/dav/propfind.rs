@@ -134,7 +134,7 @@ async fn addressbook_home(state: &Arc<AppState>, account: i32, depth: Depth) -> 
     let mut out = xml::addressbook_home_self(account);
     if depth == Depth::One {
         let books = db::contact::get_all_books(&state.db.conn, account).await?;
-        let ct = ctag(state, account, "Contact").await;
+        let ct = ctag(state, account, "ContactCard").await;
         let st = super::sync_token_string(&ct);
         for b in &books {
             out.push_str(&xml::addressbook_collection(account, b, &ct, &st));
@@ -156,7 +156,7 @@ async fn single_addressbook(
     let Some(book) = books.first() else {
         return Ok(None);
     };
-    let ct = ctag(state, account, "Contact").await;
+    let ct = ctag(state, account, "ContactCard").await;
     let st = super::sync_token_string(&ct);
     let mut out = xml::addressbook_collection(account, book, &ct, &st);
     if depth == Depth::One {

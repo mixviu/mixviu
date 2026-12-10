@@ -190,7 +190,7 @@ pub async fn contact_get(
         db::contact::get_all_contacts(&db.conn, account_id, 100).await?
     };
 
-    let state = db::changelog::current_state(&db.conn, account_id, "Contact").await?;
+    let state = db::changelog::current_state(&db.conn, account_id, "ContactCard").await?;
     let resp = GetResponse {
         account_id: acct,
         state,
@@ -256,7 +256,7 @@ pub async fn contact_query(
         limit,
     )
     .await?;
-    let state = db::changelog::current_state(&db.conn, account_id, "Contact").await?;
+    let state = db::changelog::current_state(&db.conn, account_id, "ContactCard").await?;
     let resp = QueryResponse {
         account_id: acct,
         query_state: state,
@@ -275,7 +275,7 @@ pub async fn contact_set(
     args: serde_json::Value,
 ) -> Result<serde_json::Value> {
     let acct = account_id.to_string();
-    let old_state = db::changelog::current_state(&db.conn, account_id, "Contact").await?;
+    let old_state = db::changelog::current_state(&db.conn, account_id, "ContactCard").await?;
 
     let mut created_map = std::collections::HashMap::new();
     let mut updated_map = std::collections::HashMap::new();
@@ -349,7 +349,8 @@ pub async fn contact_set(
             .await
             {
                 Ok(id) => {
-                    db::changelog::record(&db.conn, account_id, "Contact", id, "created").await?;
+                    db::changelog::record(&db.conn, account_id, "ContactCard", id, "created")
+                        .await?;
                     created_map.insert(
                         client_id.clone(),
                         serde_json::json!({ "id": id.to_string(), "uid": uid }),
@@ -425,7 +426,7 @@ pub async fn contact_set(
             )
             .await?
             {
-                db::changelog::record(&db.conn, account_id, "Contact", id, "updated").await?;
+                db::changelog::record(&db.conn, account_id, "ContactCard", id, "updated").await?;
                 updated_map.insert(id_str.clone(), serde_json::Value::Null);
             }
         }
@@ -440,13 +441,13 @@ pub async fn contact_set(
                 continue;
             };
             if db::contact::delete_contact(&db.conn, account_id, id).await? {
-                db::changelog::record(&db.conn, account_id, "Contact", id, "destroyed").await?;
+                db::changelog::record(&db.conn, account_id, "ContactCard", id, "destroyed").await?;
                 destroyed_list.push(id_str.to_string());
             }
         }
     }
 
-    let new_state = db::changelog::current_state(&db.conn, account_id, "Contact").await?;
+    let new_state = db::changelog::current_state(&db.conn, account_id, "ContactCard").await?;
     let resp = SetResponse {
         account_id: acct,
         old_state,
@@ -490,7 +491,7 @@ pub async fn contact_changes(
         .and_then(|v| v.as_i64())
         .unwrap_or(500);
     let result =
-        db::changelog::changes_since(&db.conn, account_id, "Contact", since_state, max).await?;
+        db::changelog::changes_since(&db.conn, account_id, "ContactCard", since_state, max).await?;
     let resp = ChangesResponse {
         account_id: acct,
         old_state: since_state.to_string(),

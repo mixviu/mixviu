@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! RFC 9610 §§2–4 through the authenticated production router.
+use super::Fixture;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn photo_upload_rejects_non_images_and_unknown_blobs() {
+    let f = Fixture::new().await;
+    let b = f
+        .call("AddressBook/set", json!({"create":{"b":{"name":"Photos"}}}))
+        .await["created"]["b"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A complete 1x1 PNG, independent of the upload's supplied MIME type.
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=").unwrap();
+    for (bytes, expected) in [(png, true), (b"not an image".to_vec(), false)] {
+        let upload: Value = f
+            .client
+            .post(format!("{}/jmap/upload/1", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .header("content-type", "image/png")
+            .body(bytes)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let r = f.call("ContactCard/set", json!({"create":{"photo":{"addressBookIds":{&b:true},"media":{"p":{"kind":"photo","blobId":upload["blobId"],"mediaType":"image/png"}}}}})).await;
+        assert_eq!(r["created"]["photo"]["id"].is_string(), expected, "{r}");
+        if expected {
+            let card = f
+                .call(
+                    "ContactCard/get",
+                    json!({"ids":[r["created"]["photo"]["id"]]}),
+                )
+                .await;
+            assert_eq!(card["list"][0]["media"]["p"]["mediaType"], "image/png");
+        } else {
+            assert_eq!(r["notCreated"]["photo"]["type"], "invalidProperties");
+        }
+    }
+    let r = f.call("ContactCard/set", json!({"create":{"photo":{"addressBookIds":{&b:true},"media":{"p":{"kind":"photo","blobId":"00000000-0000-0000-0000-000000000000"}}}}})).await;
+    assert_eq!(r["notCreated"]["photo"]["type"], "invalidProperties");
+}
+
+#[tokio::test]
+async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
+    let f = Fixture::new().await;
+    let books=f.call("AddressBook/set",json!({"create":{"personal":{"name":"Personal"},"auto":{"name":"Autosaved","sortOrder":1}},"onSuccessSetIsDefault":"#personal"})).await;
+    let personal = books["created"]["personal"]["id"].as_str().unwrap();
+    assert_eq!(books["created"]["personal"]["isDefault"], true);
+    let auto = books["created"]["auto"]["id"].as_str().unwrap();
+    let fixture: Value = serde_json::from_str(include_str!("../fixtures/rfc9610.json")).unwrap();
+    let mut calls = fixture["initialFetch"].clone();
+    for call in calls.as_array_mut().unwrap() {
+        call[1]["accountId"] = "1".into();
+    }
+    let response = f.request(calls).await;
+    let list = response["methodResponses"][0][1]["list"]
+        .as_array()
+        .unwrap();
+    assert_eq!(list.iter().filter(|v| v["isDefault"] == true).count(), 1);
+    for v in list {
+        assert!(v["isSubscribed"].is_boolean());
+        assert!(v["shareWith"].is_null());
+        assert_eq!(v["myRights"]["mayRead"], true);
+    }
+    let mut args = fixture["changeDefault"][0][1].clone();
+    args["onSuccessSetIsDefault"] = auto.into();
+    let changed = f.call("AddressBook/set", args).await;
+    assert_eq!(changed["updated"][personal]["isDefault"], false);
+    assert_eq!(changed["updated"][auto]["isDefault"], true);
+    let card=f.call("ContactCard/set",json!({"create":{"joe":{
+        "uid":"joe","addressBookIds":{personal:true},
+        "name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"surname","value":"Bloggs"}],"isOrdered":true},
+        "emails":{"0":{"contexts":{"private":true},"address":"joe.bloggs@example.com"}}
+    }}})).await;
+    let id = card["created"]["joe"]["id"].as_str().unwrap();
+    let url = format!("{}/dav/addressbooks/1/{personal}/joe.vcf", f.url);
+    let dav = f
+        .client
+        .get(&url)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dav.status(), 200);
+    assert!(dav.text().await.unwrap().contains("joe.bloggs@example.com"));
+    let put=f.client.put(&url).basic_auth("alice@example.com",Some("password")).header("content-type","text/vcard").body("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:joe\r\nFN:Joseph Bloggs\r\nEMAIL:joe@example.com\r\nEND:VCARD\r\n").send().await.unwrap();
+    assert!(put.status().is_success());
+    let changes = f
+        .call(
+            "ContactCard/changes",
+            json!({"sinceState":card["newState"]}),
+        )
+        .await;
+    assert_eq!(changes["updated"], json!([id]));
+    let got = f
+        .call("ContactCard/get", json!({"ids":[id,"absent"]}))
+        .await;
+    assert_eq!(got["notFound"], json!(["absent"]));
+    assert_eq!(got["list"][0]["name"]["full"], "Joseph Bloggs");
+    let edit = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{id:{"name/full":"Jo Bloggs"}}}),
+        )
+        .await;
+    assert_eq!(edit["updated"][id], Value::Null);
+    let text = f
+        .client
+        .get(&url)
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(text.contains("Jo Bloggs"), "{text}");
+    let blocked = f
+        .call("AddressBook/set", json!({"destroy":[personal]}))
+        .await;
+    assert_eq!(
+        blocked["notDestroyed"][personal]["type"],
+        "addressBookHasContents"
+    );
+    let destroyed = f
+        .call(
+            "AddressBook/set",
+            json!({"destroy":[personal],"onDestroyRemoveContents":true}),
+        )
+        .await;
+    assert_eq!(destroyed["destroyed"], json!([personal]));
+    assert!(
+        f.call("ContactCard/get", json!({"ids":[id]})).await["list"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn filters_sorts_errors_and_account_isolation() {
+    let f = Fixture::new().await;
+    let b = f
+        .call("AddressBook/set", json!({"create":{"b":{"name":"Book"}}}))
+        .await["created"]["b"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cards=f.call("ContactCard/set",json!({"create":{
+        "a":{"uid":"a","addressBookIds":{&b:true},"kind":"individual","created":"2024-01-01T00:00:00Z","name":{"full":"Alice Example","components":[{"kind":"given","value":"Alice"}]}},
+        "z":{"uid":"z","addressBookIds":{&b:true},"kind":"group","created":"2025-01-01T00:00:00Z","members":{"a":true},"name":{"full":"Zed"}},
+        "bad":{"addressBookIds":{&b:false}},"unknown":{"addressBookIds":{&b:true},"bogus":true}
+    }})).await;
+    assert_eq!(cards["notCreated"]["bad"]["type"], "invalidProperties");
+    assert_eq!(cards["notCreated"]["unknown"]["type"], "invalidProperties");
+    let a = &cards["created"]["a"]["id"];
+    let z = &cards["created"]["z"]["id"];
+    for filter in [
+        json!({"name/given":"alice"}),
+        json!({"text":"Example Alice"}),
+        json!({"inAddressBook":b,"uid":"a"}),
+        json!({"operator":"NOT","conditions":[{"kind":"group"}]}),
+        json!({"createdBefore":"2025-01-01T00:00:00Z"}),
+    ] {
+        assert_eq!(
+            f.call("ContactCard/query", json!({"filter":filter})).await["ids"],
+            json!([a])
+        );
+    }
+    assert_eq!(
+        f.call("ContactCard/query", json!({"filter":{"hasMember":"a"}}))
+            .await["ids"],
+        json!([z])
+    );
+    assert_eq!(
+        f.call(
+            "ContactCard/query",
+            json!({"sort":[{"property":"created","isAscending":false}]})
+        )
+        .await["ids"],
+        json!([z, a])
+    );
+    for (method, args, kind) in [
+        (
+            "ContactCard/query",
+            json!({"filter":{"unknown":"x"}}),
+            "unsupportedFilter",
+        ),
+        (
+            "ContactCard/query",
+            json!({"sort":[{"property":"unknown"}]}),
+            "unsupportedSort",
+        ),
+        (
+            "ContactCard/get",
+            json!({"properties":["unknown"]}),
+            "invalidArguments",
+        ),
+        (
+            "ContactCard/get",
+            json!({"accountId":"2"}),
+            "accountNotFound",
+        ),
+        (
+            "ContactCard/queryChanges",
+            json!({"sinceQueryState":"999999999"}),
+            "cannotCalculateChanges",
+        ),
+        (
+            "ContactCard/changes",
+            json!({"sinceState":"999999999"}),
+            "cannotCalculateChanges",
+        ),
+    ] {
+        let mut args = args;
+        if args.get("accountId").is_none() {
+            args["accountId"] = "1".into();
+        }
+        let r = f.request(json!([[method, args, "x"]])).await;
+        assert_eq!(r["methodResponses"][0][0], "error", "{r}");
+        assert_eq!(r["methodResponses"][0][1]["type"], kind, "{r}");
+    }
+}
+
+#[tokio::test]
+async fn query_changes_copy_and_state_coalescing() {
+    let f = Fixture::new().await;
+    let b = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{"b":{"name":"Query changes"}}}),
+        )
+        .await["created"]["b"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r=f.call("ContactCard/set",json!({"create":{"a":{"uid":"original","addressBookIds":{&b:true},"name":{"full":"Alice"}}}})).await;
+    let id = r["created"]["a"]["id"].as_str().unwrap();
+    let q = f
+        .call("ContactCard/query", json!({"filter":{"name":"Alice"}}))
+        .await;
+    assert_eq!(q["canCalculateChanges"], true);
+    f.call(
+        "ContactCard/set",
+        json!({"update":{id:{"name/full":"Bob"}}}),
+    )
+    .await;
+    let delta=f.call("ContactCard/queryChanges",json!({"filter":{"name":"Alice"},"sinceQueryState":q["queryState"],"calculateTotal":true})).await;
+    assert_eq!(delta["removed"], json!([id]));
+    assert_eq!(delta["added"], json!([]));
+    assert_eq!(delta["total"], 0);
+    let all = f
+        .call(
+            "ContactCard/queryChanges",
+            json!({"sinceQueryState":q["queryState"]}),
+        )
+        .await;
+    assert_eq!(all["added"], json!([{"id":id,"index":0}]));
+    assert!(all.get("total").is_none());
+    let changes = f
+        .call("ContactCard/changes", json!({"sinceState":"0"}))
+        .await;
+    assert_eq!(changes["created"], json!([id]));
+    assert_eq!(changes["updated"], json!([]));
+    let copy = f
+        .call(
+            "ContactCard/copy",
+            json!({"fromAccountId":"1","create":{"same":{"id":id},"missing":{"id":"absent"}}}),
+        )
+        .await;
+    assert_eq!(copy["notCreated"]["same"]["type"], "alreadyExists");
+    assert_eq!(copy["notCreated"]["missing"]["type"], "notFound");
+    let copy = f
+        .call(
+            "ContactCard/copy",
+            json!({"fromAccountId":"1","onSuccessDestroyOriginal":true,"create":{"new":{"id":id,"uid":"copy"}}}),
+        )
+        .await;
+    assert!(copy["created"]["new"]["id"].is_string(), "{copy}");
+    assert_eq!(
+        f.call("ContactCard/get", json!({"ids":[id]})).await["notFound"],
+        json!([id])
+    );
+}
