@@ -161,11 +161,11 @@ end
 fn _redact_at($value, $secrets, $path)
   if len($secrets) == 0 then return $value end
   if type($value) == "string" then
-    if $path != nil and contains([["kind"], ["turn"], ["request"], ["origin"], ["session"],
+    if $path != nil and any([["kind"], ["turn"], ["request"], ["origin"], ["session"],
       ["during"], ["stop"], ["option"], ["options", 0, "optionId"], ["options", 0, "kind"],
       ["update", "sessionUpdate"], ["update", "toolCallId"], ["update", "content", "type"],
       ["update", "currentModeId"], ["update", "availableModes", 0, "id"],
-      ["update", "configOptions", 0, "id"], ["update", "configOptions", 0, "type"]], $path) then return $value end
+      ["update", "configOptions", 0, "id"], ["update", "configOptions", 0, "type"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
     return redact_text_chunk($value, $secrets, true).text
   elif type($value) == "list" then
     return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else concat($path, [0]) end))
