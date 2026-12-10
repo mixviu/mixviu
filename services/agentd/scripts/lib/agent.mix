@@ -153,7 +153,7 @@ end
 
 -- Only these envelope/protocol paths carry routing identities, never an
 -- arbitrary nested key with the same name. nil means ordinary payload.
--- Path segments stay separate; 0 marks list items, never a map key.
+-- Path segments stay separate; false marks list items, never a string key.
 fn redact_envelope($value, $secrets)
   return _redact_at($value, $secrets, [])
 end
@@ -162,13 +162,13 @@ fn _redact_at($value, $secrets, $path)
   if len($secrets) == 0 then return $value end
   if type($value) == "string" then
     if $path != nil and any([["kind"], ["turn"], ["request"], ["origin"], ["session"],
-      ["during"], ["stop"], ["option"], ["options", 0, "optionId"], ["options", 0, "kind"],
+      ["during"], ["stop"], ["option"], ["options", false, "optionId"], ["options", false, "kind"],
       ["update", "sessionUpdate"], ["update", "toolCallId"], ["update", "content", "type"],
-      ["update", "currentModeId"], ["update", "availableModes", 0, "id"],
-      ["update", "configOptions", 0, "id"], ["update", "configOptions", 0, "type"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
+      ["update", "currentModeId"], ["update", "availableModes", false, "id"],
+      ["update", "configOptions", false, "id"], ["update", "configOptions", false, "type"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
     return redact_text_chunk($value, $secrets, true).text
   elif type($value) == "list" then
-    return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else concat($path, [0]) end))
+    return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else concat($path, [false]) end))
   elif type($value) == "map" then
     $out = {}
     -- Keys are schema; only string values are scrubbed or exempted.
