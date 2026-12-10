@@ -408,19 +408,17 @@ impl VerifiedDecode {
                     // The decoder's default (EmitOnly) computes the content
                     // checksum without comparing it: Verify makes a frame
                     // whose XXH64 footer disagrees fail at its end.
+                    // Construction reads nothing (structured-zstd 0.4): an
+                    // empty or non-zstd source fails on the first read, which
+                    // `codec` maps to ARCHIVE_STREAM_CORRUPT like any other
+                    // decoder failure.
                     structured_zstd::decoding::StreamingDecoder::new_with_decoder(br, {
                         let mut frame = structured_zstd::decoding::FrameDecoder::new();
                         frame.set_content_checksum(
                             structured_zstd::decoding::ContentChecksum::Verify,
                         );
                         frame
-                    })
-                    .map_err(|e| {
-                        MixError::structured(
-                            STREAM_CORRUPT,
-                            format!("{caller}: zstd init '{}': {e}", path.display()),
-                        )
-                    })?,
+                    }),
                 ),
             },
             Codec::Gzip => VerifiedDecode::Gzip {
