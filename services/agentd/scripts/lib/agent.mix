@@ -140,51 +140,81 @@ fn instance_env($c)
       _usage("env_file entries need uppercase environment names and string values")
     end
   end
-  return {env: merge($c.env, $data), secrets: filter(values($data), fn($v) = $v != "")}
+  -- Export every value unchanged; scrub only values of at least 8 characters.
+  -- Short flags and model names otherwise erase ordinary output without
+  -- protecting credentials.
+  return {env: merge($c.env, $data), secrets: filter(values($data), fn($v) = len($v) >= 8)}
 end
 
 -- Scrub child diagnostics and protocol data before retention/publication.
 fn redact($value, $secrets)
   if len($secrets) == 0 then return $value end
   if type($value) == "string" then
-    for each $secret in $secrets $value = replace($value, $secret, "[redacted]") end
+    return redact_text_chunk($value, $secrets, true).text
   elif type($value) == "list" then
     return map($value, fn($v) = redact($v, $secrets))
   elif type($value) == "map" then
     $out = {}
-    for each $k in keys($value) $out[redact($k, $secrets)] = redact($value[$k], $secrets) end
+    -- Keys, discriminators and routing identities are protocol, not text.
+    for each $k in keys($value)
+      $out[$k] = if contains(["kind", "turn", "request", "origin", "id", "session", "sessionId", "sessionUpdate", "type", "optionId", "toolCallId", "configId"], $k) then $value[$k] else redact($value[$k], $secrets) end
+    end
     return $out
   end
   return $value
 end
 
--- Scan once, without scanning replacement markers again. A suffix which
--- could start any secret stays private until the next delta. State is per
--- text kind, so interleaved thought/message streams cannot flush each other.
+-- Search each secret forwards over UTF-8 bytes, caching its next match.
+-- Copy whole runs and join once: linear in text size for a fixed secret set,
+-- including dense matches. Replacement output is never searched. Only the
+-- bounded suffix needs prefix checks; bytes are sliced at UTF-8 boundaries.
 fn redact_text_chunk($text, $secrets, $final)
   if len($secrets) == 0 then return {text: $text, tail: ""} end
-  $width = max(map($secrets, fn($s) = len($s)))
-  $out = ""
-  $i = 0
-  while $i < len($text)
-    $rest = substr($text, $i, $width)
-    $matched = ""
-    $partial = false
-    for each $secret in $secrets
-      if $secret == "" then continue end
-      if starts_with($rest, $secret) and len($secret) > len($matched) then $matched = $secret end
-      if not $final and len($rest) < len($secret) and starts_with($secret, $rest) then $partial = true end
-    end
-    if $partial then return {text: $out, tail: $rest} end
-    if $matched != "" then
-      $out = $out .. "[redacted]"
-      $i = $i + len($matched)
-    else
-      $out = $out .. substr($text, $i, 1)
-      $i = $i + 1
+  $input = string_to_bytes($text)
+  $size = len($input)
+  $candidates = []
+  $partials = []
+  -- Existing markers are opaque too, including literal markers in input.
+  for each $secret in concat($secrets, ["[redacted]"])
+    if $secret == "" then continue end
+    $needle = string_to_bytes($secret)
+    push($candidates, {needle: $needle, next: bytes_find($input, $needle)})
+    if not $final then
+      for $j = max(0, $size - len($needle) + 1) to $size - 1
+        if bytes_starts_with($needle, slice($input, $j)) then push($partials, $j) end
+      end
     end
   end
-  return {text: $out, tail: ""}
+  $pieces = []
+  $i = 0
+  while $i < $size
+    $next = $size
+    $width = 0
+    for $j = 0 to len($candidates) - 1
+      $c = $candidates[$j]
+      if $c.next >= 0 and $c.next < $i then
+        $c.next = bytes_find($input, $c.needle, $i)
+        $candidates[$j].next = $c.next
+      end
+      if $c.next >= 0 and ($c.next < $next or ($c.next == $next and len($c.needle) > $width)) then
+        $next = $c.next
+        $width = len($c.needle)
+      end
+    end
+    $hold = $size
+    for each $p in $partials
+      if $p >= $i and $p < $hold then $hold = $p end
+    end
+    if $hold <= $next and $hold < $size then
+      push($pieces, bytes_to_string(slice($input, $i, $hold)))
+      return {text: join($pieces, ""), tail: bytes_to_string(slice($input, $hold))}
+    end
+    push($pieces, bytes_to_string(slice($input, $i, $next)))
+    if $next == $size then break end
+    push($pieces, "[redacted]")
+    $i = $next + $width
+  end
+  return {text: join($pieces, ""), tail: ""}
 end
 
 -- Only retained/published copies pass here; protocol handling never does.
@@ -195,24 +225,26 @@ fn redact_event($pending, $fields, $secrets)
     for each $key in sort(keys($pending))
       $e = $pending[$key].event
       $e.update.content.text = redact_text_chunk($pending[$key].tail, $secrets, true).text
-      push($events, redact($e, $secrets))
+      push($events, $e)
     end
     return {pending: {}, events: $events}
   end
   $key = $fields.kind
   if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($fields.update) != "map" or type($fields.update.content) != "map" or type($fields.update.content.text) != "string" then
-    return {pending: $pending, events: [redact($fields, $secrets)]}
+    $e = redact($fields, $secrets)
+    if $key == "protocol_error" then $e.line = slice($e.line, 0, 200) end
+    return {pending: $pending, events: [$e]}
   end
   $text = (($pending[$key] ?? {}).tail ?? "") .. $fields.update.content.text
   $r = redact_text_chunk($text, $secrets, false)
   -- Keep the tail and its template only in memory; scrub each output copy.
   $fields.update.content.text = ""
-  $e = $fields
+  $e = redact($fields, $secrets)
   $pending = delete($pending, $key)
   if $r.tail != "" then $pending[$key] = {event: $e, tail: $r.tail} end
   if $r.text != "" then
     $e.update.content.text = $r.text
-    push($events, redact($e, $secrets))
+    push($events, $e)
   end
   return {pending: $pending, events: $events}
 end

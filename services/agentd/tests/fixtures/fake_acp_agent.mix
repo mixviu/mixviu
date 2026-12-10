@@ -106,13 +106,27 @@ loop
       end
     end
   elif $m.method == "session/new" then
-    $sid = "fake-" .. to_string(len(keys($sessions)) + 1)
+    $sid = env("FAKE_ACP_SID", "fake-") .. to_string(len(keys($sessions)) + 1)
     $sessions[$sid] = {mcp: session_mcp($m.params), cwd: $m.params.cwd, mcp_names: map($m.params.mcpServers ?? [], fn($s) = $s.name)}
     out({id: $m.id, result: {sessionId: $sid, modes: {currentModeId: "default",
       availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}})
   elif $m.method == "session/prompt" then
     $sid = $m.params.sessionId
     $t = prompt_text($m.params)
+    if $t == "SPLITERROR" then
+      text($sid, "my-prov")
+      update($sid, {sessionUpdate: "current_mode_update", currentModeId: "prefix-held"})
+      $setting = json_parse(readline())
+      out({id: $setting.id, error: {code: -32602, message: "busy session"}})
+      text($sid, "ider-token")
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
+    if $t == "BADFRAME" then
+      print("diagnostic:" .. env("PRIVATE_TOKEN"))
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
     if env("FAKE_ACP_RECORDING") != "" then
       $recording = json_parse(read_file(env("FAKE_ACP_RECORDING")))
       $turn = $recording.turns[$recording_turn]

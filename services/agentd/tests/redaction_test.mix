@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus/SQLite redaction boundaries, including a non-text error between
+-- two deltas of one secret, permission cards and private resume identities.
+$case = require("fixtures/agentd_case.mix")
+$log = require("../scripts/lib/log.mix")
+$checks = 0
+fn check($name, $ok)
+  if not $ok then raise("TEST", $name) end
+  global $checks
+  $checks = $checks + 1
+  print("PASS " .. $name)
+end
+
+try
+  $t = $case.start({FAKE_ACP_SID: "thread-token-88-"}, {
+    PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted"})
+  $s = $t.session
+  $case.call("agent.session.prompt", {session: $s, content: "SPLITERROR", id: "split-turn"})
+  $case.wait_event("current_mode_update", "split-turn")
+  $r = $case.call("agent.session.set", {session: $s, option: "model", value: "busy", id: "set-token-0"})
+  $error = $case.wait_event("error", "set-token-0")
+  $case.wait_event("stop", "split-turn")
+  $chunks = filter($case.read_events(), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn")
+  check("error between deltas keeps the prefix private until the secret is complete", len($chunks) == 1 and $chunks[0].update.content.text == "[redacted]" and $error.error.code == -32602)
+  check("error keeps the setting command id intact", $r.rc == 0 and $error.request == "set-token-0")
+  $case.call("agent.session.set", {session: $s, option: "model", value: "ok", id: "set-token-1"})
+  $e = $case.wait_event("setting_result", "set-token-1")
+  check("setting success keeps its own id outside any active turn", $e.request == "set-token-1")
+  $case.call("agent.session.prompt", {session: $s, content: "BADFRAME", id: "bad-frame"})
+  $e = $case.wait_event("protocol_error", "bad-frame")
+  check("protocol-error marker survives the publication boundary", $e.line == "diagnostic:[redacted]")
+  $case.wait_event("stop", "bad-frame")
+  $case.call("agent.session.prompt", {session: $s, content: "PERMISSION", id: "permission-turn"})
+  $card = nil
+  for $i = 1 to 100
+    $view = $case.call("agent.session.read", {session: $s}).v.session
+    if len($view.permissions) > 0 then $card = $view.permissions[0]; break end
+    sleep(0.1)
+  end
+  check("permission card retains routing fields and options", $card != nil and $card.options[0].optionId == "allow" and $card.options[0].kind == "allow_once")
+  $case.call("agent.permission.respond", {session: $s, request: $card.request, option: "allow"})
+  $case.wait_event("stop", "permission-turn")
+  $case.call("agent.session.close", {session: $s})
+  for $i = 1 to 100
+    if $case.call("agent.session.read", {session: $s}).v.session.status == "ended" then break end
+    sleep(0.1)
+  end
+  $db = sqlopen($t.db, "ro")
+  $row = $log.session_row($db, $s)
+  check("private resume state keeps the original id and directories", $row.acp == "thread-token-88-1" and deep_eq($row.dirs, [$t.ws .. "/token-88-extra"]))
+  sqlclose($db)
+  $case.call("agent.session.resume", {session: $s})
+  $case.wait_event("resumed")
+  $case.call("agent.session.prompt", {session: $s, content: "after resume", id: "resume-turn"})
+  $case.wait_event("stop", "resume-turn")
+  check("session whose agent id contains a secret resumes and answers", any($case.read_events(), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "resume-turn" and $e.update.content.text == "echo:after resume"))
+  sleep(0.3)
+  $raw = read_file($t.tmp .. "/raw-events")
+  $stored = json_encode($case.read_events())
+  for each $part in ["my-provider-token", "my-provi", "ider-token"]
+    check("stored and published events keep split secret private: " .. $part, not contains($raw, $part) and not contains($stored, $part))
+  end
+  $published = map(filter(lines($raw), fn($l) = $l != ""), fn($l) = json_parse($l))
+  check("published event keeps kind, schema keys and command id", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn" and $e.update.content.text == "[redacted]") and any($published, fn($e) = $e.kind == "setting_result" and $e.request == "set-token-1"))
+finally
+  $case.stop()
+end
+
+-- Waiting/ended are internal lifecycle states, not permission status.
+-- Run the verbatim exit and flush functions with those states. Other exit
+-- dependencies are unreachable behind the guard, and retain_event records
+-- what the actual boundary would write and publish.
+$source = read_file(dirname(realpath($0)) .. "/../scripts/agentd.mix")
+$flush = "fn flush_redaction" .. before(after($source, "fn flush_redaction"), "\n-- Stream scrubbing")
+$exit_fn = "fn session_exited" .. before(after($source, "fn session_exited"), "\non proc.watch_exited")
+$probe = realpath(".") .. "/.agentd-exit-" .. uuid() .. ".mix"
+try
+  write_file($probe, "$a = require(" .. json_encode(realpath(dirname(realpath($0)) .. "/../scripts/lib/agent.mix")) .. ")\n" ..
+    '$S = {}; $retained = []' .. "\n" ..
+    'fn retain_event($id, $e); global $retained; push($retained, $e); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
+    'fn probe_exit($status)
+      global $S, $retained
+      $retained = []
+      $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "exit-0", update: {content: {text: "hello my-prov"}}}, ["my-provider-token"])
+      $S = {sessions: {probe: {status: $status, redaction: $r.pending, secrets: ["my-provider-token"]}}}
+      session_exited("probe", 0, nil, nil)
+      session_exited("probe", 0, nil, nil)
+      return $retained
+    end')
+  $exit_probe = require($probe)
+  for each $status in ["waiting", "ended"]
+    $events = $exit_probe.probe_exit($status)
+    check("exit flushes held text once while " .. $status, len($events) == 1 and $events[0].update.content.text == "my-prov" and $events[0].request == "exit-0")
+  end
+finally
+  remove($probe)
+end
+print(to_string($checks) .. " checks passed")

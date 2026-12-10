@@ -51,12 +51,36 @@ try
   end
   write_file($path, data_encode({TOKEN: "rotated"}))
   check("each spawn reads current file", $a.instance_env($c).env.TOKEN == "rotated")
+  write_file($path, data_encode({ONE: "0", SEVEN: "model-7", EIGHT: "token-88"}))
+  $r = $a.instance_env($c)
+  check("short values are exported unchanged and only 8+ characters scrubbed",
+    $r.env.ONE == "0" and $r.env.SEVEN == "model-7" and $r.env.EIGHT == "token-88" and
+    $a.redact("0 model-7 token-88", $r.secrets) == "0 model-7 [redacted]")
   for each $bad in ["relative.conf.mix", "/tmp/env.json", 5]
     refused("conf validates env_file path", fn() = $a.check_conf({agents: {x: {argv: ["fake"], roots: [$tmp], env_file: $bad}}}))
   end
   $nested = {}
   $nested[$secret] = [$secret]
-  check("redaction recurses through map keys and lists", not contains(json_encode($a.redact($nested, [$secret])), $secret))
+  check("redaction preserves map keys and recurses through list values", deep_eq($a.redact($nested, [$secret])[$secret], ["[redacted]"]))
+  for each $secrets in [["0", "tok0xyz"], ["tok", "tok0xyz"], ["xyz", "tok0xyz"], ["tok0xyz", "xyz"]]
+    check("longest match protects overlapping secrets " .. json_encode($secrets), $a.redact("tok0xyz", $secrets) == "[redacted]")
+  end
+  check("replacement markers are not rescanned", $a.redact("hello [redacted]", ["red"]) == "hello [redacted]")
+  $e = {kind: "agent_message_chunk", turn: "turn-0", request: "set-0", origin: "agent", update: {content: {text: "hi"}}}
+  check("keys and envelope identities are preserved", deep_eq($a.redact($e, ["ent", "0"]), $e))
+  $card = $a.redact($a.permission_topic("session-0", "request-0", {toolCall: {title: "toolCall secret-token"}, options: [{optionId: "option-0", kind: "allow_once", name: "options secret-token"}]}), ["toolCall", "options", "secret-token", "0"])
+  check("permission card is built from raw schema then only text is scrubbed", $card.session == "session-0" and $card.request == "request-0" and $card.title == "[redacted] [redacted]" and $card.options[0].name == "[redacted] [redacted]" and $card.options[0].optionId == "option-0")
+  $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "set-0", update: {content: {text: "tok0xyz"}}}, ["0", "tok0xyz", "red"])
+  check("stream output is scrubbed only once", $r.events[0].update.content.text == "[redacted]" and $r.events[0].request == "set-0")
+  $r = $a.redact_event({}, {kind: "protocol_error", line: "tok0xyz"}, ["0", "tok0xyz", "red"])
+  check("protocol diagnostics are scrubbed once", $r.events[0].line == "[redacted]")
+  check("UTF-8 text and secrets keep their boundaries", $a.redact("é🔑 café🔑z", ["café🔑"]) == "é🔑 [redacted]z")
+  $started = time()
+  $large = repeat("x", 2097152 - 32) .. "my-provider-token suffix"
+  $r = $a.redact_text_chunk($large, ["my-provider-token"], false)
+  check("2 MiB chunk with a late secret stays within 5 seconds", time() - $started < 5 and ends_with($r.text, "[redacted] suffix") and not contains($r.text, "my-provider-token"))
+  $started = time()
+  check("dense matches also copy runs in linear time", $a.redact(repeat("tok0xyz ", 10000), ["0", "tok0xyz"]) == repeat("[redacted] ", 10000) and time() - $started < 5)
   -- Deterministic streaming checks supplement the native pipe/Bus/DB test.
   for each $chunks in [["my-provider-", "token"], ["my-", "provider-", "token"], ["my-provider-token"], ["safe ", "my-provider-", "token", " suffix"]]
     $pending = {}

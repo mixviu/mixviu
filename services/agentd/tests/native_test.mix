@@ -203,7 +203,7 @@ try
   $private = agent("agent.session.new", {agent: "privatecodex", cwd: $tmp .. "/ws"}).v.session
   check("short and protocol-field secrets do not prevent initialization", saw("updated " .. $private .. " ", " ready "))
   agent("agent.session.prompt", {session: $private, content: "PRIVATE"})
-  check("protocol routing uses raw messages while published text is scrubbed", saw("updated " .. $private .. " ", "diagnostic:[redacted]:[redacted]"))
+  check("protocol routing uses raw messages while published text is scrubbed", saw("updated " .. $private .. " ", "diagnostic:[redacted]:0"))
   sleep(0.3)
   for each $command in ["SPLIT2", "SPLIT3"]
     $stops = count_lines("updated " .. $private .. " ")
@@ -216,7 +216,7 @@ try
   saw("ended " .. $private, "")
   $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
   $private_row = sqlexec($db_private, "SELECT * FROM sessions WHERE id = ?", [$private])[0]
-  check("stored agent metadata is scrubbed without changing live protocol state", json_parse($private_row.agent_info).version == "[redacted]:[redacted]")
+  check("stored agent metadata is scrubbed without changing live protocol state", json_parse($private_row.agent_info).version == "[redacted]:0")
   $rows = []
   for each $table in ["sessions", "events", "commands"] $rows = concat($rows, sqlexec($db_private, "SELECT * FROM " .. $table)) end
   sqlclose($db_private)
