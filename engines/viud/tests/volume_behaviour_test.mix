@@ -43,7 +43,7 @@ $IN = "alsa_input.usb-Example_Interface-00.pro-input-0"
 -- info, sinks, sources, sink_inputs). PACTL_STATE/fail makes every write
 -- fail; PACTL_STATE/down makes every read fail (the server is gone).
 $PIPEWIRE = "#!" .. $mix .. chr(10) .. read_file($root .. "/engines/viud/tests/fixtures/scenes/pipewire-tools.mix")
-$pw = require($root .. "/apps/volume-lab/lib/pipewire.mix")
+$pw = require($root .. "/share/scenes/lib/pipewire.mix")
 -- The scene host stand-in. It answers the host commands the behaviour calls
 -- and forwards a UI event as itself: the broker stamps this citizen's name.
 $SHELL_STUB = join([

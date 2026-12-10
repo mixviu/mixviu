@@ -1102,7 +1102,7 @@ check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Setting
 
 -- pactl -f json, trimmed: two sinks (one muted above 100 %), a monitor and
 -- two inputs, two streams (one named only by node.name).
-$pw = require($root .. "/apps/volume-lab/lib/pipewire.mix")
+$pw = require($root .. "/share/scenes/lib/pipewire.mix")
 $graph = json_parse(read_file($fixtures .. "/volume-pw-dump.json"))
 $pj = $pw.lists($graph)
 $vs = $audio.from_graph($graph)
