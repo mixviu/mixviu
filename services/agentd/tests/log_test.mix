@@ -165,6 +165,8 @@ $log.command_begin($h, "dddd4444", "legacy-refused", "agent.session.set", "cli",
 $log.command_done($h, "dddd4444", "legacy-refused", 0, "{}")
 $log.append($h, "dddd4444", 5, "error", json_encode({kind: "error", during: "set", request: "legacy-refused"}), 101)
 check("an accepted Bus command with a refused setting cannot override legacy effort", $log.session_options($h, "dddd4444", "codex").reasoning_effort == "high")
+$log.session_set($h, "dddd4444", {option: "reasoning_effort", value: "medium"}, "codex")
+check("the next canonical write removes the legacy alias from storage", $log.session_row($h, "dddd4444").options.reasoning_effort == "medium" and $log.session_row($h, "dddd4444").options.effort == nil)
 sqlclose($h)
 
 -- Pre-upgrade receipts: drop refusals, retain success and uncertainty.

@@ -79,11 +79,11 @@ fn session_agent($h, $id, $acp, $dirs, $caps, $agent_info)
 end
 
 -- Called only after the agent accepts a setting.
-fn session_set($h, $id, $set)
+fn session_set($h, $id, $set, $driver = "acp")
   if $set.mode != nil then
     sqlexec($h, "UPDATE sessions SET mode = ? WHERE id = ?", [$set.mode, $id])
   else
-    $options = session_row($h, $id).options ?? {}
+    $options = session_options($h, $id, $driver)
     $options[$set.option] = $set.value
     sqlexec($h, "UPDATE sessions SET options = ? WHERE id = ?", [json_encode($options), $id])
   end

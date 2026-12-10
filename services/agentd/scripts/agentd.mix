@@ -947,7 +947,7 @@ fn on_reply($id, $msg)
     -- retain the newest accepted send for each key independently.
     $key = setting_key($p.setting)
     if $p.number > ($S.sessions[$id].stored_sets[$key] ?? 0) then
-      $log.session_set($DB, $id, $p.setting)
+      $log.session_set($DB, $id, $p.setting, $S.sessions[$id].driver)
       $S.sessions[$id].stored_sets[$key] = $p.number
     end
     -- The reply carries the options as the agent now has them; a watcher's
