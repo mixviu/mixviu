@@ -89,6 +89,25 @@ fn session_set($h, $id, $set)
   end
 end
 
+-- Old Codex rows can contain both aliases. The options map has no order;
+-- accepted command intents plus their successful result events do. Use
+-- command rowid (send order, including equal timestamps), never map order.
+fn session_options($h, $id, $driver)
+  $options = session_row($h, $id).options ?? {}
+  if $driver != "codex" then return $options end
+  $effort = $options.reasoning_effort ?? $options.effort
+  if $options.effort != nil then
+    $rows = sqlexec($h, "SELECT c.args FROM commands c WHERE c.scope = ? AND c.command = 'agent.session.set' AND c.rc = 0 AND EXISTS (SELECT 1 FROM events e WHERE e.session = c.scope AND e.kind = 'setting_result' AND json_extract(e.body, '$.request') = c.id) ORDER BY c.rowid", [$id])
+    for each $row in $rows
+      $args = json_parse($row.args)
+      if contains(["effort", "reasoning_effort"], $args.option) then $effort = $args.value end
+    end
+  end
+  $options = delete($options, "effort")
+  if $effort != nil then $options.reasoning_effort = $effort end
+  return $options
+end
+
 -- The first prompt names the session; a later prompt never renames it.
 fn session_title($h, $id, $title)
   sqlexec($h, "UPDATE sessions SET title = ? WHERE id = ? AND title IS NULL", [$title, $id])

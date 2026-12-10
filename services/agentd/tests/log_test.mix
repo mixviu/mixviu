@@ -145,6 +145,26 @@ $h = $log.open($old)
 check("reopening an upgraded log adds nothing twice", len(filter(map(sqlexec($h, "PRAGMA table_info(sessions)"), fn($r) = $r.name), fn($c) = $c == "title")) == 1)
 check("and keeps its rows", $log.session_row($h, "dddd4444").acp == nil and $log.known($h, "dddd4444"))
 check("accepted settings survive reopen with the latest option values", $log.session_row($h, "dddd4444").mode == "plan" and deep_eq($log.session_row($h, "dddd4444").options, {model: "two", effort: "high"}))
+-- Legacy maps lost alias ordering. Retained successful set events identify
+-- accepted intents; command rowid preserves send order even within a second.
+for each $order in [[{option: "reasoning_effort", value: "high"}, {option: "effort", value: "low"}], [{option: "effort", value: "low"}, {option: "reasoning_effort", value: "high"}]]
+  $seq = $log.last_seq($h, "dddd4444")
+  for each $set in $order
+    $seq = $seq + 1
+    $request = "legacy-" .. to_string($seq)
+    $log.session_set($h, "dddd4444", $set)
+    $log.command_begin($h, "dddd4444", $request, "agent.session.set", "cli", json_encode($set), 100)
+    $log.command_done($h, "dddd4444", $request, 0, "{}")
+    $log.append($h, "dddd4444", $seq, "setting_result", json_encode({kind: "setting_result", request: $request, result: {}}), 100)
+  end
+  $opts = $log.session_options($h, "dddd4444", "codex")
+  check("legacy effort aliases replay the newest successful send", $opts.reasoning_effort == $order[1].value and $opts.effort == nil)
+  check("other drivers keep their option names", $log.session_options($h, "dddd4444", "acp").effort != nil)
+end
+$log.command_begin($h, "dddd4444", "legacy-refused", "agent.session.set", "cli", json_encode({option: "effort", value: "low"}), 101)
+$log.command_done($h, "dddd4444", "legacy-refused", 0, "{}")
+$log.append($h, "dddd4444", 5, "error", json_encode({kind: "error", during: "set", request: "legacy-refused"}), 101)
+check("an accepted Bus command with a refused setting cannot override legacy effort", $log.session_options($h, "dddd4444", "codex").reasoning_effort == "high")
 sqlclose($h)
 
 -- Pre-upgrade receipts: drop refusals, retain success and uncertainty.

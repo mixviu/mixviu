@@ -21,6 +21,7 @@ $fake_codex = realpath($here .. "/fixtures/fake_codex_agent.mix")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
 $noded = $test_bins.binary("noded")
 $tmp = env("TMPDIR", "/tmp") .. "/agentd-native-test." .. uuid()
+$private_dir = realpath(".") .. "/.agentd-native-env." .. uuid()
 $results = []
 $pids = []
 
@@ -138,14 +139,20 @@ check("claude: native config refusal is an ACP error, not method-not-found", $re
 
 $bus = nil
 mkdir($tmp .. "/ws", {parents: true})
+mkdir($private_dir)
+chmod($private_dir, 0o700)
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-native-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
   $secret = "fake-provider-secret-7249"
-  write_file($tmp .. "/provider.conf.mix", data_encode({ANTHROPIC_AUTH_TOKEN: $secret, ANTHROPIC_BASE_URL: "https://llm.example.com/anthropic"}))
-  chmod($tmp .. "/provider.conf.mix", 0o600)
+  write_file($private_dir .. "/provider.conf.mix", data_encode({ANTHROPIC_AUTH_TOKEN: $secret, ANTHROPIC_BASE_URL: "https://llm.example.com/anthropic"}))
+  chmod($private_dir .. "/provider.conf.mix", 0o600)
+  $stream_secret = "my-provider-token"
+  write_file($private_dir .. "/codex.conf.mix", data_encode({ZERO_SECRET: "0", PROTOCOL_SECRET: "session/update", PRIVATE_TOKEN: $stream_secret}))
+  chmod($private_dir .. "/codex.conf.mix", 0o600)
   $conf = {max_live: 4, agents: {
-    provider: {driver: "claude", argv: [$mix, $fake_claude, "--model", "example-model"], env: {KEEP: "base-env", ANTHROPIC_AUTH_TOKEN: "overridden"}, env_file: $tmp .. "/provider.conf.mix", roots: [$tmp .. "/ws"]},
+    provider: {driver: "claude", argv: [$mix, $fake_claude, "--model", "example-model"], env: {KEEP: "base-env", ANTHROPIC_AUTH_TOKEN: "overridden"}, env_file: $private_dir .. "/provider.conf.mix", roots: [$tmp .. "/ws"]},
+    privatecodex: {driver: "codex", argv: [$mix, $fake_codex], env_file: $private_dir .. "/codex.conf.mix", roots: [$tmp .. "/ws"]},
     claude: {driver: "claude", argv: [$mix, $fake_claude], mode: "acceptEdits", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
     codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
     claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]},
@@ -167,14 +174,14 @@ try
   check("agentd answers agent.agents", $up)
   sleep(3)
   $ag = agent("agent.agents", {}).v.agents
-  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 5)
+  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 6)
   $listed = filter($ag, fn($x) = $x.agent == "provider")[0]
-  check("agents list only the env_file path", $listed.env_file == $tmp .. "/provider.conf.mix" and not contains(json_encode($ag), $secret))
-  chmod($tmp .. "/provider.conf.mix", 0o644)
+  check("agents list only the env_file path", $listed.env_file == $private_dir .. "/provider.conf.mix" and not contains(json_encode($ag), $secret))
+  chmod($private_dir .. "/provider.conf.mix", 0o644)
   $bad_env = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"})
   check("unsafe env_file refuses spawn synchronously", $bad_env.rc != 0 and contains(json_encode($bad_env.v), "env_file"))
   check("unsafe env_file leaves no live child", agent("agent.agents", {}).v.live == 0)
-  chmod($tmp .. "/provider.conf.mix", 0o600)
+  chmod($private_dir .. "/provider.conf.mix", 0o600)
   $provider = agent("agent.session.new", {agent: "provider", cwd: $tmp .. "/ws"}).v.session
   check("provider instance ready", saw("updated " .. $provider .. " ", " ready "))
   agent("agent.session.prompt", {session: $provider, content: "PROVIDER"})
@@ -192,6 +199,30 @@ try
   end
   sqlclose($db_private)
   check("secret absent from every session and event/command log row", not contains(json_encode($rows), $secret))
+
+  $private = agent("agent.session.new", {agent: "privatecodex", cwd: $tmp .. "/ws"}).v.session
+  check("short and protocol-field secrets do not prevent initialization", saw("updated " .. $private .. " ", " ready "))
+  agent("agent.session.prompt", {session: $private, content: "PRIVATE"})
+  check("protocol routing uses raw messages while published text is scrubbed", saw("updated " .. $private .. " ", "diagnostic:[redacted]:[redacted]"))
+  sleep(0.3)
+  for each $command in ["SPLIT2", "SPLIT3"]
+    $stops = count_lines("updated " .. $private .. " ")
+    agent("agent.session.prompt", {session: $private, content: $command})
+    sleep(0.5)
+    $chunks = filter(agent("agent.session.read", {session: $private, since: 0}).v.events, fn($e) = $e.kind == "agent_message_chunk")
+    check($command .. ": split secret is replaced on the retained stream", $chunks[len($chunks) - 1].update.content.text == "[redacted]" and count_lines("updated " .. $private .. " ") > $stops)
+  end
+  agent("agent.session.close", {session: $private})
+  saw("ended " .. $private, "")
+  $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
+  $private_row = sqlexec($db_private, "SELECT * FROM sessions WHERE id = ?", [$private])[0]
+  check("stored agent metadata is scrubbed without changing live protocol state", json_parse($private_row.agent_info).version == "[redacted]:[redacted]")
+  $rows = []
+  for each $table in ["sessions", "events", "commands"] $rows = concat($rows, sqlexec($db_private, "SELECT * FROM " .. $table)) end
+  sqlclose($db_private)
+  for each $part in [$stream_secret, slice($stream_secret, 0, 8), "session/update", "diagnostic:session/update:0"]
+    check("no published event or database row leaks " .. $part, not contains(read_file($tmp .. "/raw-events"), $part) and not contains(json_encode($rows), $part))
+  end
 
   -- claude
   $sc = exercise("claude", "allow")
@@ -314,6 +345,10 @@ try
   agent("agent.session.prompt", {session: $sx, content: "FAIL"})
   check("codex: a failed turn is an error event", saw("updated " .. $sx .. " ", " error "))
   sleep(0.3)
+  agent("agent.session.set", {session: $sx, option: "effort", value: "low"})
+  agent("agent.session.prompt", {session: $sx, content: "CONFIG"})
+  check("codex: reasoning_effort=high then effort=low uses low before resume", saw("updated " .. $sx .. " ", "config:test-model:low"))
+  sleep(0.3)
   agent("agent.session.close", {session: $sx})
   check("codex: close ends the session", saw("ended " .. $sx, ""))
   check("codex: resume is accepted", agent("agent.session.resume", {session: $sx}).rc == 0)
@@ -324,8 +359,13 @@ try
   sleep(0.3)
   agent("agent.session.prompt", {session: $sx, content: "CONFIG"})
   sleep(0.5)
-  check("codex: resume restores model and effort", len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, "config:test-model:high"))) == 2)
+  check("codex: reasoning_effort=high then effort=low stays low after resume", len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, "config:test-model:low"))) == 2)
+  $db_private = sqlopen($tmp .. "/state/sessions.db", "ro")
+  $options = json_parse(sqlexec($db_private, "SELECT options FROM sessions WHERE id = ?", [$sx])[0].options)
+  sqlclose($db_private)
+  check("codex: only the canonical effort option is persisted", $options.reasoning_effort == "low" and $options.effort == nil)
 finally
+  remove_dir($private_dir)
   for each $p in $pids
     try
       kill($p, 15)

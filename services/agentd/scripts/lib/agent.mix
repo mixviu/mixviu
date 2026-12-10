@@ -90,9 +90,33 @@ fn check_env_file_stat($st)
   if not contains([0o600, 0o400], $st.perm) then _usage("env_file mode must be 0600 or 0400") end
 end
 
+-- Check from the root down, before traversing the next component. Even a
+-- sticky writable directory permits names to be swapped by their owner.
+fn check_env_file_ancestors($path)
+  $dir = "/"
+  $parts = split(dirname($path), "/")
+  $dirs = ["/"]
+  for each $part in $parts
+    if $part == "" then continue end
+    if $part == "." or $part == ".." then _usage("env_file needs a direct absolute path") end
+    $dir = if $dir == "/" then $dir .. $part else $dir .. "/" .. $part end
+    push($dirs, $dir)
+  end
+  for each $ancestor in $dirs
+    $st = nil
+    try $st = stat($ancestor, {follow_symlinks: false}) catch $m
+      _usage("env_file ancestor is missing or unreadable")
+    end
+    if $st.is_symlink or not $st.is_dir then _usage("env_file ancestors must be direct directories") end
+    if $st.uid != 0 and $st.uid != uid() then _usage("env_file ancestors must belong to root or agentd's uid") end
+    if $st.perm % 32 >= 16 or $st.perm % 4 >= 2 then _usage("env_file ancestors must not be group- or other-writable") end
+  end
+end
+
 fn instance_env($c)
   if $c.env_file == nil then return {env: $c.env, secrets: []} end
   $path = $c.env_file
+  check_env_file_ancestors($path)
   $st = nil
   try $st = stat($path, {follow_symlinks: false}) catch $m
     _usage("env_file is missing or unreadable")
@@ -132,6 +156,65 @@ fn redact($value, $secrets)
     return $out
   end
   return $value
+end
+
+-- Scan once, without scanning replacement markers again. A suffix which
+-- could start any secret stays private until the next delta. State is per
+-- text kind, so interleaved thought/message streams cannot flush each other.
+fn redact_text_chunk($text, $secrets, $final)
+  if len($secrets) == 0 then return {text: $text, tail: ""} end
+  $width = max(map($secrets, fn($s) = len($s)))
+  $out = ""
+  $i = 0
+  while $i < len($text)
+    $rest = substr($text, $i, $width)
+    $matched = ""
+    $partial = false
+    for each $secret in $secrets
+      if $secret == "" then continue end
+      if starts_with($rest, $secret) and len($secret) > len($matched) then $matched = $secret end
+      if not $final and len($rest) < len($secret) and starts_with($secret, $rest) then $partial = true end
+    end
+    if $partial then return {text: $out, tail: $rest} end
+    if $matched != "" then
+      $out = $out .. "[redacted]"
+      $i = $i + len($matched)
+    else
+      $out = $out .. substr($text, $i, 1)
+      $i = $i + 1
+    end
+  end
+  return {text: $out, tail: ""}
+end
+
+-- Only retained/published copies pass here; protocol handling never does.
+-- A nil event flushes all tails at a turn boundary or process exit.
+fn redact_event($pending, $event, $secrets)
+  $events = []
+  if $event == nil then
+    for each $key in sort(keys($pending))
+      $e = $pending[$key].event
+      $e.update.content.text = redact_text_chunk($pending[$key].tail, $secrets, true).text
+      push($events, redact($e, $secrets))
+    end
+    return {pending: {}, events: $events}
+  end
+  $key = $event.kind
+  if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($event.update) != "map" or type($event.update.content) != "map" or type($event.update.content.text) != "string" then
+    return {pending: $pending, events: [redact($event, $secrets)]}
+  end
+  $text = (($pending[$key] ?? {}).tail ?? "") .. $event.update.content.text
+  $r = redact_text_chunk($text, $secrets, false)
+  -- Keep the tail and its template only in memory; scrub each output copy.
+  $event.update.content.text = ""
+  $e = $event
+  $pending = delete($pending, $key)
+  if $r.tail != "" then $pending[$key] = {event: $e, tail: $r.tail} end
+  if $r.text != "" then
+    $e.update.content.text = $r.text
+    push($events, redact($e, $secrets))
+  end
+  return {pending: $pending, events: $events}
 end
 
 -- True when $path resolves (symlinks followed) to a root or below one. A

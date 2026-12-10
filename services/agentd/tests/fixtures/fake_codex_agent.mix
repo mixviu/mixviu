@@ -45,7 +45,7 @@ end
 
 loop
   $m = next_msg()
-  if $m.method == "initialize" then answer($m.id, {userAgent: "fake-codex/1"})
+  if $m.method == "initialize" then answer($m.id, {userAgent: env("PROTOCOL_SECRET", "fake-codex/1") .. ":" .. env("ZERO_SECRET", "")})
   elif $m.method == "initialized" then $initialized = true
   elif $m.method == "thread/start" or $m.method == "thread/resume" then
     if not $initialized then
@@ -72,6 +72,17 @@ loop
     for each $b in $m.params.input if $b.type == "text" then $text = $text .. $b.text end end
     if $text == "CONFIG" then
       deltas($turn, "config", "config:" .. to_string($m.params.model) .. ":" .. to_string($m.params.effort))
+      complete($turn, "completed", nil)
+    elif $text == "PRIVATE" then
+      deltas($turn, "private", "diagnostic:" .. env("PROTOCOL_SECRET") .. ":" .. env("ZERO_SECRET"))
+      complete($turn, "completed", nil)
+    elif $text == "SPLIT2" or $text == "SPLIT3" then
+      $token = env("PRIVATE_TOKEN")
+      $chunks = if $text == "SPLIT2" then [slice($token, 0, 12), slice($token, 12)]
+        else [slice($token, 0, 3), slice($token, 3, 12), slice($token, 12)] end
+      for each $chunk in $chunks
+        note("item/agentMessage/delta", {threadId: $thread, turnId: $turn, itemId: "private", delta: $chunk})
+      end
       complete($turn, "completed", nil)
     elif $text == "PERMISSION" then
       note("item/started", {threadId: $thread, turnId: $turn, item: {type: "commandExecution", id: "cmd-1", command: "ls", cwd: "/x", status: "inProgress"}})

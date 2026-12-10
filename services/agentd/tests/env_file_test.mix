@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $a = require("../scripts/lib/agent.mix")
-$tmp = "/tmp/agentd-env-" .. uuid()
+$tmp = realpath(".") .. "/.agentd-env-" .. uuid()
 mkdir($tmp)
 $path = $tmp .. "/provider.conf.mix"
 $secret = "fake-credential-never-publish-7249"
@@ -30,6 +30,16 @@ try
     refused("env_file unsafe mode " .. to_string($mode), fn() = $a.instance_env($c))
   end
   chmod($path, 0o600)
+  chmod($tmp, 0o770)
+  refused("group-writable ancestor", fn() = $a.instance_env($c))
+  chmod($tmp, 0o707)
+  refused("other-writable ancestor", fn() = $a.instance_env($c))
+  chmod($tmp, 0o700)
+  mkdir($tmp .. "/direct")
+  write_file($tmp .. "/direct/provider.conf.mix", data_encode({TOKEN: $secret}))
+  chmod($tmp .. "/direct/provider.conf.mix", 0o600)
+  symlink($tmp .. "/direct", $tmp .. "/indirect")
+  refused("symlinked ancestor", fn() = $a.instance_env({env: {}, env_file: $tmp .. "/indirect/provider.conf.mix"}))
   run_argv_must(["ln", "-s", $path, $tmp .. "/link.conf.mix"])
   refused("symlink env_file", fn() = $a.instance_env({env: {}, env_file: $tmp .. "/link.conf.mix"}))
   $foreign = stat($path)
@@ -47,6 +57,26 @@ try
   $nested = {}
   $nested[$secret] = [$secret]
   check("redaction recurses through map keys and lists", not contains(json_encode($a.redact($nested, [$secret])), $secret))
+  -- Deterministic streaming checks supplement the native pipe/Bus/DB test.
+  for each $chunks in [["my-provider-", "token"], ["my-", "provider-", "token"], ["my-provider-token"], ["safe ", "my-provider-", "token", " suffix"]]
+    $pending = {}
+    $text = ""
+    for each $chunk in $chunks
+      $r = $a.redact_event($pending, {kind: "agent_message_chunk", update: {content: {text: $chunk}}}, ["my-provider-token"])
+      $pending = $r.pending
+      for each $e in $r.events
+        check("no secret prefix escapes at a chunk boundary", not contains($e.update.content.text, "my-provi"))
+        $text = $text .. $e.update.content.text
+      end
+    end
+    $r = $a.redact_event($pending, nil, ["my-provider-token"])
+    for each $e in $r.events $text = $text .. $e.update.content.text end
+    check("stream redaction preserves surrounding text", $text == if len($chunks) == 4 then "safe [redacted] suffix" else "[redacted]" end)
+  end
+  $r = $a.redact_event({}, {kind: "agent_message_chunk", update: {content: {text: "hello m"}}}, ["my-provider-token"])
+  check("possible prefix held until final flush", $r.events[0].update.content.text == "hello " and $r.pending.agent_message_chunk.tail == "m")
+  $r = $a.redact_event($r.pending, nil, ["my-provider-token"])
+  check("final flush preserves an unmatched tail", $r.events[0].update.content.text == "m" and len(keys($r.pending)) == 0)
 finally
   remove_dir($tmp)
 end

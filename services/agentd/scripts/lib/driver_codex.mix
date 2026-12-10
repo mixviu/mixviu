@@ -42,6 +42,10 @@ fn known_mode($mode)
   return $MODES[$mode] != nil
 end
 
+fn option_name($name)
+  return if $name == "effort" then "reasoning_effort" else $name end
+end
+
 fn _unknown_mode($st, $id)
   return {state: $st, lines: [], inject: [_error($id, -32602, "unknown codex mode " .. to_string($st.mode) .. "; one of " .. join(sort(keys($MODES)), ", "))]}
 end
