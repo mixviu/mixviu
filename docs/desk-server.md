@@ -24,7 +24,9 @@ session environment (`session_environment`), even when its creator holds a
 handoff of its own. Keep `MIX_RUN`, `MIX_VAR`, `MIX_ETC`, XDG runtime, Wayland
 and D-Bus scoped to the session. Only the launcher that allocated a
 `MIX_SESSION_FD` handoff keeps its issuing broker's endpoint and account
-(`handoff_environment`).
+(`handoff_environment`). The node broker is the only issuer on this kind, so
+the handoff must carry its endpoint and the `noded` account and no
+`MIX_NODED_URL`; any other binding is refused.
 
 Before any installer or upgrade mutation, obtain complete enabled-unit and
 session snapshots and call `tools/mesh/_lib/desk_kind.mix::install_plan`.

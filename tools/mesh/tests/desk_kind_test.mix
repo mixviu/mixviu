@@ -71,16 +71,38 @@ $bad_properties.ExecStart = replace($properties.ExecStart,"serve --no-monitor","
 check(refused(fn()=$worker.validate_service($t,500,$state,$bad_properties,$service_env)),"identity override refused")
 check(deep_eq($kind.session_environment($plain,$env),$env),"plain desk unchanged")
 $env.MIX_SESSION_FD = "7"
+for $key in ["MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"]
+  check(has_key($env,$key),"creator carries its own binding: " .. $key)
+end
 -- A creator's own handoff never leaks into the generated session environment.
 $generated = $kind.session_environment($t,$env)
 for $key in ["MIX_SESSION_FD","MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"]
   check(not has_key($generated,$key),"creator handoff stripped: " .. $key)
 end
 check($generated.MIX_NODE_CONFIG == $t.client_config,"public config selected despite creator handoff")
-check(deep_eq($kind.handoff_environment($t,$env),$env),"issuing broker handoff retained by the allocating launcher")
-$no_fd = $env
+-- A creator's own binding is not a node-broker handoff, even with a numeric fd.
+check(refused(fn()=$kind.handoff_environment($t,$env)),"foreign broker binding refused as a handoff")
+$handoff = $env
+$handoff.MIX_BUS_SOCKET = $t.broker_endpoint
+$handoff.MIX_BROKER_ACCOUNT = "noded"
+$handoff.MIX_NODED_URL = ""
+$kept = $kind.handoff_environment($t,$handoff)
+for $key in ["MIX_SESSION_FD","MIX_BUS_SOCKET","MIX_BROKER_ACCOUNT","MIX_RUN","XDG_RUNTIME_DIR"]
+  check($kept[$key] == $handoff[$key],"node-broker handoff retained: " .. $key)
+end
+check($kept.MIX_NODE_CONFIG == $t.client_config,"handoff pins the public config")
+$no_fd = $handoff
 $no_fd.MIX_SESSION_FD = "not-an-fd"
 check(refused(fn()=$kind.handoff_environment($t,$no_fd)),"handoff requires an allocated fd")
+$no_fd.MIX_SESSION_FD = ""
+check(refused(fn()=$kind.handoff_environment($t,$no_fd)),"handoff requires a non-empty fd")
+$wrong_account = $handoff
+$wrong_account.MIX_BROKER_ACCOUNT = "desktop"
+check(refused(fn()=$kind.handoff_environment($t,$wrong_account)),"handoff requires the node broker account")
+$url = $handoff
+$url.MIX_NODED_URL = "ws://other"
+check(refused(fn()=$kind.handoff_environment($t,$url)),"handoff refuses a broker URL")
+check(refused(fn()=$kind.handoff_environment($plain,$handoff)),"plain desk has no node-broker handoff")
 -- Audit every source template, including templates not currently in the bundle.
 for $path in concat(glob("services/*/units/*@.service"),glob("engines/*/units/*@.service"),glob("apps/*/units/*@.service"))
   for $line in lines(read_file($path))

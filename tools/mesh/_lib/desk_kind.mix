@@ -46,12 +46,20 @@ fn session_environment($target,$inherited)
 end
 
 -- Only the launcher that allocated the fd calls this: an allocated launch
--- handoff keeps its issuing endpoint and account unchanged.
+-- handoff keeps its issuing endpoint and account. On desk-server the node
+-- broker is the only issuer, so any other binding (for example a creator's
+-- own session broker) is refused rather than passed through.
 fn handoff_environment($target,$inherited)
   $t = $targets.checked_target($target)
+  if $t.kind != "desk-server" then fail("launch handoff environment requires desk-server") end
   if type($inherited) != "map" then fail("session environment must be a map") end
   if not re_match($inherited.MIX_SESSION_FD ?? "","^[0-9]+$") then fail("launch handoff requires an allocated MIX_SESSION_FD") end
-  return $inherited
+  if ($inherited.MIX_BUS_SOCKET ?? "") != $t.broker_endpoint then fail("launch handoff must be stamped with the node broker endpoint") end
+  if ($inherited.MIX_BROKER_ACCOUNT ?? $t.broker_account) != $t.broker_account then fail("launch handoff must name the node broker account") end
+  if ($inherited.MIX_NODED_URL ?? "") != "" then fail("launch handoff must not carry a broker URL") end
+  $out = $inherited
+  $out.MIX_NODE_CONFIG = $t.client_config
+  return $out
 end
 
 fn name_owners()
