@@ -1268,9 +1268,12 @@ impl Store {
             return Err(error);
         }
         next.check(&current.binding)?;
+        let timing = std::time::Instant::now();
         next.effective()?;
+        eprintln!("COMMIT_TIME effective {}", timing.elapsed().as_micros());
         // Last-good copy is made durable before replacing the accepted document.
         replace(&self.directory, BACKUP, &encode(current)?)?;
+        eprintln!("COMMIT_TIME backup {}", timing.elapsed().as_micros());
         if let Err(error) = replace(&self.directory, PRIMARY, &encode(next)?) {
             self.recovering = error.may_have_replaced;
             return Err(error.into());
@@ -1279,6 +1282,7 @@ impl Store {
             self.recovering = true;
             return Err(error);
         }
+        eprintln!("COMMIT_TIME primary {}", timing.elapsed().as_micros());
         Ok(())
     }
 }

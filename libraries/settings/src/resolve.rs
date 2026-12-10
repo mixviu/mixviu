@@ -101,7 +101,10 @@ pub(crate) fn compile_context(
     if let Some(done) = compiled.get(&key) {
         return Ok(done.clone());
     }
-    match design::compile_design(doc, key.clone()) {
+    let timing = std::time::Instant::now();
+    let result = design::compile_design(doc, key.clone());
+    eprintln!("RESOLVE_TIME compile {:?} {}", key, timing.elapsed().as_micros());
+    match result {
         design::DesignCompileResult::Success(success) => {
             let done = (
                 success.candidate.read_projection(),
