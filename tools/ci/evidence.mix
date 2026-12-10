@@ -29,17 +29,31 @@ end
 fn check_manifest($m, $names, $complete = false)
   if $m.schema != 1 then refuse("unknown manifest schema") end
   if not deep_eq($m.expected, $names) then refuse("step list mismatch") end
+  if not deep_eq(map($m.pins.recipe, fn($s) = $s.name), $names) then refuse("pinned recipe step list mismatch") end
   $seen = {}
   for $e in $m.steps
     if not contains($names, $e.name) or has_key($seen, $e.name) then refuse("unknown or duplicate step: " .. $e.name) end
     $seen[$e.name] = true
+    $command = $e.command
+    if $e.recovery and contains($command, "tools/ci/test_pool.mix") and contains($command, "--binaries") then
+      $at = index_of($command, "--binaries")
+      if $at != index_of($command, "--") - 2 then refuse("invalid pool recovery command") end
+      $command = concat(slice($command, 0, $at), slice($command, $at + 2))
+    end
+    $recipe_step = filter($m.pins.recipe, fn($s) = $s.name == $e.name)[0]
+    if not deep_eq($command, $recipe_step.argv) then refuse("step command mismatch: " .. $e.name) end
     if not contains(map($m.runs, fn($r) = $r.id), $e.run) then refuse("unknown proving run") end
     if $complete and ($e.result != "passed" or $e.rc != 0) then refuse("failed step: " .. $e.name) end
   end
   if $complete and len($seen) != len($names) then refuse("incomplete manifest") end
+  for $spec in $m.pins.recipe
+    if contains($spec.argv, "tools/ci/test_pool.mix") and ($complete or passed($m.steps, $spec.name)) and not has_key($m.pools, $spec.name) then refuse("missing pool inventory: " .. $spec.name) end
+  end
   for $name in keys($m.pools)
     if not contains($names, $name) then refuse("unknown pool step") end
     $pool = $m.pools[$name]
+    if $complete and $pool.selection_complete != true then refuse("incomplete pool inventory: " .. $name) end
+    if $complete and len($pool.expected) == 0 then refuse("empty pool inventory: " .. $name) end
     if len(unique($pool.expected)) != len($pool.expected) then refuse("duplicate expected binary") end
     $seen_bins = {}
     for $entry in $pool.entries
@@ -95,13 +109,17 @@ fn record_step($path, $entry)
   end)
 end
 
-fn pool_plan($path, $name, $keys, $fixture_pins = nil)
+fn pool_plan($path, $name, $keys, $fixture_pins = nil, $selection_complete = true)
   return locked($path, fn($m);
     if has_key($m.pools, $name) then;
-      if not deep_eq($m.pools[$name].expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
+      $prior = $m.pools[$name];
+      if $prior.selection_complete == true and not deep_eq($prior.expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
+      if $selection_complete and any($prior.expected, fn($key) = not contains($keys, $key)) then refuse("previous pool binary disappeared: " .. $name) end;
+      $m.pools[$name].expected = if $selection_complete then $keys else unique(concat($prior.expected, $keys)) end;
     else;
       $m.pools[$name] = {expected: $keys, entries: []};
     end;
+    $m.pools[$name].selection_complete = $selection_complete;
     if $fixture_pins != nil then $m.pins.fixtures = $fixture_pins end;
     return $m;
   end)
@@ -143,6 +161,12 @@ fn pins($recipe, $mix = "")
   $environment = {}
   $names = concat(map(load_data("etc/env.conf.mix").vars, fn($v) = $v.name),
     ["PATH", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTFMT", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "TEST_POOL_JOBS", "RUST_TEST_THREADS", "GITHUB_ACTIONS", "TEST_POOL_RETRY_REPORT", "TEST_POOL_CHANGED_PATHS_FILE", "TMPDIR"])
+  -- Include newly introduced build controls too; pinning a fixed short list
+  -- would miss CARGO_PROFILE_*, target linkers and compiler wrappers.
+  for $kv in split(read_file("/proc/self/environ"), chr(0))
+    $pair = split_once($kv, "=")
+    if $pair != nil and re_match($pair[0], "^(CARGO_|RUST|CC($|_)|CXX($|_)|AR($|_)|LD($|_)|CFLAGS|CPPFLAGS|CXXFLAGS|LDFLAGS|LIBRARY_PATH|LD_LIBRARY_PATH|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|PKG_CONFIG|BINDGEN_|RING_|SQLITE_)") then push($names, $pair[0]) end
+  end
   for $name in sort(unique($names))
     $environment[$name] = hash_sha256(env($name, ""))
   end

@@ -9,7 +9,8 @@ fn refuses($call, $why)
   check($refused, $why)
 end
 $pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rust", features: ["test-hooks"],
-  fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker", recipe: ["a", "b"], retry_budget: "absent"}
+  fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker",
+  recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent"}
 $names = ["a", "b"]
 $one = {id: "one", recovery: false}
 $two = {id: "two", recovery: true}
@@ -41,6 +42,9 @@ try
   refuses(fn() = $e.check_manifest($bad, $names, true), "missing step accepted")
   $bad.steps = [$pass, $pass, $recovered]
   refuses(fn() = $e.check_manifest($bad, $names, true), "duplicate step accepted")
+  $bad = $next
+  $bad.steps[0].command = ["different"]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "wrong command accepted")
   $e.save($path, $next)
   $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "post-build-sha256"})
   check(json_parse(read_file($path)).pins.fixtures.viud == "post-build-sha256", "pool kept pre-build fixture identity")
@@ -55,6 +59,17 @@ try
   $e.save($path, $m)
   $e.locked($path, fn($input) = $e.resume($input, $pins, $names, $two))
   refuses(fn() = $e.locked($path, fn($input) = $e.resume($input, $pins, $names, {id: "three"})), "original manifest reusable after claim")
+  $e.save($path, $e.fresh($pins, $names, $one))
+  $e.pool_plan($path, "a", ["pkg/first"], nil, false)
+  $e.binary($path, "a", $e.entry("pkg/first", ["first"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
+  $grown = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached"], nil, true)
+  check($grown.pools.a.selection_complete and $e.passed($grown.pools.a.entries, "pkg/first"), "partial inventory could not grow without losing proof")
+  refuses(fn() = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached", "pkg/extra"]), "complete inventory silently changed")
+  $pool_pins = $pins
+  $pool_pins.recipe = [{name: "pool", argv: ["mix", "tools/ci/test_pool.mix"]}]
+  $missing_pool = $e.fresh($pool_pins, ["pool"], $one)
+  $missing_pool.steps = [$e.entry("pool", ["mix", "tools/ci/test_pool.mix"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false)]
+  refuses(fn() = $e.check_manifest($missing_pool, ["pool"], true), "missing binary inventory accepted")
   print("evidence contracts: PASS")
 finally
   remove_dir($tmp)

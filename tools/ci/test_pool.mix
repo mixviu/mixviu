@@ -358,21 +358,30 @@ try
   $isolated = concat($pool_quarantined, $alone_quarantined)
   if len($isolated) > 0 then push($expected, "@quarantine") end
   if len(unique($expected)) != len($expected) then refuse("duplicate PKG/TARGET identity") end
-  if $selection != nil and any($selection, fn($k) = not contains($expected, $k)) then refuse("--binaries names an unknown binary") end
   if $evidence_out != "" then
     -- Cargo's record/build phase may replace fixture executables. Snapshot
     -- them before replay, so killing a long pool leaves resumable receipts
     -- pinned to the binaries which actually ran, not the pre-build files.
     $current = json_parse(read_file($evidence_out))
+    if has_key($current.pools, $evidence_step) and $current.pools[$evidence_step].selection_complete != true and $selection != nil then
+      -- A failed record/build may have reached only part of Cargo's target
+      -- inventory. Newly discovered binaries are unrun work in this recovery.
+      $prior_keys = $current.pools[$evidence_step].expected
+      $selection = unique(concat($selection, filter($expected, fn($key) = not contains($prior_keys, $key))))
+    end
     $fixture_pins = nil
     if type($current.pins.fixtures) == "map" and has_key($current.pins.fixtures, "selected_mix") then
       $fixture_pins = $evidence.fixtures($mix_exe)
     end
-    $evidence.pool_plan($evidence_out, $evidence_step, $expected, $fixture_pins)
+    $updated = $evidence.pool_plan($evidence_out, $evidence_step, $expected, $fixture_pins, not $record_failed)
+    $expected = $updated.pools[$evidence_step].expected
   end
+  if $selection != nil and any($selection, fn($k) = not contains($expected, $k)) then refuse("--binaries names an unknown binary") end
   $pool = filter($pool, fn($j) = selected($j.key))
   $alone = filter($alone, fn($j) = selected($j.key))
-  if not selected("@quarantine") then $pool_quarantined = []; $alone_quarantined = [] end
+  -- Do not prove an aggregate against a partial target inventory: recovery
+  -- may discover more quarantined binaries under the same component name.
+  if not selected("@quarantine") or $record_failed then $pool_quarantined = []; $alone_quarantined = [] end
   $t_run = monotonic()
   $pool_rs = run_parallel(run_spec($pool), {max: $jobs})
   $quarantine_records = $quarantine.replay($pool_quarantined)
@@ -381,14 +390,14 @@ try
   $alone_rs = run_parallel(run_spec($alone), {max: 1})
   $quarantine_records = concat($quarantine_records, $quarantine.replay($alone_quarantined))
   $alone_s = monotonic() - $t_alone
-  if len($isolated) > 0 and selected("@quarantine") then
+  if len($isolated) > 0 and selected("@quarantine") and not $record_failed then
     if $evidence_out != "" then
       $entry = $evidence.entry("@quarantine", map($isolated, fn($j) = $j.argv),
         {ok: true, exit_code: 0, duration_ms: ($pool_s + $alone_s) * 1000}, $evidence_run, env("CI_RECOVERY", "") == "1")
       $entry.records = $quarantine_records
       $evidence.binary($evidence_out, $evidence_step, $entry)
     end
-  elif len($isolated) > 0 and $evidence_out != "" then
+  elif len($isolated) > 0 and not selected("@quarantine") and $evidence_out != "" then
     $prior = json_parse(read_file($evidence_out)).pools[$evidence_step].entries
     $quarantine_records = filter($prior, fn($entry) = $entry.name == "@quarantine")[0].records
   end
