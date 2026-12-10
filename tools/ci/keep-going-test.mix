@@ -48,7 +48,7 @@ try
   for $broken_restore in [false, true]
     write_file($order, "")
     $r = run_argv([$mix, $profile, "cargo", "test", "-p", "mix"], {timeout: 2,
-      env: {PATH: $temp .. ":" .. env("PATH"), PROFILE_RESTORE_FAIL: (if $broken_restore then "1" else "" end)}})
+      env: {PATH: $temp .. ":" .. env("PATH"), CI_EVIDENCE_OUT: "", CI_EVIDENCE_STEP: "", PROFILE_RESTORE_FAIL: (if $broken_restore then "1" else "" end)}})
     check(read_file($order) == "test\nbuild\n", "failed test did not restore its profile")
     check($r.exit_code == (if $broken_restore then 70 else 1 end), "profile restoration failure must stop dependent work")
   end

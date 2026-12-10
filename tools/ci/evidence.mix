@@ -21,7 +21,7 @@ fn locked($path, $change)
 end
 
 fn assert_pins($old, $now)
-  for $field in ["candidate", "tree", "tools", "toolchain", "features", "fixtures", "environment", "worker", "recipe", "retry_budget"]
+  for $field in ["candidate", "tree", "tools", "toolchain", "features", "fixtures", "fixture_sources", "environment", "worker", "recipe", "retry_budget"]
     if not deep_eq($old[$field], $now[$field]) then refuse("resume pin mismatch: " .. $field) end
   end
 end
@@ -29,6 +29,9 @@ end
 fn check_manifest($m, $names, $complete = false)
   if $m.schema != 1 then refuse("unknown manifest schema") end
   if not deep_eq($m.expected, $names) then refuse("step list mismatch") end
+  if type($m.pins.fixtures) == "map" and has_key($m.pins.fixtures, "selected_mix") then
+    if type($m.pins.fixture_sources) != "map" or not deep_eq(sort(keys($m.pins.fixtures)), sort(keys($m.pins.fixture_sources))) then refuse("missing or inconsistent root fixture identities") end
+  end
   if not deep_eq(map($m.pins.recipe, fn($s) = $s.name), $names) then refuse("pinned recipe step list mismatch") end
   $seen = {}
   for $e in $m.steps
@@ -140,7 +143,9 @@ fn pool_plan($path, $name, $keys, $fixture_pins = nil, $selection_complete = tru
     end;
     $m.pools[$name].selection_complete = $selection_complete;
     if $pool_fixtures != nil then $m.pools[$name].fixtures = $pool_fixtures end;
-    if $fixture_pins != nil then $m.pins.fixtures = $fixture_pins end;
+    if $fixture_pins != nil then;
+      $m.pins.fixtures = if type($m.pins.fixture_sources) == "map" then fixture_hashes($m.pins.fixture_sources) else $fixture_pins end;
+    end;
     return $m;
   end)
 end
@@ -197,7 +202,7 @@ fn binary_key($pkg, $file, $targets)
   return $key
 end
 
-fn fixtures($mix = "")
+fn fixture_sources($mix = "")
   $paths = {}
   for $p in ["target/release/viud", "target/debug/viud", "target/debug/viu", "target/debug/mix", "target/debug/mixd", "target/debug/noded", "target/debug/settingsd"]
     $paths[$p] = $p
@@ -211,10 +216,18 @@ fn fixtures($mix = "")
   for $p in $files
     if is_file($p) then $paths[replace($p, $vectors, "opus-vectors")] = $p end
   end
+  return $paths
+end
+
+fn fixture_hashes($paths)
   $hashes = file_identities(map(keys($paths), fn($k) = $paths[$k]))
   $out = {}
   for $k in keys($paths) $out[$k] = $hashes[$paths[$k]] end
   return $out
+end
+
+fn fixtures($mix = "")
+  return fixture_hashes(fixture_sources($mix))
 end
 
 fn tools_identity($entry)
@@ -256,14 +269,15 @@ fn pins($recipe, $mix = "")
     if env($name, "") != "" then push($programs, env($name)) end
   end
   $executables = file_identities(map($programs, fn($p) = which($p) ?? $p))
+  $fixture_sources = fixture_sources($mix)
   return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
     tools: {candidate: hash_sha256($tools), executing: tools_identity(script_path())},
     toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe")), executables: $executables},
-    features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixtures($mix), environment: $environment,
+    features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixture_hashes($fixture_sources), fixture_sources: $fixture_sources, environment: $environment,
     worker: {hostname: trim(run_argv_must(["hostname"])), cwd: realpath(".")}, recipe: $recipe,
     retry_budget: file_identity(env("TEST_POOL_RETRY_REPORT", ""))}
 end
 
 {save: save, locked: locked, check_manifest: check_manifest, assert_pins: assert_pins, fresh: fresh, resume: resume,
  passed: passed, merge_entry: merge_entry, entry: entry, record_step: record_step, pool_plan: pool_plan, binary: binary,
- pins: pins, fixtures: fixtures, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}
+ pins: pins, fixtures: fixtures, fixture_sources: fixture_sources, fixture_hashes: fixture_hashes, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}

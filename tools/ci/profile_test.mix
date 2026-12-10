@@ -7,5 +7,15 @@ finally
   $restore = run_argv(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"],
     {timeout: 14400, stdout: "inherit", stderr: "inherit"})
   if not $restore.ok then exit(70) end
+  -- A TERM may run this finally while the parent never gets another turn.
+  -- Commit the restored root profile without borrowing child-only aliases.
+  $out = env("CI_EVIDENCE_OUT", "")
+  if $out != "" and env("CI_EVIDENCE_STEP", "") != "" then
+    $evidence = require("evidence.mix")
+    $evidence.locked($out, fn($m);
+      if type($m.pins.fixture_sources) == "map" then $m.pins.fixtures = $evidence.fixture_hashes($m.pins.fixture_sources) end;
+      return $m;
+    end)
+  end
 end
 exit(if $test.ok then 0 elif $test.exit_code == 0 then 1 else $test.exit_code ?? 124 end)

@@ -729,7 +729,8 @@ fn full_gate()
       -- Builds and fixture setup may replace an artefact. Pin the artefacts
       -- actually left by this run before allowing their evidence to be reused.
       $m = $evidence.locked($out, fn($current);
-        $current.pins.fixtures = $evidence.fixtures(recipe_path($mix));
+        $current.pins.fixture_sources = $evidence.fixture_sources(recipe_path($mix));
+        $current.pins.fixtures = $evidence.fixture_hashes($current.pins.fixture_sources);
         $current.pins.retry_budget = $evidence.file_identity(env("TEST_POOL_RETRY_REPORT", ""));
         return $current;
       end)

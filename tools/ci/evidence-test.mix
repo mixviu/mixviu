@@ -10,7 +10,7 @@ fn refuses($call, $why)
 end
 $pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rust", features: ["test-hooks"],
   fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker",
-  recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent"}
+  recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent", fixture_sources: "mock-sources"}
 $names = ["a", "b"]
 $twins = [{name: "same", kind: ["lib"]}, {name: "same", kind: ["bin"]}]
 check($e.binary_key("pkg", "same-0123456789abcdef", $twins) == "pkg/same@0123456789abcdef", "partial record lost stable target identity")
@@ -86,6 +86,18 @@ try
   $missing_pool = $e.fresh($pool_pins, ["pool"], $one)
   $missing_pool.steps = [$e.entry("pool", ["mix", "tools/ci/test_pool.mix"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false)]
   refuses(fn() = $e.check_manifest($missing_pool, ["pool"], true), "missing binary inventory accepted")
+  -- A killed pool leaves a root pin, not its child-only executable aliases.
+  write_file($tmp .. "/root-mix", "hook profile")
+  write_file($tmp .. "/custom-exe", "parent override")
+  $root_pins = $pins
+  $root_pins.fixture_sources = {selected_mix: $tmp .. "/root-mix", PARENT_EXE: $tmp .. "/custom-exe"}
+  $root_pins.fixtures = $e.fixture_hashes($root_pins.fixture_sources)
+  $e.save($path, $e.fresh($root_pins, $names, $one))
+  $child_fixtures = {selected_mix: hash_sha256("hook profile"), PARENT_EXE: "child override", CHILD_EXE: "child only"}
+  $snapshot = $e.pool_plan($path, "a", ["pkg/first"], $child_fixtures)
+  check(deep_eq($snapshot.pins.fixtures, $root_pins.fixtures), "child aliases poisoned the root resume pin")
+  check(deep_eq($snapshot.pools.a.fixtures, $child_fixtures), "pool-specific fixture proof lost")
+  $e.resume($snapshot, $root_pins, $names, $two)
   print("evidence contracts: PASS")
 finally
   remove_dir($tmp)
