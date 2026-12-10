@@ -95,13 +95,14 @@ fn record_step($path, $entry)
   end)
 end
 
-fn pool_plan($path, $name, $keys)
+fn pool_plan($path, $name, $keys, $fixture_pins = nil)
   return locked($path, fn($m);
     if has_key($m.pools, $name) then;
       if not deep_eq($m.pools[$name].expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
     else;
       $m.pools[$name] = {expected: $keys, entries: []};
     end;
+    if $fixture_pins != nil then $m.pins.fixtures = $fixture_pins end;
     return $m;
   end)
 end
@@ -147,7 +148,8 @@ fn pins($recipe, $mix = "")
   end
   $paths = env("TEST_POOL_CHANGED_PATHS_FILE", "")
   $environment.changed_paths = file_identity($paths)
-  $tools = run_argv_must(["git", "ls-tree", "-r", "HEAD", "--", "tools/ci.mix", "tools/ci"])
+  $tool_tree = run_argv_must(["git", "ls-tree", "-r", "HEAD", "--", "tools"])
+  $tools = join(filter(lines($tool_tree), fn($line) = contains($line, "\ttools/ci")), "\n")
   return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
     tools: hash_sha256($tools), toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe"))},
     features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixtures($mix), environment: $environment,

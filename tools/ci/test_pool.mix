@@ -359,7 +359,17 @@ try
   if len($isolated) > 0 then push($expected, "@quarantine") end
   if len(unique($expected)) != len($expected) then refuse("duplicate PKG/TARGET identity") end
   if $selection != nil and any($selection, fn($k) = not contains($expected, $k)) then refuse("--binaries names an unknown binary") end
-  if $evidence_out != "" then $evidence.pool_plan($evidence_out, $evidence_step, $expected) end
+  if $evidence_out != "" then
+    -- Cargo's record/build phase may replace fixture executables. Snapshot
+    -- them before replay, so killing a long pool leaves resumable receipts
+    -- pinned to the binaries which actually ran, not the pre-build files.
+    $current = json_parse(read_file($evidence_out))
+    $fixture_pins = nil
+    if type($current.pins.fixtures) == "map" and has_key($current.pins.fixtures, "selected_mix") then
+      $fixture_pins = $evidence.fixtures($mix_exe)
+    end
+    $evidence.pool_plan($evidence_out, $evidence_step, $expected, $fixture_pins)
+  end
   $pool = filter($pool, fn($j) = selected($j.key))
   $alone = filter($alone, fn($j) = selected($j.key))
   if not selected("@quarantine") then $pool_quarantined = []; $alone_quarantined = [] end

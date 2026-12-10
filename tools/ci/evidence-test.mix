@@ -42,7 +42,8 @@ try
   $bad.steps = [$pass, $pass, $recovered]
   refuses(fn() = $e.check_manifest($bad, $names, true), "duplicate step accepted")
   $e.save($path, $next)
-  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"])
+  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "post-build-sha256"})
+  check(json_parse(read_file($path)).pins.fixtures.viud == "post-build-sha256", "pool kept pre-build fixture identity")
   $e.binary($path, "a", $e.entry("pkg/lib", ["bin"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
   check(len(json_parse(read_file($path)).pools.a.entries) == 1, "incremental binary result missing")
   $incomplete = json_parse(read_file($path))
