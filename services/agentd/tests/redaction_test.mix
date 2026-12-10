@@ -76,16 +76,15 @@ $exit_fn = "fn session_exited" .. before(after($source, "fn session_exited"), "\
 $probe = realpath(".") .. "/.agentd-exit-" .. uuid() .. ".mix"
 try
   write_file($probe, "$a = require(" .. json_encode(realpath(dirname(realpath($0)) .. "/../scripts/lib/agent.mix")) .. ")\n" ..
-    '$S = {}; $retained = []' .. "\n" ..
-    'fn retain_event($id, $e); global $retained; push($retained, $e); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
+    '$S = {}; $retained = {events: []}' .. "\n" ..
+    'fn retain_event($id, $e); $retained.events = concat($retained.events, [$e]); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
     'fn probe_exit($status)
-      global $S, $retained
-      $retained = []
+      $retained.events = []
       $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "exit-0", update: {content: {text: "hello my-prov"}}}, ["my-provider-token"])
-      $S = {sessions: {probe: {status: $status, redaction: $r.pending, secrets: ["my-provider-token"]}}}
+      $S.sessions = {probe: {status: $status, redaction: $r.pending, secrets: ["my-provider-token"]}}
       session_exited("probe", 0, nil, nil)
       session_exited("probe", 0, nil, nil)
-      return $retained
+      return $retained.events
     end')
   $exit_probe = require($probe)
   for each $status in ["waiting", "ended"]

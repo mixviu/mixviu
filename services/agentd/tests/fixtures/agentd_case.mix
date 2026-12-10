@@ -4,7 +4,7 @@ $pb = require("../../../../tests/lib/private_bus.mix")
 $bins = require("../../../../tests/lib/binaries.mix")
 $root = realpath(".")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
-$T = nil
+$T = {}
 
 fn call($command, $body)
   send agent $command body=json_encode($body) timeout=10
@@ -29,17 +29,19 @@ fn wait_event($kind, $request = nil)
 end
 
 fn citizen($script, $name, $env)
-  global $T
   $pid = spawn([$mix, "--serve", $root .. "/" .. $script, "--name", $name],
     {detach: true, env: $env, stdout: {file: $T.tmp .. "/" .. $name .. ".log", append: true}, stderr: "stdout"})
   $T.pids = concat($T.pids, [$pid])
 end
 
 fn start($child_env = {}, $secrets = {})
-  global $T
   $tmp = env("TMPDIR", "/tmp") .. "/agentd-case-" .. uuid()
-  $T = {tmp: $tmp, private: $root .. "/.agentd-case-" .. uuid(), pids: [], bus: nil,
-    ws: $tmp .. "/token-88", db: $tmp .. "/sessions.db"}
+  $T.tmp = $tmp
+  $T.private = $root .. "/.agentd-case-" .. uuid()
+  $T.pids = []
+  $T.bus = nil
+  $T.ws = $tmp .. "/token-88"
+  $T.db = $tmp .. "/sessions.db"
   mkdir($T.ws .. "/token-88-extra", {parents: true})
   mkdir($T.private)
   chmod($T.private, 0o700)
@@ -67,7 +69,7 @@ fn start($child_env = {}, $secrets = {})
 end
 
 fn stop()
-  if $T == nil then return end
+  if $T.tmp == nil then return end
   for each $pid in $T.pids
     try kill($pid, 15) catch $m end
   end
