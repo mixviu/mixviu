@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Cheap negative controls; no compiler, broker or host installation.
+$mix = env("MIX_TEST_MIX_EXE", which("mix"))
+$library = realpath("tools/ci/preflight.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d"]))
+$checks = 0
+fn verify($ok, $label)
+  global $checks
+  if not $ok then raise("TEST", $label) end
+  $checks = $checks + 1
+  print("PASS " .. $label)
+end
+fn inspect_path($path)
+  return run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $p.plain_file(' .. json_encode($path) .. ')'], {cwd: $tmp, timeout: 5})
+end
+try
+  mkdir($tmp .. "/real")
+  write_file($tmp .. "/real/ok.mix", "print(1)\n")
+  run_argv_must(["ln", "-s", "real/ok.mix", $tmp .. "/linked.mix"])
+  run_argv_must(["ln", "-s", "real", $tmp .. "/linked"])
+  run_argv_must(["ln", "-s", "missing", $tmp .. "/dangling.mix"])
+  verify(inspect_path("real/ok.mix").ok, "regular changed Mix file")
+  for $path in ["linked.mix", "linked/ok.mix", "dangling.mix"]
+    $r = inspect_path($path)
+    verify(not $r.ok and contains($r.stderr, $path) and contains($r.stderr, "symlink"), "symlink refused: " .. $path)
+  end
+  mkdir($tmp .. "/tools")
+  write_file($tmp .. "/tools/ci.mix", 'require("missing.mix")' .. "\n")
+  write_file($tmp .. "/missing.mix", "print(1)\n")
+  $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $p.require_closure()'], {cwd: $tmp, timeout: 5})
+  verify(not $r.ok and contains($r.stderr, "tools/missing.mix"), "cwd require fallback refused")
+  $counts = require("preflight.mix").counts([{file: "a.mix", code: "MIX-E1201", severity: "error", message: "fixture"}, {file: "a.mix", code: "MIX-W2304", severity: "warning", message: "fixture"}])
+  verify($counts["a.mix"]["MIX-E1201"] == 1 and $counts["a.mix"]["MIX-W2304"] == 1, "warnings and errors both count")
+  print("preflight controls: " .. $checks .. " passed")
+finally
+  remove_dir($tmp)
+end
