@@ -6,7 +6,7 @@ Description=MixViu agent sessions (ACP) for session %i
 # with the system broker noded@%i is masked. notifyd asks the human.
 After=noded@%i.service noded.service notifyd@%i.service
 PartOf=session@%i.target
-ConditionPathExists=%E/mix/agentd/%H.conf.mix
+ConditionPathExists=@{etc}/agentd/%H.conf.mix
 
 [Service]
 Type=simple
@@ -15,14 +15,13 @@ Type=simple
 # it). As for notifyd, the desk session user is owned by the shared session installer.
 User=mixos
 EnvironmentFile=@{etc}/session/%i.env
-Environment=MIX_AGENTD_CONF=%E/mix/agentd/%H.conf.mix
-Environment=MIX_AGENTD_DB=%S/mix/agentd-%H/sessions.db
-# The system manager's %S is /var/lib, even with User=. Let systemd create
-# the parents as root and give the private leaf to mixos before ExecStartPre.
-StateDirectory=mix/agentd-%H
-StateDirectoryMode=0700
-ExecStartPre=/usr/bin/test ! -L %S/mix/agentd-%H
-ExecStartPre=/usr/bin/test -O %S/mix/agentd-%H
+Environment=MIX_AGENTD_CONF=@{etc}/agentd/%H.conf.mix
+Environment=MIX_AGENTD_DB=@{var}/session/%i/agentd-%H/sessions.db
+# Installers create @{var}/session/%i as the session account, mode 0700;
+# the private leaf is made here as that user, then checked.
+ExecStartPre=/usr/bin/install -d -m 0700 @{var}/session/%i/agentd-%H
+ExecStartPre=/usr/bin/test ! -L @{var}/session/%i/agentd-%H
+ExecStartPre=/usr/bin/test -O @{var}/session/%i/agentd-%H
 ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/agentd/agentd.mix --name agent
 # Agents are children of agentd; stopping the unit ends every session.
 KillMode=control-group

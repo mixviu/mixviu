@@ -13,19 +13,19 @@ Documentation=https://github.com/mixviu/mixviu/tree/main/services/agentd
 # broker answers. The After= covers a user-manager noded where there is one.
 After=noded.service
 # No conf, no agents: skip rather than fail and restart.
-ConditionPathExists=%E/mix/agentd/%H.conf.mix
+ConditionPathExists=%h/.config/mix/agentd/%H.conf.mix
 
 [Service]
 Type=simple
-Environment=MIX_AGENTD_CONF=%E/mix/agentd/%H.conf.mix
-Environment=MIX_AGENTD_DB=%S/mix/agentd-%H/sessions.db
-# In the user manager %S is the user's XDG state dir. Create it as that user,
+Environment=MIX_AGENTD_CONF=%h/.config/mix/agentd/%H.conf.mix
+Environment=MIX_AGENTD_DB=%h/.local/state/mix/agentd-%H/sessions.db
+# The state dir is under the user's home (%h). Create it as that user,
 # then check ownership and refuse a symlink before setting the leaf to 0700.
 # Parents and agent-created files keep the manager's umask; no UMask= override.
-ExecStartPre=/usr/bin/mkdir -p %S/mix/agentd-%H
-ExecStartPre=/usr/bin/test ! -L %S/mix/agentd-%H
-ExecStartPre=/usr/bin/test -O %S/mix/agentd-%H
-ExecStartPre=/usr/bin/chmod 0700 %S/mix/agentd-%H
+ExecStartPre=/usr/bin/mkdir -p %h/.local/state/mix/agentd-%H
+ExecStartPre=/usr/bin/test ! -L %h/.local/state/mix/agentd-%H
+ExecStartPre=/usr/bin/test -O %h/.local/state/mix/agentd-%H
+ExecStartPre=/usr/bin/chmod 0700 %h/.local/state/mix/agentd-%H
 ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/agentd/agentd.mix --name agent
 # Agents are children of agentd; stopping the unit ends every session. The
 # whole group gets SIGTERM at once, so agentd's close grace does not run:

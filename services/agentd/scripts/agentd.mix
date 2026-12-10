@@ -64,8 +64,10 @@
 -- binary, run as app-server). The native drivers translate to ACP at the
 -- pipe (lib/driver_<name>.mix), so desks need no JavaScript runtime; extra
 -- CLI flags go in argv; model and effort are session config options.
--- The units require a host conf (%E/mix/agentd/%H.conf.mix) and a separate
--- host log (%S/mix/agentd-%H/sessions.db). mode is the claude permission mode,
+-- The units require a host conf (user unit: ~/.config/mix/agentd/<host>.conf.mix;
+-- session unit: <etc>/agentd/<host>.conf.mix) and a separate host log (user
+-- unit: ~/.local/state/mix/agentd-<host>/sessions.db; session unit:
+-- <var>/session/<n>/agentd-<host>/sessions.db). mode is the claude permission mode,
 -- or codex read-only | auto | full-access.
 -- Log: $MIX_AGENTD_DB, else <var>/agentd/sessions.db (lib/log.mix). Every
 -- event and acting command is written there before it is published or run.
