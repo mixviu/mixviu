@@ -30,9 +30,9 @@
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
 
-$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, changed: {arg: true}})
+$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, changed: {arg: true}, "no-capture": {}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|scenes-smoke|delta|all [--mix PATH] [--changed FILE] [--no-capture] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -288,7 +288,15 @@ fn stage_delta($mix)
     end
     run_step($argv, $test_env)
   end
-  if contains($pkgs, "viud") or contains($pkgs, "headless") then capture_tests($test_env) end
+  -- --no-capture: the caller runs the capture fixtures as their own lane
+  -- (`ci.mix capture`, sharded across workers) in parallel with this stage.
+  if contains($pkgs, "viud") or contains($pkgs, "headless") then
+    if $o.opts["no-capture"] then
+      print("DELTA_CAPTURE_LANE needed")
+    else
+      capture_tests($test_env)
+    end
+  end
   if contains($pkgs, "portald") then
     run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"], $test_env)
   end
