@@ -61,9 +61,7 @@ try
   $bad.steps[0].command = ["different"]
   refuses(fn() = $e.check_manifest($bad, $names, true), "wrong command accepted")
   $e.save($path, $next)
-  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "post-build-sha256"})
-  check(json_parse(read_file($path)).pins.fixtures.viud == "post-build-sha256", "pool kept pre-build fixture identity")
-  refuses(fn() = $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "different"}), "changed pool fixture accepted after restoring another profile")
+  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"])
   $e.binary($path, "a", $e.entry("pkg/lib", ["bin"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
   check(len(json_parse(read_file($path)).pools.a.entries) == 1, "incremental binary result missing")
   $incomplete = json_parse(read_file($path))
@@ -76,9 +74,9 @@ try
   $e.locked($path, fn($input) = $e.resume($input, $pins, $names, $two))
   refuses(fn() = $e.locked($path, fn($input) = $e.resume($input, $pins, $names, {id: "three"})), "original manifest reusable after claim")
   $e.save($path, $e.fresh($pins, $names, $one))
-  $e.pool_plan($path, "a", ["pkg/first"], nil, false)
+  $e.pool_plan($path, "a", ["pkg/first"], false)
   $e.binary($path, "a", $e.entry("pkg/first", ["first"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
-  $grown = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached"], nil, true)
+  $grown = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached"], true)
   check($grown.pools.a.selection_complete and $e.passed($grown.pools.a.entries, "pkg/first"), "partial inventory could not grow without losing proof")
   refuses(fn() = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached", "pkg/extra"]), "complete inventory silently changed")
   $pool_pins = $pins
@@ -86,18 +84,6 @@ try
   $missing_pool = $e.fresh($pool_pins, ["pool"], $one)
   $missing_pool.steps = [$e.entry("pool", ["mix", "tools/ci/test_pool.mix"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false)]
   refuses(fn() = $e.check_manifest($missing_pool, ["pool"], true), "missing binary inventory accepted")
-  -- A killed pool leaves a root pin, not its child-only executable aliases.
-  write_file($tmp .. "/root-mix", "hook profile")
-  write_file($tmp .. "/custom-exe", "parent override")
-  $root_pins = $pins
-  $root_pins.fixture_sources = {selected_mix: $tmp .. "/root-mix", PARENT_EXE: $tmp .. "/custom-exe"}
-  $root_pins.fixtures = $e.fixture_hashes($root_pins.fixture_sources)
-  $e.save($path, $e.fresh($root_pins, $names, $one))
-  $child_fixtures = {selected_mix: hash_sha256("hook profile"), PARENT_EXE: "child override", CHILD_EXE: "child only"}
-  $snapshot = $e.pool_plan($path, "a", ["pkg/first"], $child_fixtures)
-  check(deep_eq($snapshot.pins.fixtures, $root_pins.fixtures), "child aliases poisoned the root resume pin")
-  check(deep_eq($snapshot.pools.a.fixtures, $child_fixtures), "pool-specific fixture proof lost")
-  $e.resume($snapshot, $root_pins, $names, $two)
   print("evidence contracts: PASS")
 finally
   remove_dir($tmp)

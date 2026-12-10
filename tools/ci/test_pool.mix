@@ -362,14 +362,12 @@ try
       $prior_keys = $current.pools[$evidence_step].expected
       $selection = unique(concat($selection, filter($expected, fn($key) = not contains($prior_keys, $key))))
     end
-    $fixture_pins = nil
-    if type($current.pins.fixtures) == "map" and has_key($current.pins.fixtures, "selected_mix") then
-      $fixture_pins = $evidence.fixtures($mix_exe)
-    end
-    -- Pool fixtures use debug viud unless explicitly overridden. The release
-    -- viud is built later for the separate capture steps; an explicit
-    -- override is retained under its registered executable environment key.
-    $updated = $evidence.pool_plan($evidence_out, $evidence_step, $expected, $fixture_pins, not $record_failed)
+    $evidence.snapshot($evidence_out, $evidence_step, $evidence_run, concat(["cargo", "test", "--no-fail-fast", "--color", "never"], $cargo_args))
+    $updated = $evidence.pool_plan($evidence_out, $evidence_step, $expected, not $record_failed)
+    $evidence.locked($evidence_out, fn($m);
+      $m.pool_builds = push($m.pool_builds ?? [], {step: $evidence_step, run: $evidence_run, duration_ms: $record_s * 1000});
+      return $m;
+    end)
     $expected = $updated.pools[$evidence_step].expected
   end
   if $selection != nil and any($selection, fn($k) = not contains($expected, $k)) then refuse("--binaries names an unknown binary") end

@@ -1,0 +1,81 @@
+-- Real recipe runner and pool with fake cargo: build order and execution reuse.
+$e = require("evidence.mix")
+$r = require("replay.mix")
+$mix = realpath("/proc/self/exe")
+$dir = dirname(realpath(script_path()))
+fn check($ok, $why) if not $ok then raise("TEST", $why) end end
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/replay-test-XXXXXX"]))
+try
+  mkdir($tmp .. "/bin")
+  mkdir($tmp .. "/target")
+  mkdir($tmp .. "/tools/ci", {parents: true})
+  for $name in ["cargo", "rustc"]
+    write_file($tmp .. "/bin/" .. $name, "#!" .. $mix .. "\n" .. read_file($dir .. "/replay_fixture.mix"))
+    chmod($tmp .. "/bin/" .. $name, 0o700)
+  end
+  run_argv_must(["ln", "-s", $dir .. "/test_pool.mix", $tmp .. "/tools/ci/test_pool.mix"])
+  write_file($tmp .. "/tools/ci/quarantine.conf.mix", data_encode({entries: []}))
+  write_file($tmp .. "/tools/ci/serial-tests.conf.mix", data_encode({serial_tests: []}))
+  for $name in ["passed", "failed", "unrun"]
+    write_file($tmp .. "/target/" .. $name, "#!" .. $mix .. "\nappend_file(env(\"REPLAY_CALLS\"), " .. json_encode("binary-" .. $name .. "\n") .. ")\nprint(\"test result: ok. 1 passed; 0 failed; 0 ignored;\")\n")
+    chmod($tmp .. "/target/" .. $name, 0o700)
+  end
+  $env = {PATH: $tmp .. "/bin:" .. env("PATH"), REPLAY_CALLS: $tmp .. "/calls", TEST_POOL_RETRY_REPORT: ""}
+  write_file($tmp .. "/calls", "")
+  $commands = [["cargo", "build", "-p", "fixture"], ["cargo", "fetch"], [$mix, $dir .. "/replay_fixture.mix", "tools/opus_test_setup.mix"],
+    ["cargo", "test", "-p", "fixture", "filter", "--", "--exact"], ["cargo", "check"], ["cargo", "clippy"], ["cargo", "fmt"],
+    [$mix, $dir .. "/replay_fixture.mix", "script"], [$mix, $dir .. "/replay_fixture.mix", "hooks-markers"],
+    [$mix, "tools/ci/test_pool.mix", "--jobs", "1", "--quarantine-out", $tmp .. "-q.jsonl", "--", "--lib"]]
+  $plan = []
+  for $i in range(0, len($commands) - 1)
+    push($plan, {name: "step/" .. to_string($i), argv: $commands[$i], environment: $env, capture: nil, timeout: 2})
+  end
+  $names = map($plan, fn($s) = $s.name)
+  $pins = {recipe: $plan}
+  $m = $e.fresh($pins, $names, {id: "one"})
+  for $s in $plan
+    $m.steps = push($m.steps, $e.entry($s.name, $s.argv, {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
+  end
+  $path = $tmp .. "/evidence.json"
+  $e.save($path, $m)
+  $e.pool_plan($path, "step/9", ["fixture/passed", "fixture/failed", "fixture/unrun"])
+  for $name in ["passed", "failed"]
+    $e.binary($path, "step/9", $e.entry("fixture/" .. $name, [], {ok: $name == "passed", exit_code: (if $name == "passed" then 0 else 1 end), duration_ms: 1}, "one", false))
+  end
+  $kept = json_parse(read_file($path)).pools["step/9"].entries[0]
+  -- Record the real seven-file baseline in the isolated fixture checkout.
+  $script = '$e = require(' .. json_encode($dir .. "/evidence.mix") .. ");\n" ..
+    'for $name in ' .. data_encode($names) .. "\n  " .. '$e.snapshot(' .. json_encode($path) .. ', $name, "one", [])' .. "\nend\n" ..
+    '$r = require(' .. json_encode($dir .. "/replay.mix") .. ");\n" ..
+    '$state = $r.recipe(' .. data_encode($plan) .. ', ' .. json_encode($path) .. ', {id: "two"}, true, {failed: [], fatal: false})' .. "\n" ..
+    'if len($state.failed) > 0 then exit(1) end'
+  write_file($tmp .. "/driver.mix", $script)
+  $m = json_parse(read_file($path))
+  $m = $e.resume($m, $pins, $names, {id: "two"})
+  $e.save($path, $m)
+  $result = run_argv([$mix, $tmp .. "/driver.mix"], {cwd: $tmp, env: $env, stderr: "stdout", timeout: 3})
+  check($result.ok, "replay failed: " .. $result.stdout)
+  check(deep_eq(lines(trim(read_file($tmp .. "/calls"))), ["build -p fixture", "fetch", "tools/opus_test_setup.mix", "test -p fixture filter --no-run", "hooks-markers", "pool-build", "binary-failed", "binary-unrun"]), "wrong replay order or passed execution ran: " .. read_file($tmp .. "/calls"))
+  $m = json_parse(read_file($path))
+  check(deep_eq($m.pools["step/9"].entries[0], $kept), "passed binary proof replaced")
+  check(len($m.steps[0].replays) == 1 and $m.steps[0].run == "one", "setup replay replaced its original proof")
+  check(all(values($m.snapshots), fn($s) = len($s.comparisons) == 1), "reused or rerun step missing comparison")
+  check($e.check_manifest($m, $names, true), "merged recipe incomplete")
+  -- Same-sized writes in the same second must invalidate the metadata cache.
+  $negative = '$e = require(' .. json_encode($dir .. "/evidence.mix") .. ");\n" ..
+    'mkdir("target/debug"); write_file("target/debug/mix", "first"); $sample = $e.target_snapshot();' .. "\n" ..
+    '$m = $e.fresh({recipe: [{name: "s", argv: ["cargo", "test"]}]}, ["s"], {id: "one"}); $e.save("negative.json", $m);' .. "\n" ..
+    '$e.snapshot("negative.json", "s", "one", []); write_file("target/debug/mix", "other");' .. "\n" ..
+    '$changed = $e.target_snapshot($sample.cache); if $changed.fixtures["target/debug/mix"] == $sample.fixtures["target/debug/mix"] then raise("TEST", "stale cached hash") end;' .. "\n" ..
+    '$refused = false; try $e.snapshot("negative.json", "s", "two", ["cargo", "test", "--no-run"], $sample.cache) catch $error $refused = contains($error, "resume fixture mismatch") end;' .. "\n" ..
+    'if not $refused then raise("TEST", "changed fixture accepted") end; $m = json_parse(read_file("negative.json"));' .. "\n" ..
+    'if $m.resume_refusal.before["target/debug/mix"] != hash_sha256("first") or $m.resume_refusal.after["target/debug/mix"] != hash_sha256("other") then raise("TEST", "lost mismatch evidence") end; print("changed fixture: REFUSED")'
+  write_file($tmp .. "/negative.mix", $negative)
+  $result = run_argv([$mix, $tmp .. "/negative.mix"], {cwd: $tmp, stderr: "stdout", timeout: 1})
+  check($result.ok, "fixture refusal failed: " .. $result.stdout)
+  print($result.stdout)
+  print("ordered build replay: PASS")
+finally
+  if exists($tmp .. "-q.jsonl") then run_argv_must(["rm", "--", $tmp .. "-q.jsonl"]) end
+  remove_dir($tmp)
+end

@@ -51,13 +51,6 @@ $all_records = ""
 $evidence = require("ci/evidence.mix")
 
 fn run_step($argv, $env = {}, $capture = nil, $timeout = 14400)
-  -- Hygiene tests can replace target/debug/mix with their feature profile.
-  -- Restore it inside the same step so an independently resumed test cannot
-  -- invalidate the ordinary fixture left by an already-passed marker probe.
-  if (($argv[0] == "cargo" and $argv[1] == "test" and contains($argv, "mix")) or
-      (contains($argv, "tools/ci/test_pool.mix") and contains($argv, "-p") and contains($argv, "mix"))) then
-    $argv = concat([realpath("/proc/self/exe"), path_join(dirname(script_path()), "ci/profile_test.mix")], $argv)
-  end
   global $recipe, $ordinal
   if $planning then
     $ordinal = $ordinal + 1
@@ -443,6 +436,7 @@ fn stage_mix_lint($mix)
   run_step([$mix, "tools/ci/keep-going-test.mix"])
   run_step([$mix, "tools/ci/evidence-test.mix"])
   run_step([$mix, "tools/ci/resume-test.mix"])
+  run_step([$mix, "tools/ci/replay-test.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
@@ -700,43 +694,7 @@ fn full_gate()
     $evidence.save($out, $m)
     $out = recipe_path($out)
   end
-  for $s in $plan
-    if $out != "" and $evidence.passed($m.steps, $s.name) then
-      print("REUSED " .. $s.name)
-      continue
-    end
-    $child_env = $s.environment
-    $argv = $s.argv
-    if $out != "" then
-      $child_env.CI_EVIDENCE_OUT = $out
-      $child_env.CI_EVIDENCE_STEP = $s.name
-      $child_env.CI_EVIDENCE_RUN = $run.id
-      $child_env.CI_RECOVERY = if $source != nil then "1" else "" end
-      $child_env.CI_EVIDENCE_POOL = if contains($argv, "tools/ci/test_pool.mix") then "1" else "" end
-      if $source != nil and contains($argv, "tools/ci/test_pool.mix") and has_key($m.pools, $s.name) then
-        $pool = $m.pools[$s.name]
-        $selection = filter($pool.expected, fn($key) = not $evidence.passed($pool.entries, $key))
-        $list = $out .. "." .. replace($s.name, "/", "-") .. ".binaries.json"
-        $evidence.save($list, $selection)
-        $at = index_of($argv, "--")
-        $argv = concat(concat(slice($argv, 0, $at), ["--binaries", $list]), slice($argv, $at))
-      end
-    end
-    if $source != nil then print("RECOVERY " .. $s.name .. ": " .. join($s.argv, " ")) end
-    $gate_state = $steps.execute($gate_state, $argv, $child_env, $s.capture, $s.timeout)
-    if $out != "" then
-      $m = $evidence.record_step($out, $evidence.entry($s.name, $argv, $gate_state.last, $run.id, $source != nil))
-      -- Builds and fixture setup may replace an artefact. Pin the artefacts
-      -- actually left by this run before allowing their evidence to be reused.
-      $m = $evidence.locked($out, fn($current);
-        $current.pins.fixture_sources = $evidence.fixture_sources(recipe_path($mix));
-        $current.pins.fixtures = $evidence.fixture_hashes($current.pins.fixture_sources);
-        $current.pins.retry_budget = $evidence.file_identity(env("TEST_POOL_RETRY_REPORT", ""));
-        return $current;
-      end)
-    end
-    if $gate_state.fatal then break end
-  end
+  $gate_state = require("ci/replay.mix").recipe($plan, $out, $run, $source != nil, $gate_state)
   if $out != "" then
     $m = $evidence.locked($out, fn($current);
       $complete = false;

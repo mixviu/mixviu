@@ -48,6 +48,7 @@ try
   $r = run_argv($argv, {cwd: $repo, env: $environment, timeout: 2, stderr: "stdout"})
   check(not $r.ok, "fixture failure passed: " .. $r.stdout)
   $m = json_parse(read_file($manifest))
+  check(has_key($m.pools, "pool"), "pool missing: " .. $r.stdout)
   check(len($m.pools.pool.entries) == 2 and $e.passed($m.pools.pool.entries, "fixture/kept"), "completed binaries missing: " .. $r.stdout)
   $kept = filter($m.pools.pool.entries, fn($v) = $v.name == "fixture/kept")[0]
   check(not $m.pools.pool.selection_complete, "partial record phase claimed complete inventory")
