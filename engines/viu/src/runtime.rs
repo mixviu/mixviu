@@ -2041,6 +2041,25 @@ mod idle_bus;
 mod idle_tests {
     use super::*;
 
+    async fn state_ready(state: &Shared, description: &str, predicate: impl Fn(&State) -> bool) {
+        let (changed, mut changes) = tokio::sync::watch::channel(());
+        // Subscribe before checking the predicate. Use the real scene waker,
+        // without consuming the worker's own bus_wake notification.
+        state.lock().unwrap().wakes.push(Arc::new(move || {
+            changed.send_modify(|_| {});
+        }));
+        idle_bus::ready(description, async {
+            loop {
+                changes.borrow_and_update();
+                if predicate(&state.lock().unwrap()) {
+                    break;
+                }
+                changes.changed().await.expect("scene waker dropped");
+            }
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn previews_follow_only_compositor_registration_lifecycle() {
         let broker = test_broker::Broker::start();
@@ -2157,20 +2176,20 @@ mod idle_tests {
             recv,
             incoming,
         ));
-        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+        // Delivery of the boot inventory request is the readiness event.
+        // Settings/appearance startup before it is not a latency benchmark.
+        let request = idle_bus::ready("first scenes.list delivery", requests.recv())
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(request.command, "scenes.list");
         // Keep scenes registered but never answer its list request. Invalid
         // source deliberately gets a validation refusal: either reply proves
         // the real command pump is alive, without a GUI or a valid fixture.
-        let reply = tokio::time::timeout(
-            Duration::from_secs(5),
+        let reply = idle_bus::ready(
+            "first validation reply while scenes is silent",
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
         )
-        .await
-        .expect("first validation blocked behind scenes.list");
+        .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
         // A public notification is only a hint. Ignore its untrusted payload
         // and recover the timed-out boot inventory through the owner RPC.
@@ -2191,19 +2210,17 @@ mod idle_tests {
             .unwrap();
         // A notification can arrive while the boot inventory is outstanding;
         // its coalesced refresh follows that bounded request.
-        let refresh = tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        let refresh = idle_bus::ready("scenes refresh delivery", requests.recv())
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(refresh.command, "scenes.list");
         // The authority may be slow too: commands still receive replies while
         // this refresh is outstanding on the existing connection.
-        let reply = tokio::time::timeout(
-            Duration::from_millis(500),
+        let reply = idle_bus::ready(
+            "validation reply while scenes refresh is silent",
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
         )
-        .await
-        .unwrap();
+        .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
         scenes
             .respond_parts(
@@ -2217,13 +2234,10 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while !state.lock().unwrap().errors.contains_key("panel") {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "authoritative scene errors", |state| {
+            state.errors.contains_key("panel")
         })
-        .await
-        .unwrap();
+        .await;
         assert!(state.lock().unwrap().errors["panel"].contains("late error"));
         assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
         task.abort();
@@ -2240,14 +2254,17 @@ mod idle_tests {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let observed = reads.clone();
         let (release, gate) = tokio::sync::oneshot::channel();
+        let (first_read, read_started) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let mut gate = Some(gate);
+            let mut first_read = Some(first_read);
             while let Some(request) = requests.recv().await {
                 if request.command != "settings.get" {
                     continue;
                 }
                 let n = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n == 0 {
+                    first_read.take().unwrap().send(()).unwrap();
                     tokio::time::sleep(Duration::from_millis(1200)).await;
                     let _ = gate.take().unwrap().await;
                 }
@@ -2279,38 +2296,25 @@ mod idle_tests {
             recv,
             incoming,
         ));
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        idle_bus::ready("first settings read", read_started)
+            .await
+            .unwrap();
         // The first authority response is still asleep beyond the shared
         // one-second deadline. Commands resume before that response arrives.
-        tokio::time::timeout(
-            Duration::from_secs(3),
+        idle_bus::ready(
+            "commands resume after settings bootstrap deadline",
             caller.call("shell", "shell.ui.stats", json!({})),
         )
         .await
-        .unwrap()
         .unwrap();
         assert!(state.lock().unwrap().look.is_none());
         release.send(()).unwrap();
-        // The fake authority answers serially, so every retry queued behind
-        // the held first read misses its one-second deadline and the backoff
-        // (settings::follow::RETRY_FIRST, doubling) keeps growing until the
-        // release. How many doublings that is depends on wall-clock time, so
-        // under a loaded test pool the next retry can be more than 3 s away
-        // (gated #350 candidate, 2026-11-30). Allow for 4 s of backoff plus a
-        // 1 s read, with margin; the assertions below are unchanged.
-        tokio::time::timeout(Duration::from_secs(12), async {
-            while state.lock().unwrap().look.is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        // Observe adoption rather than guessing how many retry deadlines
+        // elapsed while the serial fake authority held its first response.
+        state_ready(&state, "late settings adopted", |state| {
+            state.look.is_some()
         })
-        .await
-        .unwrap();
+        .await;
         assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert_eq!(state.lock().unwrap().look_revision, 1);
         task.abort();
@@ -2382,9 +2386,8 @@ mod idle_tests {
         .unwrap();
         let (checkpoint, complete) = tokio::sync::oneshot::channel();
         send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
-        tokio::time::timeout(Duration::from_secs(8), complete)
+        idle_bus::ready("mode recovery checkpoint", complete)
             .await
-            .unwrap()
             .unwrap();
         let times: Vec<_> = comp
             .calls
@@ -2441,7 +2444,7 @@ mod idle_tests {
             receive,
         ));
         comp.wait("comp.panel.mode", 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        comp.checkpoint("shell").await;
         let watches = comp.count("comp.props.watch");
         let reports = comp.count("comp.panel.mode");
         let (owner, topic, body) = match kind {
@@ -2514,7 +2517,7 @@ mod idle_tests {
             incoming,
         ));
         comp.wait("comp.panel.mode", 1).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        comp.checkpoint("shell").await;
         comp.client.shutdown().await;
         drop(comp);
         let replacement = idle_bus::Service::start(&broker, "comp").await;
@@ -2551,18 +2554,10 @@ mod idle_tests {
             "hidden".into(),
         ))
         .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !state
-                .lock()
-                .unwrap()
-                .errors
-                .contains_key("panel.mode.bottom")
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "mode refusal recorded", |state| {
+            state.errors.contains_key("panel.mode.bottom")
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             state
                 .lock()
@@ -2580,13 +2575,10 @@ mod idle_tests {
         );
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         settings.wait("settings.get", 1).await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while state.lock().unwrap().look_revision == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "settings authority adopted", |state| {
+            state.look_revision > 0
         })
-        .await
-        .unwrap();
+        .await;
         task.abort();
         forward.abort();
     }
@@ -2636,13 +2628,10 @@ mod idle_tests {
         assert_eq!(comp.count("comp.panel.mode"), 1);
         assert_eq!(observer.registry_reads("shell"), 0);
         settings.settings_changed(2, "first").await;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while state.lock().unwrap().look_revision < 2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "settings change adopted", |state| {
+            state.look_revision >= 2
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(
             settings.count("settings.get"),
             1,
@@ -2671,9 +2660,8 @@ mod idle_tests {
         }
         let (checkpoint, complete) = tokio::sync::oneshot::channel();
         send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
-        tokio::time::timeout(Duration::from_secs(20), complete)
+        idle_bus::ready("unchanged modes checkpoint", complete)
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(comp.count("comp.panel.mode"), 1, "same mode is silent");
         send.send(Outgoing::Mode(
@@ -2710,13 +2698,10 @@ mod idle_tests {
             json!({"path":"outputs","new":[{"name":"after-bounce"}]}),
         )
         .await;
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while state.lock().unwrap().outputs != json!([{"name":"after-bounce"}]) {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+        state_ready(&state, "outputs change adopted", |state| {
+            state.outputs == json!([{"name":"after-bounce"}])
         })
-        .await
-        .unwrap();
+        .await;
         task.abort();
         forward.abort();
         filter.abort();

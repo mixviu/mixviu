@@ -2428,7 +2428,6 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "drivers"
 version = "0.1.2"
 dependencies = [
- "libpulse-binding",
  "model",
  "mpris",
  "slots",
@@ -3573,7 +3572,7 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows-link 0.2.1",
+ "windows-link 0.1.3",
  "windows-result 0.4.1",
 ]
 
@@ -4781,7 +4780,7 @@ dependencies = [
  "base64 0.22.1",
  "bstr",
  "jaq-core",
- "jiff 0.2.37",
+ "jiff 0.2.38",
  "libm",
  "log",
  "regex-bites",
@@ -4790,18 +4789,21 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "0.2.37"
+version = "0.2.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ab1baf72f08796de0260609515130699b890ac25f30e610ad894bc5856cafdb"
+checksum = "b2b005715dcbeb0089a3c0dab99f2ff1cc3b2525323552703d648585d342a383"
 dependencies = [
  "defmt",
  "jiff-core 0.1.1",
- "jiff-static 0.2.37",
+ "jiff-static 0.2.38",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -4840,9 +4842,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "0.2.37"
+version = "0.2.38"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "378268a1116ad67ae6228701118ac9f491d78fda38a40a1f1a9e1348de6f7212"
+checksum = "2cc9817253cf7c7ee4684451bd327e88d6f3658014e54a29198625590650695c"
 dependencies = [
  "jiff-core 0.1.1",
  "proc-macro2",
@@ -4864,9 +4866,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-tzdb"
-version = "0.1.8"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "142bd39932ad231f10513df9ab62661fead8719872150b7ad02a2df79f4e141e"
+checksum = "fa8377070c6bae868759445e5a77f66d84f0b72f3a054bfb00e6d038b8282da7"
 
 [[package]]
 name = "jiff-tzdb-platform"
@@ -5104,7 +5106,7 @@ dependencies = [
  "paths",
  "proptest",
  "pulldown-cmark",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rand 0.9.5",
  "regex",
  "reqwest",
@@ -5176,7 +5178,7 @@ dependencies = [
  "motion",
  "paths",
  "png 0.18.1",
- "quick-xml",
+ "quick-xml 0.41.0",
  "raw-window-handle",
  "regex",
  "reqwest",
@@ -5256,33 +5258,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
-]
-
-[[package]]
-name = "libpulse-binding"
-version = "2.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "909eb3049e16e373680fe65afe6e2a722ace06b671250cc4849557bc57d6a397"
-dependencies = [
- "bitflags 2.13.2",
- "libc",
- "libpulse-sys",
- "num-derive",
- "num-traits",
- "winapi",
-]
-
-[[package]]
-name = "libpulse-sys"
-version = "1.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d74371848b22e989f829cc1621d2ebd74960711557d8b45cfe740f60d0a05e61"
-dependencies = [
- "libc",
- "num-derive",
- "num-traits",
- "pkg-config",
- "winapi",
 ]
 
 [[package]]
@@ -5560,6 +5535,149 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailcraft-ber"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+
+[[package]]
+name = "mailcraft-charset"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "encoding_rs",
+]
+
+[[package]]
+name = "mailcraft-dav"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-link",
+ "mailcraft-model",
+ "mailcraft-names",
+ "quick-xml 0.42.0",
+]
+
+[[package]]
+name = "mailcraft-html"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-link",
+ "mailcraft-names",
+ "serde",
+]
+
+[[package]]
+name = "mailcraft-i18n"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+
+[[package]]
+name = "mailcraft-jmap"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "log",
+ "mailcraft-charset",
+ "mailcraft-jmap-types",
+ "mailcraft-mime-model",
+ "mailcraft-model",
+ "mailcraft-time",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mailcraft-jmap-types"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mailcraft-link"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-names",
+]
+
+[[package]]
+name = "mailcraft-mime"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-ber",
+ "mailcraft-charset",
+ "mailcraft-html",
+ "mailcraft-time",
+ "mailcraft-tnef",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mailcraft-mime-model"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-html",
+ "mailcraft-mime",
+ "mailcraft-model",
+ "mailcraft-time",
+]
+
+[[package]]
+name = "mailcraft-model"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-charset",
+ "mailcraft-html",
+ "mailcraft-i18n",
+ "mailcraft-link",
+ "mailcraft-names",
+ "mailcraft-time",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "mailcraft-names"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+
+[[package]]
+name = "mailcraft-pst"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-charset",
+]
+
+[[package]]
+name = "mailcraft-time"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "jiff 0.2.38",
+ "js-sys",
+ "serde",
+]
+
+[[package]]
+name = "mailcraft-tnef"
+version = "0.16.0"
+source = "git+https://github.com/UCSLabs/mailcraft?rev=0760c222e23b53719bd7f42e4425f16519ae74f3#0760c222e23b53719bd7f42e4425f16519ae74f3"
+dependencies = [
+ "mailcraft-charset",
+ "mailcraft-pst",
+]
+
+[[package]]
 name = "maild"
 version = "0.1.2"
 dependencies = [
@@ -5589,6 +5707,9 @@ dependencies = [
  "mail-auth",
  "mail-builder",
  "mail-parser",
+ "mailcraft-dav",
+ "mailcraft-jmap",
+ "mailcraft-jmap-types",
  "maild-auth",
  "maild-bayesian",
  "maild-rules",
@@ -5596,7 +5717,7 @@ dependencies = [
  "mimalloc",
  "paths",
  "props",
- "quick-xml",
+ "quick-xml 0.41.0",
  "rand 0.8.8",
  "rcgen 0.13.2",
  "reqwest",
@@ -7929,6 +8050,15 @@ name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "memchr",
 ]
@@ -11480,7 +11610,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 
