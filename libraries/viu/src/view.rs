@@ -1764,6 +1764,10 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            if hit.hovered() && !ui.input(|i| i.pointer.any_down())
+                                && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
+                                ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
+                            }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
                             let pointer_press = on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
                             if pointer_press
