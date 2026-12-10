@@ -14,13 +14,21 @@ fn build_phase($argv)
   return []
 end
 
+-- One sampling rule for fresh recording and recovery. Pools own their build
+-- boundary; all other build phases finish here before either run samples.
+fn sampling_point($argv)
+  if pool($argv) then return "pool-build" end
+  return if len(build_phase($argv)) > 0 then "after-build" else "before-execution" end
+end
+
 fn recipe($plan, $out, $run, $recovery, $state)
   $m = if $out == "" then nil else json_parse(read_file($out)) end
   $replay_ms = 0
   $cache = {}
   for $s in $plan
     $argv = $s.argv
-    $is_pool = pool($argv)
+    $point = sampling_point($argv)
+    $is_pool = $point == "pool-build"
     $passed = $m != nil and $e.passed($m.steps, $s.name)
     $child = $s.environment
     if $out != "" then
@@ -33,18 +41,18 @@ fn recipe($plan, $out, $run, $recovery, $state)
     $build = build_phase($argv)
     $whole = $steps.setup($argv) or atomic($argv)
     $built = false
-    if $recovery and len($build) > 0 then
-      print("REPLAY " .. $s.name .. ": " .. join($build, " "))
+    if $point == "after-build" and ($recovery or $out != "") then
+      print((if $recovery then "REPLAY " else "BUILD " end) .. $s.name .. ": " .. join($build, " "))
       $state = $steps.execute($state, $build, $child, nil, $s.timeout)
-      $replay_ms = $replay_ms + $state.last.duration_ms
-      $built = $whole
-      if $out != "" then
+      if $recovery then $replay_ms = $replay_ms + $state.last.duration_ms end
+      $built = $whole or not $state.last.ok
+      if $out != "" and $recovery then
         $m = $e.locked($out, fn($current);
           $current.build_replays = push($current.build_replays ?? [], $e.entry($s.name, $build, $state.last, $run.id, true));
           return $current;
         end)
       end
-      if not $state.last.ok then raise("CI_REPLAY", "build replay failed: " .. $s.name .. "; full run required") end
+      if $recovery and not $state.last.ok then raise("CI_REPLAY", "build replay failed: " .. $s.name .. "; full run required") end
     end
     if $out != "" and not $is_pool then
       $sample = $e.snapshot($out, $s.name, $run.id, (if len($build) > 0 then $build else $argv end), $cache)
@@ -83,4 +91,4 @@ fn recipe($plan, $out, $run, $recovery, $state)
   return $state
 end
 
-{recipe: recipe, build_phase: build_phase}
+{recipe: recipe, build_phase: build_phase, sampling_point: sampling_point}
