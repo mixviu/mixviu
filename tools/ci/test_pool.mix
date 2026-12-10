@@ -387,7 +387,8 @@ try
         .. (if $r.error != nil then ", " .. to_string($r.error) else "" end) .. ")")
       push($failed_bins, $i)
     end
-    push($timing, {key: $j.key, s: $r.duration_ms / 1000, threads: $j.threads, ok: $r.ok})
+    push($timing, {key: $j.key, executable: basename($j.executable[len($j.executable) - 1]),
+      s: $r.duration_ms / 1000, threads: $j.threads, ok: $r.ok})
   end
   -- 4. Doc-tests, after the binaries, without a runner, as under cargo.
   $t_doc = monotonic()

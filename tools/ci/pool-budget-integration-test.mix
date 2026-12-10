@@ -32,6 +32,7 @@ try
   end
   $record = json_parse(read_file($history)).last_run
   check(deep_eq(map($record.binaries, fn($binary) = $binary.key), ["media-audio/mastering", "fixture/custom", "fixture/serial"]), "schedule or serial order changed")
+  check(deep_eq(map($record.binaries, fn($binary) = $binary.executable), ["mastering", "custom", "serial"]), "artifact identity recorded env wrapper")
   check($record.budget == 6 and all($record.binaries, fn($binary) = $binary.ok), "record verdict or budget wrong")
   check(len(filter(lines($r.stdout), fn($line) = starts_with($line, "test_pool: record "))) == 1, "missing own record output")
 finally
