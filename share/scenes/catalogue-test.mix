@@ -12,7 +12,9 @@
 -- 5. The scan can fail: an install without lib/pipewire.mix is reported.
 -- Standalone, no Bus: mix share/scenes/catalogue-test.mix
 $here = dirname(realpath(script_path()))
-$mix = env("MIX_TEST_MIX_EXE", "mix")
+-- The running interpreter (as scenes_io.mix does), so CI checks the tree's mix,
+-- not whatever mix is first on PATH; MIX_TEST_MIX_EXE overrides.
+$mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
 $catalogue = require($here .. "/catalogue.mix")
 
 fn check($ok, $msg)
