@@ -1,0 +1,11 @@
+-- A hygiene test and restoration form one independent evidence step.
+-- Cargo tests may select test-hooks; later steps require the ordinary shell.
+$test = nil
+try
+  $test = run_argv(args(), {timeout: 14400, stdout: "inherit", stderr: "inherit"})
+finally
+  $restore = run_argv(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"],
+    {timeout: 14400, stdout: "inherit", stderr: "inherit"})
+  if not $restore.ok then exit(70) end
+end
+exit(if $test.ok then 0 elif $test.exit_code == 0 then 1 else $test.exit_code ?? 124 end)

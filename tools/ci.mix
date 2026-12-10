@@ -51,6 +51,13 @@ $all_records = ""
 $evidence = require("ci/evidence.mix")
 
 fn run_step($argv, $env = {}, $capture = nil, $timeout = 14400)
+  -- Hygiene tests can replace target/debug/mix with their feature profile.
+  -- Restore it inside the same step so an independently resumed test cannot
+  -- invalidate the ordinary fixture left by an already-passed marker probe.
+  if (($argv[0] == "cargo" and $argv[1] == "test" and contains($argv, "mix")) or
+      (contains($argv, "tools/ci/test_pool.mix") and contains($argv, "-p") and contains($argv, "mix"))) then
+    $argv = concat([realpath("/proc/self/exe"), "tools/ci/profile_test.mix"], $argv)
+  end
   global $recipe, $ordinal
   if $planning then
     $ordinal = $ordinal + 1
@@ -60,7 +67,7 @@ fn run_step($argv, $env = {}, $capture = nil, $timeout = 14400)
   global $gate_state
   $gate_state = $steps.execute($gate_state, $argv, $env, $capture, $timeout)
   if $gate_state.fatal then
-    exit(if $stage == "mix-hygiene" then 70 else 1 end)
+    exit(if $stage == "hooks-markers" then 70 else 1 end)
   end
   return $gate_state.last
 end
@@ -117,7 +124,7 @@ fn stage_clippy()
 end
 
 fn stage_test($mix)
-  if $planning then internal_step("mix-hygiene") else stage_mix_hygiene() end
+  stage_mix_hygiene()
   -- Shell process tests hand --serve to the sibling service engine.
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
   -- Tests that run a real interpreter get the one built from this tree,
@@ -212,6 +219,13 @@ fn stage_mix_hygiene()
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--lib", "test_hooks::tests"])
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--features", "test-hooks", "--lib", "test_hooks::tests"])
   internal_step("hooks-release-guard")
+  internal_step("hooks-markers")
+end
+
+fn hooks_markers()
+  -- This stateful probe is atomic: it builds and checks the hook-enabled
+  -- binary, then restores and checks the ordinary binary. A resume cannot
+  -- reuse the first build against the artefact left by the second build.
   -- Restore the ordinary binary before later checks.
   run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix", "--features", "test-hooks"])
   internal_step("hooks-present")
@@ -752,6 +766,8 @@ elif $stage == "lint-check" then
   lint_check($mix)
 elif $stage == "hooks-release-guard" then
   hooks_release_guard()
+elif $stage == "hooks-markers" then
+  hooks_markers()
 elif $stage == "hooks-present" then
   require_hooks_marker("target/debug/mix", true)
 elif $stage == "hooks-absent" then

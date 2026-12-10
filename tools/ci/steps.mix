@@ -75,7 +75,7 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
     $tests = failed_tests($first.stdout)
     $state.failed = push($state.failed, {label: $label, tests: $tests, rc: $first.exit_code ?? 124})
     print("::error::step failed (rc " .. to_string($first.exit_code ?? 124) .. "): " .. $label)
-    $state.fatal = setup($argv) or (contains($argv, "mix-hygiene") and $first.exit_code == 70)
+    $state.fatal = setup($argv) or ((contains($argv, "hooks-markers") or contains($argv, "tools/ci/profile_test.mix")) and $first.exit_code == 70)
   end
   return $state
 end
