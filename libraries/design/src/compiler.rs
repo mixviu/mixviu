@@ -70,9 +70,9 @@ fn compile_selected(
     // Retain those point results for the next settings resolution/seal check,
     // while still running every validation and collecting every diagnostic.
     let mut key = None;
-    compile_selected_using(document, context, all_contexts, |doc, flattened, context| {
+    compile_selected_using(document, context, all_contexts, |doc, context| {
         let key = key.get_or_insert_with(|| cache::SourceKey::new(doc));
-        cache::compile(key, doc, flattened, context)
+        cache::compile(key, doc, context)
     })
 }
 
@@ -82,7 +82,6 @@ fn compile_selected_using(
     all_contexts: bool,
     mut point: impl FnMut(
         &DesignSourceDocument,
-        &FlattenedSource,
         DesignContext,
     ) -> Arc<DesignCompileResult>,
 ) -> DesignCompileResult {
@@ -102,10 +101,8 @@ fn compile_selected_using(
 
     let equivalence_context =
         equivalence_context.expect("a structurally complete v0 subset has scheme and mode");
-    let equivalence_source = flatten_source(&document.v1, equivalence_context.clone());
     match point(
         document,
-        &equivalence_source,
         equivalence_context.clone(),
     ).as_ref() {
         DesignCompileResult::Success(success) => {
@@ -116,11 +113,7 @@ fn compile_selected_using(
             ))
         }
         DesignCompileResult::Fatal(failure) => {
-            let mut point_diagnostics = failure.diagnostics.clone();
-            for diagnostic in &mut point_diagnostics {
-                equivalence_source.origins.repoint_diagnostic(diagnostic);
-            }
-            diagnostics.extend(point_diagnostics);
+            diagnostics.extend(failure.diagnostics.clone());
         }
     }
     if has_errors(&diagnostics) {
@@ -151,8 +144,7 @@ fn compile_selected_using(
                 ..reachable
             }
         };
-        let flattened = flatten_source(&document.v1, reachable.clone());
-        let result = point(document, &flattened, reachable.clone());
+        let result = point(document, reachable.clone());
         let is_requested = same_claimed_context(&reachable, &context, &axes);
         let mut point_diagnostics = match result.as_ref() {
             DesignCompileResult::Success(success) => {
@@ -163,9 +155,6 @@ fn compile_selected_using(
             }
             DesignCompileResult::Fatal(failure) => failure.diagnostics.clone(),
         };
-        for diagnostic in &mut point_diagnostics {
-            flattened.origins.repoint_diagnostic(diagnostic);
-        }
         deduplicate_diagnostics(&mut point_diagnostics);
         contextual_diagnostics.extend(
             point_diagnostics
@@ -180,6 +169,21 @@ fn compile_selected_using(
         reachable_count,
     ));
     finish_compile(document, requested_candidate, diagnostics)
+}
+
+/// One canonical source flattening and its diagnostics, before the caller
+/// adds the reachable-context coordinates. A cache hit skips flattening too.
+fn compile_point(document: &DesignSourceDocument, context: DesignContext) -> DesignCompileResult {
+    let flattened = flatten_source(&document.v1, context.clone());
+    let mut result = compile_flat_source(&document.identity, &flattened, context);
+    let diagnostics = match &mut result {
+        DesignCompileResult::Success(success) => &mut success.diagnostics,
+        DesignCompileResult::Fatal(failure) => &mut failure.diagnostics,
+    };
+    for diagnostic in diagnostics {
+        flattened.origins.repoint_diagnostic(diagnostic);
+    }
+    result
 }
 
 #[cfg(test)]

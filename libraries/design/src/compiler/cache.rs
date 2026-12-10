@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Reuse deterministic point compilations within exhaustive source validation.
-use super::{FlattenedSource, compile_flat_source};
+use super::compile_point;
 use crate::{DesignCompileResult, DesignContext, DesignSourceDocument};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -82,7 +82,6 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache { sources: VecDeque::new() });
 pub(super) fn compile(
     key: &SourceKey,
     document: &DesignSourceDocument,
-    flattened: &FlattenedSource,
     context: DesignContext,
 ) -> Arc<DesignCompileResult> {
     if let Some(result) = CACHE
@@ -94,7 +93,7 @@ pub(super) fn compile(
     }
     // Never hold the cache mutex during compilation. Concurrent misses can
     // duplicate pure work; neither waits behind another source's compile.
-    let result = Arc::new(compile_flat_source(&document.identity, flattened, context.clone()));
+    let result = Arc::new(compile_point(document, context.clone()));
     CACHE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

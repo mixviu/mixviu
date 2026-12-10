@@ -6,8 +6,8 @@ fn uncached(
     context: DesignContext,
     all_contexts: bool,
 ) -> DesignCompileResult {
-    compile_selected_using(document, context, all_contexts, |doc, flattened, context| {
-        std::sync::Arc::new(compile_flat_source(&doc.identity, flattened, context))
+    compile_selected_using(document, context, all_contexts, |doc, context| {
+        std::sync::Arc::new(compile_point(doc, context))
     })
 }
 
