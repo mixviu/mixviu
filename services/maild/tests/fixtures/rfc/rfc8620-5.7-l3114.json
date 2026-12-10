@@ -1,0 +1,30 @@
+[
+  [
+    "Todo/changes",
+    {
+      "accountId": "x",
+      "created": [],
+      "destroyed": [
+        "b"
+      ],
+      "hasMoreChanges": false,
+      "newState": "871903",
+      "oldState": "10324",
+      "updated": []
+    },
+    "0"
+  ],
+  [
+    "Todo/queryChanges",
+    {
+      "accountId": "x",
+      "added": [],
+      "newQueryState": "y13218",
+      "oldQueryState": "y13213",
+      "removed": [
+        "b"
+      ]
+    },
+    "1"
+  ]
+]
