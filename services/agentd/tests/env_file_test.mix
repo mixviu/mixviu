@@ -88,6 +88,9 @@ try
   end
   $r = $a.redact_event({}, {kind: "tool_call", update: {rawInput: [$nested]}}, ["my-provider-token"])
   check("all formerly exempt names are scrubbed in nested payloads", all(values($r.events[0].update.rawInput[0]), fn($v) = $v == "[redacted]"))
+  $e = {kind: "tool_call", update: {"configOptions[].id": "my-provider-token"}, "update.toolCallId": "my-provider-token"}
+  $r = $a.redact_event({}, $e, ["my-provider-token"])
+  check("payload keys cannot impersonate routing paths", $r.events[0].update["configOptions[].id"] == "[redacted]" and $r.events[0]["update.toolCallId"] == "[redacted]")
   $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "set-0", update: {content: {text: "tok0xyz"}}}, ["0", "tok0xyz", "red"])
   check("stream output is scrubbed only once", $r.events[0].update.content.text == "[redacted]" and $r.events[0].request == "set-0")
   $r = $a.redact_event({}, {kind: "protocol_error", line: "tok0xyz"}, ["0", "tok0xyz", "red"])
