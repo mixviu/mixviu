@@ -2140,6 +2140,7 @@ dependencies = [
  "libc",
  "model",
  "policy",
+ "protocols",
  "resvg",
  "settings",
  "smithay",
