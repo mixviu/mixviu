@@ -39,8 +39,10 @@ $temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/pool-budget-XXXXXX"]))
 try
   $path = $temp .. "/history.json"
   check(deep_eq($budget.history($path), {}), "missing history")
-  $budget.save($path, {other: 9}, {binaries: [{key: "long", s: 20}, {key: "short", s: 1}]})
+  $budget.save($path, {other: 9}, {binaries: [{key: "long", s: 20}, {key: "long", s: 0.05}, {key: "short", s: 1}]})
   check(deep_eq($budget.history($path), {other: 9, long: 20, short: 1}), "history lost another selection")
+  $budget.save($path, $budget.history($path), {binaries: [{key: "long", s: 5}]})
+  check($budget.history($path).long == 5, "history kept an obsolete slower run")
   for $invalid in ["broken", '{"version":2,"durations":{}}', '{"version":1,"durations":{"bad":-1}}', '{"version":1,"durations":{"bad":true}}']
     write_file($path, $invalid)
     check(deep_eq($budget.history($path), {}), "invalid history accepted")

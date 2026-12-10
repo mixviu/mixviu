@@ -92,8 +92,15 @@ fn schedule($jobs, $durations)
 end
 
 fn save($path, $durations, $record)
+  -- A library and executable can share pkg/target (settingsd/settingsd,
+  -- viu/furniture). Keep the longest sibling from this run, rather than
+  -- letting a near-empty executable overwrite its expensive library suite.
+  $latest = {}
   for $binary in $record.binaries
-    $durations[$binary.key] = $binary.s
+    $latest[$binary.key] = max($latest[$binary.key] ?? 0, $binary.s)
+  end
+  for $key in keys($latest)
+    $durations[$key] = $latest[$key]
   end
   $temp = $path .. ".tmp-" .. to_string(pid())
   try
