@@ -78,6 +78,7 @@ webpki-roots.workspace = true
 x509-parser.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
 tempfile.workspace = true
 rcgen.workspace = true

@@ -19,6 +19,813 @@ struct Fixture {
     archive: String,
 }
 
+struct Events {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+#[tokio::test]
+async fn eventsource_ninth_stream_returns_jmap_limit_problem() {
+    let f = Fixture::new().await;
+    let mut streams = Vec::new();
+    for _ in 0..8 {
+        streams.push(f.events("types=*&ping=0").await);
+    }
+    let response = f
+        .client
+        .get(format!("{}/jmap/eventsource?types=*&ping=0", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(
+        response.headers()["content-type"],
+        "application/problem+json"
+    );
+    let problem: Value = response.json().await.unwrap();
+    assert_eq!(problem["type"], "urn:ietf:params:jmap:error:limit");
+    assert_eq!(problem["limit"], "streams");
+    assert_eq!(streams.len(), 8);
+}
+impl Events {
+    async fn next(&mut self) -> Option<(String, Value)> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let event = self.buffer[..end].to_owned();
+                self.buffer.drain(..end + 2);
+                let kind = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("event: "))
+                    .unwrap()
+                    .to_owned();
+                let data = event
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data: "))
+                    .unwrap();
+                if kind == "state" {
+                    assert!(event.lines().any(|l| l.starts_with("id: ")));
+                }
+                return Some((kind, serde_json::from_str(data).unwrap()));
+            }
+            let chunk = self.response.chunk().await.unwrap()?;
+            self.buffer.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+    }
+    async fn state(&mut self) -> Value {
+        let (kind, value) = tokio::time::timeout(Duration::from_secs(5), self.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kind, "state");
+        value["changed"]["1"].clone()
+    }
+    async fn quiet(&mut self) {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(550), self.next())
+                .await
+                .is_err()
+        );
+    }
+}
+impl Fixture {
+    async fn events(&self, query: &str) -> Events {
+        let response = reqwest::Client::new()
+            .get(format!("{}/jmap/eventsource?{query}", self.url))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        Events {
+            response,
+            buffer: String::new(),
+        }
+    }
+    async fn smtp_delivery(&self) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let socket = tokio::net::TcpStream::connect(self.built.smtp_handle.inbound_addrs[0])
+            .await
+            .unwrap();
+        let mut io = BufReader::new(socket);
+        async fn reply(io: &mut BufReader<tokio::net::TcpStream>, code: &str) {
+            loop {
+                let mut line = String::new();
+                assert!(io.read_line(&mut line).await.unwrap() > 0);
+                assert!(line.starts_with(code), "{line}");
+                if line.as_bytes()[3] == b' ' {
+                    break;
+                }
+            }
+        }
+        reply(&mut io, "220").await;
+        for (command, code) in [
+            ("EHLO example.org\r\n", "250"),
+            ("MAIL FROM:<sender@example.org>\r\n", "250"),
+            ("RCPT TO:<alice@example.com>\r\n", "250"),
+            ("DATA\r\n", "354"),
+            (
+                "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: push\r\nMessage-ID: <push@example.org>\r\n\r\nBody\r\n.\r\n",
+                "250",
+            ),
+        ] {
+            io.get_mut().write_all(command.as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), reply(&mut io, code))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn push_smtp_imap_jmap_states_and_no_duplicates() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    f.smtp_delivery().await;
+    let delivered = events.state().await;
+    let emails = f.call("Email/get", json!({})).await;
+    let mailboxes = f.call("Mailbox/get", json!({})).await;
+    assert_eq!(delivered["Email"], emails["state"]);
+    assert_eq!(delivered["EmailDelivery"], emails["state"]);
+    assert_eq!(delivered["Mailbox"], mailboxes["state"]);
+    assert_eq!(
+        delivered["Thread"],
+        f.call("Thread/get", json!({})).await["state"]
+    );
+    events.quiet().await;
+    let id = emails["list"][0]["id"].as_str().unwrap();
+    // The exact per-mailbox store operation used by IMAP STORE.
+    f.built
+        .app_state
+        .mailstore
+        .set_keywords_in_mailbox(
+            1,
+            mds::ItemId(id.parse().unwrap()),
+            mds::ContainerId(f.inbox.parse().unwrap()),
+            mds::Flags(mds::Flags::SEEN),
+            mds::Tags::default(),
+        )
+        .unwrap();
+    let flags = events.state().await;
+    assert!(flags.get("EmailDelivery").is_none());
+    assert_eq!(
+        flags["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    f.call(
+        "Email/set",
+        json!({"update": {id: {"keywords": {"$flagged":true}}}}),
+    )
+    .await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn push_imap_wire_append_copy_move_expunge() {
+    use rustls::pki_types::pem::PemObject;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let f = Fixture::configured(true).await;
+    let mut roots = rustls::RootCertStore::empty();
+    let pem = std::fs::read(f._dir.path().join("cert.pem")).unwrap();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(&pem) {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(std::sync::Arc::new(config));
+    let tcp = tokio::net::TcpStream::connect(f.built.imap_handle.imaps_addrs[0])
+        .await
+        .unwrap();
+    let tls = connector
+        .connect(
+            rustls::pki_types::ServerName::try_from("localhost").unwrap(),
+            tcp,
+        )
+        .await
+        .unwrap();
+    let mut io = BufReader::new(tls);
+    async fn line<R: tokio::io::AsyncRead + Unpin>(io: &mut BufReader<R>) -> String {
+        let mut line = String::new();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), io.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap()
+                > 0
+        );
+        line
+    }
+    async fn command<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+        io: &mut BufReader<S>,
+        command: &str,
+    ) {
+        io.get_mut()
+            .write_all(format!("a {command}\r\n").as_bytes())
+            .await
+            .unwrap();
+        loop {
+            let response = line(io).await;
+            if response.starts_with("a ") {
+                assert!(response.starts_with("a OK"), "{command}: {response}");
+                break;
+            }
+        }
+    }
+    assert!(line(&mut io).await.starts_with("* OK"));
+    command(&mut io, "LOGIN alice@example.com password").await;
+    command(&mut io, "CREATE Moved").await;
+    command(&mut io, "SELECT INBOX").await;
+    let mut events = f.events("types=*&ping=0").await;
+    let body =
+        "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: wire push\r\n\r\nBody\r\n";
+    io.get_mut()
+        .write_all(format!("a APPEND INBOX {{{}}}\r\n", body.len()).as_bytes())
+        .await
+        .unwrap();
+    assert!(line(&mut io).await.starts_with('+'));
+    io.get_mut()
+        .write_all(format!("{body}\r\n").as_bytes())
+        .await
+        .unwrap();
+    loop {
+        let response = line(&mut io).await;
+        if response.starts_with("a ") {
+            assert!(response.starts_with("a OK"), "{response}");
+            break;
+        }
+    }
+    let changed = events.state().await;
+    assert_eq!(
+        changed["EmailDelivery"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    assert_eq!(changed["Email"], changed["EmailDelivery"]);
+    events.quiet().await;
+    // COPY preserves item identity; MOVE needs a destination that does not
+    // already contain that item, so exercise the two commits separately.
+    for cmd in ["COPY 1 Archive", "MOVE 1 Moved"] {
+        command(&mut io, cmd).await;
+        let changed = events.state().await;
+        assert!(changed.get("EmailDelivery").is_none(), "{cmd}");
+        assert_eq!(
+            changed["Email"],
+            f.call("Email/get", json!({})).await["state"]
+        );
+        assert_eq!(
+            changed["Mailbox"],
+            f.call("Mailbox/get", json!({})).await["state"]
+        );
+        events.quiet().await;
+    }
+    command(&mut io, "SELECT Archive").await;
+    command(&mut io, "STORE 1 +FLAGS (\\Deleted)").await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    events.quiet().await;
+    command(&mut io, "EXPUNGE").await;
+    let changed = events.state().await;
+    assert!(changed.get("EmailDelivery").is_none());
+    assert_eq!(
+        changed["Email"],
+        f.call("Email/get", json!({})).await["state"]
+    );
+    assert_eq!(
+        changed["Mailbox"],
+        f.call("Mailbox/get", json!({})).await["state"]
+    );
+    events.quiet().await;
+    command(&mut io, "LOGOUT").await;
+    f.built.imap_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn push_burst_filter_close_and_account_isolation() {
+    let f = Fixture::new().await;
+    let mut events = f.events("types=*&ping=0").await;
+    let blob = f.upload("burst").await;
+    let mut notifications = f.built.app_state.state_tx.subscribe(1).unwrap();
+    // Hold the burst inside one coalescing window regardless of CBC speed.
+    // A runnable task prevents paused time auto-advancing during HTTP I/O.
+    tokio::time::pause();
+    let hold_clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let mut sent = 0;
+    for _ in 0..100 {
+        let result = f
+            .call(
+                "Email/set",
+                json!({"create": {"one": {
+                    "blobId": blob, "mailboxIds": {&f.inbox:true}
+                }}}),
+            )
+            .await;
+        assert_eq!(result["created"].as_object().unwrap().len(), 1);
+        let change = notifications
+            .try_recv()
+            .expect("one store notification per commit");
+        assert_eq!(change.account_id, 1);
+        assert!(change.changed.contains_key("Email"));
+        sent += 1;
+        assert!(matches!(
+            notifications.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+    hold_clock.abort();
+    tokio::time::resume();
+    assert_eq!(sent, 100);
+    let mut count = 0;
+    while let Ok(Some((kind, _))) =
+        tokio::time::timeout(Duration::from_millis(600), events.next()).await
+    {
+        assert_eq!(kind, "state");
+        count += 1;
+    }
+    eprintln!("PUSH_BURST commits=100 notifications={sent} events={count}");
+    assert!((1..=2).contains(&count));
+
+    let mut filtered = f
+        .events("types=Mailbox,Unknown&ping=0&closeafter=state")
+        .await;
+    // Email-only changes must not leak through a Mailbox subscription.
+    let tx = &f.built.app_state.state_tx;
+    let send = |account, kind: &str| {
+        tx.send(maild::jmap::StateChange::single(
+            account,
+            kind.into(),
+            "test".into(),
+        ))
+        .unwrap();
+    };
+    send(2, "Mailbox");
+    send(1, "Unknown");
+    send(1, "Email");
+    filtered.quiet().await;
+    let created = f
+        .call(
+            "Mailbox/set",
+            json!({"create":{"push":{"name":"Push folder"}}}),
+        )
+        .await;
+    let value = filtered.state().await;
+    assert_eq!(value, json!({"Mailbox":created["newState"]}));
+    assert!(filtered.next().await.is_none());
+}
+
+#[tokio::test]
+async fn push_dav_put_has_one_contact_event() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let mut events = f.events("types=Contact&ping=0").await;
+    f.client
+        .put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .header("Content-Type", "text/vcard")
+        .body("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:push\r\nFN:Push Test\r\nEND:VCARD\r\n")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let changed = events.state().await;
+    assert_eq!(
+        changed["Contact"],
+        f.call("Contact/get", json!({})).await["state"]
+    );
+    assert_eq!(changed.as_object().unwrap().len(), 1);
+    events.quiet().await;
+}
+
+#[tokio::test]
+async fn session_and_download_contract() {
+    let f = Fixture::new().await;
+    let session = || {
+        f.client
+            .get(format!("{}/.well-known/jmap", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+    };
+    let s: Value = session()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for key in [
+        "capabilities",
+        "accounts",
+        "primaryAccounts",
+        "username",
+        "apiUrl",
+        "downloadUrl",
+        "uploadUrl",
+        "eventSourceUrl",
+        "state",
+    ] {
+        assert!(!s[key].is_null(), "{key}");
+    }
+    assert_eq!(s["username"], "alice@example.com");
+    let account = &s["accounts"]["1"];
+    assert_eq!(account["name"], s["username"]);
+    assert_eq!(account["isPersonal"], true);
+    assert_eq!(account["isReadOnly"], false);
+    let core = &s["capabilities"]["urn:ietf:params:jmap:core"];
+    for key in [
+        "maxSizeUpload",
+        "maxConcurrentUpload",
+        "maxSizeRequest",
+        "maxConcurrentRequests",
+        "maxCallsInRequest",
+        "maxObjectsInGet",
+        "maxObjectsInSet",
+    ] {
+        assert!(core[key].as_u64().unwrap() > 0, "{key}");
+    }
+    assert_eq!(core["collationAlgorithms"], json!([]));
+    let caps = &account["accountCapabilities"];
+    let mail = &caps["urn:ietf:params:jmap:mail"];
+    for key in [
+        "maxMailboxesPerEmail",
+        "maxMailboxDepth",
+        "maxSizeMailboxName",
+        "maxSizeAttachmentsPerEmail",
+        "emailQuerySortOptions",
+        "mayCreateTopLevelMailbox",
+    ] {
+        assert!(mail.as_object().unwrap().contains_key(key), "{key}");
+    }
+    assert_eq!(
+        mail["emailQuerySortOptions"],
+        json!(["receivedAt", "subject", "from"])
+    );
+    assert_eq!(
+        caps["urn:ietf:params:jmap:submission"],
+        json!({"maxDelayedSend":0,"submissionExtensions":{}})
+    );
+    for level in [&s["capabilities"], caps] {
+        assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
+        assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
+        assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
+    }
+    assert!(
+        s["downloadUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("/jmap/download/{accountId}/{blobId}?name={name}&accept={type}")
+    );
+    assert!(
+        s["eventSourceUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("?types={types}&closeafter={closeafter}&ping={ping}")
+    );
+    let using: Vec<_> = s["capabilities"].as_object().unwrap().keys().collect();
+    let response: Value = f
+        .client
+        .post(format!("{}/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .json(&json!({"using":using,"methodCalls":[["Contact/get",{"accountId":"1"},"a"]]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["methodResponses"][0][0], "Contact/get");
+    assert_eq!(response["sessionState"], s["state"]);
+    let blob = f.upload("download").await;
+    let request = |path: String| {
+        f.client
+            .get(format!("{}{path}", f.url))
+            .basic_auth("alice@example.com", Some("password"))
+    };
+    let old = request(format!("/jmap/blob/{blob}")).send().await.unwrap();
+    assert_eq!(old.status(), 200);
+    assert_eq!(old.headers()["content-type"], "application/octet-stream");
+    let bytes = old.bytes().await.unwrap();
+    let new = request(format!("/jmap/download/1/{blob}"))
+        .query(&[
+            ("name", "café.txt"),
+            ("accept", "text/plain; charset=utf-8"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(new.status(), 200);
+    assert_eq!(new.headers()["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(
+        new.headers()["content-disposition"],
+        "attachment; filename*=UTF-8''caf%C3%A9.txt"
+    );
+    assert_eq!(new.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(new.headers()["content-security-policy"], "sandbox");
+    assert_eq!(new.bytes().await.unwrap(), bytes);
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[imported["created"]["a"]["id"]],"properties":["blobId"]}),
+        )
+        .await;
+    let hash = got["list"][0]["blobId"].as_str().unwrap();
+    for id in [blob.as_str(), hash] {
+        let html = request(format!("/jmap/download/1/{id}?accept=text%2Fhtml"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(html.status(), 200);
+        assert_eq!(html.headers()["content-type"], "text/html");
+        assert_eq!(html.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(html.headers()["content-security-policy"], "sandbox");
+        assert!(
+            html.headers()["content-disposition"]
+                .to_str()
+                .unwrap()
+                .starts_with("attachment;")
+        );
+    }
+    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        invalid.headers()["content-type"],
+        "application/octet-stream"
+    );
+    let foreign = request(format!("/jmap/download/2/{blob}"))
+        .send()
+        .await
+        .unwrap();
+    let unknown = request(format!("/jmap/download/1/{}", uuid::Uuid::nil()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(foreign.status(), 404);
+    assert_eq!(foreign.status(), unknown.status());
+    assert_eq!(foreign.text().await.unwrap(), unknown.text().await.unwrap());
+    f.import("state-stability").await;
+    let after: Value = session().send().await.unwrap().json().await.unwrap();
+    assert_eq!(s["state"], after["state"]);
+}
+
+#[tokio::test]
+async fn legacy_using_and_eventsource_ping_contract() {
+    let f = Fixture::new().await;
+    let response: Value = f.client.post(format!("{}/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .json(&json!({"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail","urn:ietf:params:jmap:contacts","urn:ietf:params:jmap:calendars"],"methodCalls":[["Mailbox/get",{"accountId":"1"},"a"]]}))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(response["methodResponses"][0][0], "Mailbox/get");
+    assert!(!response["sessionState"].as_str().unwrap().is_empty());
+    for ping in ["0", "", "1"] {
+        let mut response = f
+            .client
+            .get(format!(
+                "{}/jmap/eventsource?types=*&closeafter=state&ping={ping}",
+                f.url
+            ))
+            .basic_auth("alice@example.com", Some("password"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "ping={ping}");
+        let chunk = tokio::time::timeout(Duration::from_millis(1300), response.chunk()).await;
+        // Positive values below 30 seconds are now clamped by the
+        // RFC-permitted minimum; named pings are tested with paused time.
+        assert!(chunk.is_err(), "ping={ping} must not ping after one second");
+    }
+}
+
+#[tokio::test]
+async fn mailbox_names_enforce_advertised_octet_limit() {
+    let f = Fixture::new().await;
+    let boundary = format!("{}a", "é".repeat(127));
+    let long = "é".repeat(128);
+    let created = f
+        .call(
+            "Mailbox/set",
+            json!({"create":{"ok":{"name":boundary},"long":{"name":long}}}),
+        )
+        .await;
+    let id = created["created"]["ok"]["id"]
+        .as_str()
+        .expect("255-octet name accepted");
+    assert_eq!(created["notCreated"]["long"]["type"], "invalidProperties");
+    let update = f
+        .call("Mailbox/set", json!({"update":{id:{"name":long}}}))
+        .await;
+    assert_eq!(update["notUpdated"][id]["type"], "invalidProperties");
+    let update = f
+        .call(
+            "Mailbox/set",
+            json!({"update":{id:{"name":"x".repeat(255)}}}),
+        )
+        .await;
+    assert!(update["updated"].as_object().unwrap().contains_key(id));
+}
+
+#[tokio::test]
+async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() {
+    let f = Fixture::new().await;
+    // RFC 8621 sections 4.1.1, 4.1.3 and 4.1.4: all fixed Email properties.
+    let properties = [
+        "id",
+        "blobId",
+        "threadId",
+        "mailboxIds",
+        "keywords",
+        "size",
+        "receivedAt",
+        "headers",
+        "messageId",
+        "inReplyTo",
+        "references",
+        "sender",
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "replyTo",
+        "subject",
+        "sentAt",
+        "bodyStructure",
+        "bodyValues",
+        "textBody",
+        "htmlBody",
+        "attachments",
+        "hasAttachment",
+        "preview",
+    ];
+    let raw = "From: Alice <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nSubject: tree\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n--outer\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n--alt\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Language: en\r\nContent-Location: https://example.com/plain\r\n\r\nhello\r\n--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>hello</p>\r\n--alt--\r\n--outer\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=forward.eml\r\n\r\nFrom: nested@example.com\r\nSubject: nested\r\n\r\ninside\r\n--outer--\r\n";
+    let blob = f.upload_message(raw).await;
+    let imported = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let id = &imported["created"]["a"]["id"];
+    assert!(id.is_string(), "{imported}");
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":properties,
+        "fetchTextBodyValues":true,"fetchHTMLBodyValues":true}),
+        )
+        .await;
+    let row = &got["list"][0];
+    for property in properties {
+        assert!(
+            row.as_object().unwrap().contains_key(property),
+            "missing {property}: {row}"
+        );
+    }
+    let tree = &row["bodyStructure"];
+    assert_eq!(tree["type"], "multipart/mixed");
+    assert!(tree["partId"].is_null());
+    assert!(tree["blobId"].is_null());
+    assert_eq!(tree["subParts"].as_array().unwrap().len(), 2);
+    let alternative = &tree["subParts"][0];
+    assert_eq!(alternative["type"], "multipart/alternative");
+    assert!(alternative["partId"].is_null());
+    let plain = &alternative["subParts"][0];
+    assert_eq!(plain["partId"], row["textBody"][0]["partId"]);
+    assert_eq!(plain["blobId"], row["textBody"][0]["blobId"]);
+    assert_eq!(plain["size"], row["textBody"][0]["size"]);
+    assert_eq!(plain["charset"], "utf-8");
+    assert_eq!(plain["language"], json!(["en"]));
+    assert_eq!(plain["location"], "https://example.com/plain");
+    assert_eq!(plain["headers"][0]["value"], " text/plain; charset=utf-8");
+    let html = &alternative["subParts"][1];
+    assert_eq!(html["partId"], row["htmlBody"][0]["partId"]);
+    for part in [plain, html] {
+        assert!(row["bodyValues"][part["partId"].as_str().unwrap()]["value"].is_string());
+        for field in [
+            "partId",
+            "blobId",
+            "size",
+            "headers",
+            "name",
+            "type",
+            "charset",
+            "disposition",
+            "cid",
+            "language",
+            "location",
+            "subParts",
+        ] {
+            assert!(
+                part.as_object().unwrap().contains_key(field),
+                "missing {field}"
+            );
+        }
+    }
+    let embedded = &tree["subParts"][1];
+    assert_eq!(embedded["type"], "message/rfc822");
+    assert!(
+        embedded["subParts"].is_null(),
+        "embedded message must remain opaque"
+    );
+    assert_eq!(embedded["blobId"], row["attachments"][0]["blobId"]);
+    assert_eq!(row["hasAttachment"], true);
+    let only_tree = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":["id","bodyStructure"]}),
+        )
+        .await;
+    assert_eq!(only_tree["list"][0].as_object().unwrap().len(), 2);
+    assert_eq!(only_tree["list"][0]["bodyStructure"], *tree);
+}
+
+#[tokio::test]
+async fn email_get_header_contract() {
+    let f = Fixture::new().await;
+    let raw = "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.net>\r\nCc: Carol <carol@example.net>\r\nBcc: Dan <dan@example.net>\r\nReply-To: Reply <reply@example.net>\r\nSender: Agent <agent@example.net>\r\nX-Repeat: first\r\nX-Repeat: second\r\nSubject: Header contract\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello café\r\n";
+    let blob = f.upload_message(raw).await;
+    let created = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    let id = &created["created"]["a"]["id"];
+    let got = f.call("Email/get", json!({"ids":[id]})).await;
+    let email = &got["list"][0];
+    assert!(email.get("headers").is_none(), "headers are opt-in");
+    let selected = f
+        .call("Email/get", json!({"ids":[id],"properties":["headers"]}))
+        .await;
+    let headers = selected["list"][0]["headers"].as_array().unwrap();
+    assert_eq!(headers[0]["name"], "Date");
+    let repeat: Vec<_> = headers
+        .iter()
+        .filter(|h| h["name"] == "X-Repeat")
+        .map(|h| h["value"].clone())
+        .collect();
+    assert_eq!(repeat, vec![json!(" first"), json!(" second")]);
+    for (property, name, address) in [
+        ("from", "Alice Example", "alice@example.com"),
+        ("to", "Bob", "bob@example.net"),
+        ("cc", "Carol", "carol@example.net"),
+        ("bcc", "Dan", "dan@example.net"),
+        ("replyTo", "Reply", "reply@example.net"),
+        ("sender", "Agent", "agent@example.net"),
+    ] {
+        assert_eq!(
+            email[property],
+            json!([{"name":name,"email":address}]),
+            "{property}"
+        );
+        let subset = f
+            .call("Email/get", json!({"ids":[id],"properties":[property]}))
+            .await;
+        assert_eq!(subset["list"][0][property], email[property]);
+    }
+    assert_eq!(email["sentAt"], "2024-01-01T00:00:00Z");
+    assert!(email["date"].is_string());
+    assert_eq!(email["preview"], "Hello café");
+    assert_eq!(email["hasAttachment"], false);
+    let extras = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":["date","spamScore","spamVerdict"]}),
+        )
+        .await;
+    for key in ["date", "spamScore", "spamVerdict"] {
+        assert!(
+            extras["list"][0].as_object().unwrap().contains_key(key),
+            "{key}"
+        );
+    }
+    let bad = f
+        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))
+        .await;
+    assert_eq!(bad["methodResponses"][0][0], "error");
+    assert_eq!(bad["methodResponses"][0][1]["type"], "invalidArguments");
+    assert!(
+        bad["methodResponses"][0][1]["description"]
+            .as_str()
+            .unwrap()
+            .contains("bogus")
+    );
+}
+
 #[tokio::test]
 async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     use mail_parser::MimeHeaders;
@@ -140,15 +947,28 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::configured(false).await
+    }
+
+    async fn configured(imap: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = |name| dir.path().join(name).to_str().unwrap().to_owned();
+        if imap {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let key = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+            std::fs::write(path("cert.pem"), key.cert.pem()).unwrap();
+            std::fs::write(path("key.pem"), key.key_pair.serialize_pem()).unwrap();
+        }
         let cfg = Config {
             database_path: path("mail.db"),
             blob_dir: path("blobs"),
             mds_dir: path("mds"),
             spam_db_dir: Some(path("spam")),
             rule_stats_dir: Some(path("rules")),
-            smtp_inbound: None,
+            smtp_inbound: Some(maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            imap_imaps: imap.then(|| maild::config::ListenSpec::Single("127.0.0.1:0".into())),
+            tls_cert: imap.then(|| path("cert.pem")),
+            tls_key: imap.then(|| path("key.pem")),
             ..Default::default()
         };
         let built = build_runtime(

@@ -820,7 +820,8 @@ pub async fn build_runtime_with_sockets(
     .await?;
 
     // State change broadcast channel for EventSource push.
-    let (state_tx, _) = tokio::sync::broadcast::channel::<jmap::StateChange>(256);
+    let state_tx = jmap::StateChannels::default();
+    mailstore.set_push_sender(state_tx.clone());
 
     let app_state = Arc::new(jmap::AppState {
         db: database,
@@ -859,6 +860,10 @@ pub async fn build_runtime_with_sockets(
         .route(
             "/jmap/upload/{accountId}",
             axum::routing::post(jmap::blob_upload),
+        )
+        .route(
+            "/jmap/download/{accountId}/{blobId}",
+            axum::routing::get(jmap::download),
         )
         .route("/jmap/eventsource", axum::routing::get(jmap::eventsource))
         // CORS applies to the JMAP routes only (browser clients). It is
