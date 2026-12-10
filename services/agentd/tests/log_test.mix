@@ -149,6 +149,7 @@ check("accepted settings survive reopen with the latest option values", $log.ses
 -- Legacy maps lost alias ordering. Drive the actual command -> pending ->
 -- reply -> setting_result path; never manufacture the event half of the join.
 $case = require("fixtures/agentd_case.mix")
+$t = nil
 try
   $t = $case.start()
   $lh = $log.open($t.db)
@@ -158,7 +159,7 @@ try
       $number = $number + 1
       $request = "legacy-" .. to_string($number)
       $r = $case.call("agent.session.set", merge($set, {session: $t.session, id: $request}))
-      $e = $case.wait_event("setting_result", $request)
+      $e = $case.wait_event($t, "setting_result", $request)
       check("real setting result carries its command id", $r.rc == 0 and $r.v.request == $request and $e.request == $request)
     end
     $opts = $log.session_options($lh, $t.session, "codex")
@@ -166,13 +167,13 @@ try
     check("other drivers keep their option names", $log.session_options($lh, $t.session, "acp").effort != nil)
   end
   $case.call("agent.session.set", {session: $t.session, id: "legacy-refused", option: "effort", value: "refused"})
-  $case.wait_event("error", "legacy-refused")
+  $case.wait_event($t, "error", "legacy-refused")
   check("an accepted Bus command with a refused setting cannot override legacy effort", $log.session_options($lh, $t.session, "codex").reasoning_effort == "high")
   $log.session_set($lh, $t.session, {option: "reasoning_effort", value: "medium"}, "codex")
   check("the next canonical write removes the legacy alias from storage", $log.session_row($lh, $t.session).options.reasoning_effort == "medium" and $log.session_row($lh, $t.session).options.effort == nil)
   sqlclose($lh)
 finally
-  $case.stop()
+  $case.stop($t)
 end
 sqlclose($h)
 

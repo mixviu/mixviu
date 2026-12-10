@@ -11,25 +11,26 @@ fn check($name, $ok)
   print("PASS " .. $name)
 end
 
+$t = nil
 try
   $t = $case.start({FAKE_ACP_SID: "thread-token-88-"}, {
     PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted"})
   $s = $t.session
   $case.call("agent.session.prompt", {session: $s, content: "SPLITERROR", id: "split-turn"})
-  $case.wait_event("current_mode_update", "split-turn")
+  $case.wait_event($t, "current_mode_update", "split-turn")
   $r = $case.call("agent.session.set", {session: $s, option: "model", value: "busy", id: "set-token-0"})
-  $error = $case.wait_event("error", "set-token-0")
-  $case.wait_event("stop", "split-turn")
-  $chunks = filter($case.read_events(), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn")
+  $error = $case.wait_event($t, "error", "set-token-0")
+  $case.wait_event($t, "stop", "split-turn")
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn")
   check("error between deltas keeps the prefix private until the secret is complete", len($chunks) == 1 and $chunks[0].update.content.text == "[redacted]" and $error.error.code == -32602)
   check("error keeps the setting command id intact", $r.rc == 0 and $error.request == "set-token-0")
   $case.call("agent.session.set", {session: $s, option: "model", value: "ok", id: "set-token-1"})
-  $e = $case.wait_event("setting_result", "set-token-1")
+  $e = $case.wait_event($t, "setting_result", "set-token-1")
   check("setting success keeps its own id outside any active turn", $e.request == "set-token-1")
   $case.call("agent.session.prompt", {session: $s, content: "BADFRAME", id: "bad-frame"})
-  $e = $case.wait_event("protocol_error", "bad-frame")
+  $e = $case.wait_event($t, "protocol_error", "bad-frame")
   check("protocol-error marker survives the publication boundary", $e.line == "diagnostic:[redacted]")
-  $case.wait_event("stop", "bad-frame")
+  $case.wait_event($t, "stop", "bad-frame")
   $case.call("agent.session.prompt", {session: $s, content: "PERMISSION", id: "permission-turn"})
   $card = nil
   for $i = 1 to 100
@@ -39,7 +40,7 @@ try
   end
   check("permission card retains routing fields and options", $card != nil and $card.options[0].optionId == "allow" and $card.options[0].kind == "allow_once")
   $case.call("agent.permission.respond", {session: $s, request: $card.request, option: "allow"})
-  $case.wait_event("stop", "permission-turn")
+  $case.wait_event($t, "stop", "permission-turn")
   $case.call("agent.session.close", {session: $s})
   for $i = 1 to 100
     if $case.call("agent.session.read", {session: $s}).v.session.status == "ended" then break end
@@ -50,20 +51,20 @@ try
   check("private resume state keeps the original id and directories", $row.acp == "thread-token-88-1" and deep_eq($row.dirs, [$t.ws .. "/token-88-extra"]))
   sqlclose($db)
   $case.call("agent.session.resume", {session: $s})
-  $case.wait_event("resumed")
+  $case.wait_event($t, "resumed")
   $case.call("agent.session.prompt", {session: $s, content: "after resume", id: "resume-turn"})
-  $case.wait_event("stop", "resume-turn")
-  check("session whose agent id contains a secret resumes and answers", any($case.read_events(), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "resume-turn" and $e.update.content.text == "echo:after resume"))
+  $case.wait_event($t, "stop", "resume-turn")
+  check("session whose agent id contains a secret resumes and answers", any($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "resume-turn" and $e.update.content.text == "echo:after resume"))
   sleep(0.3)
   $raw = read_file($t.tmp .. "/raw-events")
-  $stored = json_encode($case.read_events())
+  $stored = json_encode($case.read_events($t))
   for each $part in ["my-provider-token", "my-provi", "ider-token"]
     check("stored and published events keep split secret private: " .. $part, not contains($raw, $part) and not contains($stored, $part))
   end
   $published = map(filter(lines($raw), fn($l) = $l != ""), fn($l) = json_parse($l))
   check("published event keeps kind, schema keys and command id", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn" and $e.update.content.text == "[redacted]") and any($published, fn($e) = $e.kind == "setting_result" and $e.request == "set-token-1"))
 finally
-  $case.stop()
+  $case.stop($t)
 end
 
 -- Waiting/ended are internal lifecycle states, not permission status.
@@ -76,19 +77,17 @@ $exit_fn = "fn session_exited" .. before(after($source, "fn session_exited"), "\
 $probe = realpath(".") .. "/.agentd-exit-" .. uuid() .. ".mix"
 try
   write_file($probe, "$a = require(" .. json_encode(realpath(dirname(realpath($0)) .. "/../scripts/lib/agent.mix")) .. ")\n" ..
-    '$S = {}; $retained = {events: []}' .. "\n" ..
-    'fn retain_event($id, $e); $retained.events = concat($retained.events, [$e]); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
-    'fn probe_exit($status)
-      $retained.events = []
+    '$S = {}; $retained = []' .. "\n" ..
+    'fn retain_event($id, $e); global $retained; push($retained, $e); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
+    '$status = args()[0]
       $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "exit-0", update: {content: {text: "hello my-prov"}}}, ["my-provider-token"])
       $S.sessions = {probe: {status: $status, redaction: $r.pending, secrets: ["my-provider-token"]}}
       session_exited("probe", 0, nil, nil)
       session_exited("probe", 0, nil, nil)
-      return $retained.events
-    end')
-  $exit_probe = require($probe)
+      print(json_encode($retained))')
+  $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
   for each $status in ["waiting", "ended"]
-    $events = $exit_probe.probe_exit($status)
+    $events = json_parse(run_argv_must([$mix, $probe, $status]))
     check("exit flushes held text once while " .. $status, len($events) == 1 and $events[0].update.content.text == "my-prov" and $events[0].request == "exit-0")
   end
 finally

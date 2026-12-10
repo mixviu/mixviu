@@ -4,7 +4,6 @@ $pb = require("../../../../tests/lib/private_bus.mix")
 $bins = require("../../../../tests/lib/binaries.mix")
 $root = realpath(".")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
-$T = {}
 
 fn call($command, $body)
   send agent $command body=json_encode($body) timeout=10
@@ -15,47 +14,43 @@ fn call($command, $body)
   return {rc: $rc, v: $v}
 end
 
-fn read_events()
-  return call("agent.session.read", {session: $T.session, since: 0}).v.events ?? []
+fn read_events($t)
+  return call("agent.session.read", {session: $t.session, since: 0}).v.events ?? []
 end
 
-fn wait_event($kind, $request = nil)
+fn wait_event($t, $kind, $request = nil)
   for $i = 1 to 100
-    $events = filter(read_events(), fn($e) = $e.kind == $kind and ($request == nil or $e.request == $request))
+    $events = filter(read_events($t), fn($e) = $e.kind == $kind and ($request == nil or $e.request == $request))
     if len($events) > 0 then return $events[len($events) - 1] end
     sleep(0.1)
   end
   raise("TEST", "missing " .. $kind .. " request=" .. to_string($request))
 end
 
-fn citizen($script, $name, $env)
-  $pid = spawn([$mix, "--serve", $root .. "/" .. $script, "--name", $name],
-    {detach: true, env: $env, stdout: {file: $T.tmp .. "/" .. $name .. ".log", append: true}, stderr: "stdout"})
-  $T.pids = concat($T.pids, [$pid])
+fn citizen($t, $script, $name, $env)
+  return spawn([$mix, "--serve", $root .. "/" .. $script, "--name", $name],
+    {detach: true, env: $env, stdout: {file: $t.tmp .. "/" .. $name .. ".log", append: true}, stderr: "stdout"})
 end
 
 fn start($child_env = {}, $secrets = {})
   $tmp = env("TMPDIR", "/tmp") .. "/agentd-case-" .. uuid()
-  $T.tmp = $tmp
-  $T.private = $root .. "/.agentd-case-" .. uuid()
-  $T.pids = []
-  $T.bus = nil
-  $T.ws = $tmp .. "/token-88"
-  $T.db = $tmp .. "/sessions.db"
-  mkdir($T.ws .. "/token-88-extra", {parents: true})
-  mkdir($T.private)
-  chmod($T.private, 0o700)
-  write_file($T.private .. "/env.conf.mix", data_encode($secrets))
-  chmod($T.private .. "/env.conf.mix", 0o600)
-  $T.bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-case", noded: $bins.binary("noded")})
-  $env = merge($pb.client_env($T.bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
+  $t = {tmp: $tmp, private: $root .. "/.agentd-case-" .. uuid(), pids: [], bus: nil,
+    ws: $tmp .. "/token-88", db: $tmp .. "/sessions.db"}
+  try
+  mkdir($t.ws .. "/token-88-extra", {parents: true})
+  mkdir($t.private)
+  chmod($t.private, 0o700)
+  write_file($t.private .. "/env.conf.mix", data_encode($secrets))
+  chmod($t.private .. "/env.conf.mix", 0o600)
+  $t.bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-case", noded: $bins.binary("noded")})
+  $env = merge($pb.client_env($t.bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
   $conf = {agents: {fake: {argv: [$mix, $root .. "/services/agentd/tests/fixtures/fake_acp_agent.mix", "resume"],
-    roots: [$T.ws], env: $child_env, env_file: $T.private .. "/env.conf.mix"}}}
+    roots: [$t.ws], env: $child_env, env_file: $t.private .. "/env.conf.mix"}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
-  citizen("services/agentd/tests/fixtures/agent_listener.mix", "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events", AGENT_RAW_EVENTS: $tmp .. "/raw-events"}))
-  citizen("services/notifyd/scripts/notifyd.mix", "notify", $env)
-  citizen("services/agentd/scripts/agentd.mix", "agent", merge($env, {
-    MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix", MIX_AGENTD_DB: $T.db, MIX_AGENTD_MCP_EXE: "/bin/true"}))
+  $t.pids = concat($t.pids, [citizen($t, "services/agentd/tests/fixtures/agent_listener.mix", "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events", AGENT_RAW_EVENTS: $tmp .. "/raw-events"}))])
+  $t.pids = concat($t.pids, [citizen($t, "services/notifyd/scripts/notifyd.mix", "notify", $env)])
+  $t.pids = concat($t.pids, [citizen($t, "services/agentd/scripts/agentd.mix", "agent", merge($env, {
+    MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix", MIX_AGENTD_DB: $t.db, MIX_AGENTD_MCP_EXE: "/bin/true"}))])
   $up = false
   for $i = 1 to 80
     if call("agent.agents", {}).rc == 0 then $up = true; break end
@@ -63,17 +58,21 @@ fn start($child_env = {}, $secrets = {})
   end
   if not $up then raise("TEST", "agentd did not start: " .. $tmp) end
   sleep(3)
-  $T.session = call("agent.session.new", {agent: "fake", cwd: $T.ws, additional_dirs: [$T.ws .. "/token-88-extra"]}).v.session
-  wait_event("ready")
-  return $T
+  $t.session = call("agent.session.new", {agent: "fake", cwd: $t.ws, additional_dirs: [$t.ws .. "/token-88-extra"]}).v.session
+  wait_event($t, "ready")
+  return $t
+  catch $m
+    stop($t)
+    raise("TEST", $m)
+  end
 end
 
-fn stop()
-  if $T.tmp == nil then return end
-  for each $pid in $T.pids
+fn stop($t)
+  if $t == nil then return end
+  for each $pid in $t.pids
     try kill($pid, 15) catch $m end
   end
-  if $T.bus != nil then $pb.stop($T.bus) end
-  remove_dir($T.private)
-  remove_dir($T.tmp)
+  if $t.bus != nil then $pb.stop($t.bus) end
+  if is_dir($t.private) then remove_dir($t.private) end
+  if is_dir($t.tmp) then remove_dir($t.tmp) end
 end
