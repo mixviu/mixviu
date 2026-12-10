@@ -5,6 +5,9 @@
 --
 --   mix tools/ci/test_pool.mix [--jobs N] [--serial FILE]
 --       [--quarantine-out PATH] -- CARGO_TEST_ARGS...
+--       [--binaries FILE]: JSON array of PKG/TARGET identities to replay;
+--       @doc-tests and @quarantine select those independent pool components.
+--       Cargo still records the full selection to verify binary identities.
 --   mix tools/ci/test_pool.mix --explain-retry-scope
 -- Reads real Cargo metadata and TEST_POOL_CHANGED_PATHS_FILE, prints the
 -- touched packages and unknown outside path as JSON, then exits without tests.
@@ -76,7 +79,7 @@
 -- when the report already holds an entry (one retry per run, shared by
 -- every step that uses the same report).
 
-$o = getopt(args(), {jobs: {arg: true}, serial: {arg: true}, "quarantine-out": {arg: true}, "explain-retry-scope": {}})
+$o = getopt(args(), {jobs: {arg: true}, serial: {arg: true}, binaries: {arg: true}, "quarantine-out": {arg: true}, "explain-retry-scope": {}})
 if len($o.errors) > 0 or (len($o.rest) == 0 and not $o.opts["explain-retry-scope"]) then
   eprint("usage: mix tools/ci/test_pool.mix [--jobs N] [--serial FILE] [--quarantine-out PATH] -- CARGO_TEST_ARGS...")
   exit(64)
@@ -98,6 +101,16 @@ if $jobs == nil or $jobs < 1 or $jobs != floor($jobs) then
   exit(64)
 end
 $cargo_args = $o.rest
+$evidence = require("evidence.mix")
+$evidence_out = env("CI_EVIDENCE_OUT", "")
+$evidence_step = env("CI_EVIDENCE_STEP", "")
+$evidence_run = env("CI_EVIDENCE_RUN", "")
+-- Only ci.mix's pool invocations write evidence, never nested fixture pools.
+if $evidence_step == "" or env("CI_EVIDENCE_POOL", "") != "1" then $evidence_out = "" end
+$selection = if $o.opts.binaries != nil then json_parse(read_file($o.opts.binaries)) else nil end
+if $selection != nil and (type($selection) != "list" or len(unique($selection)) != len($selection)) then
+  raise("TEST_POOL", "--binaries needs a JSON array of unique PKG/TARGET names")
+end
 
 -- Refuse what the pool cannot reproduce faithfully, up front.
 fn refuse($why)
@@ -188,8 +201,18 @@ write_file($rec, "")
 chmod($rec, 0o600)
 
 fn run_spec($jobs)
-  return map($jobs, fn($j) = {argv: $j.argv, env: $j.env, clear_env: true, cwd: $j.cwd,
-    timeout: $j.timeout, max_output: $j.max_output, stdout: $j.stdout, stderr: $j.stderr})
+  return map($jobs, fn($j) = {argv: (if $evidence_out == "" then $j.argv else concat(
+      [$mix_exe, path_join(dirname($recorder), "binary_run.mix"), $evidence_out, $evidence_step, $j.key, $evidence_run, env("CI_RECOVERY", "")], $j.argv) end),
+    env: $j.env, clear_env: true, cwd: $j.cwd,
+    timeout: $j.timeout + 60, max_output: $j.max_output, stdout: $j.stdout, stderr: $j.stderr})
+end
+fn selected($key)
+  return $selection == nil or contains($selection, $key)
+end
+fn component_result($key, $argv, $r)
+  if $evidence_out != "" then
+    $evidence.binary($evidence_out, $evidence_step, $evidence.entry($key, $argv, $r, $evidence_run, env("CI_RECOVERY", "") == "1"))
+  end
 end
 fn strip_escapes($l)
   return re_replace($l, "\\x1b\\[[0-9;]*m", "")
@@ -250,6 +273,7 @@ try
   $quarantine_matched = {}
   $matched = {}
   $selected_pkgs = {}
+  $base_keys = map($runs, fn($r) = ($r.env.CARGO_PKG_NAME ?? "?") .. "/" .. re_replace(basename($r.argv[0]), "-[0-9a-f]{16}$", ""))
   for $i = 0 to len($runs) - 1
     $r = $runs[$i]
     $e = $r.env
@@ -258,12 +282,20 @@ try
     for $k in keys($e)
       -- Nor are the retry controls: a retry-enabled run must give each test
       -- binary the same environment as a strict one.
-      if $k != $runner_var and $k != "TEST_POOL_RETRY_REPORT" and $k != "TEST_POOL_CHANGED_PATHS_FILE" then $env[$k] = $e[$k] end
+      if $k != $runner_var and $k != "TEST_POOL_RETRY_REPORT" and $k != "TEST_POOL_CHANGED_PATHS_FILE" and not starts_with($k, "CI_EVIDENCE_") and $k != "CI_RECOVERY" then $env[$k] = $e[$k] end
     end
     $pkg = $env.CARGO_PKG_NAME ?? "?"
     $selected_pkgs[$pkg] = true
     $target = re_replace(basename($r.argv[0]), "-[0-9a-f]{16}$", "")
-    $key = $pkg .. "/" .. $target
+    $policy_key = $pkg .. "/" .. $target
+    $key = $policy_key
+    -- Cargo permits a library, binary and integration test with the same
+    -- target name. Preserve the policy key; qualify evidence with Cargo's
+    -- source label only when that name would otherwise be ambiguous.
+    if len(filter($base_keys, fn($k) = $k == $policy_key)) > 1 then
+      $source = re_replace($labels[$i], " \\([^()]+\\)$", "")
+      $key = $key .. "@" .. replace(replace($source, " ", ":"), "/", ":")
+    end
     -- Values travel in the environment block, never in argv (argv is world
     -- readable in /proc/PID/cmdline and recorded values can be tokens).
     -- Mix's env option with clear_env sets cargo's environment exactly; it
@@ -287,10 +319,10 @@ try
             stdout: "capture", stderr: "stdout", label: $labels[$i], key: $key}
     $job.executable = if len($odd) == 0 then [$r.argv[0]] else concat(concat(["env", "--"], $odd), [$r.argv[0]]) end
     $prepared = $quarantine.prepare($job, $quarantined, $pkg, $target, $today)
-    $quarantine_matched[$key] = true
+    $quarantine_matched[$policy_key] = true
     $job = $prepared.strict
     if len(filter($serial, fn($s) = $s.package == $pkg and $s.target == $target)) > 0 then
-      $matched[$key] = true
+      $matched[$policy_key] = true
       push($alone, $job)
       $alone_quarantined = concat($alone_quarantined, $prepared.isolated)
     else
@@ -320,6 +352,16 @@ try
   end
 
   -- 2-3. Replay: the pool, then the serial list one at a time.
+  $expected = concat(map($pool, fn($j) = $j.key), map($alone, fn($j) = $j.key))
+  if $has_doc then push($expected, "@doc-tests") end
+  $isolated = concat($pool_quarantined, $alone_quarantined)
+  if len($isolated) > 0 then push($expected, "@quarantine") end
+  if len(unique($expected)) != len($expected) then refuse("duplicate PKG/TARGET identity") end
+  if $selection != nil and any($selection, fn($k) = not contains($expected, $k)) then refuse("--binaries names an unknown binary") end
+  if $evidence_out != "" then $evidence.pool_plan($evidence_out, $evidence_step, $expected) end
+  $pool = filter($pool, fn($j) = selected($j.key))
+  $alone = filter($alone, fn($j) = selected($j.key))
+  if not selected("@quarantine") then $pool_quarantined = []; $alone_quarantined = [] end
   $t_run = monotonic()
   $pool_rs = run_parallel(run_spec($pool), {max: $jobs})
   $quarantine_records = $quarantine.replay($pool_quarantined)
@@ -328,6 +370,17 @@ try
   $alone_rs = run_parallel(run_spec($alone), {max: 1})
   $quarantine_records = concat($quarantine_records, $quarantine.replay($alone_quarantined))
   $alone_s = monotonic() - $t_alone
+  if len($isolated) > 0 and selected("@quarantine") then
+    if $evidence_out != "" then
+      $entry = $evidence.entry("@quarantine", map($isolated, fn($j) = $j.argv),
+        {ok: true, exit_code: 0, duration_ms: ($pool_s + $alone_s) * 1000}, $evidence_run, env("CI_RECOVERY", "") == "1")
+      $entry.records = $quarantine_records
+      $evidence.binary($evidence_out, $evidence_step, $entry)
+    end
+  elif len($isolated) > 0 and $evidence_out != "" then
+    $prior = json_parse(read_file($evidence_out)).pools[$evidence_step].entries
+    $quarantine_records = filter($prior, fn($entry) = $entry.name == "@quarantine")[0].records
+  end
 
   $all = concat($pool, $alone)
   $rs = concat($pool_rs, $alone_rs)
@@ -338,6 +391,7 @@ try
     $j = $all[$i]
     $r = $rs[$i]
     print("     Running " .. json_encode($j.label))
+    if env("CI_RECOVERY", "") == "1" then print("RECOVERY BINARY " .. $j.key) end
     $quarantine.child_output($r.stdout)
     if $r.stdout_truncated then print("::warning::" .. $j.key .. ": output over 64 MB was truncated in this log") end
     -- `ok` is false for a non-zero exit, a timeout (even when the leader
@@ -351,8 +405,10 @@ try
   end
   -- 4. Doc-tests, after the binaries, without a runner, as under cargo.
   $t_doc = monotonic()
-  if $has_doc then
-    $d = run_argv(concat(["cargo", "test", "--doc", "--no-fail-fast"], $cargo_args), {timeout: 7200, stderr: "stdout", max_output: 64000000})
+  if $has_doc and selected("@doc-tests") then
+    $doc_argv = concat(["cargo", "test", "--doc", "--no-fail-fast"], $cargo_args)
+    $d = run_argv($doc_argv, {timeout: 7200, stderr: "stdout", max_output: 64000000})
+    component_result("@doc-tests", $doc_argv, $d)
     $quarantine.child_output($d.stdout)
     if not $d.ok then
       push($failed, "doc-tests (cargo test --doc rc " .. to_string($d.exit_code ?? 124) .. (if $d.timed_out then ", timed out" else "" end) .. ")")

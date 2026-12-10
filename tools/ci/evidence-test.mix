@@ -1,0 +1,60 @@
+-- Pure manifest contracts and atomic JSON round trip; no Cargo, under 5 s.
+$e = require("evidence.mix")
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+fn refuses($call, $why)
+  $refused = false
+  try $call() catch $error $refused = true end
+  check($refused, $why)
+end
+$pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rust", features: ["test-hooks"],
+  fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker", recipe: ["a", "b"], retry_budget: "absent"}
+$names = ["a", "b"]
+$one = {id: "one", recovery: false}
+$two = {id: "two", recovery: true}
+$m = $e.fresh($pins, $names, $one)
+$pass = $e.entry("a", ["true"], {ok: true, exit_code: 0, duration_ms: 12}, "one", false)
+$fail = $e.entry("b", ["false"], {ok: false, exit_code: 1, duration_ms: 17}, "one", false)
+$m.steps = [$pass, $fail]
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/evidence-test-XXXXXX"]))
+try
+  $path = $tmp .. "/manifest.json"
+  $e.save($path, $m)
+  check(deep_eq(json_parse(read_file($path)), $m), "manifest round trip")
+  check(trim(run_argv_must(["stat", "-c", "%a", $path])) == "600", "private manifest")
+  for $field in keys($pins)
+    $bad = $pins
+    $bad[$field] = "different"
+    refuses(fn() = $e.resume($m, $bad, $names, $two), "accepted mismatch: " .. $field)
+  end
+  $next = $e.resume($m, $pins, $names, $two)
+  refuses(fn() = $e.resume($next, $pins, $names, {id: "three"}), "second resume accepted")
+  $recovered = $e.entry("b", ["false"], {ok: true, exit_code: 0, duration_ms: 9}, "two", true)
+  $next.steps = $e.merge_entry($next.steps, $recovered)
+  check($e.check_manifest($next, $names, true), "merged manifest incomplete")
+  check(deep_eq(filter($next.steps, fn($s) = $s.name == "a")[0], $pass), "passed evidence changed")
+  check($next.steps[1].run == "two" and $next.steps[1].recovery and deep_eq($next.steps[1].previous, $fail), "recovery history lost")
+  refuses(fn() = $e.merge_entry($next.steps, $pass), "passed entry re-proved")
+  $bad = $next
+  $bad.steps = [$pass]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "missing step accepted")
+  $bad.steps = [$pass, $pass, $recovered]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "duplicate step accepted")
+  $e.save($path, $next)
+  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"])
+  $e.binary($path, "a", $e.entry("pkg/lib", ["bin"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
+  check(len(json_parse(read_file($path)).pools.a.entries) == 1, "incremental binary result missing")
+  $incomplete = json_parse(read_file($path))
+  refuses(fn() = $e.check_manifest($incomplete, $names, true), "incomplete pool accepted")
+  $incomplete.pools.a.entries = push($incomplete.pools.a.entries, $incomplete.pools.a.entries[0])
+  refuses(fn() = $e.check_manifest($incomplete, $names), "duplicate pool binary accepted")
+  $zero = $e.entry("zero", [], {ok: false, exit_code: 0, duration_ms: 1}, "one", false)
+  check($zero.rc != 0 and $zero.result == "failed", "failed process with leader rc0 passed")
+  $e.save($path, $m)
+  $e.locked($path, fn($input) = $e.resume($input, $pins, $names, $two))
+  refuses(fn() = $e.locked($path, fn($input) = $e.resume($input, $pins, $names, {id: "three"})), "original manifest reusable after claim")
+  print("evidence contracts: PASS")
+finally
+  remove_dir($tmp)
+end

@@ -1,0 +1,159 @@
+-- Version 1 gate evidence. Writers serialise atomic replacements through flock.
+fn refuse($why) raise("CI_EVIDENCE", $why) end
+
+fn save($path, $value)
+  $temp = $path .. ".tmp-" .. to_string(pid())
+  write_file($temp, json_encode($value) .. "\n")
+  chmod($temp, 0o600)
+  rename($temp, $path)
+end
+
+fn locked($path, $change)
+  if not flock($path .. ".lock", {wait: 30}) then refuse("evidence writer lock busy") end
+  try
+    $m = json_parse(read_file($path))
+    $m = $change($m)
+    save($path, $m)
+    return $m
+  finally
+    funlock($path .. ".lock")
+  end
+end
+
+fn assert_pins($old, $now)
+  for $field in ["candidate", "tree", "tools", "toolchain", "features", "fixtures", "environment", "worker", "recipe", "retry_budget"]
+    if not deep_eq($old[$field], $now[$field]) then refuse("resume pin mismatch: " .. $field) end
+  end
+end
+
+fn check_manifest($m, $names, $complete = false)
+  if $m.schema != 1 then refuse("unknown manifest schema") end
+  if not deep_eq($m.expected, $names) then refuse("step list mismatch") end
+  $seen = {}
+  for $e in $m.steps
+    if not contains($names, $e.name) or has_key($seen, $e.name) then refuse("unknown or duplicate step: " .. $e.name) end
+    $seen[$e.name] = true
+    if not contains(map($m.runs, fn($r) = $r.id), $e.run) then refuse("unknown proving run") end
+    if $complete and ($e.result != "passed" or $e.rc != 0) then refuse("failed step: " .. $e.name) end
+  end
+  if $complete and len($seen) != len($names) then refuse("incomplete manifest") end
+  for $name in keys($m.pools)
+    if not contains($names, $name) then refuse("unknown pool step") end
+    $pool = $m.pools[$name]
+    if len(unique($pool.expected)) != len($pool.expected) then refuse("duplicate expected binary") end
+    $seen_bins = {}
+    for $entry in $pool.entries
+      if not contains($pool.expected, $entry.name) or has_key($seen_bins, $entry.name) then refuse("unknown or duplicate binary") end
+      $seen_bins[$entry.name] = true
+      if not contains(map($m.runs, fn($r) = $r.id), $entry.run) then refuse("unknown binary proving run") end
+      if $complete and ($entry.result != "passed" or $entry.rc != 0) then refuse("failed binary: " .. $entry.name) end
+    end
+    if $complete and len($seen_bins) != len($pool.expected) then refuse("incomplete pool: " .. $name) end
+  end
+  return true
+end
+
+fn fresh($pins, $names, $run)
+  return {schema: 1, pins: $pins, expected: $names, steps: [], pools: {}, runs: [$run], resume_count: 0, verdict: "incomplete"}
+end
+
+fn resume($m, $pins, $names, $run)
+  check_manifest($m, $names)
+  assert_pins($m.pins, $pins)
+  if $m.resume_count != 0 then refuse("one resume already used for this candidate") end
+  $m.resume_count = 1
+  $m.runs = push($m.runs, $run)
+  $m.verdict = "incomplete"
+  return $m
+end
+
+fn passed($entries, $name)
+  return any($entries, fn($e) = $e.name == $name and $e.result == "passed" and $e.rc == 0)
+end
+
+fn merge_entry($entries, $entry)
+  $prior = filter($entries, fn($e) = $e.name == $entry.name)
+  if len($prior) > 1 then refuse("duplicate entry: " .. $entry.name) end
+  if len($prior) == 1 then
+    if $prior[0].result == "passed" then refuse("passed entry cannot be re-proved: " .. $entry.name) end
+    $entry.previous = $prior[0]
+  end
+  return concat(filter($entries, fn($e) = $e.name != $entry.name), [$entry])
+end
+
+fn entry($name, $argv, $r, $run, $recovery)
+  $ok = $r.ok and not ($r.stdout_truncated ?? false)
+  return {name: $name, command: $argv, rc: (if $ok then 0 elif $r.exit_code == 0 then 1 else $r.exit_code ?? 124 end),
+    result: (if $ok then "passed" else "failed" end), duration_ms: $r.duration_ms,
+    run: $run, recovery: $recovery, attempts: $r.attempts ?? []}
+end
+
+fn record_step($path, $entry)
+  return locked($path, fn($m);
+    $m.steps = merge_entry($m.steps, $entry);
+    return $m;
+  end)
+end
+
+fn pool_plan($path, $name, $keys)
+  return locked($path, fn($m);
+    if has_key($m.pools, $name) then;
+      if not deep_eq($m.pools[$name].expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
+    else;
+      $m.pools[$name] = {expected: $keys, entries: []};
+    end;
+    return $m;
+  end)
+end
+
+fn binary($path, $name, $entry)
+  return locked($path, fn($m);
+    if not contains($m.pools[$name].expected, $entry.name) then refuse("unknown pool binary") end;
+    $m.pools[$name].entries = merge_entry($m.pools[$name].entries, $entry);
+    return $m;
+  end)
+end
+
+fn file_identity($path)
+  if not is_file($path) then return "absent" end
+  return split(trim(run_argv_must(["sha256sum", "--", $path])), " ")[0]
+end
+
+fn fixtures($mix = "")
+  $out = {}
+  for $p in ["target/release/viud", "target/debug/viud", "target/debug/viu", "target/debug/mix", "target/debug/mixd", "target/debug/noded", "target/debug/settingsd"]
+    $out[$p] = file_identity($p)
+  end
+  if $mix != "" then $out.selected_mix = file_identity($mix) end
+  for $v in load_data("etc/env.conf.mix").vars
+    if ends_with($v.name, "_EXE") and env($v.name, "") != "" then $out[$v.name] = file_identity(env($v.name)) end
+  end
+  $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
+  $files = if is_dir($vectors) then sort(glob($vectors .. "/**/*")) else [] end
+  for $p in $files
+    if is_file($p) then $out[replace($p, $vectors, "opus-vectors")] = file_identity($p) end
+  end
+  return $out
+end
+
+fn pins($recipe, $mix = "")
+  if not run_argv(["git", "diff", "--quiet", "HEAD", "--"]).ok then refuse("candidate has tracked changes") end
+  $environment = {}
+  $names = concat(map(load_data("etc/env.conf.mix").vars, fn($v) = $v.name),
+    ["PATH", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTFMT", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "TEST_POOL_JOBS", "RUST_TEST_THREADS", "GITHUB_ACTIONS", "TEST_POOL_RETRY_REPORT", "TEST_POOL_CHANGED_PATHS_FILE", "TMPDIR"])
+  for $name in sort(unique($names))
+    $environment[$name] = hash_sha256(env($name, ""))
+  end
+  $paths = env("TEST_POOL_CHANGED_PATHS_FILE", "")
+  $environment.changed_paths = file_identity($paths)
+  $tools = run_argv_must(["git", "ls-tree", "-r", "HEAD", "--", "tools/ci.mix", "tools/ci"])
+  return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
+    tools: hash_sha256($tools), toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe"))},
+    features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixtures($mix), environment: $environment,
+    worker: {hostname: trim(run_argv_must(["hostname"])), cwd: realpath(".")}, recipe: $recipe,
+    retry_budget: file_identity(env("TEST_POOL_RETRY_REPORT", ""))}
+end
+
+{save: save, locked: locked, check_manifest: check_manifest, assert_pins: assert_pins, fresh: fresh, resume: resume,
+ passed: passed, merge_entry: merge_entry, entry: entry, record_step: record_step, pool_plan: pool_plan, binary: binary,
+ pins: pins, fixtures: fixtures, file_identity: file_identity}

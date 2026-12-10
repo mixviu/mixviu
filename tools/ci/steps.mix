@@ -37,6 +37,7 @@ fn setup($argv)
 end
 
 fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
+  $started = monotonic()
   $label = join($argv, " ")
   print("::group::" .. $label)
   -- Suppress retries in a later pool after any earlier failed step. Passing
@@ -44,9 +45,9 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
   $child_env = $environment
   if len($state.failed) > 0 then $child_env.TEST_POOL_RETRY_REPORT = "" end
   $first = run_argv($argv, {timeout: $timeout, max_output: 256000000, stderr: "stdout", env: $child_env})
-  $state.last = {exit_code: $first.exit_code, duration_ms: $first.duration_ms}
   print($first.stdout)
   $passed = $first.ok and not $first.stdout_truncated
+  $attempts = [{command: $argv, rc: $first.exit_code, duration_ms: $first.duration_ms}]
   if not $passed and $capture != nil and len($state.failed) == 0 and env("GITHUB_ACTIONS") != "true" and env("TEST_POOL_RETRY_REPORT", "") != "" then
     try
       $report = env("TEST_POOL_RETRY_REPORT")
@@ -55,6 +56,7 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
       $name = capture_candidate($first, $policy, $report, len($state.failed) > 0)
       if $name != nil then
         $again = run_argv(capture_argv($capture, $name), {timeout: 14400, max_output: 64000000, stderr: "stdout", env: $child_env})
+        push($attempts, {command: capture_argv($capture, $name), rc: $again.exit_code, duration_ms: $again.duration_ms})
         $q.child_output($again.stdout)
         -- A typo/filter mismatch or ignored test may exit zero with no pass.
         if $q.classification($again) == "pass" then
@@ -68,11 +70,12 @@ fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
     end
   end
   print("::endgroup::")
+  $state.last = {ok: $passed, exit_code: (if $passed then 0 else $first.exit_code ?? 124 end), duration_ms: (monotonic() - $started) * 1000, attempts: $attempts}
   if not $passed then
     $tests = failed_tests($first.stdout)
     $state.failed = push($state.failed, {label: $label, tests: $tests, rc: $first.exit_code ?? 124})
     print("::error::step failed (rc " .. to_string($first.exit_code ?? 124) .. "): " .. $label)
-    $state.fatal = setup($argv)
+    $state.fatal = setup($argv) or (contains($argv, "mix-hygiene") and $first.exit_code == 70)
   end
   return $state
 end
