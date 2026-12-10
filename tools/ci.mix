@@ -204,14 +204,15 @@ fn stage_scenes_smoke()
   end
 end
 
--- Delta stage (hub delta gate, Mark and Fable 2026-12-11): a day fixup to a
--- tree that already passed `all` against this same main. --changed FILE lists
--- every path that differs from that tree (deletions and both rename sides).
--- The caller refuses Rust, Cargo, toolchain and tools/ changes before it
--- gets here; this stage refuses what it cannot map, then runs the Mix
--- checks, the selected packages' tests (as the test stage runs them), the
--- Mix services, every standalone Mix test, stage-smoke, env-registry and the
--- lint ratchet. Exit 3 = not eligible (run `all` instead), 1 = red.
+-- Delta stage: the fast gate that decides merges (Mark, 2026-12-11; hub
+-- _decisions/2026-12-11-fast-gate-green-gold.md). --changed FILE lists every
+-- path that differs from main (deletions and both rename sides). The caller
+-- sends Cargo, toolchain, lint/deny config, tools/ and .github/ changes to
+-- `all`; this stage refuses what it cannot map (unknown paths select more,
+-- never fewer), then runs scenes-smoke, env-registry, the Mix checks, fmt and
+-- clippy of the selection when Rust changed, the selected packages' tests (as
+-- the test stage runs them), the Mix services, every standalone Mix test,
+-- stage-smoke and the lint ratchet. Exit 3 = not eligible (run `all`), 1 = red.
 $DELTA_ALWAYS = ["logging", "paths"]
 fn stage_delta($mix)
   $file = $o.opts.changed ?? ""
@@ -259,6 +260,15 @@ fn stage_delta($mix)
   stage_scenes_smoke()
   stage_env_registry()
   stage_mix_hygiene()
+  -- Rust changed: check the whole tree's format (cheap) and lint the selection.
+  if len(filter($paths, fn($p) = ends_with($p, ".rs"))) > 0 then
+    stage_fmt()
+    $clippy = ["cargo", "clippy", "--locked", "--all-targets"]
+    for $p in $pkgs
+      $clippy = concat($clippy, ["-p", $p])
+    end
+    run_step($clippy)
+  end
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
   ensure_mix($mix)
   $abs = realpath($mix)
