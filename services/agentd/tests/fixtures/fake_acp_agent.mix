@@ -27,6 +27,7 @@
 --   stubborn  ignore stdin EOF (keep running), as Gemini CLI does
 -- Modes combine with commas (refuse,stubborn).
 $modes = if len(args()) > 0 then split(args()[0], ",") else [] end
+$metadata = json_parse(env("FAKE_ACP_METADATA", "{}"))
 $sessions = {}
 $next_id = 900
 $config = {}
@@ -97,8 +98,8 @@ loop
         text($sid, "old history")
         update($sid, {sessionUpdate: "current_mode_update", currentModeId: "plan"})
       end
-      out({id: $m.id, result: {modes: {currentModeId: "plan",
-        availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}})
+      out({id: $m.id, result: merge({modes: {currentModeId: "plan",
+        availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}, $metadata)})
       -- Gemini CLI replays after its answer as well: so does this fake.
       if $m.method == "session/load" then
         sleep(0.3)
@@ -108,8 +109,8 @@ loop
   elif $m.method == "session/new" then
     $sid = env("FAKE_ACP_SID", "fake-") .. to_string(len(keys($sessions)) + 1)
     $sessions[$sid] = {mcp: session_mcp($m.params), cwd: $m.params.cwd, mcp_names: map($m.params.mcpServers ?? [], fn($s) = $s.name)}
-    out({id: $m.id, result: {sessionId: $sid, modes: {currentModeId: "default",
-      availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}})
+    out({id: $m.id, result: merge({sessionId: $sid, modes: {currentModeId: "default",
+      availableModes: [{id: "default", name: "Default"}, {id: "plan", name: "Plan"}]}}, $metadata)})
   elif $m.method == "session/prompt" then
     $sid = $m.params.sessionId
     $t = prompt_text($m.params)
@@ -275,7 +276,7 @@ loop
   elif $m.method == "session/set_config_option" then
     if starts_with(to_string($m.params.value), "slow-") then sleep(1) end
     $config[$m.params.configId] = $m.params.value
-    $set_reply = {id: $m.id, result: {configOptions: []}}
+    $set_reply = {id: $m.id, result: {configOptions: $metadata.configOptions ?? []}}
   elif $m.method == "session/set_mode" then
     update($m.params.sessionId, {sessionUpdate: "current_mode_update", currentModeId: $m.params.modeId})
     $set_reply = {id: $m.id, result: {}}

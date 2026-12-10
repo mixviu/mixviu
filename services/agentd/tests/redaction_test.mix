@@ -11,10 +11,44 @@ fn check($name, $ok)
   print("PASS " .. $name)
 end
 
+fn check_metadata($source, $events, $expected)
+  for each $kind in ["ready", "resumed", "setting_result", "config_option_update"]
+    $found = filter($events, fn($e) = $e.kind == $kind)
+    check($source .. " includes " .. $kind, len($found) > 0)
+    for each $e in $found
+      if $kind == "setting_result" then
+        $actual = {configOptions: $e.result.configOptions}
+        $want = {configOptions: $expected.configOptions}
+      elif $kind == "config_option_update" then
+        $actual = {configOptions: $e.update.configOptions}
+        $want = {configOptions: $expected.configOptions}
+      else
+        $actual = {modes: $e.modes, models: $e.models, configOptions: $e.config_options}
+        $want = $expected
+      end
+      check($source .. " " .. $kind .. " preserves identifiers and scrubs names/descriptions", deep_eq($actual, $want))
+    end
+  end
+end
+
+$model = "claude-opus-5-5"
+$metadata = {
+  modes: {currentModeId: "acceptEdits", availableModes: [{id: "acceptEdits", name: "acceptEdits", description: $model}]},
+  models: {currentModelId: $model, availableModels: [{modelId: $model, name: $model, description: $model}]},
+  configOptions: [{id: "reasoning_effort", type: "select", name: $model, description: $model, currentValue: $model,
+    options: [{value: $model, name: $model, description: $model},
+      {name: $model, options: [{value: $model, name: $model, description: $model}]}]}]}
+$safe_metadata = {
+  modes: {currentModeId: "acceptEdits", availableModes: [{id: "acceptEdits", name: "[redacted]", description: "[redacted]"}]},
+  models: {currentModelId: $model, availableModels: [{modelId: $model, name: "[redacted]", description: "[redacted]"}]},
+  configOptions: [{id: "reasoning_effort", type: "select", name: "[redacted]", description: "[redacted]", currentValue: $model,
+    options: [{value: $model, name: "[redacted]", description: "[redacted]"},
+      {name: "[redacted]", options: [{value: $model, name: "[redacted]", description: "[redacted]"}]}]}]}
 $t = nil
 try
-  $t = $case.start({FAKE_ACP_SID: "thread-token-88-", FAKE_ACP_PERMISSION_TITLE: "Write my-provider-token"}, {
-    PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted"})
+  $t = $case.start({FAKE_ACP_SID: "thread-token-88-", FAKE_ACP_PERMISSION_TITLE: "Write my-provider-token", FAKE_ACP_METADATA: json_encode($metadata)}, {
+    PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted",
+    ANTHROPIC_MODEL: $model, MODE_TOKEN: "acceptEdits", OPTION_TOKEN: "reasoning_effort"})
   $s = $t.session
   $case.call("agent.session.prompt", {session: $s, content: "SPLITERROR", id: "split-turn"})
   $case.wait_event($t, "current_mode_update", "split-turn")
@@ -80,6 +114,8 @@ try
     check("stored and published events keep split secret private: " .. $part, not contains($raw, $part) and not contains($stored, $part))
   end
   $published = map(filter(lines($raw), fn($l) = $l != ""), fn($l) = json_parse($l))
+  check_metadata("retained", $case.read_events($t), $safe_metadata)
+  check_metadata("published", $published, $safe_metadata)
   check("published permission card is the retained once-scrubbed copy", any($published, fn($e) = $e.session == $s and $e.title == $card.title and deep_eq($e.options, $card.options)))
   check("published failed turn tail keeps its request", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "failed-turn" and $e.update.content.text == "m"))
   check("retained and published diagnostics have one replacement", any($case.read_events($t), fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]") and any($published, fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]"))

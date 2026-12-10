@@ -98,6 +98,17 @@ try
   check("stream output is scrubbed only once", $r.events[0].update.content.text == "[redacted]" and $r.events[0].request == "set-0")
   $r = $a.redact_event({}, {kind: "protocol_error", line: "tok0xyz"}, ["0", "tok0xyz", "red"])
   check("protocol diagnostics are scrubbed once", $r.events[0].line == "[redacted]")
+  for each $secrets in [[], ["my-provider-token"]]
+    for each $line in [nil, 42, false, ["my-provider-token"], {text: "my-provider-token"}]
+      $e = {kind: "protocol_error", line: $line}
+      $r = $a.redact_event({}, $e, $secrets)
+      check("non-string protocol diagnostics skip slicing and retain redaction", deep_eq($r.events[0], $a.redact_envelope($e, $secrets)))
+    end
+    $r = $a.redact_event({}, {kind: "protocol_error"}, $secrets)
+    check("missing protocol diagnostic line is safe", deep_eq($r.events[0], {kind: "protocol_error"}))
+  end
+  $r = $a.redact_event({}, {kind: "protocol_error", line: repeat("x", 300)}, [])
+  check("string protocol diagnostics still have a 200-character limit", $r.events[0].line == repeat("x", 200))
   check("UTF-8 text and secrets keep their boundaries", $a.redact("é🔑 café🔑z", ["café🔑"]) == "é🔑 [redacted]z")
   $started = time()
   $large = repeat("x", 2097152 - 32) .. "my-provider-token suffix"

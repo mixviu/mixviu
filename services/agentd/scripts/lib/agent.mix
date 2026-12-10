@@ -165,7 +165,20 @@ fn _redact_at($value, $secrets, $path)
       ["during"], ["stop"], ["option"], ["options", false, "optionId"], ["options", false, "kind"],
       ["update", "sessionUpdate"], ["update", "toolCallId"], ["update", "content", "type"],
       ["update", "currentModeId"], ["update", "availableModes", false, "id"],
-      ["update", "configOptions", false, "id"], ["update", "configOptions", false, "type"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
+      ["update", "configOptions", false, "id"], ["update", "configOptions", false, "type"],
+      ["update", "configOptions", false, "currentValue"],
+      ["update", "configOptions", false, "options", false, "value"],
+      ["update", "configOptions", false, "options", false, "options", false, "value"],
+      ["modes", "currentModeId"], ["modes", "availableModes", false, "id"],
+      ["models", "currentModelId"], ["models", "availableModels", false, "modelId"],
+      ["config_options", false, "id"], ["config_options", false, "type"],
+      ["config_options", false, "currentValue"],
+      ["config_options", false, "options", false, "value"],
+      ["config_options", false, "options", false, "options", false, "value"],
+      ["result", "configOptions", false, "id"], ["result", "configOptions", false, "type"],
+      ["result", "configOptions", false, "currentValue"],
+      ["result", "configOptions", false, "options", false, "value"],
+      ["result", "configOptions", false, "options", false, "options", false, "value"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
     return redact_text_chunk($value, $secrets, true).text
   elif type($value) == "list" then
     return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else concat($path, [false]) end))
@@ -248,7 +261,7 @@ fn redact_event($pending, $fields, $secrets)
   $key = $fields.kind
   if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($fields.update) != "map" or type($fields.update.content) != "map" or type($fields.update.content.text) != "string" then
     $e = redact_envelope($fields, $secrets)
-    if $key == "protocol_error" then $e.line = slice($e.line, 0, 200) end
+    if $key == "protocol_error" and type($e.line) == "string" then $e.line = slice($e.line, 0, 200) end
     return {pending: $pending, events: [$e]}
   end
   $text = (($pending[$key] ?? {}).tail ?? "") .. $fields.update.content.text
