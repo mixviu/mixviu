@@ -35,14 +35,23 @@ fn session_environment($target,$inherited)
   $t = $targets.checked_target($target)
   if type($inherited) != "map" then fail("session environment must be a map") end
   if $t.kind != "desk-server" then return $inherited end
-  -- Allocated launch handoffs retain the issuing endpoint and account.
-  if ($inherited.MIX_SESSION_FD ?? "") != "" then return $inherited end
+  -- A generated session environment never inherits its creator's Bus binding:
+  -- an installer or agent may itself hold a handoff fd and broker variables.
   $out = {}
   for $key in keys($inherited)
-    if not contains(["MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"],$key) then $out[$key] = $inherited[$key] end
+    if not contains(["MIX_SESSION_FD","MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"],$key) then $out[$key] = $inherited[$key] end
   end
   $out.MIX_NODE_CONFIG = $t.client_config
   return $out
+end
+
+-- Only the launcher that allocated the fd calls this: an allocated launch
+-- handoff keeps its issuing endpoint and account unchanged.
+fn handoff_environment($target,$inherited)
+  $t = $targets.checked_target($target)
+  if type($inherited) != "map" then fail("session environment must be a map") end
+  if not re_match($inherited.MIX_SESSION_FD ?? "","^[0-9]+$") then fail("launch handoff requires an allocated MIX_SESSION_FD") end
+  return $inherited
 end
 
 fn name_owners()

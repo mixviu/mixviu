@@ -71,7 +71,16 @@ $bad_properties.ExecStart = replace($properties.ExecStart,"serve --no-monitor","
 check(refused(fn()=$worker.validate_service($t,500,$state,$bad_properties,$service_env)),"identity override refused")
 check(deep_eq($kind.session_environment($plain,$env),$env),"plain desk unchanged")
 $env.MIX_SESSION_FD = "7"
-check(deep_eq($kind.session_environment($t,$env),$env),"issuing broker handoff retained")
+-- A creator's own handoff never leaks into the generated session environment.
+$generated = $kind.session_environment($t,$env)
+for $key in ["MIX_SESSION_FD","MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"]
+  check(not has_key($generated,$key),"creator handoff stripped: " .. $key)
+end
+check($generated.MIX_NODE_CONFIG == $t.client_config,"public config selected despite creator handoff")
+check(deep_eq($kind.handoff_environment($t,$env),$env),"issuing broker handoff retained by the allocating launcher")
+$no_fd = $env
+$no_fd.MIX_SESSION_FD = "not-an-fd"
+check(refused(fn()=$kind.handoff_environment($t,$no_fd)),"handoff requires an allocated fd")
 -- Audit every source template, including templates not currently in the bundle.
 for $path in concat(glob("services/*/units/*@.service"),glob("engines/*/units/*@.service"),glob("apps/*/units/*@.service"))
   for $line in lines(read_file($path))

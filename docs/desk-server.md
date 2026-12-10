@@ -18,11 +18,13 @@ noded: { unix_socket: "/opt/mix/run/noded/bus.sock", account: "noded" }
 ```
 
 The path must use the installed run root. The public file contains no seed,
-inventory or broker state paths. Clear inherited `MIX_BUS_SOCKET`,
-`MIX_NODED_URL` and `MIX_BROKER_ACCOUNT` when creating the session environment.
-Keep `MIX_RUN`, `MIX_VAR`, `MIX_ETC`, XDG runtime, Wayland and D-Bus scoped to
-the session. An allocated `MIX_SESSION_FD` handoff keeps its issuing broker's
-endpoint and account.
+inventory or broker state paths. Clear inherited `MIX_SESSION_FD`,
+`MIX_BUS_SOCKET`, `MIX_NODED_URL` and `MIX_BROKER_ACCOUNT` when creating the
+session environment (`session_environment`), even when its creator holds a
+handoff of its own. Keep `MIX_RUN`, `MIX_VAR`, `MIX_ETC`, XDG runtime, Wayland
+and D-Bus scoped to the session. Only the launcher that allocated a
+`MIX_SESSION_FD` handoff keeps its issuing broker's endpoint and account
+(`handoff_environment`).
 
 Before any installer or upgrade mutation, obtain complete enabled-unit and
 session snapshots and call `tools/mesh/_lib/desk_kind.mix::install_plan`.
