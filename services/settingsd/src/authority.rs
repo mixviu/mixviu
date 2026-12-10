@@ -246,7 +246,6 @@ impl Authority {
     /// Serialized by the owning worker. Deduplication before revision fencing
     /// makes a lost reply retry retrieve its original receipt after later edits.
     pub fn apply(&mut self, request: ApplyRequest) -> Result<Value, Value> {
-        let timing = std::time::Instant::now();
         self.target(&request.binding)?;
         self.writable()?;
         if self.recovering() {
@@ -291,7 +290,6 @@ impl Authority {
         }
         self.fence(&request)?;
         let values = self.patched(&request)?;
-        eprintln!("APPLY_TIME validated {}", timing.elapsed().as_micros());
         let unchanged = values == self.accepted.values;
         let mut next = self.accepted.clone();
         if !unchanged {
@@ -320,7 +318,6 @@ impl Authority {
             (effective, accents)
         };
         let next_snapshot = snapshot(&next, effective).map_err(snapshot_error)?;
-        eprintln!("APPLY_TIME resolved_snapshot {}", timing.elapsed().as_micros());
         next.effective_digest = settings::digest(&next_snapshot.effective)
             .map_err(|e| json!({"status":"validation_failed","message":e.to_string()}))?;
         next.effective_map = next_snapshot.effective.clone();
@@ -339,7 +336,6 @@ impl Authority {
         crate::store::trim_receipts(&mut next.receipts);
         next.seal()
             .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
-        eprintln!("APPLY_TIME sealed {}", timing.elapsed().as_micros());
         let Role::Authority(store) = &mut self.role else {
             return Err(json!({"status":"authority_unreachable"}));
         };
@@ -351,13 +347,11 @@ impl Authority {
             );
         }
         self.accepted = next;
-        eprintln!("APPLY_TIME committed {}", timing.elapsed().as_micros());
         self.snapshot = next_snapshot;
         self.accents = accents;
         if !unchanged {
             self.stage();
         }
-        eprintln!("APPLY_TIME staged {}", timing.elapsed().as_micros());
         Ok(
             json!({"status":receipt.outcome,"receipt":receipt,"publication_pending":self.published != Some(self.accepted.revision),"replayed":false}),
         )
