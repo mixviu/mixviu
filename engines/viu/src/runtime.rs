@@ -2017,13 +2017,33 @@ mod idle_bus;
 mod idle_tests {
     use super::*;
 
+    struct StateWake {
+        state: Shared,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl Drop for StateWake {
+        fn drop(&mut self) {
+            self.state
+                .lock()
+                .unwrap()
+                .wakes
+                .retain(|wake| !Arc::ptr_eq(wake, &self.wake));
+        }
+    }
+
     async fn state_ready(state: &Shared, description: &str, predicate: impl Fn(&State) -> bool) {
         let (changed, mut changes) = tokio::sync::watch::channel(());
         // Subscribe before checking the predicate. Use the real scene waker,
         // without consuming the worker's own bus_wake notification.
-        state.lock().unwrap().wakes.push(Arc::new(move || {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             changed.send_modify(|_| {});
-        }));
+        });
+        state.lock().unwrap().wakes.push(wake.clone());
+        let _subscription = StateWake {
+            state: state.clone(),
+            wake,
+        };
         idle_bus::ready(description, async {
             loop {
                 changes.borrow_and_update();
@@ -2140,7 +2160,7 @@ mod idle_tests {
         let broker = test_broker::Broker::start();
         let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
-        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
@@ -2158,17 +2178,16 @@ mod idle_tests {
             .await
             .unwrap();
         assert_eq!(request.command, "scenes.list");
-        // Keep scenes registered but never answer its list request. Invalid
-        // source deliberately gets a validation refusal: either reply proves
-        // the real command pump is alive, without a GUI or a valid fixture.
+        // Withhold the boot answer until validation replies. Invalid source
+        // gets a refusal without needing a GUI or a valid scene fixture.
         let reply = idle_bus::ready(
             "first validation reply while scenes is silent",
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
         )
         .await;
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        // A public notification is only a hint. Ignore its untrusted payload
-        // and recover the timed-out boot inventory through the owner RPC.
+        // A public notification is only a hint. Send it while boot is pending
+        // so it must coalesce into a separate authoritative refresh.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
         notice.body =
             json!({"scenes":[{"name":"spoofed","diagnostic":{"message":"forged"}}]}).to_string();
@@ -2184,12 +2203,36 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        // A notification can arrive while the boot inventory is outstanding;
-        // its coalesced refresh follows that bounded request.
+        // The broker queued the hint before acknowledging its publication;
+        // this incoming FIFO checkpoint proves the worker processed it.
+        comp.checkpoint("shell").await;
+        scenes
+            .respond_parts(
+                request.generation,
+                &request.from,
+                &request.command,
+                request.id.as_deref(),
+                0,
+                &json!({"scenes":[{"name":"boot","diagnostic":{"message":"boot error"}}]})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        // Boot's causal bound: adoption proves validation replied before the
+        // boot scenes_snapshot deadline. An answer after timeout is discarded.
+        // The readiness ceiling only catches a stuck wait for this evidence.
+        state_ready(&state, "authoritative boot scene errors", |state| {
+            state.errors.contains_key("boot")
+        })
+        .await;
+        assert!(state.lock().unwrap().errors["boot"].contains("boot error"));
+        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
+        // The coalesced refresh follows the adopted boot answer.
         let refresh = idle_bus::ready("scenes refresh delivery", requests.recv())
             .await
             .unwrap();
         assert_eq!(refresh.command, "scenes.list");
+        assert!(!state.lock().unwrap().errors.contains_key("panel"));
         // The authority may be slow too: commands still receive replies while
         // this refresh is outstanding on the existing connection.
         let reply = idle_bus::ready(
@@ -2210,11 +2253,14 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        state_ready(&state, "authoritative scene errors", |state| {
+        // Refresh's causal bound: this distinct error can only be adopted if
+        // the second validation replied before this snapshot's deadline too.
+        state_ready(&state, "authoritative refresh scene errors", |state| {
             state.errors.contains_key("panel")
         })
         .await;
         assert!(state.lock().unwrap().errors["panel"].contains("late error"));
+        assert!(!state.lock().unwrap().errors.contains_key("boot"));
         assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
         task.abort();
         forward.abort();
