@@ -274,7 +274,6 @@ try
   $quarantine_matched = {}
   $matched = {}
   $selected_pkgs = {}
-  $base_keys = map($runs, fn($r) = ($r.env.CARGO_PKG_NAME ?? "?") .. "/" .. re_replace(basename($r.argv[0]), "-[0-9a-f]{16}$", ""))
   for $i = 0 to len($runs) - 1
     $r = $runs[$i]
     $e = $r.env
@@ -289,14 +288,8 @@ try
     $selected_pkgs[$pkg] = true
     $target = re_replace(basename($r.argv[0]), "-[0-9a-f]{16}$", "")
     $policy_key = $pkg .. "/" .. $target
-    $key = $policy_key
-    -- Cargo permits a library, binary and integration test with the same
-    -- target name. Preserve the policy key; qualify evidence with Cargo's
-    -- source label only when that name would otherwise be ambiguous.
-    if len(filter($base_keys, fn($k) = $k == $policy_key)) > 1 then
-      $source = re_replace($labels[$i], " \\([^()]+\\)$", "")
-      $key = $key .. "@" .. replace(replace($source, " ", ":"), "/", ":")
-    end
+    $package = filter($metadata.packages, fn($p) = $p.name == $pkg)[0]
+    $key = $evidence.binary_key($pkg, $r.argv[0], $package.targets ?? [])
     -- Values travel in the environment block, never in argv (argv is world
     -- readable in /proc/PID/cmdline and recorded values can be tokens).
     -- Mix's env option with clear_env sets cargo's environment exactly; it

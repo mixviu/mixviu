@@ -12,6 +12,9 @@ $pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rus
   fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker",
   recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent"}
 $names = ["a", "b"]
+$twins = [{name: "same", kind: ["lib"]}, {name: "same", kind: ["bin"]}]
+check($e.binary_key("pkg", "same-0123456789abcdef", $twins) == "pkg/same@0123456789abcdef", "partial record lost stable target identity")
+check($e.binary_key("pkg", "same-abcdef0123456789", $twins) != $e.binary_key("pkg", "same-0123456789abcdef", $twins), "lib/bin evidence collided")
 $one = {id: "one", recovery: false}
 $two = {id: "two", recovery: true}
 $m = $e.fresh($pins, $names, $one)
@@ -21,6 +24,16 @@ $m.steps = [$pass, $fail]
 $tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/evidence-test-XXXXXX"]))
 try
   $path = $tmp .. "/manifest.json"
+  write_file($tmp .. "/ci.mix", "trusted entry")
+  mkdir($tmp .. "/ci")
+  write_file($tmp .. "/ci/helper.mix", "trusted helper")
+  $trusted = $e.tools_identity($tmp .. "/ci.mix")
+  write_file($tmp .. "/ci/helper.mix", "changed trusted helper")
+  check($trusted != $e.tools_identity($tmp .. "/ci.mix"), "executing trusted helper change was not pinned")
+  $odd_path = $tmp .. "/fixture with space\nand newline"
+  write_file($odd_path, "fixture")
+  $hashes = $e.file_identities([$odd_path, $tmp .. "/missing"])
+  check($hashes[$odd_path] == hash_sha256("fixture") and $hashes[$tmp .. "/missing"] == "absent", "batch fixture hash lost a path")
   $e.save($path, $m)
   check(deep_eq(json_parse(read_file($path)), $m), "manifest round trip")
   check(trim(run_argv_must(["stat", "-c", "%a", $path])) == "600", "private manifest")
