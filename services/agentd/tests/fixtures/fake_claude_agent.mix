@@ -6,7 +6,7 @@
 --   PERMISSION  ask can_use_tool for Bash first; echo perm:allow|deny
 --   TOOL        a Read tool_use, its tool_result, then text
 --   SLOW        hold the turn until an interrupt arrives
---   MCP         echo mcp:<server names>:<MIX_AGENTD_SESSION of mixos>
+--   MCP         echo mcp:<server names>:<MIX_AGENTD_SESSION of mix>
 --   SID         echo sid:<session id from --session-id or --resume>
 --   MODE        echo mode:<permission mode in force>
 --   APIERR      end with an API failure (subtype success, is_error true)
@@ -19,8 +19,10 @@ $sid = "none"
 $resumed = false
 $mode = "default"
 $asks_host = false
+$argv_model = nil
 for $i = 0 to len($a) - 2
   if $a[$i] == "--session-id" then $sid = $a[$i + 1] end
+  if $a[$i] == "--model" then $argv_model = $a[$i + 1] end
   if $a[$i] == "--permission-mode" then $mode = $a[$i + 1] end
   if $a[$i] == "--permission-prompt-tool" and $a[$i + 1] == "stdio" then $asks_host = true end
   if $a[$i] == "--resume" then
@@ -29,6 +31,8 @@ for $i = 0 to len($a) - 2
   end
 end
 $servers = {}
+$model = nil
+$effort = nil
 $mcp_broken = len($a) > 0 and $a[0] == "mcp-broken"
 
 fn out($m) print(json_encode($m)) end
@@ -48,6 +52,12 @@ loop
   $m = next_line()
   if $m.type == "control_request" then
     $r = $m.request
+    if ($r.subtype == "set_model" and $r.model == "REJECT") or ($r.subtype == "apply_flag_settings" and $r.settings.effortLevel == "REJECT") then
+      out({type: "control_response", response: {subtype: "error", request_id: $m.request_id, error: "config option refused"}})
+      continue
+    end
+    if $r.subtype == "set_model" then $model = $r.model end
+    if $r.subtype == "apply_flag_settings" then $effort = $r.settings.effortLevel end
     if $r.subtype == "mcp_set_servers" then $servers = $r.servers end
     if $r.subtype == "set_permission_mode" and $r.mode == "REJECT" then
       out({type: "control_response", response: {subtype: "error", request_id: $m.request_id, error: "unknown permission mode REJECT"}})
@@ -64,7 +74,15 @@ loop
   elif $m.type == "user" then
     $text = ""
     for each $b in $m.message.content if $b.type == "text" then $text = $text .. $b.text end end
-    if $text == "PERMISSION" and not $asks_host then
+    if $text == "PROVIDER" then
+      say("provider:" .. to_string(env("ANTHROPIC_AUTH_TOKEN") == "fake-provider-secret-7249") .. ":" .. to_string($argv_model) .. ":" .. to_string(env("KEEP") == "base-env"))
+      say("diagnostic:" .. env("ANTHROPIC_AUTH_TOKEN"))
+      eprint("stderr:" .. env("ANTHROPIC_AUTH_TOKEN"))
+      finish("success")
+    elif $text == "CONFIG" then
+      say("config:" .. to_string($model) .. ":" .. to_string($effort))
+      finish("success")
+    elif $text == "PERMISSION" and not $asks_host then
       -- The real CLI, without --permission-prompt-tool stdio, denies on its own.
       out({type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: "tu-perm", session_id: $sid})
       say("perm:denied-by-cli")
@@ -95,7 +113,7 @@ loop
       finish("error_during_execution")
     elif $text == "MCP" then
       $who = "-"
-      if $servers.mixos != nil then $who = $servers.mixos.env.MIX_AGENTD_SESSION ?? "-" end
+      if $servers.mix != nil then $who = $servers.mix.env.MIX_AGENTD_SESSION ?? "-" end
       say("mcp:" .. join(sort(keys($servers)), ",") .. ":" .. $who)
       finish("success")
     elif $text == "MODE" then

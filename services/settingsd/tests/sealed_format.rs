@@ -38,6 +38,10 @@
 //! and its terminal tables. Only the source identity moved: the snapshot
 //! length is unchanged, and `the_s2_source_changes_only_the_identity`
 //! reaches the previous pins once the identity fields are replaced.
+//!
+//! #470 changes four light-terminal ANSI entries. Historical pins below stay
+//! on their original fixtures. The shipped-default pins move separately: the
+//! pinned pre-#470 source and its explicit delta proof show nothing else changed.
 use settings::v1::{resolve, resolve_with_embedded};
 use settings::*;
 
@@ -70,6 +74,12 @@ const PRE_MODERN_SNAPSHOT_DIGEST: &str =
 // Frozen wire pins use the source that produced them, rather than whichever
 // form the current release ships. The bridge below checks the current source.
 const PINNED_SOURCE: &str = include_str!("fixtures/2026-12-07-before-s4.theme.conf.mix");
+// Captured from main ea14a0c833b5, after S4 and before #470's ANSI change.
+const BEFORE_470_SOURCE: &str = include_str!("fixtures/2026-12-10-before-470.theme.conf.mix");
+const BEFORE_470_SOURCE_DIGEST: &str =
+    "059203db2dbcd778d083017cce4d6990ac2fbd111c3722615e2c9afa10cf623a";
+const SHIPPED_SOURCE_DIGEST: &str =
+    "b249849a13301f12361c61c28f086368a407f4e5034508fc8e6c063ddb6f3523";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -120,8 +130,10 @@ fn effective_and_snapshot_bytes_match_the_pinned_format() {
 
 #[test]
 fn the_s4_source_changes_only_the_frozen_default_identity() {
-    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    // S4's result, before #470 deliberately changed resolved terminal values.
+    let mut snapshot = snapshot_with_source(BEFORE_470_SOURCE);
     let shipped_identity = snapshot.source_digest.clone();
+    assert_eq!(shipped_identity, BEFORE_470_SOURCE_DIGEST);
     assert_ne!(shipped_identity, MODERN_SOURCE_DIGEST);
     for effective in snapshot.effective.values_mut() {
         assert_eq!(effective.design.source, shipped_identity);
@@ -140,7 +152,7 @@ fn the_s4_source_changes_only_the_frozen_default_identity() {
 }
 
 /// S2 changed the embedded source but no default resolved value: with the
-/// identity fields put back to the previous source, today's default snapshot
+/// identity fields put back to the previous source, the post-S2 snapshot
 /// is byte for byte the one pinned before S2.
 #[test]
 fn the_s2_source_changes_only_the_identity() {
@@ -213,6 +225,111 @@ fn workshop_rename_changes_only_the_default_context_key() {
         "f12125d3fd0fd7b103df5e05e65da8375795818ae0bd528cab266767b808c760"
     );
     assert_eq!(serde_json::to_string(&snapshot).unwrap().len(), 529_655);
+}
+
+#[test]
+fn term_470_changes_only_four_light_terminal_ansi_entries() {
+    assert_eq!(
+        (
+            source_digest(BEFORE_470_SOURCE),
+            source_digest(EMBEDDED_DEFAULT_SOURCE)
+        ),
+        (
+            BEFORE_470_SOURCE_DIGEST.into(),
+            SHIPPED_SOURCE_DIGEST.into()
+        )
+    );
+    let before: serde_json::Value = strict::from_str(BEFORE_470_SOURCE).unwrap();
+    let mut after: serde_json::Value = strict::from_str(EMBEDDED_DEFAULT_SOURCE).unwrap();
+    for (scheme, white, bright_white) in [
+        ("breeze.light", "#5a6068", "#21252a"),
+        ("adwaita.light", "#5e5e66", "#303036"),
+    ] {
+        for (index, old, new) in [(7, "#e7e7e7", white), (15, "#f8f8f8", bright_white)] {
+            assert_eq!(
+                before["design"]["v1"]["families"]["terminal"][scheme]["ansi"][index],
+                old
+            );
+            let entry = &mut after["design"]["v1"]["families"]["terminal"][scheme]["ansi"][index];
+            assert_eq!(entry, new);
+            *entry = old.into();
+        }
+    }
+    assert_eq!(after, before, "no other authored value changed");
+
+    let document = |source| {
+        design::parse_design_source(design::SourceIdentity::new("term-470"), source).unwrap()
+    };
+    let before = document(BEFORE_470_SOURCE);
+    let after = document(EMBEDDED_DEFAULT_SOURCE);
+    let mut changed = 0;
+    for scheme in design::Scheme::ALL {
+        for mode in design::Mode::ALL {
+            let context = design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            };
+            let compile = |document| {
+                let design::DesignCompileResult::Success(result) =
+                    design::compile_design(document, context.clone())
+                else {
+                    panic!("{scheme:?}/{mode:?} must compile");
+                };
+                result.candidate
+            };
+            let old = compile(&before);
+            let new = compile(&after);
+            let mut dictionary = new.dictionary().clone();
+            if mode == design::Mode::Light
+                && matches!(scheme, design::Scheme::Breeze | design::Scheme::Adwaita)
+            {
+                let old_terminal = old.dictionary().terminal.as_ref().unwrap();
+                let terminal = dictionary.terminal.as_mut().unwrap();
+                let (white, bright_white) = if scheme == design::Scheme::Breeze {
+                    ("#5a6068", "#21252a")
+                } else {
+                    ("#5e5e66", "#303036")
+                };
+                for (index, expected) in [(7, white), (15, bright_white)] {
+                    assert_eq!(terminal.ansi[index], expected);
+                    assert_ne!(terminal.ansi[index], old_terminal.ansi[index]);
+                    terminal.ansi[index] = old_terminal.ansi[index].clone();
+                    changed += 1;
+                }
+            }
+            assert_eq!(&dictionary, old.dictionary(), "{scheme:?}/{mode:?}");
+            // The projection also covers resolved typography and button tables.
+            assert_eq!(new.read_projection(), old.read_projection());
+        }
+    }
+    assert_eq!(changed, 4);
+}
+
+#[test]
+fn shipped_default_bytes_match_the_term_470_pins() {
+    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    // Only the shipped source identity moves in these sealed projections;
+    // terminal dictionaries are checked separately by the four-entry proof.
+    assert_eq!(
+        (
+            digest(&snapshot.effective).unwrap(),
+            digest(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot).unwrap().len()
+        ),
+        (
+            "a7b2a17b5d308b2207969c49d8d3d14442333eef40074d991ab5204f4d3b61bb".into(),
+            "cd9f510a488ecc32a901af78d0da9127c1649409d590b646a10d8a76db6cc8c2".into(),
+            SNAPSHOT_JSON_LEN_PINNED
+        )
+    );
+    let before = snapshot_with_source(BEFORE_470_SOURCE);
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, SHIPPED_SOURCE_DIGEST);
+        effective.design.source = BEFORE_470_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = BEFORE_470_SOURCE_DIGEST.into();
+    assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
 }
 
 #[test]
