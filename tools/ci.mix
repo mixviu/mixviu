@@ -38,15 +38,16 @@ end
 $stage = $o.rest[0]
 $mix = $o.opts.mix ?? "target/debug/mix"
 $baseline_path = "tools/ci/mix-lint-baseline.json"
+$steps = require("ci/steps.mix")
+$gate_state = {failed: [], fatal: false}
 
-fn run_step($argv, $env = {})
-  print("::group::" + join($argv, " "))
-  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: $env})
-  print("::endgroup::")
-  if $r.exit_code != 0 then
-    print("::error::step failed (rc " + to_string($r.exit_code ?? 124) + "): " + join($argv, " "))
+fn run_step($argv, $env = {}, $capture = nil, $timeout = 14400)
+  global $gate_state
+  $gate_state = $steps.execute($gate_state, $argv, $env, $capture, $timeout)
+  if $gate_state.fatal then
     exit(1)
   end
+  return $gate_state.last
 end
 
 fn ensure_mix($mix)
@@ -130,16 +131,16 @@ fn stage_test($mix)
   run_step(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
   $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: realpath("target/release/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")})
   $capture_test = ["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"]
-  run_step(concat($capture_test, ["--", "--test-threads=1"]), $capture_env)
+  $retry_entries = load_data(path_join(dirname(realpath(script_path())), "ci/outside-consumers.conf.mix")).entries
+  run_step(concat($capture_test, ["--", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
   for $filter in ["review_", "placement_", "moved_window_clip"]
-    run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env)
+    run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
   end
   run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"], $test_env)
   stage_mix_services($mix)
   for $case in ["engines/viud/crates/testkit/scripts/frame_ids_test.mix","tools/bench/proc_test.mix","tools/bench/workloads_test.mix","tools/tests/mesh_addr_identity_test.mix"]
-    $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:$test_env})
+    $r = run_step([$mix, $case], $test_env, nil, 120)
     print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
-    if not $r.ok then raise("REGISTERED_TEST", $case) end
   end
   run_step([$mix, "tools/mesh/tests/all.mix"])
   for $case in sort(glob("apps/term/*-test.mix"))
@@ -395,6 +396,8 @@ fn stage_mix_lint($mix)
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
+  run_step([$mix, "tools/ci/capture-retry-test.mix"])
+  run_step([$mix, "tools/ci/keep-going-test.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
@@ -591,6 +594,7 @@ fn stage_smoke()
   end
 end
 
+try
 if $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
 elif $stage == "stage-smoke" then
@@ -632,3 +636,8 @@ else
   eprint("unknown stage: " + $stage)
   exit(64)
 end
+
+finally
+  $steps.summary($gate_state)
+end
+if len($gate_state.failed) > 0 then exit(1) end

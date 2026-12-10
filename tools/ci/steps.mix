@@ -1,0 +1,90 @@
+-- Gate step execution. Failed checks accumulate; prerequisite failures stop.
+$retry = require("retry.mix")
+$q = require("quarantine.mix")
+
+fn failed_tests($output)
+  $plain = re_replace($output, "\\x1b\\[[0-9;]*m", "")
+  $names = map(re_find($plain, "(?m)^test (\\S+) \\.\\.\\. FAILED[ \\t]*$"), fn($m) = $m.groups[0])
+  -- Also accept libtest's final failure list (including --nocapture output).
+  for $block in re_find($plain, "(?m)^failures:\\n((?:[ \\t]+[^\\n]+\\n)+)")
+    for $line in lines($block.groups[0])
+      $name = trim($line)
+      if re_match($name, "^[A-Za-z0-9_][A-Za-z0-9_:]*$") then push($names, $name) end
+    end
+  end
+  return unique($names)
+end
+
+fn capture_candidate($first, $policy, $report, $other_failed)
+  $names = failed_tests($first.stdout)
+  -- Require complete libtest evidence; a crash, build error or partial log
+  -- alongside one FAILED line must never be turned into a flaky pass.
+  $summaries = re_find($first.stdout, "(?m)^test result: FAILED\\. [0-9]+ passed; ([0-9]+) failed;")
+  $complete = (not $first.ok and $first.exit_code == 101 and not $first.timed_out and not $first.stdout_truncated
+    and len($summaries) == 1 and $summaries[0].groups[0] == "1" and not contains($first.stdout, "error: could not compile"))
+  if $complete and $retry.available($policy, $report, "headless", len($names), $other_failed) then return $names[0] end
+  return nil
+end
+
+fn capture_argv($capture, $name)
+  return concat(concat($capture.cargo, [$name, "--", "--exact", "--test-threads=1"]), $capture.harness)
+end
+
+fn setup($argv)
+  -- These prepare binaries/data needed by subsequent steps. Cargo test/check
+  -- failures remain ordinary failed steps, including a test compilation error.
+  return ($argv[0] == "cargo" and contains(["build", "fetch"], $argv[1])) or contains($argv, "tools/opus_test_setup.mix")
+end
+
+fn execute($state, $argv, $environment = {}, $capture = nil, $timeout = 14400)
+  $label = join($argv, " ")
+  print("::group::" .. $label)
+  -- Suppress retries in a later pool after any earlier failed step. Passing
+  -- the empty report explicitly also overrides an ambient worker value.
+  $child_env = $environment
+  if len($state.failed) > 0 then $child_env.TEST_POOL_RETRY_REPORT = "" end
+  $first = run_argv($argv, {timeout: $timeout, max_output: 256000000, stderr: "stdout", env: $child_env})
+  $state.last = {exit_code: $first.exit_code, duration_ms: $first.duration_ms}
+  print($first.stdout)
+  $passed = $first.ok and not $first.stdout_truncated
+  if not $passed and $capture != nil and len($state.failed) == 0 and env("GITHUB_ACTIONS") != "true" and env("TEST_POOL_RETRY_REPORT", "") != "" then
+    try
+      $report = env("TEST_POOL_RETRY_REPORT")
+      $metadata = json_parse(run_argv_must(["cargo", "metadata", "--format-version", "1", "--no-deps"], {timeout: 600, max_output: 64000000}))
+      $policy = $retry.policy($metadata, $report, env("TEST_POOL_CHANGED_PATHS_FILE", ""), env("GITHUB_ACTIONS"), $capture.entries)
+      $name = capture_candidate($first, $policy, $report, len($state.failed) > 0)
+      if $name != nil then
+        $again = run_argv(capture_argv($capture, $name), {timeout: 14400, max_output: 64000000, stderr: "stdout", env: $child_env})
+        $q.child_output($again.stdout)
+        -- A typo/filter mismatch or ignored test may exit zero with no pass.
+        if $q.classification($again) == "pass" then
+          $retry.record($report, "headless/capture", $name, $first, slice($argv, 2))
+          print("::warning::FLAKY: headless/capture " .. $name .. " passed on one exact retry; recorded for a fix")
+          $passed = true
+        end
+      end
+    catch $error
+      print("::notice::capture retry unavailable: " .. to_string($error))
+    end
+  end
+  print("::endgroup::")
+  if not $passed then
+    $tests = failed_tests($first.stdout)
+    $state.failed = push($state.failed, {label: $label, tests: $tests, rc: $first.exit_code ?? 124})
+    print("::error::step failed (rc " .. to_string($first.exit_code ?? 124) .. "): " .. $label)
+    $state.fatal = setup($argv)
+  end
+  return $state
+end
+
+fn summary($state)
+  if len($state.failed) == 0 then return end
+  print("::group::Failed steps and tests (" .. to_string(len($state.failed)) .. " steps)")
+  for $failure in $state.failed
+    print("FAILED STEP: " .. $failure.label .. " (rc " .. to_string($failure.rc) .. ")")
+    for $test in $failure.tests print("  FAILED TEST: " .. $test) end
+  end
+  print("::endgroup::")
+end
+
+{execute: execute, summary: summary, failed_tests: failed_tests, capture_candidate: capture_candidate, capture_argv: capture_argv, setup: setup}

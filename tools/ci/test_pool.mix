@@ -156,27 +156,8 @@ if $o.opts["explain-retry-scope"] then
   exit(0)
 end
 $retry_report = env("TEST_POOL_RETRY_REPORT", "")
-$retry = {on: false, why: "strict (TEST_POOL_RETRY_REPORT unset)", pkgs: {}}
--- A hosted Actions run never retries, whatever it sets: main and gold stay strict.
-if $retry_report != "" and env("GITHUB_ACTIONS") == "true" then
-  $retry.why = "strict: GITHUB_ACTIONS is set (hosted runs never retry)"
-elif $retry_report != "" then
-  $paths_file = env("TEST_POOL_CHANGED_PATHS_FILE", "")
-  if $paths_file == "" or not is_file($paths_file) then
-    $retry.why = "strict: TEST_POOL_CHANGED_PATHS_FILE is missing"
-  else
-    $paths = filter(map(lines(read_file($paths_file)), fn($l) = trim($l)), fn($l) = $l != "")
-    $cp = $scope.changed_packages($metadata, $paths, load_data(path_join(dirname($recorder), "outside-consumers.conf.mix")).entries)
-    if len($paths) == 0 then
-      $retry.why = "strict: the changed-paths file is empty"
-    elif $cp.outside != nil then
-      $retry.why = "strict: " .. $cp.outside .. " is outside every package"
-    else
-      $touched = sort(keys($cp.pkgs))
-      $retry = {on: true, why: (if len($touched) == 0 then "one retry (the change touches no package)" else "one retry, not for " .. join($touched, ", ") end), pkgs: $cp.pkgs}
-    end
-  end
-end
+$retry_tools = require("retry.mix")
+$retry = $retry_tools.policy($metadata, $retry_report, env("TEST_POOL_CHANGED_PATHS_FILE", ""), env("GITHUB_ACTIONS"), load_data(path_join(dirname($recorder), "outside-consumers.conf.mix")).entries)
 print("test_pool: retry " .. $retry.why)
 -- Check both the lexical path and its existing ancestor before mkdir can write.
 if not starts_with($meta_target, $root .. "/") or contains(split($meta_target, "/"), "..") then refuse("cargo target_directory must be under the job root") end
@@ -394,19 +375,16 @@ try
       $j = $all[$i]
       $first = $rs[$i]
       $pkg = split($j.key, "/")[0]
-      $used = if is_file($retry_report) then len(filter(lines(read_file($retry_report)), fn($l) = trim($l) != "")) else 0 end
       if has_key($retry.pkgs, $pkg) then
         print("::notice::test_pool: no retry: " .. $j.key .. " belongs to a package this change touches")
-      elif $used > 0 then
+      elif not $retry_tools.available($retry, $retry_report, $pkg, len($failed_bins), $other) then
         print("::notice::test_pool: no retry: this run already retried a binary (" .. $retry_report .. ")")
       else
         print("     Running " .. json_encode($j.label) .. " (retry, alone)")
         $again = run_parallel(run_spec([$j]), {max: 1})[0]
         $quarantine.child_output($again.stdout)
         if $again.ok then
-          $out = $first.stdout ?? ""
-          append_file($retry_report, json_encode({key: $j.key, label: $j.label, first_rc: $first.exit_code, first_timed_out: $first.timed_out,
-            cargo_args: $cargo_args, first_tail: substr($out, max(0, len($out) - 4000), 4000)}) .. "\n")
+          $retry_tools.record($retry_report, $j.key, $j.label, $first, $cargo_args)
           $where = if $i < len($pool) then "beside other binaries" else "alone (serial list)" end
           print("::warning::FLAKY: " .. $j.key .. " failed " .. $where .. " (" .. $failed[0] .. ") and passed when run again alone; recorded for a fix")
           $failed = []
