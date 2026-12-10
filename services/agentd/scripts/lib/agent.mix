@@ -189,9 +189,9 @@ end
 
 -- Only retained/published copies pass here; protocol handling never does.
 -- A nil event flushes all tails at a turn boundary or process exit.
-fn redact_event($pending, $event, $secrets)
+fn redact_event($pending, $fields, $secrets)
   $events = []
-  if $event == nil then
+  if $fields == nil then
     for each $key in sort(keys($pending))
       $e = $pending[$key].event
       $e.update.content.text = redact_text_chunk($pending[$key].tail, $secrets, true).text
@@ -199,15 +199,15 @@ fn redact_event($pending, $event, $secrets)
     end
     return {pending: {}, events: $events}
   end
-  $key = $event.kind
-  if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($event.update) != "map" or type($event.update.content) != "map" or type($event.update.content.text) != "string" then
-    return {pending: $pending, events: [redact($event, $secrets)]}
+  $key = $fields.kind
+  if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($fields.update) != "map" or type($fields.update.content) != "map" or type($fields.update.content.text) != "string" then
+    return {pending: $pending, events: [redact($fields, $secrets)]}
   end
-  $text = (($pending[$key] ?? {}).tail ?? "") .. $event.update.content.text
+  $text = (($pending[$key] ?? {}).tail ?? "") .. $fields.update.content.text
   $r = redact_text_chunk($text, $secrets, false)
   -- Keep the tail and its template only in memory; scrub each output copy.
-  $event.update.content.text = ""
-  $e = $event
+  $fields.update.content.text = ""
+  $e = $fields
   $pending = delete($pending, $key)
   if $r.tail != "" then $pending[$key] = {event: $e, tail: $r.tail} end
   if $r.text != "" then

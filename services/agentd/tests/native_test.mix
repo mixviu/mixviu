@@ -210,7 +210,7 @@ try
     agent("agent.session.prompt", {session: $private, content: $command})
     sleep(0.5)
     $chunks = filter(agent("agent.session.read", {session: $private, since: 0}).v.events, fn($e) = $e.kind == "agent_message_chunk")
-    check($command .. ": split secret is replaced on the retained stream", $chunks[len($chunks) - 1].update.content.text == "[redacted]" and count_lines("updated " .. $private .. " ") > $stops)
+    check($command .. ": split secret is replaced on the retained stream", len($chunks) > 0 and $chunks[len($chunks) - 1].update.content.text == "[redacted]" and count_lines("updated " .. $private .. " ") > $stops)
   end
   agent("agent.session.close", {session: $private})
   saw("ended " .. $private, "")

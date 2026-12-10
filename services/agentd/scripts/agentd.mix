@@ -963,6 +963,7 @@ fn ask_human($id, $key, $params)
   $c = $CONF.agents[$S.sessions[$id].agent]
   $buttons = $a.permission_buttons($params.options)
   $title = (if type($params.toolCall) == "map" then $params.toolCall.title else nil end) ?? "a tool call"
+  $title = $a.redact($title, $S.sessions[$id].secrets ?? [])
   $req = {summary: slice($S.sessions[$id].agent .. " wants: " .. $title, 0, 120),
     body: slice("Session " .. $id .. " in " .. $S.sessions[$id].cwd, 0, 500),
     app: "agentd", source: "agent." .. $id,
