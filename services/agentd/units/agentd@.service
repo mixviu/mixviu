@@ -17,11 +17,12 @@ User=mixos
 EnvironmentFile=@{etc}/session/%i.env
 Environment=MIX_AGENTD_CONF=%E/mix/agentd/%H.conf.mix
 Environment=MIX_AGENTD_DB=%S/mix/agentd-%H/sessions.db
-# Create and check the same state directory used by MIX_AGENTD_DB.
-ExecStartPre=/usr/bin/mkdir -p %S/mix/agentd-%H
+# The system manager's %S is /var/lib, even with User=. Let systemd create
+# the parents as root and give the private leaf to mixos before ExecStartPre.
+StateDirectory=mix/agentd-%H
+StateDirectoryMode=0700
 ExecStartPre=/usr/bin/test ! -L %S/mix/agentd-%H
 ExecStartPre=/usr/bin/test -O %S/mix/agentd-%H
-ExecStartPre=/usr/bin/chmod 0700 %S/mix/agentd-%H
 ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/agentd/agentd.mix --name agent
 # Agents are children of agentd; stopping the unit ends every session.
 KillMode=control-group

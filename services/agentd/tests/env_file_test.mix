@@ -65,11 +65,29 @@ try
   for each $secrets in [["0", "tok0xyz"], ["tok", "tok0xyz"], ["xyz", "tok0xyz"], ["tok0xyz", "xyz"]]
     check("longest match protects overlapping secrets " .. json_encode($secrets), $a.redact("tok0xyz", $secrets) == "[redacted]")
   end
-  check("replacement markers are not rescanned", $a.redact("hello [redacted]", ["red"]) == "hello [redacted]")
+  check("replacement output is not rescanned", $a.redact("hello red", ["red"]) == "hello [redacted]")
+  check("literal markers are ordinary child text", $a.redact("hello [redacted]", ["red"]) == "hello [[redacted]acted]")
+  check("literal marker cannot hide an overlapping secret", $a.redact("out=[redacted]secret123", ["]secret123"]) == "out=[redacted[redacted]")
+  $r = $a.redact_text_chunk("hello [r", ["my-provider-token"], false)
+  check("marker prefixes are not held without a matching secret", $r.text == "hello [r" and $r.tail == "")
   $e = {kind: "agent_message_chunk", turn: "turn-0", request: "set-0", origin: "agent", update: {content: {text: "hi"}}}
-  check("keys and envelope identities are preserved", deep_eq($a.redact($e, ["ent", "0"]), $e))
-  $card = $a.redact($a.permission_topic("session-0", "request-0", {toolCall: {title: "toolCall secret-token"}, options: [{optionId: "option-0", kind: "allow_once", name: "options secret-token"}]}), ["toolCall", "options", "secret-token", "0"])
+  check("keys and envelope identities are preserved", deep_eq($a.redact_envelope($e, ["ent", "0"]), $e))
+  $card = $a.redact_envelope($a.permission_topic("session-0", "request-0", {toolCall: {title: "toolCall secret-token"}, options: [{optionId: "option-0", kind: "allow_once", name: "options secret-token"}]}), ["toolCall", "options", "secret-token", "0"])
   check("permission card is built from raw schema then only text is scrubbed", $card.session == "session-0" and $card.request == "request-0" and $card.title == "[redacted] [redacted]" and $card.options[0].name == "[redacted] [redacted]" and $card.options[0].optionId == "option-0")
+  $e = {kind: "error", error: {data: {request: {headers: "Bearer my-provider-token"}}}}
+  check("nested request maps are payload", $a.redact_event({}, $e, ["my-provider-token"]).events[0].error.data.request.headers == "Bearer [redacted]")
+  $e = {kind: "tool_call", session: "session-token", turn: "turn-token", request: "request-token", origin: "origin-token",
+    update: {sessionUpdate: "tool_call", toolCallId: "tool-token", rawInput: {request: "curl -H 'Bearer my-provider-token'"}}}
+  $r = $a.redact_event({}, $e, ["my-provider-token", "session-token", "turn-token", "request-token", "origin-token", "tool-token", "tool_call"])
+  $expected = $e
+  $expected.update.rawInput.request = "curl -H 'Bearer [redacted]'"
+  check("tool input is scrubbed while exact routing paths survive", deep_eq($r.events[0], $expected))
+  $nested = {}
+  for each $k in ["kind", "turn", "request", "origin", "id", "session", "sessionId", "sessionUpdate", "type", "optionId", "toolCallId", "configId"]
+    $nested[$k] = "my-provider-token"
+  end
+  $r = $a.redact_event({}, {kind: "tool_call", update: {rawInput: [$nested]}}, ["my-provider-token"])
+  check("all formerly exempt names are scrubbed in nested payloads", all(values($r.events[0].update.rawInput[0]), fn($v) = $v == "[redacted]"))
   $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "set-0", update: {content: {text: "tok0xyz"}}}, ["0", "tok0xyz", "red"])
   check("stream output is scrubbed only once", $r.events[0].update.content.text == "[redacted]" and $r.events[0].request == "set-0")
   $r = $a.redact_event({}, {kind: "protocol_error", line: "tok0xyz"}, ["0", "tok0xyz", "red"])

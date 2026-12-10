@@ -148,16 +148,32 @@ end
 
 -- Scrub child diagnostics and protocol data before retention/publication.
 fn redact($value, $secrets)
+  return _redact_at($value, $secrets, nil)
+end
+
+-- Only these envelope/protocol paths carry routing identities, never an
+-- arbitrary nested key with the same name. nil means ordinary payload.
+fn redact_envelope($value, $secrets)
+  return _redact_at($value, $secrets, "")
+end
+
+fn _redact_at($value, $secrets, $path)
   if len($secrets) == 0 then return $value end
   if type($value) == "string" then
+    if $path != nil and contains(["kind", "turn", "request", "origin", "session",
+      "during", "stop", "option", "options[].optionId", "options[].kind",
+      "update.sessionUpdate", "update.toolCallId", "update.content.type",
+      "update.currentModeId", "update.availableModes[].id",
+      "update.configOptions[].id", "update.configOptions[].type"], $path) then return $value end
     return redact_text_chunk($value, $secrets, true).text
   elif type($value) == "list" then
-    return map($value, fn($v) = redact($v, $secrets))
+    return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else $path .. "[]" end))
   elif type($value) == "map" then
     $out = {}
-    -- Keys, discriminators and routing identities are protocol, not text.
+    -- Keys are schema; only string values are scrubbed or exempted.
     for each $k in keys($value)
-      $out[$k] = if contains(["kind", "turn", "request", "origin", "id", "session", "sessionId", "sessionUpdate", "type", "optionId", "toolCallId", "configId"], $k) then $value[$k] else redact($value[$k], $secrets) end
+      $child = if $path == nil then nil elif $path == "" then $k else $path .. "." .. $k end
+      $out[$k] = _redact_at($value[$k], $secrets, $child)
     end
     return $out
   end
@@ -174,8 +190,7 @@ fn redact_text_chunk($text, $secrets, $final)
   $size = len($input)
   $candidates = []
   $partials = []
-  -- Existing markers are opaque too, including literal markers in input.
-  for each $secret in concat($secrets, ["[redacted]"])
+  for each $secret in $secrets
     if $secret == "" then continue end
     $needle = string_to_bytes($secret)
     push($candidates, {needle: $needle, next: bytes_find($input, $needle)})
@@ -231,7 +246,7 @@ fn redact_event($pending, $fields, $secrets)
   end
   $key = $fields.kind
   if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($fields.update) != "map" or type($fields.update.content) != "map" or type($fields.update.content.text) != "string" then
-    $e = redact($fields, $secrets)
+    $e = redact_envelope($fields, $secrets)
     if $key == "protocol_error" then $e.line = slice($e.line, 0, 200) end
     return {pending: $pending, events: [$e]}
   end
@@ -239,7 +254,7 @@ fn redact_event($pending, $fields, $secrets)
   $r = redact_text_chunk($text, $secrets, false)
   -- Keep the tail and its template only in memory; scrub each output copy.
   $fields.update.content.text = ""
-  $e = redact($fields, $secrets)
+  $e = redact_envelope($fields, $secrets)
   $pending = delete($pending, $key)
   if $r.tail != "" then $pending[$key] = {event: $e, tail: $r.tail} end
   if $r.text != "" then

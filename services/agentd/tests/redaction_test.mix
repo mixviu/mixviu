@@ -13,7 +13,7 @@ end
 
 $t = nil
 try
-  $t = $case.start({FAKE_ACP_SID: "thread-token-88-"}, {
+  $t = $case.start({FAKE_ACP_SID: "thread-token-88-", FAKE_ACP_PERMISSION_TITLE: "Write my-provider-token"}, {
     PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted"})
   $s = $t.session
   $case.call("agent.session.prompt", {session: $s, content: "SPLITERROR", id: "split-turn"})
@@ -27,6 +27,23 @@ try
   $case.call("agent.session.set", {session: $s, option: "model", value: "ok", id: "set-token-1"})
   $e = $case.wait_event($t, "setting_result", "set-token-1")
   check("setting success keeps its own id outside any active turn", $e.request == "set-token-1")
+  $case.call("agent.session.prompt", {session: $s, content: "PARTIALERROR", id: "failed-turn"})
+  $e = $case.wait_event($t, "error", "failed-turn")
+  check("prompt error scrubs nested request headers", $e.error.data.request.headers == "Bearer [redacted]")
+  $case.call("agent.session.prompt", {session: $s, content: "OK", id: "next-turn"})
+  $case.wait_event($t, "stop", "next-turn")
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "failed-turn")
+  check("failed turn flushes its tail with its own request and turn", len($chunks) == 2 and $chunks[0].update.content.text == "partial " and $chunks[1].update.content.text == "m" and $chunks[0].turn == $chunks[1].turn and $chunks[1].seq < $e.seq)
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "next-turn")
+  check("next turn starts without the previous tail", len($chunks) == 1 and $chunks[0].update.content.text == "OK")
+  $case.call("agent.session.prompt", {session: $s, content: "STDERR", id: "stderr-turn"})
+  $case.wait_event($t, "stop", "stderr-turn")
+  for $i = 1 to 100
+    $tail = $case.call("agent.session.read", {session: $s}).v.stderr_tail
+    if len($tail) > 0 then break end
+    sleep(0.1)
+  end
+  check("stderr tail is scrubbed once at arrival", deep_eq($tail, ["diagnostic:[redacted]"]))
   $case.call("agent.session.prompt", {session: $s, content: "BADFRAME", id: "bad-frame"})
   $e = $case.wait_event($t, "protocol_error", "bad-frame")
   check("protocol-error marker survives the publication boundary", $e.line == "diagnostic:[redacted]")
@@ -39,6 +56,7 @@ try
     sleep(0.1)
   end
   check("permission card retains routing fields and options", $card != nil and $card.options[0].optionId == "allow" and $card.options[0].kind == "allow_once")
+  check("retained permission card is scrubbed once", $card.title == "Write [redacted]")
   $case.call("agent.permission.respond", {session: $s, request: $card.request, option: "allow"})
   $case.wait_event($t, "stop", "permission-turn")
   $case.call("agent.session.close", {session: $s})
@@ -62,6 +80,9 @@ try
     check("stored and published events keep split secret private: " .. $part, not contains($raw, $part) and not contains($stored, $part))
   end
   $published = map(filter(lines($raw), fn($l) = $l != ""), fn($l) = json_parse($l))
+  check("published permission card is the retained once-scrubbed copy", any($published, fn($e) = $e.session == $s and $e.title == $card.title and deep_eq($e.options, $card.options)))
+  check("published failed turn tail keeps its request", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "failed-turn" and $e.update.content.text == "m"))
+  check("retained and published diagnostics have one replacement", any($case.read_events($t), fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]") and any($published, fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]"))
   check("published event keeps kind, schema keys and command id", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn" and $e.update.content.text == "[redacted]") and any($published, fn($e) = $e.kind == "setting_result" and $e.request == "set-token-1"))
 finally
   $case.stop($t)

@@ -113,6 +113,22 @@ loop
   elif $m.method == "session/prompt" then
     $sid = $m.params.sessionId
     $t = prompt_text($m.params)
+    if $t == "PARTIALERROR" then
+      text($sid, "partial m")
+      out({id: $m.id, error: {code: -32000, message: "turn failed", data: {request: {headers: "Bearer " .. env("PRIVATE_TOKEN")}}}})
+      continue
+    end
+    if $t == "OK" then
+      text($sid, "OK")
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
+    if $t == "STDERR" then
+      eprint("diagnostic:" .. env("PRIVATE_TOKEN"))
+      text($sid, "diagnostic:" .. env("PRIVATE_TOKEN"))
+      out({id: $m.id, result: {stopReason: "end_turn"}})
+      continue
+    end
     if $t == "SPLITERROR" then
       text($sid, "my-prov")
       update($sid, {sessionUpdate: "current_mode_update", currentModeId: "prefix-held"})
@@ -229,7 +245,7 @@ loop
     if contains($t, "PERMISSION") then
       $next_id = $next_id + 1
       out({id: $next_id, method: "session/request_permission", params: {sessionId: $sid,
-        toolCall: {toolCallId: "t1", title: "Write file", kind: "edit"},
+        toolCall: {toolCallId: "t1", title: env("FAKE_ACP_PERMISSION_TITLE", "Write file"), kind: "edit"},
         options: [
           {optionId: "allow", name: "Allow", kind: "allow_once"},
           {optionId: "always", name: "Always allow", kind: "allow_always"},

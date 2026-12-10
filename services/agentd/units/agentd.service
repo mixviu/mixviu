@@ -19,11 +19,9 @@ ConditionPathExists=%E/mix/agentd/%H.conf.mix
 Type=simple
 Environment=MIX_AGENTD_CONF=%E/mix/agentd/%H.conf.mix
 Environment=MIX_AGENTD_DB=%S/mix/agentd-%H/sessions.db
-# What StateDirectory=mix/agentd-%H with StateDirectoryMode=0700 gave: the
-# parents are created as the manager's umask allows, the leaf is the user's
-# and 0700. A leaf that is a symlink or belongs to another uid is refused,
-# not chmod'ed. No UMask=: files the service and its agents write keep the
-# manager's umask, as before.
+# In the user manager %S is the user's XDG state dir. Create it as that user,
+# then check ownership and refuse a symlink before setting the leaf to 0700.
+# Parents and agent-created files keep the manager's umask; no UMask= override.
 ExecStartPre=/usr/bin/mkdir -p %S/mix/agentd-%H
 ExecStartPre=/usr/bin/test ! -L %S/mix/agentd-%H
 ExecStartPre=/usr/bin/test -O %S/mix/agentd-%H

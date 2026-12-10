@@ -49,7 +49,8 @@
 -- uppercase environment names to strings, owned by this uid, mode 0600 or
 -- 0400, with no symlinks. Read afresh at each spawn and merged over env;
 -- put provider credentials there, never in the conf or argv. agent.agents
--- lists only its path. Values are scrubbed from retained child output.
+-- lists only its path. Values of at least 8 characters are scrubbed from
+-- retained child output.
 -- Claude-compatible providers use ANTHROPIC_BASE_URL (for example
 -- https://llm.example.com/anthropic) with ANTHROPIC_AUTH_TOKEN (Bearer) or
 -- ANTHROPIC_API_KEY (X-Api-Key). ANTHROPIC_MODEL selects the model;
@@ -279,7 +280,7 @@ end
 -- Stream scrubbing belongs to the shared log/Bus boundary. Protocol state
 -- and the native driver always see the original messages.
 fn emit_event($id, $fields)
-  if $fields.kind == "stop" then flush_redaction($id) end
+  if $fields.kind == "stop" or ($fields.kind == "error" and $fields.during == "prompt") then flush_redaction($id) end
   if $fields.turn == nil then $fields.turn = $S.sessions[$id].turn end
   if $fields.request == nil then $fields.request = $S.sessions[$id].request end
   if $fields.origin == nil then $fields.origin = $S.sessions[$id].origin end
@@ -993,7 +994,9 @@ fn on_request($id, $msg)
       write_frame($id, $a.response_frame($msg.id, $a.permission_result(nil)))
       return nil
     end
-    $card = $a.redact($a.permission_topic($id, $key, $msg.params), $S.sessions[$id].secrets ?? [])
+    -- This boundary owns the card's single scrub. Store and publish that
+    -- copy directly; view() returns it without going through emit_event.
+    $card = $a.redact_envelope($a.permission_topic($id, $key, $msg.params), $S.sessions[$id].secrets ?? [])
     $card.asked_at = time()
     $card.expires_at = time() + $CONF.agents[$S.sessions[$id].agent].permission_timeout_s
     $S.sessions[$id].perms[$key] = {rpc: $msg.id, options: $msg.params.options ?? [], notify: nil, card: $card}
@@ -1156,6 +1159,8 @@ on proc.line
   $id = $event.args.tag
   if $S.sessions[$id] != nil then
     if $event.args.stream == "stderr" then
+      -- Arrival owns stderr's single scrub, before truncation. The read
+      -- reply returns this tail directly, never through emit_event/redact.
       $tail = concat($S.sessions[$id].stderr_tail, [slice($a.redact($event.args.line, $S.sessions[$id].secrets ?? []), 0, 400)])
       if len($tail) > 20 then $tail = slice($tail, len($tail) - 20) end
       $S.sessions[$id].stderr_tail = $tail
