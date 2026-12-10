@@ -46,9 +46,12 @@ pub mod cosmic_tables;
 pub mod decorations;
 pub mod derive;
 mod design_model;
+pub mod desktop_palette;
+pub mod desktop_tint;
 mod diagnostic;
 mod equivalence;
 pub mod family;
+pub mod form;
 pub mod frame;
 pub mod geometry;
 mod mapping;
@@ -57,6 +60,8 @@ pub mod palette;
 mod projection;
 mod recipe;
 mod recipe_compiler;
+pub mod roles;
+pub mod scale;
 pub mod seeds;
 mod source;
 mod state;
@@ -77,7 +82,7 @@ pub use colour_model::{
     FocusRingProvenance, LinearRgba, NON_TEXT_NAMES, ResolvedColours, ResolvedNonTextColour,
     ResolvedPair, TEXT_PAIR_NAMES, contrast_ratio,
 };
-pub use compiler::{compile_design, compile_design_context};
+pub use compiler::{compile_design, compile_design_context, compile_desktop_context};
 
 /// Identity of source bytes for admission and runtime diagnostics.
 pub fn source_digest(source: &str) -> String {
@@ -141,3 +146,5 @@ pub use typography::{
 };
 
 pub mod transitions;
+
+pub mod text_pane;

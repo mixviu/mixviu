@@ -97,6 +97,12 @@ fn panel_pages_have_one_full_height_scroll_with_tall_models() {
         );
         let outer = &view.scroll_layouts[0];
         assert!(outer.1.height() > 550., "{name}: {outer:?}");
+        // Settings has no row model to make tall: since its colours became a
+        // compact 2x3 grid (2026-12-07) the page fits the test viewport, so
+        // only its single full-height scroll is checked.
+        if name == "settings" {
+            continue;
+        }
         assert!(outer.2.y > outer.1.height(), "{name}: {outer:?}");
         // Reproduce the previous inner cap using the very same scene and model.
         let capped = source.replace("\"scroll\":false,", "");

@@ -152,7 +152,8 @@ impl Accepted {
             incarnation: uuid::Uuid::now_v7().to_string(),
             revision: Revision(1),
             design_revision: Revision(1),
-            values: canonical(values),
+            values: registry::apply(&Values::new(), &canonical(values), &[])
+                .map_err(|e| anyhow::anyhow!("invalid initial values: {e:?}"))?,
             embedded_source: settings::EMBEDDED_DEFAULT_SOURCE.into(),
             effective_digest: String::new(),
             receipts: Vec::new(),
@@ -206,7 +207,7 @@ impl Accepted {
                 &table,
             )
             .map_err(anyhow::Error::msg)?;
-            crate::design_transition::compile(
+            crate::design_transition::compile_historical(
                 &registry::transitions::historical(&self.values, &steps),
                 &self.embedded_source,
             )
@@ -434,6 +435,17 @@ pub fn canonical(values: Values) -> Values {
             if !has_number(&value) {
                 return (path, value);
             }
+            // Strict-data numbers must regain their historical wire type
+            // before checking an older seal, even after the key is retired.
+            if path == "appearance.frosted.thickness" {
+                return (path, integral(value));
+            }
+            if path == "appearance.frosted.opacity" {
+                let value = value
+                    .as_f64()
+                    .map_or(value.clone(), |n| serde_json::json!(n));
+                return (path, value);
+            }
             let domain = registry::lookup(&path)
                 .is_ok_and(|m| matches!(m.def.kind, registry::Kind::AppDomain));
             let value = if domain {
@@ -501,7 +513,8 @@ impl Stored {
         }
     }
     /// The record in `text`, by the format its header names. Nothing is
-    /// verified.
+    /// verified. Body parsing errors precede the legacy fence; callers needing
+    /// header-first refusal (open) run their header fence separately.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let record = Self::parse_record(text)?;
         legacy_fence(record.format())?;
@@ -1022,7 +1035,8 @@ impl Store {
     }
     /// Migrate the backup in place when it is an intact older record (its
     /// seal verified as stored); leave a current, absent or unreadable one
-    /// for the next commit to replace.
+    /// for the next commit to replace. A future-format backup is also left in
+    /// place silently: it cannot be parsed by this binary.
     pub(crate) fn migrate_backup(&self, binding: &Binding) -> anyhow::Result<()> {
         self.migrate_backup_with(binding, &mut || Ok(()))
     }
@@ -1038,6 +1052,29 @@ impl Store {
             return Ok(());
         };
         if !previous.needs_migration() || previous.check(binding).is_err() {
+            return Ok(());
+        }
+        // A verified primary must not depend on an older backup's semantics.
+        // Plan before any write, and retain refused bytes and their diagnostic.
+        // Persistence and interruption errors below still propagate.
+        let planned = match &previous {
+            Stored::Current(record) => {
+                crate::registry_migration::plan_after_content(record.clone(), &text).map(|_| ())
+            }
+            Stored::Format4(record) => crate::migration::plan(*record.clone(), &text).map(|_| ()),
+        };
+        if let Err(error) = planned {
+            crate::registry_migration::preserve_interval(
+                self,
+                format!(
+                    "desktop.previous.refused-{}",
+                    settings::source_digest(&text)
+                ),
+                FORMAT,
+                &text,
+                &serde_json::json!({"status":"refused", "backup":BACKUP,
+                    "error":error.to_string()}),
+            )?;
             return Ok(());
         }
         self.prepare_backup_with(previous, &text, cut)?;
@@ -1096,14 +1133,22 @@ impl Store {
     }
     fn prelock_fence(root: &Path) -> anyhow::Result<()> {
         let directory = open_directory(root)?;
-        let bytes = match open_in(&directory, PRIMARY, libc::O_RDONLY).and_then(read_bytes) {
+        Self::prelock_bytes(open_in(&directory, PRIMARY, libc::O_RDONLY).and_then(read_bytes))
+    }
+    fn prelock_bytes(read: anyhow::Result<Vec<u8>>) -> anyhow::Result<()> {
+        let bytes = match read {
             Ok(bytes) => bytes,
             Err(e) => {
                 if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
                     matches!(io.raw_os_error(), Some(libc::ENOENT) | Some(libc::EACCES))
                 }) {
+                    // Open reports the lost/unreadable primary after taking the
+                    // lock. Its intervening check_root only reads metadata and
+                    // opens the existing lock: it writes nothing.
                     return Ok(()); // Unavailable headers are handled by open.
                 }
+                // EPERM can mean an access-policy/security failure rather than
+                // ordinary file permissions. Preserve that raw error for diagnosis.
                 return Err(e);
             }
         };
@@ -1223,6 +1268,7 @@ impl Store {
             return Err(error);
         }
         next.check(&current.binding)?;
+        next.effective()?;
         // Last-good copy is made durable before replacing the accepted document.
         replace(&self.directory, BACKUP, &encode(current)?)?;
         if let Err(error) = replace(&self.directory, PRIMARY, &encode(next)?) {
@@ -1297,6 +1343,43 @@ mod tests {
         next.effective_digest = settings::digest(&next.effective_map).unwrap();
         next.seal().unwrap();
         next
+    }
+    #[test]
+    fn prelock_unavailable_headers_defer_but_policy_errors_refuse() {
+        for errno in [libc::ENOENT, libc::EACCES] {
+            Store::prelock_bytes(Err(std::io::Error::from_raw_os_error(errno).into())).unwrap();
+        }
+        let error =
+            Store::prelock_bytes(Err(std::io::Error::from_raw_os_error(libc::EPERM).into()))
+                .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
+    }
+    #[test]
+    fn incoherent_commit_never_calls_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, current) = Store::create(dir.path(), binding(), Values::new()).unwrap();
+        let before = store.read(PRIMARY).unwrap();
+        let mut next = spacious(&current);
+        // Both seals agree with the stored map, but the authored values compile
+        // to a different interpretation. Checking only the seals misses this.
+        next.values = current.values.clone();
+        next.seal().unwrap();
+        next.check(&binding()).unwrap();
+        let error = store
+            .commit_using(&current, &next, |_, _, _| {
+                panic!("incoherent candidate reached the writer")
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("interpretation changed"));
+        assert_eq!(store.read(PRIMARY).unwrap(), before);
+        assert!(!store.exists(BACKUP).unwrap());
+        assert!(!store.recovering);
     }
     #[test]
     fn ambiguous_primary_sync_fences_mutations_and_reload_resolves_accepted_receipt() {

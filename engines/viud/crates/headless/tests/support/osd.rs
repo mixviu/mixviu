@@ -2,6 +2,246 @@
 //! OSD acceptance through the real Bus, scene host, compositor and VFL reader.
 use super::*;
 
+// #549 acceptance uses the live S2 context, not the retired source projection.
+fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
+    let mode = if mode == "dark" {
+        design::Mode::Dark
+    } else {
+        design::Mode::Light
+    };
+    let theme = theme::theme::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Mono,
+        mode,
+        ..Default::default()
+    });
+    let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, mode);
+    (
+        bg.to_srgba8()[..3].try_into().unwrap(),
+        fg.to_srgba8()[..3].try_into().unwrap(),
+    )
+}
+fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
+    actual
+        .iter()
+        .copied()
+        .zip(expected)
+        .all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+#[test]
+fn annotations_and_centered_large_title_click_through_and_clear() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("osd-annotations");
+    let _settings = super::csd_corners::settings(&bus);
+    let mut process = process::spawn_osd("osd-annotations", &bus.url, "640x360");
+    let mut pattern = Pattern::new(connect(&mut process));
+    pattern.state.size = (640, 360);
+    pattern.solid_buffer(0xff20d040);
+    pattern.commit(true);
+    pattern.wait_callback(0);
+    bus.ready();
+    ready(&bus);
+    // Keep both items mapped across a real settingsd mode change: no show or
+    // update call can accidentally supply the repaint or replace the epoch.
+    call(
+        &bus,
+        "osd.show",
+        json!({"id":"live-ring","scene":{"kind":"highlight","rect":{"x":100,"y":100,"w":120,"h":60}},"anchor":{"output":"headless-0","edge":"center"}}),
+    );
+    call(
+        &bus,
+        "osd.show",
+        json!({"id":"live-card","scene":{"kind":"card","text":"Mode","width":160,"height":80},"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}),
+    );
+    let epochs = call(&bus, "osd.list", json!({}))["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["epoch"].clone())
+        .collect::<Vec<_>>();
+    for mode in ["dark", "light"] {
+        super::csd_corners::apply(&bus, json!({"appearance.mode":mode}));
+        let (fill, ink) = mode_colours(mode);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            wait(&mut pattern, Duration::from_millis(30));
+            let (w, _, pixels) = ppm(&bus, &process, &format!("live-mode-{mode}"), None);
+            let text_repainted =
+                (476..604).any(|x| (272..325).any(|y| close_pixel(rgb(&pixels, w, x, y), ink)));
+            if close_pixel(rgb(&pixels, w, 102, 130), ink)
+                && close_pixel(rgb(&pixels, w, 460, 300), fill)
+                && text_repainted
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live {mode}: ring={:?} card={:?} expected={ink:?}/{fill:?}",
+                rgb(&pixels, w, 102, 130),
+                rgb(&pixels, w, 460, 300)
+            );
+        }
+        let listed = call(&bus, "osd.list", json!({}));
+        assert_eq!(
+            epochs,
+            listed["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["epoch"].clone())
+                .collect::<Vec<_>>()
+        );
+    }
+    call(&bus, "osd.hide", json!({"id":"live-ring","exit":null}));
+    call(&bus, "osd.hide", json!({"id":"live-card","exit":null}));
+    wait(&mut pattern, Duration::from_millis(100));
+    for mode in ["dark", "light"] {
+        super::csd_corners::apply(&bus, json!({"appearance.mode":mode}));
+        wait(&mut pattern, Duration::from_millis(200));
+        let (fill, ink) = mode_colours(mode);
+        let (width, _, before) = ppm(&bus, &process, "annotations-before", None);
+        let fade = motion::presets()
+            .into_iter()
+            .find(|p| p.name == "fade")
+            .unwrap();
+        // The canonical fade lasts 1s; the old 850ms wait asserted before expiry.
+        let settled = Duration::from_secs_f64(fade.timing.duration + 0.25);
+        let path = process.root.join(format!("annotations-{mode}.vfl"));
+        let record = bus.call("comp.record.start", json!({"request_id":format!("annotations-{mode}"),"target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":20}));
+        for (index, scene, region, sample) in [
+            (
+                0,
+                json!({"kind":"highlight","rect":{"x":100,"y":100,"w":120,"h":60}}),
+                [100, 100, 120, 60],
+                [102, 130],
+            ),
+            (
+                1,
+                json!({"kind":"arrow","from":{"x":100,"y":130},"to":{"x":220,"y":130}}),
+                [95, 100, 140, 60],
+                [160, 130],
+            ),
+            (
+                2,
+                json!({"kind":"title","text":"BIG","size":"large"}),
+                [0, 100, 640, 160],
+                [130, 150],
+            ),
+        ] {
+            call(
+                &bus,
+                "osd.show",
+                json!({"id":"annotation","scene":scene,"anchor":{"output":"headless-0","edge":"center","margin":99},"pointer_input":false,"backing":"none","enter":"fade","exit":"fade"}),
+            );
+            wait(&mut pattern, settled);
+            let (_, _, shown) = ppm(&bus, &process, &format!("annotation-{index}"), None);
+            assert!(
+                bounds(&before, &shown, width, region).is_some(),
+                "annotation must draw at declared coordinates"
+            );
+            if index < 2 {
+                assert_ne!(
+                    rgb(&shown, width, sample[0], sample[1]),
+                    rgb(&before, width, sample[0], sample[1])
+                );
+                assert!(
+                    close_pixel(rgb(&shown, width, sample[0], sample[1]), ink),
+                    "{mode} annotation colour"
+                );
+            } else {
+                let bbox = bounds(&before, &shown, width, region).unwrap();
+                assert!(
+                    bbox[3] - bbox[1] > 45,
+                    "large title must have large glyphs: {bbox:?}"
+                );
+                // Default 960x160 bounds may exceed this small output. Centred
+                // text must still sit at the output centre without hand sizing.
+                assert!(
+                    ((bbox[0] + bbox[2]) as f64 / 2. - 320.).abs() <= 8.,
+                    "title horizontal centre: {bbox:?}"
+                );
+                assert!(
+                    ((bbox[1] + bbox[3]) as f64 / 2. - 180.).abs() <= 12.,
+                    "title vertical centre: {bbox:?}"
+                );
+            }
+            let buttons = pattern.state.pointer_buttons;
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"agent","output":"headless-0","x":160,"y":130}),
+            );
+            bus.call(
+                "comp.input.pointer.button",
+                json!({"seat":"agent","button":"left","action":"click"}),
+            );
+            wait(&mut pattern, Duration::from_millis(50));
+            assert!(
+                pattern.state.pointer_buttons > buttons,
+                "annotation must pass clicks to client"
+            );
+            call(&bus, "osd.hide", json!({"id":"annotation"}));
+            wait(&mut pattern, settled);
+            assert!(
+                call(&bus, "osd.list", json!({}))["items"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            let (_, _, hidden) = frame_when(
+                &bus,
+                &process,
+                &mut pattern,
+                &format!("annotation-hidden-{index}"),
+                |_, _, p| p == before.as_slice(),
+            );
+            assert_eq!(hidden, before, "hide must leave no pixels");
+        }
+        let stopped = bus.call("comp.record.stop", json!({"session":record["session"]}));
+        assert_eq!(stopped["dropped"], 0, "{stopped}");
+        let mut reader = media_vfl::reader::Reader::open(&path).unwrap();
+        let mut final_pixels = Vec::new();
+        while let Some(frame) = reader.read().unwrap() {
+            final_pixels = decoded_rgb(frame.pixels);
+        }
+        assert_eq!(final_pixels, before);
+        // An opaque card must use the panel fill, not a translucent dark literal;
+        // also positively find theme ink in the card's text region.
+        call(
+            &bus,
+            "osd.show",
+            json!({"id":"mode-card","scene":{"kind":"card","text":"Mode","width":240,"height":100},"anchor":{"output":"headless-0","edge":"center"}}),
+        );
+        wait(&mut pattern, Duration::from_millis(150));
+        let (w, _, pixels) = frame_when(
+            &bus,
+            &process,
+            &mut pattern,
+            &format!("mode-card-{mode}"),
+            |w, _, p| close_pixel(rgb(p, w, 206, 180), fill),
+        );
+        assert!(
+            close_pixel(rgb(&pixels, w, 206, 180), fill),
+            "{mode} card fill"
+        );
+        assert!(
+            (220..410).any(|x| (150..215).any(|y| close_pixel(rgb(&pixels, w, x, y), ink))),
+            "{mode} card text ink"
+        );
+        call(&bus, "osd.hide", json!({"id":"mode-card"}));
+        wait(&mut pattern, Duration::from_millis(100));
+        let (_, _, hidden) = frame_when(
+            &bus,
+            &process,
+            &mut pattern,
+            &format!("mode-card-hidden-{mode}"),
+            |_, _, p| p == before.as_slice(),
+        );
+        assert_eq!(hidden, before);
+    }
+}
+
 fn osd_helper(action: &str, root: &Path, rest: &[&str], _url: Option<&str>) -> Output {
     assert_eq!(action, "call");
     assert_eq!(rest.get(2), Some(&"osd"));
@@ -140,6 +380,29 @@ fn wait(pattern: &mut Pattern, duration: Duration) {
     }
 }
 
+// S6 palette compilation and GPU work are asynchronous with Bus acceptance.
+// Fence on observed pixels; retain exact assertions instead of fixed sleeps.
+fn frame_when(
+    bus: &Bus,
+    process: &process::Process,
+    pattern: &mut Pattern,
+    label: &str,
+    ready: impl Fn(usize, usize, &[u8]) -> bool,
+) -> (usize, usize, Vec<u8>) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let (w, h, pixels) = ppm(bus, process, label, None);
+        if ready(w, h, &pixels) {
+            return (w, h, pixels);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "OSD frame did not settle: {label}"
+        );
+        wait(pattern, Duration::from_millis(20));
+    }
+}
+
 fn caption() -> Value {
     json!({"id":"caption","scene":{"kind":"caption","text":"An OSD caption above client windows","width":320,"height":72},"anchor":{"output":"headless-0","edge":"bottom-right","margin":64},"enter":"up"})
 }
@@ -198,7 +461,13 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
             json!({"id":"remap","scene":{"kind":"caption","text":"Remap","width":160,"height":64},"anchor":{"output":"headless-0","edge":"bottom-right","margin":margin}}),
         );
         wait(&mut pattern, Duration::from_millis(150));
-        let (_, _, shown) = ppm(&bus, &process, &format!("remap-{margin}"), None);
+        let (_, _, shown) = frame_when(
+            &bus,
+            &process,
+            &mut pattern,
+            &format!("remap-{margin}"),
+            |w, _, p| bounds(&before, p, w, [400, 180, 240, 180]).is_some(),
+        );
         assert!(
             bounds(&before, &shown, width, [400, 180, 240, 180]).is_some(),
             "remapped layer must draw after input region changes"
@@ -206,7 +475,13 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
         assert_eq!(call(&bus, "osd.list", json!({}))["items"][0]["id"], "remap");
         call(&bus, "osd.hide", json!({"id":"remap"}));
         wait(&mut pattern, Duration::from_millis(100));
-        let (_, _, hidden) = ppm(&bus, &process, &format!("detach-{margin}"), None);
+        let (_, _, hidden) = frame_when(
+            &bus,
+            &process,
+            &mut pattern,
+            &format!("detach-{margin}"),
+            |_, _, p| p == before.as_slice(),
+        );
         assert_eq!(hidden, before, "detach must remove the previous buffer");
     }
 }
@@ -539,7 +814,9 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"caption","scene":{"kind":"caption","text":"NEW TEXT ONLY","width":320,"height":72}}),
     );
     wait(&mut pattern, Duration::from_millis(180));
-    let (_, _, new_text) = ppm(&bus, &process, "osd-new-text", None);
+    let (_, _, new_text) = frame_when(&bus, &process, &mut pattern, "osd-new-text", |_, _, p| {
+        p != old_text.as_slice()
+    });
     assert_ne!(old_text, new_text, "text-only update must redraw");
     bus.call(
         "comp.record.stop",
@@ -578,7 +855,9 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"clip","scene":{"kind":"card","title":"LONG TITLE".repeat(100),"text":"LONG TEXT\n".repeat(500),"width":32,"height":24},"anchor":{"output":"headless-0","edge":"top-left","margin":100}}),
     );
     wait(&mut pattern, Duration::from_millis(150));
-    let (_, _, clipped) = ppm(&bus, &process, "osd-clipped", None);
+    let (_, _, clipped) = frame_when(&bus, &process, &mut pattern, "osd-clipped", |w, _, p| {
+        bounds(&before, p, w, [100, 100, 32, 24]).is_some()
+    });
     assert!(
         bounds(&before, &clipped, width, [100, 100, 32, 24]).is_some(),
         "tiny card must positively draw"
@@ -600,11 +879,24 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
         json!({"id":"clip","pointer_input":false,"backing":"none"}),
     );
     wait(&mut pattern, Duration::from_millis(80));
+    // Wait for the real client enter after the transparent input-region commit.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"agent","output":"headless-0","x":116,"y":112}),
+        );
+        wait(&mut pattern, Duration::from_millis(20));
+        if pattern.state.pointer_focus.as_ref() == Some(&pattern.surface) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "transparent OSD retained pointer focus: {}",
+            bus.call("comp.props.get", json!({"path":"input.seats"}))
+        );
+    }
     let buttons = pattern.state.pointer_buttons;
-    bus.call(
-        "comp.input.pointer.move",
-        json!({"seat":"agent","output":"headless-0","x":116,"y":112}),
-    );
     bus.call(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
@@ -616,6 +908,25 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     );
     call(&bus, "osd.hide", json!({"id":"clip"}));
     wait(&mut pattern, Duration::from_millis(100));
+
+    // Start the idle measurement after the renderer actually detaches its
+    // layer, rather than including an asynchronous hide in the interval.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+        let mapped = surfaces.as_object().unwrap().values().any(|row| {
+            row["role"] == "layer" && row["layer"]["stratum"] == "overlay" && row["mapped"] == true
+        });
+        if !mapped {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "empty OSD did not detach: {surfaces}"
+        );
+        wait(&mut pattern, Duration::from_millis(20));
+    }
+    ppm(&bus, &process, "osd-detached-before-idle", None);
 
     let idle=bus.call("comp.record.start",json!({"request_id":"osd-idle","target":{"output":"headless-0"},"path":process.root.join("osd-idle.vfl"),"cursor":false,"max_seconds":3}));
     let a = bus.call("comp.record.status", json!({"session":idle["session"]}));
@@ -651,21 +962,31 @@ fn window_card_follows_hides_and_osd_refusals_are_typed() {
         json!({"id":"card","scene":{"kind":"card","title":"Window","text":"Follows its window","width":180,"height":80},"anchor":{"window":target(&row),"offset":{"x":230,"y":0}}}),
     );
     wait(&mut pattern, Duration::from_millis(150));
-    let (_, _, shown) = ppm(&bus, &process, "osd-card-shown", None);
+    let (_, _, shown) = frame_when(&bus, &process, &mut pattern, "osd-card-shown", |w, _, p| {
+        bounds(&before, p, w, [320, 80, 220, 180]).is_some()
+    });
     let first = bounds(&before, &shown, w, [320, 80, 220, 180]).expect("window card pixels");
     bus.call(
         "comp.window.place",
         place_args(&row, json!({"x":500,"y":200})),
     );
     wait(&mut pattern, Duration::from_millis(200));
-    let (_, _, moved) = ppm(&bus, &process, "osd-card-moved", None);
+    let (_, _, moved) = frame_when(&bus, &process, &mut pattern, "osd-card-moved", |w, _, p| {
+        bounds(&before, p, w, [720, 180, 220, 180]).is_some()
+    });
     let second =
         bounds(&before, &moved, w, [720, 180, 220, 180]).expect("moved window card pixels");
     assert!((second[0] as i64 - first[0] as i64 - 400).abs() <= 2);
     assert!((second[1] as i64 - first[1] as i64 - 100).abs() <= 2);
     bus.call("comp.window.minimize", target(&row));
     wait(&mut pattern, Duration::from_millis(200));
-    let (_, _, hidden) = ppm(&bus, &process, "osd-card-minimized", None);
+    let (_, _, hidden) = frame_when(
+        &bus,
+        &process,
+        &mut pattern,
+        "osd-card-minimized",
+        |w, _, p| bounds(&before, p, w, [720, 180, 220, 180]).is_none(),
+    );
     assert!(
         bounds(&before, &hidden, w, [720, 180, 220, 180]).is_none(),
         "minimized anchor must suppress OSD pixels"

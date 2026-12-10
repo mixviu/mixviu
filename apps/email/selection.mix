@@ -51,7 +51,7 @@ fn selection_apply($account,$ids,$action)
   if len($ids)==0 then return {rc:0,body:{}} end
   if contains(["delete","move"],$action) then return form_open($action,$ids,$account) end
   $a={account:$account,ids:$ids}
-  if contains(["junk","not_junk"],$action) then $a.junk=$action=="junk";return wire_start("email.junk",$a,nil,"mutation") end
+  if contains(["junk","not_junk"],$action) then $a.from=($wire_data[$account] ?? {}).box;$a.junk=$action=="junk";return wire_start("email.junk",$a,nil,"mutation") end
   $flag=$action=="flag";$keyword=if $flag then "$flagged" else "$seen" end
   $items=filter(($wire_data[$account] ?? {}).emails ?? [],fn($m)=contains($ids,$m.id))
   if len($items)==0 and ($wire_data[$account] ?? {}).message!=nil then $items=[$wire_data[$account].message] end

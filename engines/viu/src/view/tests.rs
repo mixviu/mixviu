@@ -14,6 +14,61 @@ use super::*;
 use crate::templates::PreparedLists;
 
 #[test]
+fn settings_tiles_pointer_clicks_keep_the_control_route_inside_viewport() {
+    let source = include_str!("../../../../share/scenes/settings/scene.mix");
+    let mut native = SceneUi::new(content(source, None, false));
+    let ctx = egui::Context::default();
+    native.setup(&ctx);
+    for name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+        let id = format!("scheme_{name}");
+        let mut pos = egui::Pos2::ZERO;
+        let mut events = Vec::new();
+        for frame in 0..4 {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(440., 900.),
+                )),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if frame > 1 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: frame == 2,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(raw, |ui| {
+                let mut messages = Vec::new();
+                native.show(ui, &mut messages);
+                events.extend(
+                    messages
+                        .iter()
+                        .filter_map(event_of)
+                        .map(|(t, c, b)| (t.to_owned(), c.to_owned(), b)),
+                );
+            })
+            .drop_without_applying_deltas();
+            pos = native
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == id)
+                .expect("tile laid out")
+                .rect
+                .center();
+        }
+        assert_eq!(events.len(), 1, "{name}: {events:?}");
+        assert_eq!(events[0].0, "scene-quoin-settings");
+        assert_eq!(events[0].1, "shell.settings.scheme");
+        assert_eq!(events[0].2["node"], id);
+        assert_eq!(events[0].2["item"]["id"], "appearance");
+    }
+}
+
+#[test]
 fn list_row_press_routes_once_in_both_renderers() {
     let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
     for library in [false, true] {
@@ -750,6 +805,41 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
 }
 
 #[test]
+fn theme_switch_same_stroke_refreshes_all_open_scenes() {
+    // A theme selection changes the winning file without changing scene content.
+    // Use a local link instead of mutating process-wide XDG settings in tests.
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected.svg");
+    let first = root.path().join("first.svg");
+    let second = root.path().join("second.svg");
+    for (path, colour) in [(&first, "red"), (&second, "blue")] {
+        std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
+    }
+    std::os::unix::fs::symlink(&first, &selected).unwrap();
+    let source = format!(
+        "---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: {}, w: 20, h: 20}}\n```\n",
+        serde_json::to_string(&selected).unwrap()
+    );
+    let mut scenes: Vec<_> = (0..2)
+        .map(|_| SceneUi::new(content(&source, None, true)))
+        .collect();
+    let look = crate::appearance::fixture("light", 1.0);
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+    }
+    std::fs::remove_file(&selected).unwrap();
+    std::os::unix::fs::symlink(&second, &selected).unwrap();
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+        let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key("root", None)]
+        else {
+            panic!("SVG")
+        };
+        assert!(String::from_utf8_lossy(&svg.bytes).contains("blue"));
+    }
+}
+
+#[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
     let mut ui = SceneUi::new(content(
         "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
@@ -838,7 +928,7 @@ fn panel_has_square_pager_two_clock_lines_and_full_task_hit_targets() {
             (cell.width() - cell.height()).abs() < 0.1,
             "pager {id}: {cell:?}"
         );
-        assert!((cell.height() - 30.0).abs() < 0.1, "pager {id}: {cell:?}");
+        assert!((cell.height() - 40.0).abs() < 0.1, "pager {id}: {cell:?}");
     }
     let time = rect_of(&rt, "clock_time");
     let date = rect_of(&rt, "clock_date");
@@ -852,7 +942,7 @@ fn panel_has_square_pager_two_clock_lines_and_full_task_hit_targets() {
     );
     let task = row_of(&rt, "tasks", "task");
     assert!(
-        task.width() >= 218.0 && task.height() >= 40.0,
+        task.width() >= 214.0 && task.height() >= 40.0,
         "task: {task:?}"
     );
 }
@@ -867,7 +957,7 @@ fn a_crowded_panel_shrinks_its_tasks_and_stays_on_screen() {
         (width as u32, 52),
     );
     let task = row_of(&rt, "tasks", "task");
-    assert!(task.width() < 218.0, "the task gave way: {task:?}");
+    assert!(task.width() < 214.0, "the task gave way: {task:?}");
     // Every drawn rectangle, the task cells and their contents included.
     for placed in &rt.program.layout().placed {
         assert!(

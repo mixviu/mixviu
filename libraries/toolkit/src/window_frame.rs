@@ -8,8 +8,10 @@ mod owner;
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
-        ctx.data(|d| d.get_temp::<bool>(owner::key(ctx)))
-            .unwrap_or(false)
+        // Resolve the viewport before holding Context's data read lock. A
+        // pending Bus repaint writer makes a nested Context read deadlock.
+        let key = owner::key(ctx);
+        ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -34,7 +36,8 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
     // state disables rounding here.
 }
 
-#[cfg(any(test, target_os = "linux"))]
+// Its only caller is the shadow module, compiled with the `shadow` feature.
+#[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
     if rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true) {

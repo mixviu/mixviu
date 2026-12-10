@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# streamd in a user's own session (a user unit, `systemctl --user`): the
+# `stream` Bus service for that user's work streams (worktrees, their agent
+# sessions and farm builds). The conf and the journal live in the user's
+# XDG dirs: ~/.config/mixos/stream.conf.mix and
+# ~/.local/state/mixos/streamd/streams.db.
+[Unit]
+Description=MixViu work streams (streamd)
+# The broker is the system noded.service, which a user unit cannot order
+# after or want; `mix --serve` is supervised and keeps retrying until the
+# broker answers. The After= covers a user-manager noded where there is one.
+After=noded.service
+# No conf, no repositories: skip rather than fail and restart.
+ConditionPathExists=%E/mixos/stream.conf.mix
+
+[Service]
+Type=simple
+Environment=MIX_STREAMD_CONF=%E/mixos/stream.conf.mix
+Environment=MIX_STREAMD_DB=%S/mixos/streamd/streams.db
+ExecStartPre=/usr/bin/mkdir -p %S/mixos/streamd
+ExecStartPre=/usr/bin/test ! -L %S/mixos/streamd
+ExecStartPre=/usr/bin/test -O %S/mixos/streamd
+ExecStartPre=/usr/bin/chmod 0700 %S/mixos/streamd
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/streamd/streamd.mix --name stream
+# streamd owns no long-running children: builds run detached in buildd and
+# agents in agentd, so a stop loses nothing; builds that end meanwhile are
+# caught up from buildd at the next start.
+KillMode=mixed
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -26,6 +26,50 @@ mod clear_tests {
     use super::*;
 
     #[test]
+    fn live_session_choice_keeps_house_geometry_for_every_colour_and_mode() {
+        let ctx = egui::Context::default();
+        let file = toolkit::Theme::embedded();
+        let ui = settings::model::CommonUi::default();
+        for mode in ["dark", "light"] {
+            let snapshot = |scheme: &str| {
+                serde_json::json!({"state":{"values":{
+                    "appearance.scheme":scheme,"appearance.mode":mode
+                }}})
+            };
+            install_session_choice(
+                &ctx,
+                &snapshot("adwaita"),
+                "prefs",
+                &file,
+                &ui,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+            let reference = session_theme(&ctx).style();
+            let spacing = ctx.global_style().spacing.clone();
+            assert_eq!(reference.title_bar_height, 38.0);
+            assert_eq!(spacing.item_spacing, egui::vec2(8.0, 6.0));
+            for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+                install_session_choice(
+                    &ctx,
+                    &snapshot(scheme),
+                    "prefs",
+                    &file,
+                    &ui,
+                    &serde_json::json!({}),
+                )
+                .unwrap();
+                assert_eq!(session_theme(&ctx).style(), reference, "{scheme}/{mode}");
+                assert_eq!(ctx.global_style().spacing, spacing, "{scheme}/{mode}");
+                assert_eq!(
+                    toolkit::chrome::Chrome::of(&ctx).metrics.title_bar_height,
+                    38.0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn clear_matches_installed_page_surface_in_both_modes() {
         let ctx = egui::Context::default();
         let mut surfaces = Vec::new();
@@ -79,6 +123,22 @@ fn local_choice_key() -> egui::Id {
 pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
         .unwrap_or_else(toolkit::Theme::embedded)
+}
+/// Panel aliases shared with the scene engine on the pre-S2 baseline.
+/// Keep these paint-time lookups: cached scene text must follow live mode.
+pub fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    if !matches!(role, "panel.background" | "panel.foreground") {
+        return None;
+    }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    let value = match role {
+        "panel.background" => background,
+        "panel.foreground" => foreground,
+        _ => return None,
+    };
+    let [r, g, b, a] = value.to_srgba8();
+    Some(Color32::from_rgba_unmultiplied(r, g, b, a))
 }
 /// Report the installed mode axis, which can differ from a style's chrome
 /// luminance. For example, Pro chrome can stay dark in light mode.
@@ -279,6 +339,9 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     }
     accent_button_colours(&mut colours, theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -353,6 +416,9 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
     terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(&theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),

@@ -2,7 +2,8 @@
 Type=Application
 Name=DOpus
 Comment=Twin-pane file manager
-Exec=/opt/mix/bin/dopus
+Exec=/opt/mix/bin/dopus %f
+MimeType=inode/directory;
 Icon=dev.mixos.dopus-symbolic
 Terminal=false
 Categories=System;FileManager;

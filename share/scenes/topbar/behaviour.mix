@@ -50,7 +50,7 @@ fn hover_popup($node,$call)
   return $menus.hover($call,$ctx.loader,values($POPUPS),$row.name,$inventory)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
-$LAUNCH = {term: {app: "mixviu.term", icon: "dev.mixos.term-symbolic", label: "Terminal"},
+$LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Term"},
   files: {app: "dev.mixos.dopus", icon: "dev.mixos.dopus-symbolic", label: "Files"},
   shot: {app: "dev.mixos.screenshot", icon: "dev.mixos.screenshot-symbolic", label: "Screenshot"},
   settings: {app: "dev.mixos.prefs", icon: "dev.mixos.prefs-symbolic", label: "Settings"}}
@@ -62,8 +62,33 @@ $CONFIRM_S = 5
 -- How long a refusal, or a sent action, stays on the bar.
 $NOTICE_S = 30
 
-$state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, armed: nil, armed_at: 0,
+$state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, hosts: {}, armed: nil, armed_at: 0,
   notice: {}}
+
+-- Topbar lifetime: application policy, not a settingsd top-record revival.
+-- Restore once per output/host incarnation, only after our page is seated.
+-- Later user hides/docks in the same host lifetime are left alone.
+fn restore_default($snapshot, $call)
+  if type($snapshot) != "map" or type($snapshot.panels) != "map" or type($snapshot.panels.top) != "map" then return end
+  $output = $snapshot.output
+  $generation = $snapshot.generation
+  $top = $snapshot.panels.top
+  if type($output) != "string" or type($generation) != "string" or $generation == "" then return end
+  if $state.hosts[$output] == $generation or $top.page != "scene-" .. $ctx.name then return end
+  if $top.mode == "hidden" then
+    $out = $call($ctx.host, "shell.panel.pin", {edge:"top", output:$output})
+    if not $out.ok then
+      eprint("topbar default visibility refused: " .. json_encode($out.value))
+      return
+    end
+  end
+  $state.hosts[$output] = $generation
+end
+
+fn restore_initial()
+  $out = $r.call($ctx.host, "shell.panel.state", {edge:"top"})
+  if $out.ok then restore_default($out.value, fn($t,$c,$a)=$r.call($t,$c,$a)) end
+end
 
 -- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
 -- DESK=name and VT=number. Never infer it from hostname or foreground VT.
@@ -99,6 +124,9 @@ fn apps_icon($name, $size)
 end
 
 fn icon_path($name)
+  -- Term uses this same shared catalogue icon in its own window frame.
+  -- Native scene sources are rendered by viu, not XDG theme file lookup.
+  if starts_with($name, "icon:") then return $name end
   if not has_key($state.icons, $name) then $state.icons[$name] = apps_icon($name, 24) end
   return $state.icons[$name]
 end
@@ -262,6 +290,11 @@ on apps.changed
   push_model()
 end
 
+on "shell.panel.changed"
+  if $event.headers.topic != $ctx.host .. ".panel.changed" then return end
+  restore_default($event.args ?? {}, fn($t,$c,$a)=$r.call($t,$c,$a))
+end
+
 on props.changed
   $a = $r.event_args($event)
   if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" and $a.path == "services.registered" and not $state.ready then
@@ -276,6 +309,7 @@ on bus.connected
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
   push_model()
+  restore_initial()
 end
 
 on restart async
@@ -328,8 +362,12 @@ end
 
 subscribe($APPS .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+subscribe($ctx.host .. ".panel.changed")
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
-if $state.ready then push_model() end
+if $state.ready then
+  push_model()
+  restore_initial()
+end
 start_clock()

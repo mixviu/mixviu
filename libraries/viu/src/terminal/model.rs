@@ -43,6 +43,68 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 #[path = "conformance.rs"]
 mod conformance;
+#[test]
+fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
+    Terminal::assert_pending_input_and_notice();
+}
+#[test]
+fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::empty(80, 24, 100);
+    terminal.hold_launch();
+    terminal
+        .listener
+        .key(Key::Char('a'), Instant::now())
+        .unwrap();
+    terminal.paste("bc\n").unwrap();
+    terminal.resize(90, 30, 0, 0);
+    terminal.resize(100, 40, 0, 0);
+    terminal
+        .launch_with(
+            crate::terminal::config::Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+            LaunchSettings {
+                program: "/usr/bin/cat",
+                home: None,
+                cwd: Some(home.path().to_string_lossy().into_owned()),
+                environment: Vec::new(),
+            },
+        )
+        .unwrap();
+    terminal.paste("later\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snapshot = terminal.snapshot();
+        if snapshot.contains("abc") && snapshot.contains("later") {
+            assert!(snapshot.find("abc") < snapshot.find("later"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // input_written counts timestamped keys; paste has no key timestamp.
+    // bytes_written is the actual MeteredPty write count for both lanes.
+    assert_eq!(terminal.stats.lock().unwrap().bytes_written, 10);
+    let writes = terminal.listener.writes.lock().unwrap();
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe {
+            libc::ioctl(
+                writes.pty.as_ref().unwrap().as_raw_fd(),
+                libc::TIOCGWINSZ,
+                &mut size,
+            )
+        },
+        0
+    );
+    assert_eq!((size.ws_col, size.ws_row), (100, 40));
+    drop(writes);
+    terminal.shutdown();
+}
 pub type Stats = Arc<Mutex<Metrics>>;
 type Grid = Arc<FairMutex<Crosswords<Listener>>>;
 type WeakGrid = std::sync::Weak<FairMutex<Crosswords<Listener>>>;
@@ -90,6 +152,10 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    bell_until: Option<Instant>,
+    launching: bool,
+    launch_bytes: VecDeque<(Vec<u8>, Option<Instant>)>,
+    launch_size: usize,
     #[cfg(test)]
     block_control: bool,
     pty: Option<OwnedFd>,
@@ -252,6 +318,21 @@ impl Listener {
             return Err("terminal closing".into());
         }
         let control = control || permit.is_some();
+        if writes.launching {
+            if control {
+                return Err("pending: Bus session launch unresolved".into());
+            }
+            if bytes.len() > 65536_usize.saturating_sub(writes.launch_size) {
+                writes.bell_until = Some(Instant::now() + Duration::from_millis(200));
+                // Visible bell, with an error for paste callers. Refuse the
+                // whole event; never admit a prefix of a key/paste sequence.
+                self.dirty();
+                return Err("pending input queue full (64 KiB)".into());
+            }
+            writes.launch_size += bytes.len();
+            writes.launch_bytes.push_back((bytes, key));
+            return Ok(());
+        }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
             return Err("PTY input queue full".into());
         }
@@ -285,6 +366,9 @@ impl Listener {
         self.type_text_in_lane(text, true)
     }
     fn type_text_in_lane(&self, text: &str, control: bool) -> Result<(), String> {
+        if control && self.writes.lock().unwrap().launching {
+            return Err("pending: Bus session launch unresolved".into());
+        }
         let bytes = encode_text(text)?;
         if bytes.is_empty() {
             return Ok(());
@@ -352,6 +436,9 @@ impl Listener {
         let bytes = encode_text(text).map_err(|_| "INVALID_ARGUMENT")?;
         let sends_bytes = !bytes.is_empty();
         let mut writes = self.writes.lock().unwrap();
+        if writes.launching {
+            return Err("pending");
+        }
         if !Self::check_foreground(&mut writes) {
             return Err("FORBIDDEN");
         }
@@ -665,6 +752,7 @@ pub struct Cell {
     pub bold: bool,
 }
 pub struct Screen {
+    pub cursor_colour: [u8; 3],
     pub clusters: Clusters,
     pub cols: usize,
     pub rows: usize,
@@ -699,6 +787,13 @@ pub enum ScrollRequest {
 type ThemeColours = ([u8; 3], [u8; 3], Option<[[u8; 3]; 16]>);
 
 pub struct Terminal {
+    rebind_wake: Option<std::thread::Thread>,
+    default_shell: bool,
+    pub(crate) rebind_requested: bool,
+    pub(crate) rebind_attempted: bool,
+    pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
+    pub(crate) launch_notice: Option<String>,
+    pub(crate) launch_created: Option<Instant>,
     #[cfg(test)]
     pub before_pty_cleanup: Option<Box<dyn FnMut() + Send>>,
     session: Option<crate::terminal::native_session::PaneSession>,
@@ -708,6 +803,7 @@ pub struct Terminal {
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
     default_colours: Mutex<Option<ThemeColours>>,
+    prompt_colour: Mutex<Option<[u8; 3]>>,
     captured_colours: Mutex<Option<ThemeColours>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
@@ -842,10 +938,63 @@ impl TextSnapshot {
 }
 
 impl Terminal {
+    #[cfg(test)]
+    fn assert_pending_input_and_notice() {
+        let mut terminal = Self::empty(80, 24, 100);
+        let now = Instant::now();
+        terminal.launch_created = Some(now);
+        terminal.hold_launch();
+        terminal.listener.key(Key::Char('a'), now).unwrap();
+        terminal.paste("bc").unwrap();
+        assert!(
+            terminal
+                .listener
+                .bus_text("agent")
+                .unwrap_err()
+                .contains("pending")
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(299)),
+            None
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(300)),
+            Some("Attaching Bus session…")
+        );
+        {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let bytes: Vec<_> = writes
+                .launch_bytes
+                .iter()
+                .flat_map(|(bytes, _)| bytes.clone())
+                .collect();
+            assert_eq!(bytes, b"abc");
+        }
+        terminal.paste(&"x".repeat(65533)).unwrap();
+        assert!(terminal.paste("z").unwrap_err().contains("64 KiB"));
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 65536);
+        assert!(terminal.input_bell(Instant::now()));
+        terminal.failed_launch();
+        terminal.launch_notice = Some("mint floor".into());
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_secs(60)),
+            Some("no Bus session")
+        );
+        terminal.retire();
+        assert!(
+            terminal
+                .listener
+                .writes
+                .lock()
+                .unwrap()
+                .launch_bytes
+                .is_empty()
+        );
+    }
+
     /// A synchronous VT fixture with no PTY, child process or reader thread.
     /// Frontend tests opt in through their dev-dependency's `test-support` feature.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+    pub(crate) fn empty(cols: usize, rows: usize, scrollback: usize) -> Self {
         let stats = Arc::new(Mutex::new(Metrics::default()));
         let (damage, rx) = mpsc::sync_channel(1);
         let listener = Listener {
@@ -859,18 +1008,24 @@ impl Terminal {
             title_changed: Arc::new(OnceLock::new()),
             clipboard: Arc::default(),
         };
-        let mut grid = Crosswords::new(
+        let grid = Crosswords::new(
             CrosswordsSize::new(cols, rows),
             CursorShape::Block,
             listener.clone(),
             WindowId::from(0),
             0,
-            1000,
+            scrollback,
         );
-        rio_vt::performer::handler::Processor::default().advance(&mut grid, bytes);
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            rebind_wake: None,
+            default_shell: false,
+            rebind_requested: false,
+            rebind_attempted: false,
+            launch_notice: None,
+            launch_created: None,
+            pending_owner: None,
             #[cfg(test)]
             before_pty_cleanup: None,
             session: None,
@@ -879,6 +1034,7 @@ impl Terminal {
             grid,
             captured_offset: Mutex::new(0),
             default_colours: Mutex::new(None),
+            prompt_colour: Mutex::new(None),
             captured_colours: Mutex::new(None),
             damage: Mutex::new(rx),
             captured_cursor: Mutex::new(None),
@@ -887,6 +1043,120 @@ impl Terminal {
             clusters: Mutex::new(ClusterInterner::default()),
             pid: 0,
             thread: None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+        let terminal = Self::empty(cols, rows, 1000);
+        rio_vt::performer::handler::Processor::default().advance(&mut *terminal.grid.lock(), bytes);
+        terminal
+    }
+
+    pub(crate) fn hold_launch(&self) {
+        self.listener.writes.lock().unwrap().launching = true;
+    }
+
+    /// Called only before physical input is dispatched. The writer lock also
+    /// excludes an agent write racing this eligibility check.
+    pub(crate) fn physical_launch_input(&mut self) {
+        if self.rebind_attempted
+            || self.launching()
+            || !self.default_shell
+            || self.launch_notice.as_deref() != Some("no user presence at launch")
+            || !self
+                .pending_owner
+                .as_ref()
+                .is_some_and(|(native, id)| native.never_minted(*id))
+            || self.session.is_some()
+            || self.pid <= 0
+        {
+            return;
+        }
+        let mut writes = self.listener.writes.lock().unwrap();
+        if !writes.pending.is_empty()
+            || self.stats.lock().unwrap().bytes_written != 0
+            || !writes
+                .pty
+                .as_ref()
+                .is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid)
+        {
+            return;
+        }
+        // Hold before dispatching the triggering event, so it is queued first.
+        writes.launching = true;
+        self.rebind_attempted = true;
+        self.rebind_requested = true;
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
+        self.listener.wake();
+    }
+
+    pub(crate) fn arm_rebind_wake(&mut self) {
+        self.rebind_wake = Some(std::thread::current());
+    }
+
+    pub(crate) fn reset_for_rebind(&mut self, scrollback: usize) -> Result<(), String> {
+        let (cols, rows) = self.dimensions();
+        let wake = self.listener.wake.get().cloned();
+        let osc52 = self.listener.clipboard.read_allowed.load(Ordering::Acquire);
+        let (bytes, size) = {
+            let mut writes = self.listener.writes.lock().unwrap();
+            (std::mem::take(&mut writes.launch_bytes), writes.launch_size)
+        };
+        let pid = self.pid;
+        self.shutdown();
+        // Shutdown joins the Machine and reaps the shell. Fail closed if its
+        // bounded cleanup did not finish; never spawn over a surviving shell.
+        if unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        {
+            return Err("old shell cleanup incomplete".into());
+        }
+        let fresh = Self::empty(cols, rows, scrollback);
+        fresh.set_osc52_read(osc52);
+        if let Some(wake) = wake {
+            fresh.set_wake(wake);
+        }
+        {
+            let mut writes = fresh.listener.writes.lock().unwrap();
+            writes.launching = true;
+            writes.launch_bytes = bytes;
+            writes.launch_size = size;
+        }
+        *self = fresh;
+        self.rebind_attempted = true;
+        Ok(())
+    }
+
+    pub(crate) fn launching(&self) -> bool {
+        self.listener.writes.lock().unwrap().launching
+    }
+
+    pub(crate) fn input_bell(&self, now: Instant) -> bool {
+        self.listener
+            .writes
+            .lock()
+            .unwrap()
+            .bell_until
+            .is_some_and(|until| now < until)
+    }
+
+    pub(crate) fn failed_launch(&self) {
+        let mut writes = self.listener.writes.lock().unwrap();
+        writes.launching = false;
+        writes.launch_bytes.clear();
+        writes.launch_size = 0;
+    }
+
+    pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
+        if self.launching() {
+            self.launch_created
+                .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
+                .map(|_| "Attaching Bus session…")
+        } else {
+            self.launch_notice.as_deref().map(|_| "no Bus session")
         }
     }
 
@@ -909,6 +1179,18 @@ impl Terminal {
         pane_id: u64,
         cwd: Option<String>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_in(settings, native, pane_id, cwd)?;
+        Ok(terminal)
+    }
+
+    pub(crate) fn launch_in(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        cwd: Option<String>,
+    ) -> Result<(), String> {
         if let Some(cwd) = &cwd {
             validate_cwd(cwd)?;
         }
@@ -917,7 +1199,8 @@ impl Terminal {
         let program = ::paths::bin("mix");
         #[cfg(test)]
         let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
-        Self::start_session_with_launch(
+        self.default_shell = true;
+        self.launch_with(
             settings,
             native,
             pane_id,
@@ -971,36 +1254,31 @@ impl Terminal {
         )
     }
 
+    #[cfg(test)]
     fn start_session_with_launch(
         settings: crate::terminal::config::Settings,
         native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
         pane_id: u64,
         launch_settings: LaunchSettings<'_>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_with(settings, native, pane_id, launch_settings)?;
+        Ok(terminal)
+    }
+
+    fn launch_with(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        launch_settings: LaunchSettings<'_>,
+    ) -> Result<(), String> {
         if std::path::Path::new("/.flatpak-info").exists() {
             return Err("spike requires native session (controlling PTY)".into());
         }
-        let stats = Arc::new(Mutex::new(Metrics::default()));
-        let (tx, rx) = mpsc::sync_channel(1);
-        let listener = Listener {
-            grid: Arc::new(OnceLock::new()),
-            damage: tx,
-            wake: Arc::new(OnceLock::new()),
-            writes: Arc::new(Mutex::new(Writes::default())),
-            stats: stats.clone(),
-            quit: Arc::new(AtomicBool::new(false)),
-            title: Arc::new(Mutex::new(String::new())),
-            title_changed: Arc::new(OnceLock::new()),
-            clipboard: Arc::default(),
-        };
-        let grid = Arc::new(FairMutex::new(Crosswords::new(
-            CrosswordsSize::new(80, 24),
-            CursorShape::Block,
-            listener.clone(),
-            WindowId::from(0),
-            0,
-            settings.config.scrollback,
-        )));
+        let listener = self.listener.clone();
+        let grid = self.grid.clone();
+        let (cols, rows) = self.dimensions();
         // "Open here": a valid TERM_CWD directory is the child shell's working
         // directory (the desktop launcher / `mix --gui` stamps it from the
         // invoking cwd). Absent or invalid, fall back to HOME so a bare
@@ -1050,6 +1328,7 @@ impl Terminal {
         let spawn = |dir: String| {
             let mut env = launch_settings.environment.clone();
             env.push(("TERM".into(), settings.term.clone()));
+            env.push((::paths::env::TERM_PROGRAM.into(), "MixViu-Term".into()));
             let mut args = vec!["-u".into(), "TERM_CWD".into()];
             // Never propagate a marker inherited by Term itself. The one
             // current launch marker is supplied explicitly after env's unsets.
@@ -1066,8 +1345,8 @@ impl Terminal {
                 args,
                 &Some(dir),
                 Some(env),
-                80,
-                24,
+                cols as u16,
+                rows as u16,
                 800,
                 480,
                 fd.as_ref()
@@ -1099,7 +1378,6 @@ impl Terminal {
             writes.pty = Some(unsafe { OwnedFd::from_raw_fd(fd) });
             Listener::check_foreground(&mut writes);
         }
-        let _ = listener.grid.set(Arc::downgrade(&grid));
         let machine = Machine::new(
             grid.clone(),
             MeteredPty {
@@ -1114,7 +1392,16 @@ impl Terminal {
             0,
         )
         .map_err(|e| e.to_string())?;
-        listener.writes.lock().unwrap().sender = Some(machine.channel());
+        {
+            let mut writes = listener.writes.lock().unwrap();
+            writes.sender = Some(machine.channel());
+            writes.launching = false;
+            // Under the writer lock, before any later input can be admitted.
+            while let Some((bytes, key)) = writes.launch_bytes.pop_front() {
+                listener.enqueue(&mut writes, bytes, key, None, false)?;
+            }
+            writes.launch_size = 0;
+        }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
         // created is dropped together with the Machine — Child::drop sends
@@ -1129,24 +1416,10 @@ impl Terminal {
                 }
             };
         listener.dirty();
-        Ok(Self {
-            #[cfg(test)]
-            before_pty_cleanup: None,
-            session,
-            listener,
-            stats,
-            grid,
-            captured_offset: Mutex::new(0),
-            default_colours: Mutex::new(None),
-            captured_colours: Mutex::new(None),
-            damage: Mutex::new(rx),
-            captured_cursor: Mutex::new(None),
-            captured_selection: Mutex::new(None),
-            captured_search: Mutex::new(None),
-            clusters: Mutex::new(ClusterInterner::default()),
-            pid,
-            thread: Some(thread),
-        })
+        self.session = session;
+        self.pid = pid;
+        self.thread = Some(thread);
+        Ok(())
     }
     /// Install the change callback. Once only: a second call is ignored
     /// (debug builds assert), so wrap a changing target inside one callback.
@@ -1176,6 +1449,14 @@ impl Terminal {
         ansi: Option<[[u8; 3]; 16]>,
     ) {
         *self.default_colours.lock().unwrap() = Some((foreground, background, ansi));
+    }
+    pub(crate) fn set_prompt_colour(&self, colour: [u8; 3]) {
+        let mut previous = self.prompt_colour.lock().unwrap();
+        if *previous != Some(colour) {
+            *previous = Some(colour);
+            drop(previous);
+            self.grid.lock().mark_fully_damaged();
+        }
     }
     pub fn screen(&self, consume: bool) -> Screen {
         self.capture(consume, None)
@@ -1383,11 +1664,13 @@ impl Terminal {
             };
             let rgba = term.colors()[index].unwrap_or(palette[index]);
             [
-                (rgba[0] * 255.0) as u8,
-                (rgba[1] * 255.0) as u8,
-                (rgba[2] * 255.0) as u8,
+                (rgba[0] * 255.0).round() as u8,
+                (rgba[1] * 255.0).round() as u8,
+                (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let prompt_colour = *self.prompt_colour.lock().unwrap();
+        let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
         let mut cells = Vec::with_capacity(cols * rows);
@@ -1402,12 +1685,39 @@ impl Terminal {
                 for x in 0..cols {
                     let square = &row[Column(x)];
                     let style = term.grid.style_of(square);
-                    let mut fg = colour(style.fg);
-                    let mut bg = colour(style.bg);
+                    // Bold maps only unset default ANSI slots to their bright
+                    // partners. RGB, cube/ramp and OSC overrides are exact.
                     let bold = style.flags.contains(StyleFlags::BOLD);
-                    if bold {
-                        fg = fg.map(|v| v.saturating_add(40));
-                    }
+                    let fg_source = if bold {
+                        let index = match style.fg {
+                            AnsiColor::Named(n) => Some(n as usize),
+                            AnsiColor::Indexed(n) => Some(n as usize),
+                            AnsiColor::Spec(_) => None,
+                        };
+                        match index {
+                            Some(i)
+                                if i < 8
+                                    && term.colors()[i].is_none()
+                                    && term.colors()[i + 8].is_none() =>
+                            {
+                                AnsiColor::Indexed((i + 8) as u8)
+                            }
+                            _ => style.fg,
+                        }
+                    } else {
+                        style.fg
+                    };
+                    let mut fg = if style.flags.contains(StyleFlags::PROMPT)
+                        && style.fg
+                            == AnsiColor::Named(rio_vt::config::colors::NamedColor::Foreground)
+                        && term.colors()[rio_vt::config::colors::NamedColor::Foreground as usize]
+                            .is_none()
+                    {
+                        prompt_colour.unwrap_or_else(|| colour(fg_source))
+                    } else {
+                        colour(fg_source)
+                    };
+                    let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
@@ -1567,6 +1877,7 @@ impl Terminal {
             .unwrap_or_else(Instant::now);
         Ok((
             Screen {
+                cursor_colour,
                 clusters: clusters.snapshot.clone(),
                 cols,
                 rows,
@@ -1660,6 +1971,21 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
+        if let Some((native, id)) = &self.pending_owner {
+            native.revoke_pane(*id);
+        }
+        {
+            let mut writes = self
+                .listener
+                .writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            writes.launch_bytes.clear();
+            writes.launch_size = 0;
+        }
         self.listener.revoke_control();
         self.listener.quit.store(true, Ordering::Release);
         if let Some(session) = &self.session {
@@ -1667,6 +1993,7 @@ impl Terminal {
         }
     }
     pub fn shutdown(&mut self) {
+        self.retire();
         if let Some(session) = self.session.take() {
             session.revoke_before_cleanup();
         }
@@ -1732,6 +2059,122 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::config::Settings;
+    fn unbound_shell() -> (Terminal, crate::terminal::session_actor::Supervisor) {
+        let broker = test_broker::Broker::start();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let mut terminal = Terminal::start_session(
+            Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+        )
+        .unwrap();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.pending_owner = Some((supervisor.handle.clone(), 1));
+        (terminal, supervisor)
+    }
+
+    #[test]
+    fn rebind_ineligible_writes_keep_shell_human_paste_agent() {
+        for writer in ["human", "paste", "agent"] {
+            let (mut terminal, _supervisor) = unbound_shell();
+            let pid = terminal.pid;
+            match writer {
+                "human" => terminal
+                    .listener
+                    .key(crate::terminal::Key::Char('x'), Instant::now())
+                    .unwrap(),
+                "paste" => terminal.paste("x").unwrap(),
+                _ => terminal.listener.bus_text("x").unwrap(),
+            }
+            let deadline = Instant::now() + Duration::from_secs(1);
+            // Wait on the admission queue, independently of the byte counter:
+            // deleting the counter increment must make this test go red.
+            while !terminal.listener.writes.lock().unwrap().pending.is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            terminal.physical_launch_input();
+            assert!(
+                !terminal.rebind_requested,
+                "{writer} write must prevent replacement"
+            );
+            assert_eq!(terminal.pid, pid);
+            assert!(!terminal.launching());
+            assert_eq!(_supervisor.handle.creates_for_test(1), 0);
+        }
+    }
+
+    #[test]
+    fn rebind_requires_default_foreground_shell_and_only_runs_once() {
+        let (mut terminal, _supervisor) = unbound_shell();
+        let pid = terminal.pid;
+        terminal.default_shell = false;
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.default_shell = true;
+        // A failed foreground query must also fail closed.
+        let fd = terminal.listener.writes.lock().unwrap().pty.take();
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.listener.writes.lock().unwrap().pty = fd;
+        terminal.physical_launch_input();
+        assert!(terminal.rebind_requested);
+        terminal
+            .listener
+            .key(crate::terminal::Key::Char('x'), Instant::now())
+            .unwrap();
+        terminal.reset_for_rebind(1000).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(terminal.pid, 0);
+        assert!(terminal.rebind_attempted);
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
+        terminal.failed_launch();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+    }
+
+    #[test]
+    fn rebind_refuses_a_pane_id_that_ever_minted() {
+        let (mut terminal, supervisor) = unbound_shell();
+        supervisor.handle.mark_minted_for_test(1);
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+    }
+
+    #[test]
+    fn rebind_refuses_foreground_child_even_with_zero_byte_counter() {
+        let (mut terminal, supervisor) = unbound_shell();
+        terminal.listener.bus_text("sleep 2\n").unwrap();
+        let start = Instant::now();
+        loop {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let group = unsafe { libc::tcgetpgrp(writes.pty.as_ref().unwrap().as_raw_fd()) };
+            if group > 0 && group != terminal.pid {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(1));
+            drop(writes);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Isolate the foreground guard from the independently tested counter.
+        terminal.stats.lock().unwrap().bytes_written = 0;
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+        assert!(supervisor.handle.never_minted(1));
+    }
     use rio_vt::corcovado;
     use rio_vt::crosswords::{Mode, grid::Scroll};
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -2004,6 +2447,13 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                rebind_wake: None,
+                default_shell: false,
+                rebind_requested: false,
+                rebind_attempted: false,
+                launch_created: None,
+                launch_notice: None,
+                pending_owner: None,
                 before_pty_cleanup: None,
                 session: None,
                 listener,
@@ -2011,6 +2461,7 @@ mod tests {
                 grid,
                 captured_offset: Mutex::new(0),
                 default_colours: Mutex::new(None),
+                prompt_colour: Mutex::new(None),
                 captured_colours: Mutex::new(None),
                 damage: Mutex::new(rx),
                 captured_cursor: Mutex::new(None),
@@ -2112,6 +2563,122 @@ mod tests {
     }
 
     #[test]
+    fn explicit_colours_survive_every_text_theme_and_bold() {
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("text-test"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let design::DesignCompileResult::Success(result) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("design")
+                };
+                let p = &result.candidate.dictionary().colours.primitives;
+                let rgb = |name| {
+                    let [r, g, b, _] = design::SrgbColour::from_linear(p[name]).to_srgba8();
+                    [r, g, b]
+                };
+                let surface = design::SrgbColour::from_linear(p["palette.background.1"]);
+                let hues = design::roles::text_hues(surface);
+                let ink = design::SrgbColour::from_linear(p["palette.foreground.default"]);
+                let slots = hues.ansi(surface);
+                let mut defaults = String::new();
+                for i in 0..16 {
+                    defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let unset = Terminal::from_test_vt(40, 2, defaults.as_bytes());
+                *unset.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
+                let resolved = unset.screen(false);
+                for i in 0..16 {
+                    assert_eq!(resolved.cells[i * 2].fg, slots[i]);
+                    assert_eq!(
+                        resolved.cells[i * 2 + 1].fg,
+                        slots[if i < 8 { i + 8 } else { i }]
+                    );
+                }
+                let mut bytes = String::from(
+                    "\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:23/45/67\x07\x1b]11;rgb:34/56/78\x07\x1b[31mA\x1b[1mB\x1b[0;38;2;18;52;86mC\x1b[1mD\x1b[0mE\x1b[1mF",
+                );
+                for i in 16..=255 {
+                    bytes.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let terminal = Terminal::from_test_vt(512, 2, bytes.as_bytes());
+                let baseline = terminal.screen(false);
+                *terminal.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
+                let themed = terminal.screen(false);
+                assert_eq!(themed.cursor_colour, rgb("palette.foreground.default"));
+                assert_eq!(themed.cells[0].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[1].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[2].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[3].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[4].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[5].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[4].bg, [52, 86, 120]);
+                for (before, after) in baseline.cells.iter().zip(&themed.cells).take(486) {
+                    assert_eq!(before.fg, after.fg);
+                    assert_eq!(before.bg, after.bg);
+                }
+                for pair in themed.cells[6..486].chunks_exact(2) {
+                    assert_eq!(pair[0].fg, pair[1].fg);
+                }
+                assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_role_is_live_and_explicit_ansi_wins() {
+        let terminal = Terminal::from_test_vt(
+            20,
+            3,
+            b"\x1b]133;A\x07P\x1b[31mR\x1b[38;5;196mI\x1b[38;2;12;34;56mT\x1b[0mQ\x1b]133;B\x07X",
+        );
+        terminal.set_default_colours([230; 3], [16; 3]);
+        let baseline = terminal.grid_snapshot().screen;
+        terminal.set_prompt_colour([123, 180, 210]);
+        let first = terminal.grid_snapshot();
+        assert!(first.dirty_rows.iter().all(|d| *d));
+        for i in [0, 4] {
+            assert_eq!(first.screen.cells[i].fg, [123, 180, 210]);
+        }
+        for i in [1, 2, 3, 5] {
+            assert_eq!(first.screen.cells[i].fg, baseline.cells[i].fg);
+        }
+        assert_eq!(first.screen.cells[3].fg, [12, 34, 56]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        let second = terminal.grid_snapshot();
+        assert!(second.dirty_rows.iter().all(|d| *d));
+        assert_eq!(second.screen.cells[0].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[4].fg, [40, 70, 100]);
+        assert_eq!(second.screen.cells[5].fg, [230; 3]);
+        terminal.set_prompt_colour([40, 70, 100]);
+        assert!(terminal.grid_snapshot().dirty_rows.iter().all(|d| !*d));
+    }
+
+    #[test]
     fn theme_defaults_recolour_idle_cells_without_replacing_ansi_colours() {
         let terminal =
             Terminal::from_test_vt(8, 2, b"A\x1b[31mB\x1b[48;2;18;52;86mC\x1b[0mD\x1b[1mE");
@@ -2119,7 +2686,7 @@ mod tests {
         let dark = terminal.grid_snapshot();
         let red = dark.screen.cells[1].fg;
         assert_eq!(dark.screen.cells[0].bg, [16, 16, 16]);
-        assert_ne!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
+        assert_eq!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
         assert!(
             terminal
                 .grid_snapshot()
@@ -2135,7 +2702,7 @@ mod tests {
         assert_eq!(light.screen.cells[1].fg, red);
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
-        assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
+        assert_eq!(light.screen.cells[3].fg, light.screen.cells[4].fg);
         terminal.set_default_colours([20, 20, 20], [250, 250, 250]);
         assert!(
             terminal

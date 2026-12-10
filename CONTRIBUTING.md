@@ -46,6 +46,24 @@ decide which are valid before a human sees the PR.
 
 ## Mix and Rust
 
+Outside contributors build locally with plain Cargo. Maintainers use a shared
+build service. See [Install from source](README.md#install-from-source) for
+dependencies, engine build order and a no-sudo headless install.
+
+From the repository root, bootstrap the formatting check without an installed
+Mix:
+
+```text
+cargo build -p mix
+target/debug/mix tools/ci.mix fmt
+```
+
+The `fmt` stage checks formatting with `cargo fmt --all -- --check`; it does
+not rewrite files. The pinned toolchain includes rustfmt and clippy. Use
+`target/debug/mix tools/ci.mix clippy` or `cargo test -p <crate>` for the
+relevant code checks, and `target/debug/mix tools/ci.mix all` for the full
+recipe. Each is a local command; no maintainer infrastructure is required.
+
 > **Learn Mix.** Start with `mix man`, `mix man overview` and `mix man syntax`.
 > Use `mix builtins` for the builtin reference and `mix lint FILE` to check a
 > script. Read the existing [Mix gotchas](docs/mix/gotchas.md) before writing
@@ -61,6 +79,8 @@ decide which are valid before a human sees the PR.
 - New dependencies must pass `cargo deny` (permissive licences only, no
   unknown sources). Known advisories in `deny.toml` are debt that only
   shrinks.
+
+See the [foreign-code policy](docs/development/foreign-code.md) and [vendor index](vendor/README.md) before adding dependencies.
 
 ## Licence
 

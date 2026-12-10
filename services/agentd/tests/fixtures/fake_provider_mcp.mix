@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Owned stdio MCP peer. No broker or external HTTP.
+write_file(env("MCP_TEST_PID"), to_string(pid()))
+if env("PROVIDER_API_KEY") != "" or env("PROVIDER_BASE_URL") != "" or env("PROVIDER_USAGE_HOOK") != "" or env("MCP_TEST_PARENT_SECRET") != "" then exit(21) end
+if env("MCP_OWN_SECRET") != "server-only" then exit(22) end
+$initialized = false
+fn out($m)
+  $m.jsonrpc = "2.0"
+  write_stdout(json_encode($m) .. "\n")
+end
+loop
+  $line = readline()
+  if $line == nil then break end
+  append_file(env("MCP_TEST_LOG"), $line .. "\n")
+  $m = json_parse($line)
+  if $m.method == "initialize" then
+    out({id: "unrelated", result: {}})
+    out({id: $m.id, result: {protocolVersion: "2025-11-25", capabilities: {tools: {}}, serverInfo: {name: "fake", version: "1"}}})
+  elif $m.method == "notifications/initialized" then $initialized = true
+  elif $m.method == "tools/list" then
+    if not $initialized then exit(23) end
+    if ($m.params ?? {}).cursor == nil then
+      out({id: $m.id, result: {tools: [{name: "read.tool", annotations: {readOnlyHint: true}, description: "Bus read",
+        inputSchema: {type: "object", "$schema": "https://json-schema.org/draft/2020-12/schema", additionalProperties: false,
+          "$defs": {Arg: {type: "string", pattern: "^[a-z]+$"}},
+          properties: {query: {anyOf: [{"$ref": "#/$defs/Arg"}, {type: "null"}]}, tags: {type: "array", items: {type: ["string", "null"]}}}, required: ["query"]}}], nextCursor: "second"}})
+    else
+      if $m.params.cursor != "second" then exit(24) end
+      out({id: $m.id, result: {tools: [
+        {name: "write/tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: false}},
+        {name: "unmarked", inputSchema: {type: "object", properties: {}}},
+        {name: "error.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
+        {name: "slow.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
+        {name: "crash.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}},
+        {name: "large.tool", inputSchema: {type: "object", properties: {}}, annotations: {readOnlyHint: true}}
+      ]}})
+    end
+  elif $m.method == "tools/call" then
+    if $m.params.name == "crash.tool" then exit(25) end
+    if $m.params.name == "slow.tool" then sleep(0.8) end
+    if $m.params.name == "large.tool" then write_stdout(repeat("x", 1048577) .. "\n"); continue end
+    out({id: "unrelated", result: {content: [{type: "text", text: "wrong response"}]}})
+    out({id: $m.id, result: {content: [{type: "text", text: if $m.params.name == "error.tool" then "deliberate error" else "bus result" end},
+      {type: "image", data: "aW1hZ2U=", mimeType: "image/png"}, {type: "resource", resource: {uri: "example://result", text: "resource"}}],
+      isError: $m.params.name == "error.tool"}})
+  end
+end

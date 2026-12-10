@@ -33,6 +33,64 @@ end
 fn check($ok, $message)
   if not $ok then raise("SCENE_TEMPLATE_TEST", $message) end
 end
+-- Execute the topbar's real lifecycle and icon lookup policy. Notifications
+-- can precede seating, repeat, or arrive after a manual hide; only a new
+-- host incarnation should restore the default. Failed pins remain retryable.
+$topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
+$lifecycle = "fn restore_default($snapshot, $call)" .. before(after($topbar_source, "fn restore_default($snapshot, $call)"), "fn restore_initial()")
+$icon_lookup = "fn icon_path($name)" .. before(after($topbar_source, "fn icon_path($name)"), "-- The launcher mark")
+$button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds")
+$probe = trim(run_argv_must(["mktemp", "/tmp/topbar-lifetime.XXXXXXXX.mix"]))
+try
+  write_file($probe, '$state={hosts:{},icons:{}}
+$ctx={name:"topbar",host:"shell"}
+$calls={rows:[],ok:true,icons:0}
+fn check($ok)
+  if not $ok then raise("TOPBAR_TEST","lifecycle or icon policy failed") end
+end
+fn rpc($t,$c,$a)
+  $calls.rows=concat($calls.rows,[{target:$t,command:$c,args:$a}])
+  return {ok:$calls.ok,value:{}}
+end
+fn apps_icon($name,$size)
+  $calls.icons=$calls.icons+1
+  return ""
+end
+' .. $lifecycle .. $icon_lookup .. $button .. '
+$rpc=fn($t,$c,$a)=rpc($t,$c,$a)
+$snap={output:"screen",generation:"host1",panels:{top:{page:nil,mode:"hidden"}}}
+restore_default({},$rpc)
+restore_default($snap,$rpc)
+check(len($calls.rows)==0)
+$snap.panels.top.page="scene-topbar"
+restore_default($snap,$rpc)
+check(deep_eq($calls.rows,[{target:"shell",command:"shell.panel.pin",args:{edge:"top",output:"screen"}}]))
+restore_default($snap,$rpc)
+check(len($calls.rows)==1) -- repeated notice and manual hide do not repin
+$snap.output="other"
+restore_default($snap,$rpc)
+check(len($calls.rows)==2)
+$snap.generation="host2"
+$calls.ok=false
+restore_default($snap,$rpc)
+check($state.hosts.other=="host1")
+$calls.ok=true
+restore_default($snap,$rpc)
+check($state.hosts.other=="host2" and len($calls.rows)==4)
+$snap.generation="host3"
+$snap.panels.top.mode="docked"
+restore_default($snap,$rpc)
+check($state.hosts.other=="host3" and len($calls.rows)==4)
+$term=button("Term","icon:file-terminal","Term")
+check($term.has_icon and $term.icon=="icon:file-terminal" and $calls.icons==0)
+$missing=button("Missing","not-an-installed-icon","Missing")
+check(not $missing.has_icon and $missing.label=="Missing" and $calls.icons==1)
+print("PASS topbar host incarnations, manual hide, seating, failed pin and icon fallback")
+')
+  print(run_argv_must([$test_bins.binary("mix"), $probe], {timeout:4}))
+finally
+  run_argv_must(["rm", "--", $probe])
+end
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
@@ -435,8 +493,10 @@ if $record then write_file($fixtures .. "/panel-cases.json", json_encode($panel_
 -- The template's default model evaluates every binding (no nil access) and
 -- renders an empty, clockless panel until the behaviour's first model.
 $default = resolve_template($panel_source, json_parse(header($panel_source, "model")), $tmp)
+$header_model = json_parse(header($panel_source, "model"))
+check($header_model.volume.shown and $header_model.volume.icon == "icon:ellipsis" and $header_model.network.icon == "icon:ellipsis", "default model: both status chips visible and loading")
 $empty = visible("root", $default.nodes, $default.values, "", nil)
-check(length($empty.children) == 8 and length($empty.children[2].children) == 0 and length($empty.children[4].children) == 0, "default model: no pager/task instances and no tray")
+check(length($empty.children) == 6 and length($empty.children[1].children) == 0 and length($empty.children[2].children) == 0, "default model: no pager/task instances and no tray")
 check(deep_eq(sort(keys(json_parse(header($panel_source, "model")))), sort(keys($panel_models["panel-busy"]))), "default model declares every published key")
 
 -- Caps, fallbacks and stable IDs.
@@ -459,14 +519,14 @@ $brand_snap = {windows: [], ws_count: 1, ws_current: 1, tray: [], notes_count: 0
 $brand_panel = $models.panel($brand_snap, {themed: $with_brand, plain: {}, windows: {}}, 0)
 check($brand_panel.launcher.icon == $brand and $brand_panel.launcher.has_icon, "panel launcher prefers dev.mixos over start-here")
 $brand_top = $models.topbar_apps($with_brand)
-check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Apps", "top bar apps button shows dev.mixos and keeps its label")
+check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Launch", "top bar apps button shows dev.mixos and keeps its label")
 $no_brand = themed_all()
 $no_brand["dev.mixos"] = ""
 check($models.panel($brand_snap, {themed: $no_brand, plain: {}, windows: {}}, 0).launcher.icon == $no_brand["start-here-kde"], "panel launcher falls back to start-here-kde")
 check($models.topbar_apps($no_brand).icon == $no_brand["start-here-kde"], "top bar apps button falls back like the panel")
 check($models.topbar_apps({"start-here": $partial.themed["start-here"]}).icon == $partial.themed["start-here"], "top bar apps button falls back to start-here")
 $bare = $models.topbar_apps({})
-check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Apps", "top bar apps button without any icon shows its label")
+check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Launch", "top bar apps button without any icon shows its label")
 check(deep_eq(sort(keys($bare)), sort(keys(json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model")).apps))), "top bar apps model has the keys its scene declares")
 
 -- Top bar power: the countdown and a refusal show on the bar, not only in the tip.
@@ -585,10 +645,8 @@ check($taskbar.workspace_index({index: 0}) == nil and $taskbar.workspace_index({
 check($taskbar.tray_key($runtime.event_args(click("tray", $changed.tray[1])).item) == "i3", "tray click resolves the adapter key")
 check($taskbar.tray_key({key: ""}) == nil, "empty tray key refused")
 remove_dir($tmp)
--- Stage B settings.appearance. The snapshot/model fixtures are shared with
--- Quoin's Rust test (settings.rs), which checks shell.settings.get and the
--- built-in fallback model against the same two files, so this Mix model
--- builder and the fallback cannot drift apart.
+-- Native settings.appearance. Keep the pinned input snapshot readable while
+-- checking the current model, direct settingsd writes and deferred controls.
 $directory = $root .. "/share/scenes/settings"
 $metadata = data_parse(read_file($directory .. "/template.conf.mix"))
 check($metadata.name == "quoin-settings" and $metadata.behaviour == "behaviour.mix", "strict metadata: settings")
@@ -599,7 +657,7 @@ $window = json_parse(before(after($header, "\nwindow: "), "\n"))
 check($window.panel == "settings.appearance" and $window.edge == "right", "settings keeps its declared page")
 $default_model = json_parse(after($header, "\nmodel: "))
 $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
-check($nodes.root.widget == "column" and length(keys($nodes)) == 64, "strict static settings document")
+check($nodes.root.widget == "column" and length(keys($nodes)) == 55, "strict static settings document")
 $snapshot = json_parse(read_file($fixtures .. "/settings-forest-fade.snapshot.json"))
 $expected = json_parse(read_file($fixtures .. "/settings-forest-fade.model.json"))
 check($models.settings_valid($snapshot), "fixture snapshot is valid")
@@ -622,14 +680,58 @@ for each $id, $node in $nodes
   end
 end
 -- The fallback's click routing is the template's: every control names a settings command.
-for each $id in ["scheme_ocean", "scheme_mono", "motion_slide", "size_top_minus", "size_right_plus"]
+for each $id in ["scheme_ocean", "scheme_mono", "size_top_minus", "size_right_plus"]
   check(starts_with($nodes[$id].on_click, "shell.settings."), "control routes to a settings command: " .. $id)
 end
-check($nodes.motion_fade.on_click == nil, "fade stays unselectable")
+check($nodes.motion_fade == nil and $nodes.motion_slide == nil and $model.motion == nil, "DCS motion controls are deferred")
 $bad = $snapshot
 $bad.sizes = {top: 1}
 check(not $models.settings_valid($bad), "partial sizes refused")
 check(not $models.settings_valid(nil) and not $models.settings_valid({scheme: "ocean"}), "malformed snapshot refused")
+$settings_state = require($directory .. "/state.mix")
+$read = {values: {"appearance.scheme": "forest", "shell.panels.top.thickness": 40,
+  "shell.panels.bottom.thickness": 56, "shell.panels.left.width_pct": 23, "shell.panels.right.width_pct": 23}}
+for $name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
+  check(deep_eq($settings_state.changes($read, "scheme_" .. $name), {"appearance.scheme": $name}), "tile writes Preferences' setting: " .. $name)
+  check($model.schemes[$name].background == "panel.accent." .. $name and $model.schemes[$name].ink == "panel.accent-ink." .. $name, "own preview and paired ink: " .. $name)
+end
+check($settings_state.changes($read, "size_top_plus")["shell.panels.top.thickness"] == 56, "horizontal panel takes registry steps")
+check($settings_state.changes($read, "size_right_plus")["shell.panels.right.width_pct"] == 24, "side panel uses registry percent")
+check(deep_eq($settings_state.changes($read, "motion_slide"), {}), "retired motion command cannot write")
+check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "side panel displays its actual unit")
+-- Exercise the shipped reader with real reply shapes, including a successful
+-- reply with no error context and the first-read binding retarget.
+$settings_source = read_file($directory .. "/behaviour.mix")
+$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn refresh()")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/settings-reader.XXXXXXXX"]))
+try
+  $probe = '
+$state = {binding:{instance:"desktop",profile:"default"},read:nil}
+$calls = {retarget:false,count:0}
+fn call_fixture($target,$command,$args)
+  $calls.count=$calls.count+1
+  if $calls.retarget and $args.binding.instance=="desktop" then
+    return {ok:false,value:{context:{reply:{status:"wrong_target",binding:{instance:"example",profile:"default"}}}}}
+  end
+  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:{"appearance.scheme":"forest"}}}
+end
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a)}
+' .. $reader .. '
+for $retarget in [false,true]
+  $state.binding={instance:"desktop",profile:"default"};$state.read=nil
+  $calls.retarget=$retarget;$calls.count=0
+  $out=read_settings()
+  if not $out.ok or $state.read.revision!="7" or $calls.count!=($retarget ? 2 : 1) then raise("SETTINGS_READER","Successful reads and retargets must populate state without error-context access") end
+end
+print("PASS native settings reader success and binding retarget")
+'
+  write_file($tmp .. "/probe.mix",$probe)
+  $out=run_argv([$test_bins.binary("mix"),$tmp .. "/probe.mix"],{timeout:5})
+  print($out.stdout .. $out.stderr)
+  check($out.ok,"native settings reader boundary")
+finally
+  remove_dir($tmp)
+end
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),
@@ -709,7 +811,7 @@ for each $id, $node in fence($panel_source)
     $tipped = $tipped + 1
   end
 end
-check($tipped == 9, "launcher, pager, tasks, tray, notes, volume, network, settings and clock have tips (" .. to_string($tipped) .. ")")
+check($tipped == 10, "launcher, pager, tasks, tray, notes, volume, network, apps, settings and clock have tips (" .. to_string($tipped) .. ")")
 
 -- ── the network popup: read-only links, addresses, route and DNS ─────────
 $net_lib = require($root .. "/share/scenes/lib/network.mix")
@@ -992,7 +1094,8 @@ $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
 check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
 check(fence($panel_source).st_settings.on_click == "settings", "Settings button dispatches settings")
-check(fence($panel_source).status.children[3] == "st_settings", "Settings is the last status applet")
+check(fence($panel_source).status.children[4] == "st_settings" and fence($panel_source).status.children[3] == "st_apps", "Apps then Settings close the status applets")
+check(fence($panel_source).st_apps.on_click == "apps_panel", "Apps button dispatches apps_panel")
 check($models.panel({open:{settings:true}}, {}, 0).settings.background == "panel.selected" and $models.panel({}, {}, 0).settings.background == nil, "Settings tints only while open")
 check($models.panel({}, {}, 0).settings.icon == "icon:settings" and $models.panel({}, {}, 0).settings.tip.title == "Settings", "Settings has an embedded icon and tooltip")
 check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Settings handler uses the loader")

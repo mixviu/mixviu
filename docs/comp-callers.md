@@ -81,7 +81,7 @@ on its own 30 Hz clock. A quiet output produces repeats without rendering or
 reading pixels; motion wakeups exist only while a run is active.
 
 `comp.callers` is a read-only Bus command with no required arguments, roles or
-grants. Step 1 observes calls and refuses none on identity grounds. Existing
+grants. Capture admission is enforced; other classes remain observed. Existing
 argument validation and capacity limits still apply.
 
 The recipient prefers the existing verified Unix native-session profile. One
@@ -325,7 +325,90 @@ combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
 
+## Capture admission
+
+`comp.capture.frame` and `comp.record.start|marker|stop` require a protected
+recipient and a broker-verified LocalUnix or SessionBound principal with the
+same uid as viud. Missing principals and TCP recipients return
+`caller_unverified`; other uids (including root) return `caller_uid`. A TCP
+connection disables all capture and logs an error; non-Unix URLs never use
+discovered Unix endpoints. Unix URLs must be absolute and their failures
+never fall back to TCP: a down Unix broker means retries, not a degraded
+connection. Foreign-owned sockets require
+an explicitly configured broker account; no account means
+`broker_account_unconfigured` in viud's retry log before connect. A broker
+owned by viud's effective uid is verified against that
+uid and effective gid, using the same native path and kernel peer checks as
+the configured system broker. This supports private and session brokers
+without requiring a system `noded` account. Socket ownership alone never
+authenticates a delivery. `comp.record.status` and `comp.callers` remain Read.
+
+A process running as viud's user can run a broker and assert any `unix_uid`,
+including viud's uid. The protection is the same-user trust boundary: a
+different local user cannot impersonate that broker. Capture still requires
+a protected recipient and a qualifying principal claiming viud's uid.
+
+Socket ownership and the broker's kernel identity must agree. For example,
+a root-owned socket supplied by socket activation to a broker running as
+`noded` selects root when viud runs as root, then fails SO_PEERCRED verification.
+The retry diagnostic reports the selected and presented uid/gid and names
+`noded.account` and `MIX_BROKER_ACCOUNT`. These settings must name the broker's
+account for foreign-owned sockets; they do not override the euid-owned socket
+rule. Align socket ownership with the broker account as well. The mismatch
+remains refused.
+
+Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
+contains just those two; foreign wire assurances are rejected by decoding,
+and the admission predicate explicitly refuses any future assurance variant.
+Viud uses its effective uid: when it runs as root, only uid 0 can capture;
+the session user's taskbar is refused. Broker Unix credentials come from the
+kernel peer credentials; normal viud sessions use identical real/effective uids.
+
+`mode: observe` describes the general caller inventory; it does not override
+the Capture class's separate `capture_admission: enforce` policy.
+
+There is no `comp.execute` dispatcher or unqualified capture alias. The
+classifier accepts the literal Capture command names only; execute envelopes
+and unqualified action ids return `UNKNOWN_COMMAND` without capture work.
+
+`comp.callers` reports `capture_admission: enforce` and `capture_refusals`
+counts for both refusal reasons. Each Capture call logs uid, pid, command
+and verdict, without payloads or paths. Screenshot requests while locked
+return `locked`; recording retains its existing black frames.
+
+This blocks unverified and cross-uid capture. It does not separate the taskbar
+from other same-uid processes until step 2 defines roles and grants. Window,
+output, thumbnail and recording paths use the same rule.
+
 ### Agent pointer resting state
+
+Human-seat events pause agent input to their receiving surface for 500 ms.
+The recipient is recorded after grab and popup routing; an unrelated keyboard
+or pointer focus does not pause. Refused agent calls report `human_input` with
+`yield_ms: 500`. Cleanup releases, pointer-off and Stop remain available.
+
+Shell layers, including their popups and subsurfaces, accept agent-seat input
+without an executable opt-in. App windows still require `agent_seat.*` sharing.
+
+Agent keys, motion and buttons select their seat explicitly in the engine's
+binding, corner, focus and grab handlers. Each seat owns its pressed state and
+corner dwell; configuration is shared. Bindings can fire without an app focus,
+while text still needs an eligible keyboard target. Targeted calls honour
+`raise` on the admitted window and retain the invoking seat's focus.
+
+`corner.input`, `corner.entered`, `corner.left`, `corner.clicked` and
+`corner.clicked.v2` include `seat: "human"|"agent"`. A corner pin request keeps
+that seat through the shell's mode report and the compositor's delayed panel
+focus. Neither a corner click nor a binding substitutes the human seat handle.
+
+Relative pointer motion uses the device extent policy and configured monitor
+teleport layout. Each seat retains its own zone, including repeated placements
+of one monitor. No neighbour means clamp; the agent stays on its last logical
+pixel so its labelled cursor remains visible. Extent previews precede sharing
+and 500 ms yield checks; refused moves update neither seat's zone. Crossing or
+clamping is an ordering barrier for relative-motion coalescing. Camera edge-pan
+is disabled for both seats while the engine's camera is fixed at identity;
+the saved edge-pan preference does not enable camera movement.
 
 The agent pointer starts off, without an arrow or surface hover.
 `comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
@@ -333,8 +416,11 @@ sends a surface leave and redraws without the arrow. Repeating it succeeds.
 It preserves keyboard focus, pressed keys and the running input sequence.
 An explicit off dismisses agent popup grabs with `xdg_popup.popup_done`,
 removes both grab halves and returns keyboard focus to the parent window.
-Agent-seat Wayland drag-and-drop is refused before a grab starts; the source
-receives `cancelled`, so there is no agent drag for off to terminate.
+Wayland drag-and-drop uses the invoking seat's source, targets and grab. App
+windows at both ends must offer the agent seat. Pointer-off, `clear_agent` and
+the human Stop key cancel an agent drag before releasing its buttons; they
+never turn cancellation into a drop or cancel the human seat's drag. Drag
+icons follow their own seat's pointer and receive that output's frame callbacks.
 The optional `seat` argument accepts only `agent`; other fields are refused.
 `comp.actions` derives discovery rows from the command catalogue and includes
 the closed argument schema for this command.

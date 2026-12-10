@@ -1511,11 +1511,11 @@ design: {
         }
       },
       # Chrome forms and lengths (families.style): each scheme takes one
-      # named style. The hue schemes share `plain`, their pair-derived look
-      # as data; the chrome schemes take the specification's grammars.
+      # named style. The six colours use the built-in mixviu house form;
+      # legacy chrome schemes retain their authored grammars.
       style: {
         schemes: {
-          ocean: "plain", crimson: "plain", stone: "plain", forest: "plain", sunset: "plain", mono: "plain",
+          ocean: "mixviu", crimson: "mixviu", stone: "mixviu", forest: "mixviu", sunset: "mixviu", mono: "mixviu",
           pro: "pro", studio: "studio", classic: "classic", breeze: "breeze", adwaita: "adwaita",
           mixos: "adwaita"
         },

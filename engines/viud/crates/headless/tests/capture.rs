@@ -38,6 +38,207 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn capture_admission_native_and_tcp() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-admission");
+    let mut process = process::spawn(1, None, "capture-admission", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut p);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_admission"], "enforce");
+    assert_eq!(audit["protected_recipient"], true);
+    // comp has no action-id dispatcher. Pin both transports so a future
+    // comp.execute implementation cannot silently bypass Capture admission.
+    for id in [
+        "capture.frame",
+        "record.start",
+        "record.marker",
+        "record.stop",
+    ] {
+        let args = json!({"id":id,"args":{"path":process.root.join("execute-denied.png")}});
+        let native = bus.call_rc("comp.execute", args.clone(), 10);
+        assert_eq!(native["error_code"], "UNKNOWN_COMMAND");
+        let tcp = bus.tcp_request("comp.execute", args);
+        assert_eq!(tcp["rc"], 10);
+        let body: Value = serde_json::from_str(tcp["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+    assert!(!process.root.join("execute-denied.png").exists());
+    for (name, target_args) in [
+        ("output", json!({"output":"headless-0"})),
+        ("window", json!({"window":target(&row)})),
+    ] {
+        let path = process.root.join(format!("{name}.png"));
+        let mut args = target_args;
+        args["path"] = json!(path);
+        bus.call("comp.capture.frame", args);
+        assert!(fs::metadata(path).unwrap().len() > 0);
+    }
+    let path = process.root.join("native.vfl");
+    let start = bus.call(
+        "comp.record.start",
+        json!({"request_id":"native", "path":path,
+        "target":{"output":"headless-0"},"max_seconds":10}),
+    );
+    let session = start["session"].clone();
+    // Every negative command has valid arguments: removing admission must
+    // reach capture/recording, rather than merely fail argument validation.
+    let denied_frame = process.root.join("denied.png");
+    let denied_record = process.root.join("denied.vfl");
+    for (command, args) in [
+        (
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":denied_frame}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+        (
+            "comp.record.start",
+            json!({"request_id":"denied","path":denied_record,
+            "target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+    ] {
+        let reply = bus.tcp_request(command, args);
+        assert_eq!(reply["rc"], 10, "{command}: {reply}");
+        let body: Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"], "caller_unverified", "{command}: {body}");
+    }
+    assert!(!denied_frame.exists());
+    assert!(!denied_record.exists());
+    let reply = bus.tcp_request("comp.info", json!({}));
+    assert_eq!(reply["rc"], 0);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+    assert_eq!(audit["capture_refusals"]["caller_uid"], 0);
+    bus.call(
+        "comp.record.marker",
+        json!({"session":session,"label":"native"}),
+    );
+    bus.call("comp.record.stop", json!({"session":session}));
+    assert!(fs::metadata(path).unwrap().len() > 0);
+    // Inspect tracing through the native debug lane, independent of whether
+    // the worker's normal sink is journald or stderr.
+    bus.call("comp.debug.set", json!({"level":"debug"}));
+    let audit_path = process.root.join("audit-denied.png");
+    let denied = bus.tcp_request("comp.capture.frame", json!({"path":audit_path}));
+    assert_eq!(denied["rc"], 10);
+    assert!(!audit_path.exists());
+    let _lock = p.lock_session();
+    let locked_path = process.root.join("locked.png");
+    let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
+    assert_eq!(refusal["error"], "locked");
+    assert!(!locked_path.exists());
+    let log = bus.call("comp.debug.recent", json!({"limit":1000}));
+    let audit: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["message"] == "capture admission")
+        .collect();
+    assert_eq!(audit.len(), 2, "{log}");
+    for event in &audit {
+        assert_eq!(event["target"], "viud::comp::capture");
+        let fields = event["fields"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for field in ["uid", "pid", "command", "verdict"] {
+            assert!(fields.contains_key(field), "{log}");
+        }
+        assert_eq!(fields["command"], "comp.capture.frame");
+    }
+    assert_eq!(audit[0]["fields"]["verdict"], "caller_unverified");
+    assert_eq!(audit[1]["fields"]["verdict"], "admit");
+    bus.call("comp.debug.set", json!({"on":false}));
+}
+
+#[test]
+fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-tcp-recipient");
+    // No native endpoint is configured in this compositor's placed run root.
+    // Its existing allow_unverified_tcp_fallback policy must remain unchanged.
+    let mut process = process::spawn(1, None, "capture-tcp-recipient", Some(&bus._owner.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["protected_recipient"], false);
+    let path = process.root.join("unprotected.png");
+    let record_path = process.root.join("unprotected.vfl");
+    let session = "00000000-0000-4000-8000-000000000001";
+    for (command, args) in [
+        ("comp.capture.frame", json!({"path":path})),
+        (
+            "comp.record.start",
+            json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+    ] {
+        // These arguments must remain valid independently of admission.
+        assert!(comp_model::request::classify(command, &args, false).is_ok());
+        let refusal = bus.call_rc(command, args, 10);
+        assert_eq!(
+            refusal["error"], "caller_unverified",
+            "{command}: {refusal}"
+        );
+    }
+    assert!(!path.exists());
+    assert!(!record_path.exists());
+    bus.call("comp.info", json!({}));
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+}
+
+#[test]
+fn capture_admission_record_started_while_locked_is_black() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("admission-locked-record");
+    let mut process = process::spawn(1, None, "admission-locked-record", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let _lock = p.lock_session();
+    let path = process.root.join("locked.vfl");
+    let start = bus.call("comp.record.start", json!({"request_id":"locked","path":path,"target":{"output":"headless-0"},"max_seconds":10}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = bus.call("comp.record.status", json!({"session":start["session"]}));
+        if status["frames"].as_u64().unwrap() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "locked recording did not advance: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.record.stop", json!({"session":start["session"]}));
+    let mut frames = 0;
+    vfl_visit(&path, |pixels| {
+        assert!(
+            pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]),
+            "locked recording leaked pixels"
+        );
+        frames += 1;
+    });
+    assert!(frames >= 2);
+}
+
+#[test]
 fn floating_csd_is_clipped_and_maximized_content_is_square() {
     if !process::record_available() {
         return;
@@ -274,6 +475,33 @@ struct Bus {
     url: String,
 }
 impl Bus {
+    fn tcp_request(&self, command: &str, args: Value) -> Value {
+        // Mix's normal native discovery deliberately prefers Unix even when
+        // MIX_NODED_URL is TCP. Use the existing explicit transport API here;
+        // no admission switch or alternate wire implementation is involved.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = bus::native_client::NodedClient::connect_anonymous(&self._owner.url)
+                    .await
+                    .unwrap();
+                let (rc, body, _) = client
+                    .call_with_headers_raw_within(
+                        "comp-headless",
+                        command,
+                        &Default::default(),
+                        &args.to_string(),
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap();
+                client.close().await;
+                json!({"rc":rc,"body":body})
+            })
+    }
+
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -315,7 +543,7 @@ impl Bus {
         Self {
             _capture: capture,
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }
@@ -370,8 +598,17 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         return;
     }
     let bus = Bus::start("pointer-draw-off");
-    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    let process = process::spawn_transitions("pointer-draw-off", &bus.url);
     bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":300,"y":300}),
+    );
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));
         bus.call(
@@ -381,6 +618,16 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         fs::read(path).unwrap()
     };
     let fresh = capture("fresh");
+    let human_at = b"P6\n1280 720\n255\n".len() + (306 * 1280 + 302) * 3;
+    assert_eq!(
+        &fresh[human_at..human_at + 3],
+        &[255, 255, 255],
+        "positive control: human arrow remains white"
+    );
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["colour"], "#38BDF8");
+    assert_eq!(seats["agent"]["label"], "Agent");
+    let human_pointer = seats["human"]["pointer"].clone();
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("already-off"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
@@ -393,6 +640,136 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
     assert_ne!(capture("on-again"), fresh);
+    let first = capture("first-position");
+    bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
+    let second = capture("second-position");
+    assert_ne!(first, second);
+    let header = b"P6\n1280 720\n255\n";
+    for (pixels, x, y) in [(&first, 42, 56), (&second, 142, 156)] {
+        let at = header.len() + (y * 1280 + x) * 3;
+        assert_eq!(
+            &pixels[at..at + 3],
+            &[56, 189, 248],
+            "cursor fill at injected position"
+        );
+    }
+    for pixels in [&first, &second] {
+        for y in 300..324 {
+            let start = header.len() + (y * 1280 + 300) * 3;
+            assert_eq!(
+                &pixels[start..start + 72],
+                &fresh[start..start + 72],
+                "human cursor artwork stays unchanged"
+            );
+        }
+    }
+    thread::sleep(Duration::from_secs(11));
+    assert_eq!(capture("expired"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = bus::native_client::NodedClient::connect_anonymous(&bus.url)
+                .await
+                .unwrap();
+            let mut incoming = client.incoming_async().await.unwrap();
+            let headers = std::collections::BTreeMap::from([(
+                "name".into(),
+                "comp-headless.agent.stopped".into(),
+            )]);
+            client
+                .call_with_headers("noded", "topic.subscribe", &headers, "")
+                .await
+                .unwrap();
+            bus.call(
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","modifiers":["super","ctrl"]}),
+            );
+            let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let body: Value = serde_json::from_str(&event.body).unwrap();
+            assert_eq!(body["seat"], "agent");
+            assert!(body["event_seq"].as_u64().unwrap() > 0);
+            client.close().await;
+        });
+    assert_eq!(capture("stopped"), fresh);
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"], human_pointer);
+    assert!(seats["agent"]["pointer"].is_null());
+}
+
+#[test]
+fn agent_cursor_fractional_scale_and_independent_output() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("agent-cursor-fractional");
+    let process = process::spawn_scaled_preferences_size(
+        "agent-cursor-fractional",
+        &bus.url,
+        "3840x2160",
+        2.5,
+        json!({"_test_two_outputs":true}),
+    );
+    bus.ready();
+    let capture = |output: &str, label: &str, cursor: bool| {
+        let path = process.root.join(format!("{output}-{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":output,"path":path,"format":"ppm","cursor":cursor}),
+        );
+        fs::read(path).unwrap()
+    };
+    let blank0 = capture("headless-0", "blank", true);
+    let blank1 = capture("headless-1", "blank", true);
+    for output in ["headless-1", "headless-0"] {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"output":output,"x":40,"y":50}),
+        );
+        let on = capture(output, "on", true);
+        let blank = if output == "headless-0" {
+            &blank0
+        } else {
+            &blank1
+        };
+        let header = b"P6\n3840 2160\n255\n";
+        assert!(on.starts_with(header));
+        let mut changed = 0;
+        for (i, (a, b)) in blank[header.len()..]
+            .chunks_exact(3)
+            .zip(on[header.len()..].chunks_exact(3))
+            .enumerate()
+        {
+            if a != b {
+                let (x, y) = (i % 3840, i / 3840);
+                assert!(
+                    (100..280).contains(&x) && (125..225).contains(&y),
+                    "scaled artwork at {x},{y}"
+                );
+                changed += 1;
+            }
+        }
+        assert!(changed > 1000, "60px arrow plus scaled label");
+        assert_eq!(capture(output, "cursorless", false), *blank);
+        let other = if output == "headless-0" {
+            "headless-1"
+        } else {
+            "headless-0"
+        };
+        assert_eq!(
+            capture(other, "other", true),
+            if other == "headless-0" {
+                blank0.clone()
+            } else {
+                blank1.clone()
+            }
+        );
+    }
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
@@ -2689,16 +3066,16 @@ fn record_4k() {
             assert!((i16::from(*actual) - i16::from(expected)).abs() < 20);
         }
     }
-    let amber = (500..524)
+    let cyan = (500..524)
         .flat_map(|y| (1000..1024).map(move |x| (x, y)))
         .filter(|(x, y)| {
             let p = at(*x, *y);
-            p[0] > 200 && p[1] > 90 && p[1] < 210 && p[2] < 80
+            p[2] > 200 && p[1] > 90 && p[1] < 210 && p[0] < 80
         })
         .count();
     assert!(
-        amber > 20,
-        "the encoded output must include the pointer ({amber} amber pixels)"
+        cyan > 20,
+        "the encoded output must include the pointer ({cyan} cyan pixels)"
     );
     let frames: Vec<Value> = fs::read_to_string(start["frames_path"].as_str().unwrap())
         .unwrap()
@@ -3914,6 +4291,9 @@ fn idle_inhibitor_visibility_lifecycle_watch_and_bus_blank() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_z_overlap_and_workspace_move_deliver_to_top_window() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("z-overlap");
     let mut process = process::spawn(1, None, "z-overlap", Some(&bus.url));
     let mut a = Pattern::named(connect(&mut process), "z-a", false);
@@ -4052,6 +4432,9 @@ fn stationary_agent_buttons_refresh_hits_but_keep_grab_and_targeted_focus() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("popup-clip");
     let mut process = process::spawn(1, None, "popup-clip", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "popup-clip", false);
@@ -4099,6 +4482,9 @@ fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_hidden_popup_keyboard_grab_receives_no_more_keys() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("hide-grab");
     let mut process = process::spawn(1, None, "hide-grab", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "hide-grab", false);
@@ -4149,6 +4535,9 @@ fn review_hidden_popup_keyboard_grab_receives_no_more_keys() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_hidden_remap_does_not_focus_and_show_with_geometry_is_atomic() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("hide-remap");
     let mut process = process::spawn(1, None, "hide-remap", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "hide-remap", false);
@@ -4216,6 +4605,9 @@ fn review_hidden_remap_does_not_focus_and_show_with_geometry_is_atomic() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_visual_only_place_is_refused_by_session_lock_dispatch() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("locked-place");
     let mut process = process::spawn(1, None, "locked-place", Some(&bus.url));
     let mut p = Pattern::new(connect(&mut process));
@@ -4234,6 +4626,9 @@ fn review_visual_only_place_is_refused_by_session_lock_dispatch() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn moved_window_clip_is_local_to_surface_origin() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("moved-clip");
     let mut process = process::spawn(1, None, "moved-clip", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "moved-clip", false);
@@ -4376,7 +4771,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
     let wall_start = monotonic_ns();
     let mut pattern = Pattern::new(stream);
     pattern.wait_callback(0);
-    // Headless has no human sources. Move the fixed built-in 24px amber
+    // Headless has no human sources. Move the fixed built-in 24px cyan
     // agent arrow; no host cursor theme or animation enters the test.
     bus.call(
         "comp.input.pointer.move",
@@ -4422,7 +4817,16 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "negative colour control"
     );
     let mut changed = 0;
-    let mut amber = 0;
+    let mut cyan = 0;
+    let label = decor::text::title_mask(
+        "Agent",
+        &decor::layout::DecoFontFamily::SystemUi,
+        12.0,
+        600,
+        120.0,
+        1.0,
+    )
+    .unwrap();
     for y in 0..720 {
         for x in 0..1280 {
             let a = pixel(&off_pixels, 1280, x, y);
@@ -4430,7 +4834,26 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
             if (160..184).contains(&x) && (160..184).contains(&y) {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
-                amber += usize::from(b == [255, 159, 28]);
+                cyan += usize::from(b == [56, 189, 248]);
+            } else if (184..184 + label.width as usize + 8).contains(&x)
+                && (172..172 + label.height as usize + 8).contains(&y)
+            {
+                let (tx, ty) = (x - 184, y - 172);
+                let coverage = if tx >= 4
+                    && ty >= 4
+                    && tx < label.width as usize + 4
+                    && ty < label.height as usize + 4
+                {
+                    label.at((tx - 4) as u32, (ty - 4) as u32) as u32
+                } else {
+                    0
+                };
+                let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
+                assert_eq!(
+                    b,
+                    [blend(56), blend(189), blend(248)],
+                    "complete label pixel {x},{y}"
+                );
             } else {
                 assert_eq!(a, b, "unexpected difference at {x},{y}");
             }
@@ -4443,7 +4866,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "complete agent arrow must be captured"
     );
     assert_eq!(
-        amber, fill_pixels,
+        cyan, fill_pixels,
         "complete agent arrow fill must be captured"
     );
     // Also exercise the shipped screenshot client against the same pattern.
@@ -4470,7 +4893,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         assert_eq!(&ppm[at..at + 3], &rgb(colour));
     }
     println!(
-        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {amber} amber pixels"
+        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {cyan} cyan pixels"
     );
 
     let before = bus.window(&mut pattern)["presentation"]["presented"]
@@ -4608,6 +5031,9 @@ fn bus_capture_completes_on_idle_output() {
 #[test]
 #[ignore = "needs a GPU render node and built viud and noded binaries"]
 fn placement_visuals_persist_capture_and_suppress_hidden_input() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("place-visuals");
     let mut process = process::spawn(1, None, "place-visuals", Some(&bus.url));
     let mut pattern = Pattern::new(connect(&mut process));

@@ -111,18 +111,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_accent_reaches_scene_host_and_returns_to_design_default() {
+    fn snapshot_colour_family_supplies_the_scene_host_accent() {
         let mut snapshot = snapshot_of(settings::Desktop::default());
-        let default = build(&snapshot).unwrap();
-        assert_eq!(default.theme.accent(), Theme::embedded().accent());
-        let design_accent = default.theme.accent().map(|a| a.to_hex());
-        for accent in ["#e04080", "#40b080", "auto"] {
-            if accent == "auto" {
-                snapshot.values.remove("appearance.accent");
-            } else {
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            snapshot.values.remove("appearance.scheme");
+            if scheme != "mono" {
                 snapshot
                     .values
-                    .insert("appearance.accent".into(), accent.into());
+                    .insert("appearance.scheme".into(), scheme.into());
             }
             snapshot.effective = settings::resolve::values::resolve(
                 &snapshot.values,
@@ -130,13 +126,30 @@ mod tests {
             )
             .unwrap();
             let look = build(&snapshot).unwrap();
+            let document = design::parse_design_source(
+                design::SourceIdentity::new("scene-family-accent-input"),
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let context = design::DesignContext {
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(&snapshot.effective["desktop"].mode).unwrap(),
+                ..Default::default()
+            };
+            let design::DesignCompileResult::Success(authored) =
+                design::compile_design_context(&document, context.clone())
+            else {
+                panic!("authored family")
+            };
+            assert_eq!(look.theme.scheme().name(), scheme);
             assert_eq!(
-                look.theme.accent().map(|a| a.to_hex()),
-                if accent == "auto" {
-                    design_accent.clone()
-                } else {
-                    Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
-                }
+                look.theme.accent().unwrap().to_srgba8(),
+                design::desktop_palette::family_colour(
+                    context.scheme,
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                )
+                .to_srgba8()
             );
         }
     }

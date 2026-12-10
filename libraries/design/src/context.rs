@@ -5,7 +5,7 @@
 /// `studio`: Studio and Studio Light; `classic`: Classic in both; Breeze and
 /// Adwaita each have light and dark palettes), and `mixos`, the one derived
 /// scheme: authored as seeds, its roles computed by [`crate::derive`]
-/// ([`crate::seeds`]). The default is `studio`.
+/// ([`crate::seeds`]). The default is `mono`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Scheme {
     Ocean,
@@ -13,9 +13,9 @@ pub enum Scheme {
     Stone,
     Forest,
     Sunset,
+    #[default]
     Mono,
     Pro,
-    #[default]
     Studio,
     Classic,
     Breeze,
@@ -185,7 +185,7 @@ impl Swatch {
     }
 }
 
-/// The accent axis (`appearance.accent`): the scheme's own, a swatch
+/// An internal accent seed: the scheme's own, a swatch
 /// resolved per mode, or one opaque colour for both modes.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AccentChoice {
@@ -230,18 +230,18 @@ impl AccentChoice {
     }
 }
 
-/// The four tint axes: seeds of the derived scheme, ignored under an
-/// authored one (`None` is `auto`). The two backgrounds keep their alpha;
-/// the two tints are opaque.
+/// Internal seeds for the retained tint derivation (`None` is `auto`).
+/// Live desktop families supply them; historical compilation still interprets
+/// the retired user tint keys. Backgrounds keep alpha; text/control are opaque.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Tints {
-    /// `appearance.window_bg`.
+    /// Window neutral seed.
     pub window_bg: Option<Colour8>,
-    /// `appearance.container_bg`.
+    /// Container neutral seed.
     pub container_bg: Option<Colour8>,
-    /// `appearance.text_tint`.
+    /// Foreground tint seed.
     pub text_tint: Option<Colour8>,
-    /// `appearance.control_tint`.
+    /// Control accent seed.
     pub control_tint: Option<Colour8>,
 }
 
@@ -677,7 +677,7 @@ impl DesignContext {
     /// against it.
     pub const fn revision_one() -> Self {
         Self {
-            scheme: Scheme::Ocean,
+            scheme: Scheme::Mono,
             mode: Mode::Light,
             contrast: Contrast::Normal,
             style: None,

@@ -12,12 +12,12 @@ fn binding() -> Binding {
     }
 }
 fn authority(dir: &std::path::Path) -> Authority {
-    let (store, data) = Store::create(dir, binding(), studio()).unwrap();
+    let (store, data) = Store::create(dir, binding(), default_values()).unwrap();
     Authority::new(store, data).unwrap()
 }
-/// A profile on today's default scheme, as every migrated profile names it.
-fn studio() -> registry::Values {
-    registry::Values::from([("appearance.scheme".into(), json!("studio"))])
+/// A profile on today's default Mono scheme, omitted from sparse values.
+fn default_values() -> registry::Values {
+    registry::Values::new()
 }
 fn effective(values: &registry::Values, path: &str) -> serde_json::Value {
     registry::effective(values, path).unwrap_or_default()
@@ -418,6 +418,24 @@ fn missing_primary_with_backup_requires_visible_recovery() {
     drop(state);
     let path = dir.path().join("desktop.conf.mix");
     std::fs::remove_file(&path).unwrap();
+    let files = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name(),
+                    (
+                        std::fs::read(entry.path()).unwrap(),
+                        entry.metadata().unwrap().modified().unwrap(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = files();
+    let root_mtime = std::fs::metadata(dir.path()).unwrap().modified().unwrap();
+    let backup = std::fs::read(dir.path().join("desktop.previous.conf.mix")).unwrap();
     let error = Store::open(dir.path(), &binding())
         .err()
         .unwrap()
@@ -428,7 +446,19 @@ fn missing_primary_with_backup_requires_visible_recovery() {
         "lost-primary diagnostic: {error}"
     );
     assert!(!path.exists());
-    assert!(dir.path().join("desktop.previous.conf.mix").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("desktop.previous.conf.mix")).unwrap(),
+        backup
+    );
+    assert_eq!(
+        files(),
+        before,
+        "lost-primary refusal, including check_root, writes nothing"
+    );
+    assert_eq!(
+        std::fs::metadata(dir.path()).unwrap().modified().unwrap(),
+        root_mtime
+    );
 }
 #[test]
 fn session_seed_is_idempotent_and_never_recreates_lost_or_foreign_state() {
@@ -535,7 +565,7 @@ fn public_machine_fixtures_exercise_dispatch_and_restartable_float_settings() {
     });
     let binding: Binding = serde_json::from_value(fixture["binding"].clone()).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (store, accepted) = Store::create(dir.path(), binding.clone(), studio()).unwrap();
+    let (store, accepted) = Store::create(dir.path(), binding.clone(), default_values()).unwrap();
     let mut state = Authority::new(store, accepted).unwrap();
     assert_eq!(
         settingsd::service::dispatch(&mut state, "settings.describe", "").unwrap()["version"],
@@ -754,7 +784,7 @@ fn the_values_view_is_the_default_and_the_0_8_views_are_gone() {
     for key in ["incarnation", "revision", "binding", "values", "resolved"] {
         assert!(omitted.get(key).is_some(), "{key}");
     }
-    assert_eq!(omitted["values"]["appearance.scheme"], "studio");
+    assert_eq!(omitted["values"]["appearance.scheme"], "mono");
     // Contract 1.0.0 has no `full` or `summary` view and no snapshot schema
     // field; an unknown view is refused, as any unknown field is.
     for body in [
@@ -783,7 +813,7 @@ fn the_snapshot_view_is_schema_3_and_expands_to_the_accepted_snapshot() {
         "the default contexts share one design"
     );
     let expanded = settings::compact::decode(read["snapshot"].clone()).unwrap();
-    assert_eq!(expanded.values, studio());
+    assert_eq!(expanded.values, default_values());
     assert_eq!(expanded.effective, state.snapshot.effective);
     assert_eq!(expanded.revision, state.snapshot.revision);
 }

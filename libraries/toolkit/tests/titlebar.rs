@@ -617,9 +617,12 @@ fn compact_menu_titlebars_on_host() {
                     });
                 toolkit::install(
                     &h.ctx,
-                    &Theme::embedded()
-                        .framed(decorations, CaptionSide::Right)
-                        .with_menus(style, side),
+                    &Theme::for_context(design::DesignContext {
+                        scheme: design::Scheme::Studio,
+                        ..Default::default()
+                    })
+                    .framed(decorations, CaptionSide::Right)
+                    .with_menus(style, side),
                 );
                 toolkit::drive::install(&h.ctx, "demo");
                 toolkit::drive::set_service(&h.ctx, Some("demo"));
@@ -738,12 +741,15 @@ fn title_band_layouts_and_hosted_actions_on_host() {
         toolkit::drive::set_service(&h.ctx, service.then_some("demo"));
         toolkit::install(
             &h.ctx,
-            &Theme::embedded()
-                .framed(decorations, design::CaptionSide::resolve(captions))
-                .with_menus(design::MenuStyle::Titlebar, design::MenuSide::resolve(menu))
-                .with_band(design::title_band::Settings::from_names(
-                    title, actions, "titlebar", "mixos",
-                )),
+            &Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Studio,
+                ..Default::default()
+            })
+            .framed(decorations, design::CaptionSide::resolve(captions))
+            .with_menus(design::MenuStyle::Titlebar, design::MenuSide::resolve(menu))
+            .with_band(design::title_band::Settings::from_names(
+                title, actions, "titlebar", "mixos",
+            )),
         );
         h.run();
         let hosted = decorations == design::Decorations::Server && service;

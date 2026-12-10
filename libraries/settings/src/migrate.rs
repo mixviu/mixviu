@@ -40,6 +40,21 @@ pub const EMBEDDED_BINDING: &str = "embedded_binding";
 pub const REPLACED: &str = "replaced";
 pub const CLEARED: &str = "cleared";
 
+/// Registry 6: consume the legacy Term override once. An authored shared
+/// value wins; the old key remains readable, but no longer owns app sizing.
+pub fn shared_mono_size(values: &mut Values) -> Option<(Value, Value)> {
+    let old = values.remove("terminal.font.size")?;
+    let key = "appearance.mono_size";
+    if !values.contains_key(key) && registry::effective(&Values::new(), key).as_ref() != Some(&old)
+    {
+        values.insert(key.into(), old.clone());
+    }
+    Some((
+        old,
+        registry::effective(values, key).expect("mono size default"),
+    ))
+}
+
 /// A value the migration did not carry over as it was, or at all.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Entry {
@@ -186,12 +201,21 @@ pub fn migrate(desktop: &Desktop) -> Result<Migrated, Failed> {
     domain(&mut b, "terminal", &desktop.terminal);
     domain(&mut b, "email", &desktop.email);
     domain(&mut b, "ced", &desktop.ced);
+    if let Some((old, _)) = shared_mono_size(&mut b.values) {
+        b.changed(
+            "terminal.font.size",
+            old,
+            Some("appearance.mono_size"),
+            REPLACED,
+            "Term and Ced now share the monospace text size",
+        );
+    }
     b.finish()
 }
 
 fn appearance(b: &mut Builder, appearance: &Appearance) {
     b.set("appearance.scheme", json!(appearance.scheme));
-    b.set("appearance.style", json!(appearance.style));
+    // The legacy style is consumed below for roundness before it is retired.
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
     // Radii now come from roundness: a named style maps by its own name, a

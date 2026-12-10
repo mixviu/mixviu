@@ -364,6 +364,7 @@ fn spawn_portal(
     let shared = status::shared();
     let task = tokio::spawn(live::serve(
         Config {
+            notifications: None,
             filechooser: None,
             address: address.to_owned(),
             state_dir,
@@ -915,6 +916,7 @@ impl NativePortal {
         ));
         let live = tokio::spawn(live::serve(
             Config {
+                notifications: None,
                 filechooser: None,
                 address: bus.address.clone(),
                 state_dir: None,

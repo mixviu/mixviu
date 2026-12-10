@@ -44,7 +44,15 @@ fn painted_history_and_hover_readout() {
     let mut h = test_harness::configure(Harness::builder())
         .with_context_setup(|ctx| {
             test_harness::reduced_motion(ctx);
-            toolkit::install(ctx, &toolkit::Theme::embedded());
+            // Pin the graph contract's historical fixture, independently of
+            // the user's current default colour/form selection.
+            toolkit::install(
+                ctx,
+                &toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Studio,
+                    ..Default::default()
+                }),
+            );
         })
         .with_size(vec2(480.0, 240.0))
         .wgpu()

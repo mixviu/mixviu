@@ -48,7 +48,7 @@ fn test_suffix($path)
 end
 
 fn candidate_path($path)
-  if not ends_with($path, ".mix") then return false end
+  if not ends_with($path, ".mix") or ends_with($path, ".conf.mix") then return false end
   if test_suffix($path) then return true end
   if re_match($path, '(^|/)tests/(fixtures|lib)/') then return false end
   return re_match($path, '(^|/)tests/')
@@ -162,9 +162,36 @@ fn source_pair($source, $rust = false)
   return checked_pair($lexed.text, strip_comments($lexed.text, $rust, true), $lexed.strings)
 end
 
+-- Exclude only named function definitions with optional require bindings.
+-- Unknown top-level syntax and assertion-bearing helpers stay candidates.
+fn pure_library($source)
+  $pair = source_pair($source)
+  if re_match($pair.code, '\b(check|assert|assert_eq|verify)\s*\(') then return false end
+  $depth = 0; $start = 0; $parts = []; $found = false
+  for $token in re_find($pair.code, '\b(fn|function|if|for|while|try|address|on|end)\b')
+    if $depth == 0 then
+      if not contains(["fn", "function"], $token.match) then continue end
+      if not re_match(substr($pair.code, $token.end), '^\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\(') then return false end
+      push($parts, substr($pair.clean, $start, $token.start - $start))
+      $found = true
+    end
+    if $token.match == "end" then
+      $depth = $depth - 1
+      if $depth == 0 then $start = $token.end end
+    else
+      $depth = $depth + 1
+    end
+  end
+  if not $found or $depth != 0 then return false end
+  push($parts, substr($pair.clean, $start))
+  $rest = trim(join($parts, "\n"))
+  return $rest == "" or re_match($rest, '^(?s)([\s;]*(\$[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)?require\([^()\n]+\)[\s;]*)+$')
+end
+
 fn candidate($path, $source)
   if not candidate_path($path) then return false end
   if test_suffix($path) then return true end
+  if pure_library($source) then return false end
   $body = trim(strip_comments($source))
   if $body == "" then return false end
   return not re_match($body, '^(?s)([\s;]*(\$[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)?require\([^()\n]+\)[\s;]*)+$')
@@ -567,6 +594,8 @@ if contains(args(), "--check") or contains(args(), "--report") then
   for $svc in service_names($sources["tools/mix_services_test.mix"])
     $rules[1].patterns = concat($rules[1].patterns, ["services/" .. $svc .. "/tests/*_test.mix"])
   end
+  push($rules, {source:"tools/mix_services_test.mix", expression:"glob($selection.pattern)",
+    patterns:map(load_data("tools/ci/service-tests.conf.mix").selections, fn($s)=$s.pattern)})
   -- The Rust directory walker is not a glob call. Freeze its implementation
   -- so a changed root/filter/depth must be surveyed before claiming coverage.
   -- To update: inspect the walker root, depth, suffix and invocation; update
@@ -584,7 +613,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
   -- removal requires lowering it in the same PR. Do not regenerate it in CI.
-  $debt_pin = 56
+  $debt_pin = 38
   $errors = unique(concat(concat($inventory.errors, $graph.errors), audit($candidates, $covered, $files, $entries, $debt_pin)))
   for $file in $candidates
     if contains(args(), "--report") or not contains($covered, $file) then

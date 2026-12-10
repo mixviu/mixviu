@@ -72,7 +72,9 @@ pub fn reverse(values: &Values) -> Reversed {
     if a.scheme == "mixos" {
         blocking.insert("appearance.scheme".to_owned());
     }
-    a.style = authored_text("appearance.style");
+    // mixviu is the pre-S6 Adwaita token bundle, understood by format 4.
+    a.style = Some("adwaita".into());
+    handled.insert("appearance.form".to_owned());
     a.mode = text("appearance.mode");
     if a.mode == "auto" {
         blocking.insert("appearance.mode".to_owned());
@@ -223,6 +225,10 @@ pub fn reverse(values: &Values) -> Reversed {
         }
     }
 
+    if let Some(size) = authored_number("appearance.mono_size") {
+        desktop.terminal.font.size = size;
+        handled.insert("appearance.mono_size".to_owned());
+    }
     blocking.extend(values.keys().filter(|k| !handled.contains(*k)).cloned());
     // The round trip: every value the reversed record does not give back.
     match migrate(&desktop) {

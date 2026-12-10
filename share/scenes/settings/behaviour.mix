@@ -1,67 +1,79 @@
--- version: 0.1.0
--- Settings/Appearance. Quoin owns the effects (live theme, conf.mix motion,
--- per-edge thickness); this citizen only forwards clicks and mirrors
--- shell.settings.get into the model. Woken by shell.settings.changed.
+-- version: 0.2.0
+-- Native settingsd is the same authority used by Preferences. Notices are
+-- hints; reread before a fenced write and publish only accepted state.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
+$settings = require("state.mix")
 $ctx = $r.scene_context("quoin-settings")
-$state = {ready: false, model: nil}
+$state = {ready: false, binding: {instance: env("MIX_INSTANCE", "desktop"), profile: "default"}, read: nil}
 
--- State is truth: every notice or accepted write re-reads the snapshot.
+fn read_settings()
+  $out = $r.call("settingsd", "settings.get", {binding: $state.binding, view: "values"})
+  $failure_context = $out.value.context ?? {}
+  $answer = $failure_context.reply ?? $out.value
+  if not $out.ok and type($answer) == "map" and $answer.status == "wrong_target" and $answer.binding.profile == "default" then
+    $state.binding = $answer.binding
+    $out = $r.call("settingsd", "settings.get", {binding: $state.binding, view: "values"})
+  end
+  if $out.ok then $state.read = $out.value end
+  return $out
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  $out = $r.call($ctx.host, "shell.settings.get", {})
+  $out = read_settings()
   if not $out.ok then return $out end
-  if not $m.settings_valid($out.value) then
-    return $r.failure("settings_invalid_reply", "shell.settings.get must return the settings snapshot")
-  end
-  $state.model = $m.settings($out.value)
-  return $r.publish_model($ctx, $state.model)
+  return $r.publish_model($ctx, $m.settings($settings.snapshot($state.read)))
 end
 
--- The scene's node body ({scene,node,kind}) is forwarded unchanged: Quoin
--- derives the scheme, motion or edge/step from the node id, so the step size
--- and clamping stay single-sourced in the host.
-fn forward($command, $event)
-  $out = $r.call($ctx.host, $command, $r.event_args($event))
+fn change($event)
+  $out = read_settings()
+  if not $out.ok then return $out end
+  $args = $r.event_args($event)
+  $changes = $settings.changes($state.read, $args.node)
+  if len(keys($changes)) == 0 then return $r.failure("settings_node", "Unknown Theme control") end
+  $request = {binding: $state.binding, expected_incarnation: $state.read.incarnation,
+    expected_revision: $state.read.revision, operation_id: uuid(), changes: $changes, reset: []}
+  $out = $r.call("settingsd", "settings.apply", $request)
   if $out.ok then refresh() end
   return $out
 end
 
-on shell.settings.scheme
-  $r.respond(forward("shell.settings.scheme", $event))
+fn click_result($event)
+  try
+    $out = change($event)
+  catch $reason
+    $out = $r.failure("settings_click", to_string($reason))
+  end
+  if not $out.ok then
+    eprint("Settings click failed: " .. json_encode({node: $r.event_args($event).node, reason: $out.value}))
+  end
+  return $out
 end
-on shell.settings.motion
-  $r.respond(forward("shell.settings.motion", $event))
+
+on shell.settings.scheme
+  $r.respond(click_result($event))
 end
 on shell.settings.size
-  $r.respond(forward("shell.settings.size", $event))
+  $r.respond(click_result($event))
 end
-on shell.settings.changed
+on settingsd.desktop.look.default
+  refresh()
+end
+on settingsd.desktop.keys.default.shell.panels
   refresh()
 end
 on bus.connected
   if len(keys($event.headers)) != 0 then return end
   $state.ready = false
-  $ready = $r.ready($ctx)
-  $state.ready = $ready.ok
-  if $state.ready then refresh() end
+  refresh()
 end
 on props.changed
-  $a = $r.event_args($event)
-  if $a.path != "services.registered" then return end
-  if not $state.ready then
-    $ready = $r.ready($ctx)
-    $state.ready = $ready.ok
-  end
-  -- A restarted host keeps no memory of this model; re-read it.
-  if $state.ready then refresh() end
+  if $r.event_args($event).path == "services.registered" then refresh() end
 end
-subscribe($ctx.host .. ".settings.changed")
+subscribe("settingsd.desktop.look.default")
+subscribe("settingsd.desktop.keys.default.shell.panels")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-$ready = $r.ready($ctx)
--- A failed startup handshake waits for the next registration/connection event.
-$state.ready = $ready.ok
-if $state.ready then refresh() end
+refresh()

@@ -99,6 +99,23 @@ try
   end
   check("catalogue: missing file follows MixOS itself",
     deep_eq(map($r.load_catalogue($tmp .. "/absent.mx"), fn($a) = $a.name), ["mixos-desktop", "mixos-server"]))
+  -- Pinned signers, shipped catalogues and their merge under the user's.
+  $fpr = "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"
+  write_file($tmp .. "/signed.mx", data_encode({schema:1,apps:[{name:"signed",repo:"a/s",signer:$fpr},{name:"own",repo:"a/o",signer:$fpr,signing_key:"own-key.asc"}]}))
+  check("catalogue: signer and signing_key accepted", len($r.load_catalogue($tmp .. "/signed.mx")) == 2)
+  for $bad in [{name:"x",repo:"a/b",signer:"ABC"}, {name:"x",repo:"a/b",signer:3}, {name:"x",repo:"a/b",signing_key:"k.asc"}, {name:"x",repo:"a/b",signer:$fpr,signing_key:"../k.asc"}]
+    write_file($tmp .. "/badsigner.mx", data_encode({schema:1,apps:[$bad]}))
+    refuses("catalogue: invalid signer fields", "CATALOGUE", fn() = $r.load_catalogue($tmp .. "/badsigner.mx"))
+  end
+  mkdir($tmp .. "/system")
+  write_file($tmp .. "/system/a.mx", data_encode({schema:1,apps:[{name:"shipped",repo:"s/one"},{name:"mine",repo:"s/two"}]}))
+  $sys = $r.load_system($tmp .. "/system")
+  check("system: shipped entries load and are marked", len($sys) == 2 and all($sys, fn($a) = $a.source == "system"))
+  check("system: a missing directory is no catalogue", len($r.load_system($tmp .. "/nosuchdir")) == 0)
+  $merged = $r.merge_catalogues([{name:"mine",repo:"u/mine"}], $sys)
+  check("system: the user's entry wins by name", deep_eq(map($merged, fn($a) = $a.name .. "=" .. $a.repo), ["mine=u/mine", "shipped=s/one"]))
+  write_file($tmp .. "/system/b.mx", data_encode({schema:1,apps:[{name:"shipped",repo:"s/three"}]}))
+  refuses("system: one app in two shipped catalogues", "CATALOGUE", fn() = $r.load_system($tmp .. "/system"))
   write_file($tmp .. "/bad1.mx", "{schema: 2, apps: []}\n")
   refuses("catalogue: wrong schema", "CATALOGUE", fn() = $r.load_catalogue($tmp .. "/bad1.mx"))
   write_file($tmp .. "/bad2.mx", "{schema: 1, apps: [{name: \"../x\", repo: \"a/b\"}]}\n")

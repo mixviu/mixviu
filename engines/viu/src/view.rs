@@ -43,6 +43,106 @@ pub const TITLEBAR: f32 = 32.0;
 /// The layout key of the frame's close button.
 pub const CLOSE_ID: &str = "chrome:close";
 
+/// Read-only projection of the real panel resolver for the Mix gallery.
+pub fn panel_palette(scheme: &str, mode: &str) -> Result<Value, String> {
+    panel_palette_preview(
+        scheme,
+        mode,
+        design::scale::DEFAULT_STRENGTH,
+        design::Contrast::Normal,
+    )
+}
+
+pub fn panel_palette_preview(
+    scheme: &str,
+    mode: &str,
+    strength: f64,
+    contrast: design::Contrast,
+) -> Result<Value, String> {
+    if !design::scale::STRENGTHS.contains(&strength) {
+        return Err("unknown tint strength".into());
+    }
+    let theme = Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::from_name(scheme).ok_or("unknown scheme")?,
+        mode: design::Mode::from_name(mode).ok_or("unknown mode")?,
+        contrast,
+        ..Default::default()
+    });
+    let roles = paint::roles(&theme, strength)?;
+    let hex = |c: design::LinearRgba| {
+        let [r, g, b, a] = c.to_srgba8();
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    };
+    let mut colours = serde_json::Map::new();
+    for name in [
+        "background",
+        "raised",
+        "hover",
+        "pressed",
+        "foreground",
+        "muted",
+        "faint",
+        "border",
+        "accent",
+        "accent-fill",
+        "accent-soft",
+        "link",
+        "focus",
+        "danger",
+        "warning",
+        "success",
+        "selected",
+        "selected-hover",
+        "selected-foreground",
+        "selected-border",
+        "selected-hover-border",
+    ] {
+        colours.insert(
+            name.into(),
+            json!(hex(roles.panel(name).ok_or("missing role")?)),
+        );
+    }
+    let accent = design::roles::from_bytes(theme.accent().ok_or("missing accent")?.to_srgba8());
+    let before = design::roles::shipped_panel(theme.dictionary(), theme.mode(), accent);
+    let mut changes = Vec::new();
+    for name in [
+        "border",
+        "foreground",
+        "muted",
+        "accent",
+        "link",
+        "selected",
+        "selected-hover",
+        "selected-foreground",
+        "selected-border",
+    ] {
+        let old = before[name];
+        let new = roles.panel(name).ok_or("missing change role")?;
+        changes.push(json!({"role":name,"before":hex(old),"after":hex(new),"changed":old.to_srgba8()!=new.to_srgba8()}));
+    }
+    for name in ["danger", "warning", "success"] {
+        let old = before[name];
+        let new = roles.panel(name).ok_or("missing status role")?;
+        changes.push(json!({"role":name,"before":hex(old),"after":hex(new),"changed":old.to_srgba8()!=new.to_srgba8()}));
+    }
+    colours.insert("changes".into(), json!(changes));
+    colours.insert("status-fallbacks".into(), json!(roles.status_fallbacks));
+    colours.insert("neutral".into(), json!(roles.scale.neutral.map(hex)));
+    colours.insert("accent-ramp".into(), json!(roles.scale.accent.map(hex)));
+    colours.insert("relation".into(), json!(roles.selection.relation));
+    colours.insert("fallback".into(), json!(roles.selection.fallback));
+    colours.insert(
+        "steps".into(),
+        json!([
+            roles.selection.fill.step,
+            roles.selection.hover.step,
+            roles.selection.ink.step,
+            roles.selection.border.step
+        ]),
+    );
+    Ok(Value::Object(colours))
+}
+
 /// What one surface draws: an accepted revision and its prepared rows.
 #[derive(Debug)]
 pub struct Content {
@@ -371,8 +471,7 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
-        if toolkit::icons::stroke_width(&self.theme()).to_bits()
-            != toolkit::icons::stroke_width(&look.theme).to_bits()
+        // Theme precedence can change while stroke and scene content stay fixed.
         {
             self.images = crate::images::prepare(
                 &self.content.tree,

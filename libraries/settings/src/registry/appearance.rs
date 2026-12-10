@@ -1,41 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! §2.2 `appearance.*` (Desktop › Appearance).
-use super::{Alpha, DefaultValue as D, Domain, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
+use super::{DefaultValue as D, Domain, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const PAGE: &str = "desktop/appearance";
 const EXPERIMENTAL: &str = "desktop/appearance/experimental";
 const LOOK: &[Domain] = &[Paint, Text, Layout, Resources];
 
 const fn k(path: &'static str, kind: Kind, default: D, domains: &'static [Domain]) -> K {
-    K::new(path, kind, default).on(PAGE, domains)
+    K::new(path, kind, default).on(PAGE, domains).tier("main")
 }
-const fn frosted(path: &'static str) -> K {
-    k(path, Bool, D::Bool(false), &[Paint])
-        .used_when("appearance.frosted.thickness is above 0")
-        .constraints(&["C1"])
-}
-
-/// Today's eleven schemes and the derived `mixos`.
-pub const SCHEMES: &[&str] = &[
-    "mixos", "ocean", "crimson", "stone", "forest", "sunset", "mono", "pro", "studio", "classic",
-    "breeze", "adwaita",
-];
-pub const STYLES: &[&str] = &["plain", "pro", "studio", "classic", "breeze", "adwaita"];
-/// `auto` and COSMIC's nine accent swatches; each swatch resolves per mode
-/// in `libs/design`.
-pub(super) const ACCENT_WORDS: &[&str] = &[
-    "auto",
-    "blue",
-    "indigo",
-    "purple",
-    "pink",
-    "red",
-    "orange",
-    "yellow",
-    "green",
-    "warm_grey",
-];
+/// The six colour families. Historical names are accepted by `theming::scheme`.
+pub const SCHEMES: &[&str] = &["ocean", "crimson", "stone", "forest", "sunset", "mono"];
 
 pub(super) const KEYS: &[K] = &[
     k(
@@ -44,80 +20,34 @@ pub(super) const KEYS: &[K] = &[
         D::Text("dark"),
         LOOK,
     ),
-    k("appearance.scheme", Enum(SCHEMES), D::Text("mixos"), LOOK).mixos(),
-    k("appearance.style", Enum(STYLES), D::Null, LOOK).mixos(),
-    k(
-        "appearance.accent",
-        ColourOr(ACCENT_WORDS, Alpha::Opaque),
-        D::Text("auto"),
-        &[Paint],
-    ),
-    k(
-        "appearance.window_bg",
-        ColourOr(&["auto"], Alpha::Any),
-        D::Text("auto"),
-        &[Paint],
-    ),
-    k(
-        "appearance.container_bg",
-        ColourOr(&["auto"], Alpha::Any),
-        D::Text("auto"),
-        &[Paint],
-    ),
-    k(
-        "appearance.text_tint",
-        ColourOr(&["auto"], Alpha::Opaque),
-        D::Text("auto"),
-        &[Paint],
-    ),
-    k(
-        "appearance.control_tint",
-        ColourOr(&["auto"], Alpha::Opaque),
-        D::Text("auto"),
-        &[Paint],
-    ),
+    k("appearance.scheme", Enum(SCHEMES), D::Text("mono"), LOOK),
+    K::new(
+        "appearance.form",
+        Enum(design::form::Form::NAMES),
+        D::Text("mixviu"),
+    )
+    .on("", LOOK)
+    .tier("internal"),
     k(
         "appearance.contrast",
         Enum(&["normal", "high"]),
         D::Text("normal"),
         &[Paint],
-    ),
+    )
+    .tier("accessibility"),
     k(
         "appearance.roundness",
         Enum(&["round", "slightly_round", "square"]),
         D::Text("round"),
         &[Layout, Paint],
-    ),
+    )
+    .tier("advanced"),
     k(
         "appearance.density",
         Enum(&["compact", "comfortable", "spacious"]),
         D::Text("comfortable"),
         &[Layout],
     ),
-    k(
-        "appearance.frosted.thickness",
-        Int {
-            min: 0,
-            max: 13,
-            step: 1,
-        },
-        D::Int(6),
-        &[Paint],
-    ),
-    k(
-        "appearance.frosted.opacity",
-        Number {
-            min: 0.0,
-            max: 1.0,
-            step: 0.05,
-        },
-        D::Number(0.5),
-        &[Paint],
-    ),
-    frosted("appearance.frosted.panel"),
-    frosted("appearance.frosted.applets"),
-    frosted("appearance.frosted.system"),
-    frosted("appearance.frosted.windows"),
     k(
         "appearance.font_family",
         Str(Grammar::Plain, 128),
@@ -132,9 +62,10 @@ pub(super) const KEYS: &[K] = &[
             step: 100,
         },
         D::Null,
-        &[Text, Resources],
+        &[Text, Layout, Resources],
     )
     .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.font_size",
@@ -147,13 +78,27 @@ pub(super) const KEYS: &[K] = &[
         &[Text, Layout, Resources],
     )
     .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.mono_family",
         Str(Grammar::Plain, 128),
         D::Null,
-        &[Text, Resources],
+        &[Text, Layout, Resources],
     ),
+    k(
+        "appearance.mono_size",
+        Number {
+            min: 6.0,
+            max: 48.0,
+            step: 0.0,
+        },
+        D::TextPaneSize,
+        &[Text, Layout, Resources],
+    )
+    .used_when("Drawing Term and Ced text; per-window zoom is added afterwards")
+    .page(EXPERIMENTAL)
+    .tier("experimental"),
     k(
         "appearance.icon_stroke",
         Number {
@@ -165,6 +110,7 @@ pub(super) const KEYS: &[K] = &[
         &[Paint],
     )
     .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.icon_theme",
@@ -172,21 +118,16 @@ pub(super) const KEYS: &[K] = &[
         D::Text("breeze"),
         &[Export],
     )
-    .export_only(),
-    k(
-        "appearance.accent_palette",
-        List(&Colour(Alpha::Opaque), 9, 9),
-        D::Null,
-        &[],
-    )
-    .mixos(),
-    k("appearance.export_toolkits", Bool, D::Bool(true), &[Export]),
-    k("appearance.export_desktop", Bool, D::Bool(true), &[Export]),
+    .export_only()
+    .tier("export"),
+    k("appearance.export_toolkits", Bool, D::Bool(true), &[Export]).tier("export"),
+    k("appearance.export_desktop", Bool, D::Bool(true), &[Export]).tier("export"),
     k(
         "appearance.source",
         Str(Grammar::Source, crate::MAX_SOURCE_BYTES),
         D::Null,
         LOOK,
     )
-    .mixos(),
+    .mixos()
+    .tier("internal"),
 ];

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
+#[path = "account.rs"]
+mod account;
+
 use std::{
     fs,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
@@ -356,6 +359,9 @@ fn spawn_options(options: Options<'_>) -> Process {
         fs::write(theme.join("cursors/crosshair"), bytes).unwrap();
     }
     if osd {
+        if label == "osd-annotations" {
+            command.env("MIX_INSTANCE", "headless-test");
+        }
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let viu = std::env::var_os(paths::env::test::TEST_VIU_EXE)
             .map(PathBuf::from)
@@ -389,6 +395,12 @@ fn spawn_options(options: Options<'_>) -> Process {
         command.env_remove(paths::env::test::TEST_PRE_DRAIN_FRAME);
     }
     command
+        .env_remove("MIX_BUS_SOCKET")
+        .env_remove("MIX_NODE_CONFIG");
+    if let Some(socket) = bus.and_then(|url| url.strip_prefix("unix://")) {
+        command.env("MIX_BUS_SOCKET", socket);
+    }
+    command
         .args([
             "--socket",
             "wayland-headless-test",
@@ -405,6 +417,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         .env("MIX_VAR", root.join("var"))
         .env("MIX_RUN", root.join("run"))
         .env("MIX_NODED_URL", bus.unwrap_or("ws://127.0.0.1:1"))
+        .env("MIX_BROKER_ACCOUNT", account::broker_account())
         .env("MIX_VIUD_HEADLESS_REFRESH_HZ", if label == "record-privacy-cursor-epoch" { "30" } else { refresh })
         .env("MIX_TEST_VIUD_AGENT_SEAT_ALLOW", if agent { format!("viu,testkit-input-probe,testkit-ssd-client,testkit-dnd-source,ced-headless-probe,{}", std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy()) } else { String::new() })
         .env("MIX_VIUD_FRAME_TRACE", if trace { "1" } else { "0" })
@@ -417,6 +430,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         // Deliberately request XWayland: --headless must keep it off.
         .env("MIX_VIUD_XWAYLAND", "1")
         .env_remove("NOTIFY_SOCKET")
+        .env_remove("RUST_LOG")
         .env_remove("MIX_VT")
         .stdout(Stdio::from(stderr.try_clone().unwrap()))
         .stderr(stderr);
@@ -582,6 +596,33 @@ pub fn spawn_transitions(label: &str, bus: &str) -> Process {
     })
 }
 
+#[allow(dead_code)]
+pub fn spawn_agent_transitions(label: &str, bus: &str) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        agent: true,
+        seat: Some("transitions"),
+        ..Options::default()
+    })
+}
+
+#[allow(dead_code)]
+pub fn spawn_agent_extents(label: &str, bus: &str) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        agent: true,
+        seat: Some("transitions"),
+        preferences: Some(serde_json::json!({
+            "_test_two_outputs":true,
+            "input_edge_pan":true,
+            "input_edge_pan_continuous":true
+        })),
+        ..Options::default()
+    })
+}
+
 #[allow(dead_code)] // Used by capture.rs; this module is shared with other targets.
 pub fn spawn_4k(label: &str, bus: &str) -> Process {
     spawn_options(Options {
@@ -635,6 +676,24 @@ pub fn spawn_preferences_size(
         } else {
             1.0
         },
+        preferences: Some(preferences),
+        ..Options::default()
+    })
+}
+
+#[allow(dead_code)]
+pub fn spawn_scaled_preferences_size(
+    label: &str,
+    bus: &str,
+    size: &str,
+    scale: f64,
+    preferences: serde_json::Value,
+) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        size,
+        scale,
         preferences: Some(preferences),
         ..Options::default()
     })

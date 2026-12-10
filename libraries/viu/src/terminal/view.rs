@@ -25,6 +25,32 @@ struct Surface {
     search: Option<super::view_search::Search>,
 }
 
+fn paint_launch_notice(
+    ui: &Ui,
+    terminal: &super::Terminal,
+    now: Instant,
+    inner: Rect,
+    size: f32,
+    ink: Color32,
+    background: Color32,
+) {
+    if let Some(label) = terminal.launch_label(now) {
+        let painter = ui.painter().with_clip_rect(inner);
+        let galley = painter.layout_no_wrap(label.into(), egui::FontId::monospace(size), ink);
+        let origin = if terminal.launching() {
+            inner.left_top()
+        } else {
+            egui::pos2(
+                (inner.right() - galley.size().x).max(inner.left()),
+                inner.top(),
+            )
+        };
+        let notice = Rect::from_min_size(origin, galley.size());
+        painter.rect_filled(notice, 0.0, background);
+        painter.galley(notice.min, galley, ink);
+    }
+}
+
 // Gold's pane arithmetic: fit in physical pixels, retain a legal minimum
 // grid even for tiny panes, and respect the common GPU texture ceiling.
 fn grid_geometry(
@@ -35,7 +61,7 @@ fn grid_geometry(
     padding: f32,
 ) -> ((u16, u16), Rect, f32) {
     let border = (border * scale).round().max(1.0) / scale;
-    let inset = ((padding * scale).round() / scale).max(border);
+    let inset = design::text_pane::snap(padding, scale);
     let fit = |logical: f32, cell: u32, minimum: u32, maximum: u32| {
         ((((logical - 2.0 * inset).max(0.0) * scale + 0.01) / cell.max(1) as f32) as u32)
             .clamp(minimum, maximum.min(4096 / cell.max(1)).max(minimum)) as u16
@@ -45,7 +71,10 @@ fn grid_geometry(
         fit(area.height(), cell.1, 1, 100),
     );
     let grid = Rect::from_min_size(
-        area.min + egui::vec2(inset, inset),
+        egui::pos2(
+            design::text_pane::snap(area.min.x + inset, scale),
+            design::text_pane::snap(area.min.y + inset, scale),
+        ),
         egui::vec2(
             size.0 as f32 * cell.0 as f32 / scale,
             size.1 as f32 * cell.1 as f32 / scale,
@@ -95,6 +124,47 @@ pub fn validate(value: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_scene_notice_has_a_300_ms_boundary_and_fallback_mark_lasts() {
+        let mut terminal = super::super::Terminal::empty(80, 24, 100);
+        terminal.hold_launch();
+        let start = Instant::now();
+        terminal.launch_created = Some(start);
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx, 400, 600);
+        for (elapsed, fallback, expected) in [
+            (299, false, None),
+            (300, false, Some("Attaching Bus session…")),
+            (60000, true, Some("no Bus session")),
+        ] {
+            if fallback {
+                terminal.failed_launch();
+                terminal.launch_notice = Some("mint floor".into());
+            }
+            let output = ctx.run_ui(Default::default(), |ui| {
+                paint_launch_notice(
+                    ui,
+                    &terminal,
+                    start + std::time::Duration::from_millis(elapsed),
+                    ui.max_rect(),
+                    14.0,
+                    Color32::WHITE,
+                    Color32::BLACK,
+                )
+            });
+            let text: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(text, expected.into_iter().collect::<Vec<_>>());
+            output.drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn default_colours_follow_editor_surface_and_light_override() {
@@ -577,7 +647,7 @@ mod tests {
                         padding as f32,
                     );
                     assert!((rect.min.x * scale).fract().abs() < 0.001);
-                    assert!(rect.min.x >= border);
+                    assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
                     assert!(border * scale >= 1.0);
                 }
             }
@@ -988,7 +1058,7 @@ impl Views {
         let Ok(owner) = sessions.get(handle) else {
             return;
         };
-        let terminal = owner.lock().unwrap();
+        let mut terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let Some(surface) = self.surfaces.get_mut(handle) else {
             return;
@@ -1007,6 +1077,7 @@ impl Views {
                     | egui::Event::Ime(egui::ImeEvent::Commit(_))
             ) {
                 sessions.activity();
+                terminal.physical_launch_input();
             }
             if let egui::Event::ModifiersChanged(modifiers) = &event {
                 self.modifiers = *modifiers;
@@ -1363,7 +1434,9 @@ impl Views {
         let terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let scale = ui.ctx().pixels_per_point();
-        let font_px = p["font_size"].as_f64().unwrap_or(14.667) as f32;
+        let font_px = p["font_size"]
+            .as_f64()
+            .unwrap_or(design::text_pane::profile().size) as f32;
         let text_scale = p["text_scale"]
             .as_f64()
             .filter(|n| n.is_finite())
@@ -1526,6 +1599,30 @@ impl Views {
             ],
             ansi,
         );
+        let accent = toolkit::chrome::Chrome::of(ui.ctx()).palette.accent;
+        let prompt_key = egui::Id::new(("term.prompt", accent, body.background));
+        let prompt = ui.ctx().data_mut(|data| {
+            *data.get_temp_mut_or_insert_with(prompt_key, || {
+                design::roles::term_prompt(
+                    design::SrgbColour::from_hex(&format!(
+                        "#{:02x}{:02x}{:02x}",
+                        accent.r(),
+                        accent.g(),
+                        accent.b()
+                    ))
+                    .unwrap(),
+                    design::SrgbColour::from_hex(&format!(
+                        "#{:02x}{:02x}{:02x}",
+                        body.background.r(),
+                        body.background.g(),
+                        body.background.b()
+                    ))
+                    .unwrap(),
+                )
+                .to_srgba8()
+            })
+        });
+        terminal.set_prompt_colour([prompt[0], prompt[1], prompt[2]]);
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,
             widget,
@@ -1592,6 +1689,25 @@ impl Views {
         ui.painter()
             .with_clip_rect(inner)
             .add(surface.pane.callback(grid, surface.raster.clone()));
+        paint_launch_notice(
+            ui,
+            &terminal,
+            Instant::now(),
+            inner,
+            size,
+            body.text,
+            body.background,
+        );
+        if terminal.input_bell(Instant::now()) {
+            ui.painter().rect_stroke(
+                inner,
+                0.0,
+                egui::Stroke::new(3.0, body.text),
+                egui::StrokeKind::Inside,
+            );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if !surface.preedit.is_empty() && response.has_focus() {
             let painter = ui.painter();
             let galley = painter.layout_no_wrap(

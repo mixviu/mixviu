@@ -7,6 +7,22 @@ use settings::{
     *,
 };
 
+/// S6 may rewrite a profile only when the shipped S4 source binds every
+/// current colour to the house form. Authored profile sources stay untouched.
+pub(crate) fn require_house_form(source: &str) -> anyhow::Result<()> {
+    let doc = design::parse_design_source(design::SourceIdentity::new("theming-gate"), source)
+        .map_err(|error| anyhow::anyhow!("theming migration pending: {error:?}"))?;
+    anyhow::ensure!(
+        doc.v1.families.style.as_ref().is_some_and(|family| {
+            ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
+                .iter()
+                .all(|name| family.schemes.get(*name).map(String::as_str) == Some("mixviu"))
+        }),
+        "theming migration pending: S4 mixviu form is not present"
+    );
+    Ok(())
+}
+
 pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
     plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
 }
@@ -55,8 +71,15 @@ fn plan_with_content(
     let design_steps = design::transitions::chain(interpretation, revision, &design_table)
         .map_err(anyhow::Error::msg)?;
     let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
+    if record.registry_version < 7 && target >= 7 {
+        require_house_form(settings::EMBEDDED_DEFAULT_SOURCE)?;
+    }
     let historical = t::historical(&record.values, &steps);
-    let old = crate::design_transition::compile(&historical, &record.embedded_source)?;
+    let old = if record.registry_version < 7 {
+        crate::design_transition::compile_historical(&historical, &record.embedded_source)?
+    } else {
+        crate::design_transition::compile(&historical, &record.embedded_source)?
+    };
     let source = record
         .values
         .get("appearance.source")
@@ -272,9 +295,169 @@ fn preserve_interval_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theming_old_profile_loads_keeps_source_and_record_and_reopens_unchanged() {
+        use settings::registry::theming;
+        for scheme in [
+            "ocean", "crimson", "stone", "forest", "sunset", "mono", "adwaita", "breeze", "pro",
+            "studio", "classic", "mixos",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut record = old(registry::Values::new());
+            record.format = FORMAT;
+            record.registry_version = 6;
+            record.interpretation_revision = 1;
+            record.values = registry::Values::from([
+                ("appearance.scheme".into(), json!(scheme)),
+                ("apps.example.scheme".into(), json!(scheme)),
+                ("appearance.style".into(), json!("adwaita")),
+                ("appearance.accent".into(), json!("#3584e4")),
+                (
+                    "appearance.accent_palette".into(),
+                    json!(vec!["#000000"; 9]),
+                ),
+                ("appearance.window_bg".into(), json!("#202020")),
+                ("appearance.container_bg".into(), json!("#303030")),
+                ("appearance.control_tint".into(), json!("#405060")),
+                ("appearance.text_tint".into(), json!("#ffffff")),
+                ("appearance.frosted.thickness".into(), json!(10)),
+                ("appearance.frosted.opacity".into(), json!(0.75)),
+                ("appearance.frosted.panel".into(), json!(true)),
+                ("appearance.frosted.applets".into(), json!(true)),
+                ("appearance.frosted.system".into(), json!(true)),
+                ("appearance.frosted.windows".into(), json!(true)),
+                (
+                    "appearance.source".into(),
+                    json!(format!(
+                        "# pinned source stays byte-identical\n{}\n",
+                        settings::EMBEDDED_DEFAULT_SOURCE
+                    )),
+                ),
+            ]);
+            record.effective_map = record.resolve().unwrap().0;
+            record.effective_digest = settings::digest(&record.effective_map).unwrap();
+            record.seal().unwrap();
+            let original = String::from_utf8(encode(&record).unwrap()).unwrap();
+            crate::store::create_directory(root.path()).unwrap();
+            std::fs::write(root.path().join(PRIMARY), &original).unwrap();
+            let (store, migrated) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(migrated.registry_version, 7);
+            assert!(
+                theming::REMOVED
+                    .iter()
+                    .all(|key| !migrated.values.contains_key(*key))
+            );
+            assert_eq!(
+                registry::effective(&migrated.values, "appearance.scheme").unwrap(),
+                theming::scheme(scheme)
+            );
+            assert_eq!(
+                migrated.values["apps.example.scheme"],
+                theming::scheme(scheme)
+            );
+            assert_eq!(
+                migrated.values["appearance.source"],
+                record.values["appearance.source"]
+            );
+            assert_eq!(
+                store.read("desktop.format6.registry6.conf.mix").unwrap(),
+                original.as_bytes()
+            );
+            let once = store.read(PRIMARY).unwrap();
+            drop(store);
+            let (store, reopened) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(store.read(PRIMARY).unwrap(), once);
+            assert_eq!(reopened.revision, migrated.revision);
+        }
+    }
+
+    #[test]
+    fn same_batch_gate_keeps_existing_layout_and_surface() {
+        use settings::view::{Look, View};
+        let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
+        let mut after = before.clone();
+        registry::theming::migrate(&mut after);
+        let render = |scheme, style, mode| {
+            let doc = design::parse_design_source(
+                design::SourceIdentity::new("gate"),
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let design::DesignCompileResult::Success(result) = design::compile_design(
+                &doc,
+                design::DesignContext {
+                    scheme,
+                    style,
+                    mode,
+                    ..Default::default()
+                },
+            ) else {
+                panic!("form must compile")
+            };
+            result.candidate.dictionary().clone()
+        };
+        let look = Look::of(&after);
+        for mode in design::Mode::ALL {
+            let old = render(design::Scheme::Adwaita, None, mode);
+            let new = render(
+                design::Scheme::Mono,
+                look.appearance
+                    .style
+                    .as_deref()
+                    .and_then(design::Style::from_name),
+                mode,
+            );
+            assert_eq!(
+                new.style, old.style,
+                "S4 and S6 must ship the same house token set"
+            );
+            // The renderers use the shared surface, rather than the raw
+            // authored chrome colour (which they replace during painting).
+            assert_eq!(
+                design::surface::shared(&new.colours, mode).1.to_srgba8(),
+                design::surface::shared(&old.colours, mode).1.to_srgba8(),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn theming_gate_accepts_s4_and_stays_pending_without_its_form() {
+        require_house_form(settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let without_s4 = settings::EMBEDDED_DEFAULT_SOURCE.replace("mixviu", "plain");
+        let error = require_house_form(&without_s4).unwrap_err().to_string();
+        assert!(error.contains("pending") && error.contains("S4"), "{error}");
+    }
     use super::*;
     use crate::store::{BACKUP, Stored};
     use std::path::Path;
+
+    #[test]
+    fn registry_five_moves_terminal_size_to_shared_size_and_reopens_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(
+            old(registry::Values::new()).binding,
+            registry::Values::from([("terminal.font.size".into(), json!(16.67))]),
+        )
+        .unwrap();
+        record.registry_version = 5;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.values["appearance.mono_size"], json!(16.67));
+        assert!(!next.values.contains_key("terminal.font.size"));
+        assert_eq!(next.effective_map, next.effective().unwrap());
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-7-2");
+        let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        drop(store);
+        let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(reopened.revision, next.revision);
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), bytes);
+    }
 
     fn old(values: registry::Values) -> Accepted {
         let mut record = Accepted::initial(
@@ -312,6 +495,188 @@ mod tests {
         std::fs::write(root.join(PRIMARY), &text).unwrap();
         text
     }
+    fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+    #[test]
+    fn refused_backup_interpretation_does_not_block_a_verified_primary() {
+        // Exercise both on_open's migration route and an already-current primary.
+        for migrate_primary in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut primary = old(registry::Values::new());
+            let mut backup = primary.clone();
+            backup
+                .values
+                .insert("window.decorations".into(), "ssd".into());
+            backup.seal().unwrap();
+            backup.check(&backup.binding).unwrap();
+            let refused = text(&backup);
+            assert!(
+                plan(backup.clone(), &refused)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("do not explain")
+            );
+            if !migrate_primary {
+                primary = plan(primary.clone(), &text(&primary)).unwrap().0;
+            }
+            let primary_text = String::from_utf8(encode(&primary).unwrap()).unwrap();
+            let expected = if migrate_primary {
+                plan(primary.clone(), &primary_text).unwrap().0
+            } else {
+                primary.clone()
+            };
+            std::fs::write(dir.path().join(PRIMARY), &primary_text).unwrap();
+            std::fs::write(dir.path().join(BACKUP), &refused).unwrap();
+            let (store, served) = Store::open(dir.path(), &primary.binding).unwrap();
+            assert_eq!(served.content_digest, expected.content_digest);
+            assert_eq!(served.effective().unwrap(), expected.effective().unwrap());
+            assert!(!store.restored);
+            let stem = format!(
+                "desktop.previous.refused-{}",
+                settings::source_digest(&refused)
+            );
+            assert_eq!(
+                store.read(&format!("{stem}.conf.mix")).unwrap(),
+                refused.as_bytes()
+            );
+            let report: Value =
+                strict::from_str(&store.read_text(&format!("{stem}.migration.mx")).unwrap())
+                    .unwrap();
+            assert_eq!(report["status"], "refused");
+            assert_eq!(report["backup"], BACKUP);
+            assert!(report["error"].as_str().unwrap().contains("do not explain"));
+            assert_eq!(store.read(BACKUP).unwrap(), refused.as_bytes());
+            drop(store);
+            let before = files(dir.path());
+            drop(Store::open(dir.path(), &primary.binding).unwrap());
+            assert_eq!(files(dir.path()), before, "repeated refusal is idempotent");
+        }
+    }
+    #[test]
+    fn every_registry_write_cut_resumes_without_losing_evidence() {
+        let primary = old(registry::Values::from([(
+            "appearance.mode".into(),
+            "light".into(),
+        )]));
+        let mut backup = primary.clone();
+        backup.values.clear();
+        backup.effective_digest = digest(&backup.resolve().unwrap().0).unwrap();
+        backup.seal().unwrap();
+        let primary_text = text(&primary);
+        let backup_text = text(&backup);
+        let expected = plan(primary.clone(), &primary_text).unwrap().0;
+        // Two primary sidecars, two backup sidecars, before/after backup
+        // replacement, and before/after primary replacement: eight hooks.
+        for stop in 1..=8 {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), &primary);
+            std::fs::write(dir.path().join(BACKUP), &backup_text).unwrap();
+            let store = Store::lock(dir.path(), false).unwrap();
+            let mut stages = Vec::new();
+            let result = on_open_with(&store, primary.clone(), &primary_text, |stage| {
+                stages.push(stage);
+                if stage == stop {
+                    anyhow::bail!("injected registry cut {stage}")
+                }
+                Ok(())
+            });
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected registry cut")
+            );
+            assert_eq!(stages, (1..=stop).collect::<Vec<_>>());
+            let interrupted = files(dir.path());
+            assert!(interrupted.contains_key(PRIMARY), "cut {stop} lost primary");
+            drop(store);
+            let (store, served) = Store::open(dir.path(), &primary.binding).unwrap();
+            assert_eq!(served.content_digest, expected.content_digest, "cut {stop}");
+            assert_eq!(served.values, expected.values);
+            assert!(!store.restored, "valid primary must never roll back");
+            for (prefix, bytes) in [
+                ("desktop", &primary_text),
+                ("desktop.previous", &backup_text),
+            ] {
+                assert_eq!(
+                    store
+                        .read(&format!("{prefix}.format5.registry2.conf.mix"))
+                        .unwrap(),
+                    bytes.as_bytes(),
+                    "cut {stop}"
+                );
+                let report: Value = strict::from_str(
+                    &store
+                        .read_text(&format!("{prefix}.format5.registry2.migration.mx"))
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(report["source_digest"], settings::source_digest(bytes));
+            }
+            // Evidence already durable at the cut is never changed by resume.
+            for (name, bytes) in interrupted
+                .iter()
+                .filter(|(name, _)| name.contains("registry2"))
+            {
+                assert_eq!(&store.read(name).unwrap(), bytes, "cut {stop}: {name}");
+            }
+            drop(store);
+            let done = files(dir.path());
+            drop(Store::open(dir.path(), &primary.binding).unwrap());
+            assert_eq!(files(dir.path()), done);
+        }
+    }
+    #[test]
+    fn absent_effective_retired_key_requires_future_registry_support() {
+        let record =
+            Accepted::initial(old(registry::Values::new()).binding, Default::default()).unwrap();
+        assert!(!record.values.contains_key("appearance.mode"));
+        let effective = record.effective().unwrap();
+        assert!(!effective.is_empty());
+        assert!(effective.values().all(|context| !context.mode.is_empty()));
+        let mut table = t::declared();
+        table.push(t::Transition {
+            from: registry::REGISTRY_VERSION,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec!["appearance.mode"],
+        });
+        let steps = t::chain(
+            registry::REGISTRY_VERSION,
+            registry::REGISTRY_VERSION + 1,
+            &table,
+        )
+        .unwrap();
+        let mut values = record.values.clone();
+        let entries = t::apply(&mut values, &steps);
+        assert_eq!(values, record.values);
+        assert!(
+            entries.is_empty(),
+            "absence is not an authored value to retire"
+        );
+        // This binary still compiles the key into its effective map. Do not
+        // pretend a data-only retirement implements a future resolver removal.
+        // The first real retirement must supply historical resolver support.
+        assert!(
+            plan_with(
+                record.clone(),
+                &String::from_utf8(encode(&record).unwrap()).unwrap(),
+                registry::REGISTRY_VERSION + 1,
+                &table
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn registry_three_adopts_empty_page_declarations_without_rewriting_values() {
         let dir = tempfile::tempdir().unwrap();
@@ -321,6 +686,8 @@ mod tests {
         )
         .unwrap();
         record.registry_version = 3;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
         record.seal().unwrap();
         crate::store::create_directory(dir.path()).unwrap();
         let before = encode(&record).unwrap();
@@ -328,7 +695,7 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-5-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-7-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -364,8 +731,8 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.interpretation_revision, 1);
-        assert_eq!(next.registry_version, 5);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-5-2");
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-7-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
                 .unwrap(),
@@ -554,8 +921,9 @@ mod tests {
         .unwrap();
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
-        assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
-        assert_eq!(absent.design_revision, next.design_revision);
+        assert_eq!(next.resolve().unwrap().0["desktop"].decorations, "auto");
+        assert_eq!(next.resolve().unwrap().0["desktop"].scheme, "mono");
+        assert!(next.design_revision > absent.design_revision);
     }
     #[test]
     fn format5_mirror_is_kept_and_rebuilt_as_a_cache_miss() {
@@ -788,8 +1156,9 @@ mod tests {
         record.effective().unwrap();
         let (next, report) = plan(record.clone(), &text(&record)).unwrap();
         assert!(!next.values.contains_key("window.decorations"));
-        assert_eq!(next.effective().unwrap(), record.effective().unwrap());
-        assert_eq!(next.design_revision, record.design_revision);
+        assert_eq!(next.effective().unwrap()["desktop"].decorations, "csd");
+        assert_eq!(next.effective().unwrap()["desktop"].scheme, "mono");
+        assert!(next.design_revision > record.design_revision);
         assert_eq!(
             report["entries"]
                 .as_array()
@@ -906,7 +1275,8 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 6") && error.contains("registry 5"),
+            error.contains(&format!("registry {}", registry::REGISTRY_VERSION + 1))
+                && error.contains(&format!("registry {}", registry::REGISTRY_VERSION)),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);

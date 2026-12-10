@@ -53,7 +53,8 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 5;
+pub const REGISTRY_VERSION: u32 = 7;
+pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -254,6 +255,8 @@ pub enum DefaultValue {
     Bool(bool),
     Int(i64),
     Number(f64),
+    /// The shared text-pane profile owns this default.
+    TextPaneSize,
     Text(&'static str),
     /// A JSON literal (lists).
     Json(&'static str),
@@ -287,6 +290,8 @@ pub struct KeyDef {
     /// The Prefs page; none for state keys.
     pub page: Option<&'static str>,
     pub since: &'static str,
+    /// Visibility in Preferences; agents always see every key.
+    pub tier: Option<&'static str>,
     /// No COSMIC counterpart.
     pub mixos_only: bool,
     /// Read only by the Mix exporters over the Bus.
@@ -310,6 +315,7 @@ impl KeyDef {
             domains: &[],
             page: None,
             since: SINCE,
+            tier: None,
             mixos_only: false,
             export_only: false,
             used_when: None,
@@ -328,6 +334,12 @@ impl KeyDef {
         Self {
             page: Some(page),
             domains,
+            ..self
+        }
+    }
+    pub const fn tier(self, tier: &'static str) -> Self {
+        Self {
+            tier: Some(tier),
             ..self
         }
     }
@@ -409,6 +421,7 @@ fn default_json(default: DefaultValue, captures: &[(&'static str, String)]) -> O
         DefaultValue::Bool(b) => Some(Value::Bool(b)),
         DefaultValue::Int(n) => Some(n.into()),
         DefaultValue::Number(n) => Some(n.into()),
+        DefaultValue::TextPaneSize => Some(design::text_pane::profile().size.into()),
         DefaultValue::Text(s) => Some(s.into()),
         DefaultValue::Json(text) => {
             Some(serde_json::from_str(text).expect("registry JSON default"))
@@ -688,7 +701,17 @@ pub fn check_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     if m.def.is_live() {
         return Err(live_refusal(m.def, path));
     }
-    kind::check(&m.def.kind, path, value)
+    let value = if path == "appearance.scheme"
+        || (path.starts_with("apps.") && path.ends_with(".scheme"))
+    {
+        value
+            .as_str()
+            .map(|name| Value::from(theming::scheme(name)))
+            .unwrap_or_else(|| value.clone())
+    } else {
+        value.clone()
+    };
+    kind::check(&m.def.kind, path, &value)
 }
 
 /// The value of a key: authored, else the registry default. None for live
@@ -771,7 +794,7 @@ pub fn apply(
             next.remove(path);
             continue;
         }
-        match kind::check(&m.def.kind, path, value) {
+        match check_value(path, value) {
             Ok(value) if is_default(&m, path, &value) => {
                 next.remove(path);
             }
