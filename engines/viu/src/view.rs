@@ -445,7 +445,7 @@ impl SceneUi {
         ui
     }
 
-    fn theme(&self) -> Arc<Theme> {
+    pub(crate) fn theme(&self) -> Arc<Theme> {
         match &self.look {
             Some(look) => look.theme.clone(),
             None => self
