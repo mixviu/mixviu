@@ -103,6 +103,22 @@ fn entry($name, $argv, $r, $run, $recovery)
     run: $run, recovery: $recovery, attempts: $r.attempts ?? []}
 end
 
+fn recovery_lines($m, $run)
+  $out = []
+  for $e in filter($m.steps, fn($s) = $s.run == $run)
+    $was = if $e.previous == nil then "unrun" else "rc " .. to_string($e.previous.rc) end
+    push($out, "RECOVERY STEP " .. $e.name .. ": " .. $was .. " -> " .. $e.result .. " (rc " .. to_string($e.rc) .. ")")
+  end
+  for $pool in keys($m.pools)
+    for $e in filter($m.pools[$pool].entries, fn($b) = $b.run == $run)
+      $was = if $e.previous == nil then "unrun" else "rc " .. to_string($e.previous.rc) end
+      push($out, "RECOVERY BINARY " .. $e.name .. ": " .. $was .. " -> " .. $e.result .. " (rc " .. to_string($e.rc) .. ")")
+    end
+  end
+  push($out, "RECOVERY VERDICT " .. $m.verdict .. "; reused " .. to_string(len(filter($m.steps, fn($s) = $s.run != $run and $s.result == "passed" and $s.rc == 0))) .. " passed steps")
+  return $out
+end
+
 fn record_step($path, $entry)
   return locked($path, fn($m);
     $m.steps = merge_entry($m.steps, $entry);
@@ -250,4 +266,4 @@ end
 
 {save: save, locked: locked, check_manifest: check_manifest, assert_pins: assert_pins, fresh: fresh, resume: resume,
  passed: passed, merge_entry: merge_entry, entry: entry, record_step: record_step, pool_plan: pool_plan, binary: binary,
- pins: pins, fixtures: fixtures, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key}
+ pins: pins, fixtures: fixtures, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}

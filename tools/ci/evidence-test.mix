@@ -49,6 +49,8 @@ try
   check($e.check_manifest($next, $names, true), "merged manifest incomplete")
   check(deep_eq(filter($next.steps, fn($s) = $s.name == "a")[0], $pass), "passed evidence changed")
   check($next.steps[1].run == "two" and $next.steps[1].recovery and deep_eq($next.steps[1].previous, $fail), "recovery history lost")
+  $recovery = join($e.recovery_lines($next, "two"), "\n")
+  check(contains($recovery, "RECOVERY STEP b: rc 1 -> passed (rc 0)") and not contains($recovery, "RECOVERY STEP a:"), "recovery summary hid a previous failure or re-proved pass")
   refuses(fn() = $e.merge_entry($next.steps, $pass), "passed entry re-proved")
   $bad = $next
   $bad.steps = [$pass]

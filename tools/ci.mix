@@ -746,6 +746,11 @@ fn full_gate()
     if $m.verdict != "green" and len($gate_state.failed) == 0 then
       $gate_state.failed = push($gate_state.failed, {label: "evidence completeness", tests: [], rc: 1})
     end
+    if $source != nil then
+      print("::group::Recovery evidence summary")
+      print(join($evidence.recovery_lines($m, $run.id), "\n"))
+      print("::endgroup::")
+    end
   end
 end
 
