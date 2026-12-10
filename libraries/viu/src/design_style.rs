@@ -159,6 +159,13 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     let (_, background, foreground) = design::surface::shared(&dictionary.colours, context.mode);
     toolkit::style::shared_surface(&mut style.visuals, colour(background), colour(foreground));
     let mut colours = palette_from_visuals(&style.visuals);
+    colours.insert(
+        "control.border".into(),
+        colour(design::surface::control_border(
+            &dictionary.colours,
+            context.mode,
+        )),
+    );
     colours.insert("surface.background".into(), colour(background));
     colours.insert("surface.foreground".into(), colour(foreground));
     colours.insert("editor.background".into(), colour(background));
@@ -178,6 +185,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
+    crate::appearance::terminal_colours(&mut colours, dictionary.terminal.as_ref());
     for role in ["chrome", "canvas", "card", "field", "dock", "tab_strip"] {
         colours.insert(role.into(), colour(background));
     }
