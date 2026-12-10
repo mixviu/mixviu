@@ -237,9 +237,24 @@ fn fixtures($mix = "")
   return fixture_hashes(fixture_sources($mix))
 end
 
+fn target_paths()
+  return ["target/release/viud", "target/debug/viud", "target/debug/viu", "target/debug/mix", "target/debug/mixd", "target/debug/noded", "target/debug/settingsd"]
+end
+
+fn reset_targets()
+  $started = monotonic()
+  $paths = target_paths()
+  -- Unlink only these outputs. Cargo retains every fingerprint and deps artifact.
+  $removed = filter($paths, fn($p) = exists($p))
+  run_argv_must(concat(["rm", "-f", "--"], $paths))
+  $reset = {removed: $removed, duration_ms: (monotonic() - $started) * 1000}
+  print("FIXTURE_RESET " .. json_encode($reset))
+  return $reset
+end
+
 fn target_snapshot($fixture_cache = {})
   $started = monotonic()
-  $paths = ["target/release/viud", "target/debug/viud", "target/debug/viu", "target/debug/mix", "target/debug/mixd", "target/debug/noded", "target/debug/settingsd"]
+  $paths = target_paths()
   $changed = []
   $stamps = {}
   for $p in $paths
@@ -327,4 +342,4 @@ end
 
 {save: save, locked: locked, check_manifest: check_manifest, assert_pins: assert_pins, fresh: fresh, resume: resume,
  passed: passed, merge_entry: merge_entry, entry: entry, record_step: record_step, pool_plan: pool_plan, binary: binary,
- pins: pins, fixtures: fixtures, fixture_sources: fixture_sources, fixture_hashes: fixture_hashes, snapshot: snapshot, target_snapshot: target_snapshot, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}
+ pins: pins, fixtures: fixtures, fixture_sources: fixture_sources, fixture_hashes: fixture_hashes, snapshot: snapshot, target_snapshot: target_snapshot, target_paths: target_paths, reset_targets: reset_targets, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}

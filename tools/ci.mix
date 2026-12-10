@@ -435,6 +435,7 @@ fn stage_mix_lint($mix)
   run_step([$mix, "tools/ci/capture-retry-test.mix"])
   run_step([$mix, "tools/ci/keep-going-test.mix"])
   run_step([$mix, "tools/ci/evidence-test.mix"])
+  run_step([$mix, "tools/ci/fixture-reset-test.mix"])
   run_step([$mix, "tools/ci/resume-test.mix"])
   run_step([$mix, "tools/ci/replay-test.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
@@ -691,6 +692,8 @@ fn full_gate()
       $m = $evidence.fresh($pins, $names, $run)
     end
     $m.quarantine_dir = $all_records
+    -- Fresh and resumed evidence runs must start without another job's outputs.
+    $m.fixture_resets = push($m.fixture_resets ?? [], merge($evidence.reset_targets(), {run: $run.id}))
     $evidence.save($out, $m)
     $out = recipe_path($out)
   end
