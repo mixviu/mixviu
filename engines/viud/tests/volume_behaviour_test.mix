@@ -6,9 +6,9 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- models.mix, runtime.mix, audio.mix and Mix's audio_watch. Stand-ins: the
 -- scene host (shell-stub; its ui.forward sends each UI event as itself, so
 -- the behaviour sees headers.from = shell-stub), the loader (scenes-stub,
--- which keeps every published model) and pactl itself: a Mix script first
+-- which keeps every published model) and pipewire itself: a Mix script first
 -- on the citizen's PATH that answers `-f json` reads from a state file,
--- applies each write to it, logs every call, and, as `pactl subscribe`,
+-- applies each write to it, logs every call, and, as `pipewire subscribe`,
 -- prints one change event per line the test appends to its events file.
 -- Every wait is bounded. Bus callers (cli.mix) are not the host: every
 -- write commands must accept them.
@@ -39,66 +39,11 @@ $OUT = "alsa_output.usb-Example_Interface-00.pro-output-0"
 $OUT2 = "alsa_output.pci-0000_00_1f.3.analog-stereo"
 $IN = "alsa_input.usb-Example_Interface-00.pro-input-0"
 
--- The pactl stand-in. State: PACTL_STATE/state.json (the fixture's shape:
+-- The pipewire stand-in. State: PACTL_STATE/state.json (the fixture's shape:
 -- info, sinks, sources, sink_inputs). PACTL_STATE/fail makes every write
 -- fail; PACTL_STATE/down makes every read fail (the server is gone).
-$PACTL = join([
-  "#!" .. $mix,
-  "-- The pactl stand-in for volume_behaviour_test.mix.",
-  "$dir = env('PACTL_STATE')",
-  "$argv = args()",
-  "append_file($dir .. '/calls.jsonl', json_encode($argv) .. chr(10))",
-  "if length($argv) >= 1 and $argv[0] == 'subscribe' then",
-  "  $seen = 0",
-  "  while true",
-  "    $lines = is_file($dir .. '/events') ? read_lines($dir .. '/events') : []",
-  "    while $seen < length($lines)",
-  "      print($lines[$seen])",
-  "      $seen = $seen + 1",
-  "    end",
-  "    sleep(0.1)",
-  "  end",
-  "end",
-  "$s = json_parse(read_file($dir .. '/state.json'))",
-  "if length($argv) >= 2 and $argv[0] == '-f' then",
-  "  if is_file($dir .. '/down') then",
-  "    eprint('Connection failure: Connection refused')",
-  "    exit(1)",
-  "  end",
-  "  $what = $argv[2]",
-  "  if $what == 'info' then print(json_encode($s.info)); exit(0) end",
-  "  $key = $argv[3] == 'sink-inputs' ? 'sink_inputs' : $argv[3]",
-  "  print(json_encode($s[$key]))",
-  "  exit(0)",
-  "end",
-  "if is_file($dir .. '/fail') then",
-  "  eprint('Failure: Access denied')",
-  "  exit(1)",
-  "end",
-  "$command = $argv[0]",
-  "$list = contains($command, 'sink-input') ? 'sink_inputs' : (contains($command, 'source') ? 'sources' : 'sinks')",
-  "if $command == 'set-default-sink' then $s.info.default_sink_name = $argv[1] end",
-  "if $command == 'set-default-source' then $s.info.default_source_name = $argv[1] end",
-  "$items = $s[$list]",
-  "for $i = 0 to length($items) - 1",
-  "  $d = $items[$i]",
-  "  $hit = $list == 'sink_inputs' ? to_string($d.index) == $argv[1] : $d.name == $argv[1]",
-  "  if not $hit then continue end",
-  "  if ends_with($command, '-mute') then $d.mute = ($argv[2] == 'toggle') ? (not $d.mute) : ($argv[2] == '1') end",
-  "  if ends_with($command, '-volume') then",
-  "    $value = round(to_number(replace($argv[2], '%', '')) * 65536 / 100)",
-  "    for each $ch in keys($d.volume)",
-  "      $d.volume[$ch].value = $value",
-  "    end",
-  "  end",
-  "  $items[$i] = $d",
-  "end",
-  "$s[$list] = $items",
-  "write_file($dir .. '/state.json', json_encode($s))",
-  "exit(0)",
-  ""
-], "\n")
-
+$PIPEWIRE = "#!" .. $mix .. chr(10) .. read_file($root .. "/engines/viud/tests/fixtures/scenes/pipewire-tools.mix")
+$pw = require($root .. "/apps/volume-lab/lib/pipewire.mix")
 -- The scene host stand-in. It answers the host commands the behaviour calls
 -- and forwards a UI event as itself: the broker stamps this citizen's name.
 $SHELL_STUB = join([
@@ -146,20 +91,22 @@ fn check($ok, $message)
 end
 
 fn write_fixtures()
-  mkdir($tmp .. "/pactl", {parents: true})
+  mkdir($tmp .. "/pipewire", {parents: true})
   mkdir($tmp .. "/bin", {parents: true})
   mkdir($tmp .. "/out", {parents: true})
   mkdir($tmp .. "/home", {parents: true})
-  $fixture = json_parse(read_file($root .. "/engines/viud/tests/fixtures/scenes/volume-pactl.json"))
-  write_file($tmp .. "/pactl/state.json", json_encode($fixture))
-  write_file($tmp .. "/bin/pactl", $PACTL)
-  chmod($tmp .. "/bin/pactl", 0o755)
+  $fixture = $pw.lists(json_parse(read_file($root .. "/engines/viud/tests/fixtures/scenes/volume-pw-dump.json")))
+  write_file($tmp .. "/pipewire/state.json", json_encode($fixture))
+  for $tool in ["pw-dump","wpctl"]
+    write_file($tmp .. "/bin/"..$tool,$PIPEWIRE)
+    chmod($tmp .. "/bin/"..$tool,0o755)
+  end
 end
 
--- Every pactl call (its argv), in order.
+-- Every pipewire call (its argv), in order.
 fn calls()
   $out = []
-  $file = $tmp .. "/pactl/calls.jsonl"
+  $file = $tmp .. "/pipewire/calls.jsonl"
   if is_file($file) then
     for each $line in read_lines($file)
       if trim($line) != "" then push($out, json_parse($line)) end
@@ -170,7 +117,7 @@ end
 
 -- Only the writes (anything but -f json reads and subscribe).
 fn writes()
-  return filter(calls(), function ($c) = $c[0] != "-f" and $c[0] != "subscribe")
+  return filter(calls(), function ($c) = $c[0] != "read" and $c[0] != "subscribe")
 end
 
 fn last_model()
@@ -198,6 +145,11 @@ fn wait_model($what, $path, $value)
     if $m != nil and deep_eq(at($m, $path), $value) then return $m end
     sleep(0.1)
   end
+  for $file in glob($tmp .. "/*.log")
+    eprint($file .. chr(10) .. substr(read_file($file),0,8192))
+  end
+  eprint("model " .. json_encode($m))
+  eprint("calls " .. json_encode(calls()))
   raise("VOLUME_BEHAVIOUR_TEST", "timed out waiting for " .. $what .. ": " .. $path .. " is " .. json_encode($m != nil ? at($m, $path) : nil))
 end
 
@@ -249,22 +201,22 @@ end
 
 -- Change the stand-in's state as another app would, then raise an event.
 fn external($list, $match, $fields)
-  $s = json_parse(read_file($tmp .. "/pactl/state.json"))
+  $s = json_parse(read_file($tmp .. "/pipewire/state.json"))
   $items = $s[$list]
   for $i = 0 to length($items) - 1
     if $items[$i].name == $match then $items[$i] = merge($items[$i], $fields) end
   end
   $s[$list] = $items
-  write_file($tmp .. "/pactl/state.json", json_encode($s))
-  append_file($tmp .. "/pactl/events", "Event 'change' on sink #58\n")
+  write_file($tmp .. "/pipewire/state.json", json_encode($s))
+  append_file($tmp .. "/pipewire/events", "Event 'change' on sink #58\n")
 end
 
 -- A fresh stand-in state for the write-guard cases: sinks output_1 and
 -- output_2, the named sources (input_1, input_2, "monitor" for the
 -- fixture's monitor), the fixture's streams, and the two default names.
 fn set_case($sink, $source, $sources)
-  $fx = json_parse(read_file($root .. "/engines/viud/tests/fixtures/scenes/volume-pactl.json"))
-  $s = json_parse(read_file($tmp .. "/pactl/state.json"))
+  $fx = $pw.lists(json_parse(read_file($root .. "/engines/viud/tests/fixtures/scenes/volume-pw-dump.json")))
+  $s = json_parse(read_file($tmp .. "/pipewire/state.json"))
   $s.sinks = [merge($fx.sinks[0], {index: 301, name: "output_1", description: "Output 1"}),
     merge($fx.sinks[0], {index: 302, name: "output_2", description: "Output 2"})]
   $list = []
@@ -279,8 +231,8 @@ fn set_case($sink, $source, $sources)
   $s.sink_inputs = $fx.sink_inputs
   $s.info.default_sink_name = $sink
   $s.info.default_source_name = $source
-  write_file($tmp .. "/pactl/state.json", json_encode($s))
-  append_file($tmp .. "/pactl/events", "Event 'change' on server\n")
+  write_file($tmp .. "/pipewire/state.json", json_encode($s))
+  append_file($tmp .. "/pipewire/events", "Event 'change' on server\n")
 end
 
 -- Every write handler once, as relayed clicks: output, input and stream
@@ -315,7 +267,7 @@ try
   $scene_pid = start_citizen("scene-volume", $behaviour, {
     SCENE_NAME: "volume", SCENE_GENERATION: "1", SCENE_HOST: "shell-stub",
     SCENES_SERVICE: "scenes-stub", SCENES_LIB: $root .. "/share/scenes/lib",
-    PATH: $tmp .. "/bin:/usr/bin:/bin", PACTL_STATE: $tmp .. "/pactl",
+    PATH: $tmp .. "/bin:/usr/bin:/bin", PIPEWIRE_STATE: $tmp .. "/pipewire", PIPEWIRE_CONVERTER: $root .. "/engines/viud/tests/fixtures/scenes/pipewire-fixture.mix",
     PIPEWIRE_RUNTIME_DIR: $tmp .. "/home"})
 
   -- Setup: the first snapshot, from the fixture.
@@ -325,7 +277,7 @@ try
     if length(filter(calls(), function ($c) = $c[0] == "subscribe")) > 0 then break end
     sleep(0.1)
   end
-  check(length(filter(calls(), function ($c) = $c[0] == "subscribe")) == 1, "one pactl subscribe stream")
+  check(length(filter(calls(), function ($c) = $c[0] == "subscribe")) == 1, "one pipewire subscribe stream")
 
   -- A: a bar segment sets the output level; -/+ step it; mute toggles.
   expect_rc(panel_event("vol_out_set", "vo_bar", {id: "v40", pct: 40}), 0, "output to 40 %")
@@ -340,7 +292,7 @@ try
   expect_rc(panel_event("vol_out_mute", "vo_mute"), 0, "output unmute")
   wait_model("output unmuted", "out.level_text", "40%")
   check(deep_eq(writes(), [["set-sink-volume", $OUT, "40%"], ["set-sink-volume", $OUT, "45%"], ["set-sink-volume", $OUT, "40%"],
-    ["set-sink-mute", $OUT, "toggle"], ["set-sink-mute", $OUT, "toggle"]]), "the output writes pactl received: " .. json_encode(writes()))
+    ["set-sink-mute", $OUT, "toggle"], ["set-sink-mute", $OUT, "toggle"]]), "the output writes pipewire received: " .. json_encode(writes()))
 
   -- B: a device row makes it the default; a level above 100 % stays the
   -- ceiling, and the bar runs to 150 %.
@@ -370,11 +322,11 @@ try
   check(deep_eq(slice($w, length($w) - 2, length($w)), [["set-sink-input-volume", "4600", "30%"], ["set-sink-input-mute", "4600", "toggle"]]), "the stream writes: " .. json_encode($w))
 
   -- E: a failed write shows one plain line and the real level.
-  write_file($tmp .. "/pactl/fail", "")
+  write_file($tmp .. "/pipewire/fail", "")
   expect_rc(panel_event("vol_out_set", "vo_bar", {id: "v10", pct: 10}), 0, "a refused write")
   $m = wait_model("the failure line", "note", "Change failed: Failure: Access denied")
   check($m.out.level_text == "125%" and $m.has_note, "after a refused write the bar shows PipeWire's level")
-  remove($tmp .. "/pactl/fail")
+  remove($tmp .. "/pipewire/fail")
 
   -- F: a direct caller changes the output and observes the published model.
   $model_before = read_file($tmp .. "/out/models.jsonl")
@@ -389,7 +341,7 @@ try
   $before = length(writes())
   expect_rc(direct("scene-volume", "vol_out_set", {item: {id: "v80", pct: 80}}), 0, "direct output to 80 %")
   wait_model("direct output 80 %", "out.level_text", "80%")
-  check(length(writes()) == $before + 1, "the direct write reached pactl")
+  check(length(writes()) == $before + 1, "the direct write reached pipewire")
   $st = direct("scene-volume", "volume.state", {})
   check($st.rc == 0 and $st.result.output.name == "Built-in Audio Analog Stereo" and $st.result.streams == 2, "volume.state reads: " .. json_encode($st))
 
@@ -400,7 +352,7 @@ try
   -- H0: twenty sinks, the default (at 200 %) past the 16-device cut. The
   -- card shows it at PipeWire's 200 %; +5 writes it, not the first device,
   -- and at no more than 150 %.
-  $s = json_parse(read_file($tmp .. "/pactl/state.json"))
+  $s = json_parse(read_file($tmp .. "/pipewire/state.json"))
   $sinks = []
   for $i = 1 to 20
     $value = $i == 18 ? 131072 : 32768
@@ -409,8 +361,8 @@ try
   end
   $s.sinks = $sinks
   $s.info.default_sink_name = "output_18"
-  write_file($tmp .. "/pactl/state.json", json_encode($s))
-  append_file($tmp .. "/pactl/events", "Event 'change' on sink #318\n")
+  write_file($tmp .. "/pipewire/state.json", json_encode($s))
+  append_file($tmp .. "/pipewire/events", "Event 'change' on sink #318\n")
   $m = wait_model("the default past the cut", "status", "Output 18")
   check($m.out.level_text == "200%" and length($m.outputs) == 17, "the default at 200 %, kept past the cut: " .. json_encode({level: $m.out.level_text, rows: length($m.outputs)}))
   $before = length(writes())
@@ -441,12 +393,12 @@ try
     check(not $m.has_out and not $m.has_in and not $m.stream.shown and $m.has_streams, $case.what .. ": no control card, the streams listed")
     $before = length(writes())
     drive_all($case.what)
-    check(length(writes()) == $before, $case.what .. ": a control wrote to pactl: " .. json_encode(slice(writes(), $before, length(writes()))))
+    check(length(writes()) == $before, $case.what .. ": a control wrote to pipewire: " .. json_encode(slice(writes(), $before, length(writes()))))
     check(not last_model().stream.shown, $case.what .. ": a chosen stream still gets no card")
   end
   -- H: the server goes away: the popup says so.
-  write_file($tmp .. "/pactl/down", "")
-  append_file($tmp .. "/pactl/events", "Event 'change' on server\n")
+  write_file($tmp .. "/pipewire/down", "")
+  append_file($tmp .. "/pipewire/events", "Event 'change' on server\n")
   $m = wait_model("the server gone", "status", "Audio service unavailable")
   check(not $m.has_out and not $m.has_in and not $m.has_streams, "with no server every card is hidden")
 

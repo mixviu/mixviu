@@ -1102,8 +1102,10 @@ check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Setting
 
 -- pactl -f json, trimmed: two sinks (one muted above 100 %), a monitor and
 -- two inputs, two streams (one named only by node.name).
-$pj = json_parse(read_file($fixtures .. "/volume-pactl.json"))
-$vs = $audio.from_pactl($pj.info, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$pw = require($root .. "/apps/volume-lab/lib/pipewire.mix")
+$graph = json_parse(read_file($fixtures .. "/volume-pw-dump.json"))
+$pj = $pw.lists($graph)
+$vs = $audio.from_graph($graph)
 check($vs.ok and length($vs.sinks) == 2 and length($vs.sources) == 2 and length($vs.streams) == 2, "pactl JSON: sinks, sources without the monitor, streams")
 check(deep_eq($vs.sinks[0], {index: 56, name: "alsa_output.usb-Example_Interface-00.pro-output-0", description: "Example Interface Pro", level: 70, muted: false, default: true}), "a sink: the loudest channel's level, the default marked")
 check($vs.sinks[1].level == 125 and $vs.sinks[1].muted and not $vs.sinks[1].default, "a muted sink above 100 %")
@@ -1127,11 +1129,11 @@ $loud = $models.vol_control($vs.sinks[1], "x")
 check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.raised", "above 100 %: the bar runs to 150 %")
 -- No default in the read: no device stands in. The cards are hidden and
 -- the status says so.
-$vs_nodef = $audio.from_pactl({}, $pj.sinks, $pj.sources, [])
+$vs_nodef = $audio.from_devices({}, $pj.sinks, $pj.sources, [])
 $vm_nodef = $models.volume($vs_nodef)
 check($models.vol_default($vs_nodef.sinks) == nil and not $vm_nodef.has_out and not $vm_nodef.has_in and not $vm_nodef.has_streams, "no default sink or source: no control card")
 check($vm_nodef.status == "Default output not found · Default input not found", "no default: the status says so: " .. $vm_nodef.status)
-check(not $models.volume($audio.from_pactl({}, [$pj.sinks[0]], [], [])).out.shown, "one sink, not the default: no card")
+check(not $models.volume($audio.from_devices({}, [$pj.sinks[0]], [], [])).out.shown, "one sink, not the default: no card")
 -- More devices than the cap, the default past the cut: the default is kept
 -- and is the control target.
 $many_sinks = []
@@ -1142,47 +1144,47 @@ $many_sources = [$pj.sources[0]]
 for $i = 1 to 20
   push($many_sources, merge($pj.sources[1], {index: 200 + $i, name: "input_" .. to_string($i), description: "Input " .. to_string($i)}))
 end
-$vs_many = $audio.from_pactl({default_sink_name: "output_18", default_source_name: "input_20"}, $many_sinks, $many_sources, [])
+$vs_many = $audio.from_devices({default_sink_name: "output_18", default_source_name: "input_20"}, $many_sinks, $many_sources, [])
 check(length($vs_many.sinks) == 17 and $vs_many.sinks[16].name == "output_18" and $vs_many.sinks[16].default and $vs_many.sinks[15].name == "output_16", "the default past the cap is kept after 16 others: " .. json_encode(map($vs_many.sinks, function ($d) = $d.name)))
 check($models.vol_default($vs_many.sinks).name == "output_18" and $models.vol_default($vs_many.sources).name == "input_20", "the control target is the default, not the first device")
 check($models.volume($vs_many).out.name == "Output 18" and $models.volume($vs_many).inp.name == "Input 20", "the cards show the defaults past the cut")
-check(deep_eq(map($audio.from_pactl({default_sink_name: "output_3"}, $many_sinks, [], []).sinks, function ($d) = $d.name), map(slice($many_sinks, 0, 17), function ($d) = $d.name)), "the cap counts the other devices: a default inside it, 16 others beside it")
-check(length($audio.from_pactl({}, $many_sinks, [], []).sinks) == 16 and $models.vol_default($audio.from_pactl({default_sink_name: "gone"}, $many_sinks, [], []).sinks) == nil, "no default in the read: 16 rows, no control target")
+check(deep_eq(map($audio.from_devices({default_sink_name: "output_3"}, $many_sinks, [], []).sinks, function ($d) = $d.name), map(slice($many_sinks, 0, 17), function ($d) = $d.name)), "the cap counts the other devices: a default inside it, 16 others beside it")
+check(length($audio.from_devices({}, $many_sinks, [], []).sinks) == 16 and $models.vol_default($audio.from_devices({default_sink_name: "gone"}, $many_sinks, [], []).sinks) == nil, "no default in the read: 16 rows, no control target")
 -- The one write guard, from the raw read: either default missing locks
 -- every control (no card, no target); a filter cannot hide a missing one.
 check($models.vol_writes_allowed($vs) and $models.vol_stream_target($vs, 4600).index == 4600, "both defaults present: writes allowed, the chosen stream is the target")
-$vs_nodef_streams = $audio.from_pactl({}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nodef_streams = $audio.from_devices({}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 check(not $models.vol_writes_allowed($vs_nodef_streams) and not $models.volume($vs_nodef_streams).stream.shown and $models.vol_stream_target($vs_nodef_streams, nil) == nil and $models.volume($vs_nodef_streams).has_streams, "no defaults: the streams are listed, none gets controls")
-$vs_nosink = $audio.from_pactl({default_sink_name: "gone", default_source_name: $pj.info.default_source_name}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nosink = $audio.from_devices({default_sink_name: "gone", default_source_name: $pj.info.default_source_name}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosink = $models.volume($vs_nosink)
 check(not $models.vol_writes_allowed($vs_nosink) and not $vm_nosink.has_out and not $vm_nosink.has_in and not $vm_nosink.stream.shown and $vm_nosink.status == "Default output not found", "only the default sink missing: every card hidden: " .. $vm_nosink.status)
-$vs_nosrc = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nosrc = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosrc = $models.volume($vs_nosrc)
 check(not $models.vol_writes_allowed($vs_nosrc) and not $vm_nosrc.has_out and not $vm_nosrc.has_in and not $vm_nosrc.stream.shown and $vm_nosrc.status == "Example Interface Pro · Default input not found", "only the default source missing: every card hidden: " .. $vm_nosrc.status)
 -- The default source names an absent device and the only sources left are
 -- monitors: the filtered list is empty, but the raw read still locks writes.
-$vs_monly = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, [$pj.sources[0]], $pj.sink_inputs)
+$vs_monly = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, [$pj.sources[0]], $pj.sink_inputs)
 check(length($vs_monly.sources) == 0 and $vs_monly.raw_sources == 1 and not $models.vol_writes_allowed($vs_monly) and $models.vol_stream_target($vs_monly, 4514) == nil and not $models.volume($vs_monly).has_out, "a missing default behind filtered monitors still locks writes")
 -- No sources at all: the sink alone allows writes.
-check($models.vol_writes_allowed($audio.from_pactl({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])), "no sources: the default sink alone allows writes")
+check($models.vol_writes_allowed($audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])), "no sources: the default sink alone allows writes")
 -- Fail closed: no snapshot, a failed read, an unparseable list, a hand-built
 -- snapshot without the raw fields.
-check(not $models.vol_writes_allowed(nil) and not $models.vol_writes_allowed({ok: false}) and not $models.vol_writes_allowed($audio.from_pactl($pj.info, $pj.sinks, "x", [])) and not $models.vol_writes_allowed($audio.from_pactl($pj.info, "x", [], [])) and not $models.vol_writes_allowed({ok: true, sinks: $vs.sinks, sources: [], streams: []}), "the guard fails closed")
+check(not $models.vol_writes_allowed(nil) and not $models.vol_writes_allowed({ok: false}) and not $models.vol_writes_allowed($audio.from_devices($pj.info, $pj.sinks, "x", [])) and not $models.vol_writes_allowed($audio.from_devices($pj.info, "x", [], [])) and not $models.vol_writes_allowed({ok: true, sinks: $vs.sinks, sources: [], streams: []}), "the guard fails closed")
 -- A monitor as the default source is kept and gets the input card.
-$vs_mon = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: $pj.sources[0].name}, $pj.sinks, $pj.sources, [])
+$vs_mon = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: $pj.sources[0].name}, $pj.sinks, $pj.sources, [])
 check(length($vs_mon.sources) == 3 and $vs_mon.sources[0].name == $pj.sources[0].name and $vs_mon.sources[0].default, "a default monitor source keeps its row: " .. json_encode(map($vs_mon.sources, function ($d) = $d.name)))
 check($models.volume($vs_mon).has_in and $models.volume($vs_mon).inp.name == "Monitor of Example Interface Pro", "a default monitor source gets the input card")
-check(length($audio.from_pactl($pj.info, $pj.sinks, $pj.sources, []).sources) == 2, "a monitor that is not the default stays out")
+check(length($audio.from_devices($pj.info, $pj.sinks, $pj.sources, []).sources) == 2, "a monitor that is not the default stays out")
 check($audio.percent(195, 200) == "150%" and $audio.percent(205, 200) == "150%" and $audio.percent(200, 1000) == "150%", "no write is ever above 150 %")
 -- One sink: no device list to choose from.
-check(not $models.volume($audio.from_pactl($pj.info, [$pj.sinks[0]], [], [])).has_outputs, "a single output shows no device list")
+check(not $models.volume($audio.from_devices($pj.info, [$pj.sinks[0]], [], [])).has_outputs, "a single output shows no device list")
 -- Empty sinks: PipeWire answers but has no device.
-$none = $models.volume($audio.from_pactl($pj.info, [], [], []))
+$none = $models.volume($audio.from_devices($pj.info, [], [], []))
 check($none.status == "No audio device" and not $none.has_out and not $none.has_in and not $none.has_streams, "no sinks: No audio device, every card hidden")
 -- No PipeWire: pactl missing or not answering.
 $down = $models.volume({ok: false, reason: "Connection failure: Connection refused"})
 check($down.status == "Audio service unavailable" and not $down.has_out and not $down.has_streams, "pactl not answering: Audio service unavailable")
-check($audio.from_pactl(nil, "x", nil, 7).ok and length($audio.from_pactl(nil, "x", nil, 7).sinks) == 0, "malformed pactl output is empty, not an error")
+check($audio.from_devices(nil, "x", nil, 7).ok and length($audio.from_devices(nil, "x", nil, 7).sinks) == 0, "malformed pactl output is empty, not an error")
 $fresh_vol = $models.volume(nil)
 check($fresh_vol.status == "" and not $fresh_vol.has_out, "before the first snapshot: nothing shown")
 
