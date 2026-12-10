@@ -25,9 +25,11 @@
 --    (through a runner rustdoc would run every merged doc-test in one
 --    process; see test_record.mix).
 -- 2. Replay. Every recorded invocation runs from a pool of N with exactly
---    the recorded argv, cwd and environment. N defaults to half the cores
+--    the recorded cwd, argv and environment, with the thread caps below.
+--    N defaults to half the cores
 --    `nproc` reports (CPU affinity; NOT a cgroup cpu.max quota, so a
---    quota-limited container must set TEST_POOL_JOBS), at least 1 and at
+--    quota-limited container must set --jobs/TEST_POOL_JOBS and
+--    --test-threads for its quota), at least 1 and at
 --    most 8, or TEST_POOL_JOBS, or --jobs. Per-binary libtest threads default
 --    to max(1, floor(cores / N)), or --test-threads. Caps in the adjacent
 --    pool-budget.conf.mix can only lower that limit. RUST_TEST_THREADS and
