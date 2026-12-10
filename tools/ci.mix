@@ -10,6 +10,7 @@
 --   mix tools/ci.mix STAGE [--mix PATH]
 --   --quarantine-dir DIR: caller-owned external record directory; test stage
 --   uses mix.jsonl, workspace.jsonl and portald.jsonl. Never discover via stdout.
+--   --pool-jobs N, --pool-test-threads N: override the core-derived pool budget.
 --   STAGE: fmt | env-registry | env | mix-services | mix-hygiene | clippy | viud | foreign | test | mix-lint | mix-lint-baseline | release-mix | all
 --   env-registry needs only the running Mix and git; --mix never bootstraps it.
 --   release-mix (not in all): release build of mix, refused if it links the test hooks.
@@ -30,13 +31,16 @@
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
 
-$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}})
+$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
   eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|all [--mix PATH] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
 $mix = $o.opts.mix ?? "target/debug/mix"
+$pool_options = []
+if $o.opts["pool-jobs"] != nil then $pool_options = concat($pool_options, ["--jobs", $o.opts["pool-jobs"]]) end
+if $o.opts["pool-test-threads"] != nil then $pool_options = concat($pool_options, ["--test-threads", $o.opts["pool-test-threads"]]) end
 $baseline_path = "tools/ci/mix-lint-baseline.json"
 
 fn run_step($argv, $env = {})
@@ -124,8 +128,8 @@ fn stage_test($mix)
   -- The test binaries run in parallel (tools/ci/test_pool.mix, which adds
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.
-  run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"], $test_env)
-  run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"], $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
   -- Only the scoped capture fixtures select an optimised test-hook compositor.
   run_step(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
   $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: realpath("target/release/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")})
@@ -134,7 +138,7 @@ fn stage_test($mix)
   for $filter in ["review_", "placement_", "moved_window_clip"]
     run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env)
   end
-  run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"], $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   stage_mix_services($mix)
   for $case in ["engines/viud/crates/testkit/scripts/frame_ids_test.mix","tools/bench/proc_test.mix","tools/bench/workloads_test.mix","tools/tests/mesh_addr_identity_test.mix"]
     $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:$test_env})

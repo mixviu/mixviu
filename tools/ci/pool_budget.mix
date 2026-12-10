@@ -1,0 +1,108 @@
+-- Libtest concurrency and advisory duration history. No retry policy here.
+fn whole($value, $name)
+  if type($value) != "number" and type($value) != "string" then
+    raise("POOL_BUDGET", $name .. " must be a whole number >= 1")
+  end
+  $n = to_number($value)
+  if $n == nil or $n < 1 or $n != floor($n) then
+    raise("POOL_BUDGET", $name .. " must be a whole number >= 1")
+  end
+  return $n
+end
+
+fn limits($cores, $slots = nil, $threads = nil)
+  $cores = whole($cores, "core count")
+  $slots = if $slots == nil then max(1, min(8, floor($cores / 2))) else whole($slots, "slots") end
+  $threads = if $threads == nil then max(1, floor($cores / $slots)) else whole($threads, "test threads") end
+  return {cores: $cores, slots: $slots, threads: $threads, budget: $slots * $threads}
+end
+
+fn load_overrides($path)
+  $entries = load_data($path).overrides
+  if type($entries) != "list" then raise("POOL_BUDGET", "overrides must be a list") end
+  $caps = {}
+  for $entry in $entries
+    if type($entry) != "map" or type($entry.package) != "string" or type($entry.target) != "string" or trim($entry.package) == "" or trim($entry.target) == "" then
+      raise("POOL_BUDGET", "override needs a package and target")
+    end
+    $key = $entry.package .. "/" .. $entry.target
+    if has_key($caps, $key) then raise("POOL_BUDGET", "duplicate override " .. $key) end
+    $caps[$key] = whole($entry.threads, "threads for " .. $key)
+  end
+  return $caps
+end
+
+-- Run before wrapping argv with `env --`, and before quarantine copies a job.
+-- Defaults travel in the environment, so a custom harness gains no new flag.
+-- An existing libtest flag must be clamped too: argv overrides the environment.
+fn cap($argv, $env, $limit)
+  $threads = $limit
+  if ($env.RUST_TEST_THREADS ?? "") != "" then
+    $threads = min($threads, whole($env.RUST_TEST_THREADS, "RUST_TEST_THREADS"))
+  end
+  $out = [$argv[0]]
+  $explicit = false
+  $literal = false
+  $i = 1
+  while $i < len($argv)
+    $arg = $argv[$i]
+    if not $literal and $arg == "--" then
+      $literal = true
+      push($out, $arg)
+    elif not $literal and ($arg == "--test-threads" or starts_with($arg, "--test-threads=")) then
+      $explicit = true
+      if $arg == "--test-threads" then
+        $i = $i + 1
+        $value = $argv[$i] ?? ""
+      else
+        $value = substr($arg, len("--test-threads="))
+      end
+      $threads = min($threads, whole($value, "--test-threads"))
+    else
+      push($out, $arg)
+    end
+    $i = $i + 1
+  end
+  if $explicit then
+    $out = concat([$out[0], "--test-threads=" .. to_string($threads)], slice($out, 1, len($out)))
+  end
+  $env.RUST_TEST_THREADS = to_string($threads)
+  return {argv: $out, env: $env, threads: $threads}
+end
+
+fn history($path)
+  if not is_file($path) then return {} end
+  try
+    $data = json_parse(read_file($path))
+    if $data.version != 1 or type($data.durations) != "map" then raise("POOL_HISTORY", "unsupported record") end
+    for $key in keys($data.durations)
+      $seconds = $data.durations[$key]
+      if type($seconds) != "number" or $seconds < 0 then raise("POOL_HISTORY", "invalid duration") end
+    end
+    return $data.durations
+  catch $err
+    print("::warning::test_pool: ignoring timing history: " .. to_string($err))
+    return {}
+  end
+end
+
+fn schedule($jobs, $durations)
+  -- Stable ties retain Cargo's order; unmeasured binaries follow measured ones.
+  return sort_by($jobs, fn($job) = 0 - ($durations[$job.key] ?? 0))
+end
+
+fn save($path, $durations, $record)
+  for $binary in $record.binaries
+    $durations[$binary.key] = $binary.s
+  end
+  $temp = $path .. ".tmp-" .. to_string(pid())
+  try
+    write_file($temp, json_encode({version: 1, durations: $durations, last_run: $record}) .. "\n")
+    rename($temp, $path)
+  catch $err
+    -- Scheduling history is a cache, never a test verdict.
+    print("::warning::test_pool: could not save timing history: " .. to_string($err))
+  finally
+    if is_file($temp) then remove($temp) end
+  end
+end

@@ -1,0 +1,11 @@
+-- Per-binary libtest caps, bounded by the pool's global per-binary limit.
+-- These suites compete for CPU or storage; keep their inner tests serial
+-- while other binaries use the remaining slots. Tokio/child threads are
+-- outside libtest's control. Measure changes with the same duration history.
+overrides: [
+  {package: "media-audio", target: "mastering", threads: 1, reason: "CPU-heavy media"},
+  {package: "media-opus", target: "conformance", threads: 1, reason: "CPU-heavy media"},
+  {package: "settingsd", target: "settingsd", threads: 1, reason: "Storage-heavy settings"},
+  {package: "settingsd", target: "format5", threads: 1, reason: "Storage-heavy settings"},
+  {package: "toolkit", target: "profile_compat", threads: 1, reason: "Embedded storage-heavy settings suite"}
+]

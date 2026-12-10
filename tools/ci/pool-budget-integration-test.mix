@@ -1,0 +1,40 @@
+-- Real record/replay, including env's odd-name argv wrapper. No Rust build.
+$mix = realpath("/proc/self/exe")
+$dir = dirname(realpath(script_path()))
+$temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/pool-integration-XXXXXX"]))
+fn check($ok, $message)
+  if not $ok then raise("TEST", $message) end
+end
+try
+  $repo = $temp .. "/repo"
+  mkdir($repo .. "/tools/ci", {parents: true})
+  mkdir($repo .. "/bin")
+  mkdir($repo .. "/target")
+  write_file($repo .. "/tools/ci/quarantine.conf.mix", data_encode({entries: []}))
+  write_file($repo .. "/tools/ci/serial-tests.conf.mix", data_encode({serial_tests: [{package: "fixture", target: "serial"}]}))
+  $fixture = "#!" .. $mix .. "\n" .. read_file($dir .. "/pool-budget-fixture.mix")
+  for $path in ["bin/cargo", "bin/rustc", "target/custom", "target/mastering", "target/serial"]
+    write_file($repo .. "/" .. $path, $fixture)
+    chmod($repo .. "/" .. $path, 0o700)
+  end
+  $history = $repo .. "/target/test-pool-timings.json"
+  write_file($history, json_encode({version: 1, durations: {"media-audio/mastering": 20, "fixture/custom": 1}}))
+  $log = $temp .. "/children.jsonl"
+  $r = run_argv(["env", "--", "CARGO_BIN_EXE_odd-name=" .. $repo .. "/target/custom", $mix, $dir .. "/test_pool.mix", "--jobs", "2", "--test-threads", "3", "--", "--locked", "--workspace"],
+    {cwd: $repo, timeout: 3, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"),
+      BUDGET_FIXTURE_LOG: $log, RUST_TEST_THREADS: "4", TEST_POOL_RETRY_REPORT: ""}})
+  check($r.ok, "record/replay failed: " .. $r.stdout)
+  $children = map(filter(lines(read_file($log)), fn($line) = $line != ""), fn($line) = json_parse($line))
+  check(len($children) == 3, "missing child invocation")
+  for $child in $children
+    check($child.threads == (if $child.name == "custom" then "3" else "1" end), "wrong child cap")
+    if $child.name == "serial" then check(deep_eq($child.argv, ["--test-threads=1"]), "capture flag changed") end
+  end
+  $record = json_parse(read_file($history)).last_run
+  check(deep_eq(map($record.binaries, fn($binary) = $binary.key), ["media-audio/mastering", "fixture/custom", "fixture/serial"]), "schedule or serial order changed")
+  check($record.budget == 6 and all($record.binaries, fn($binary) = $binary.ok), "record verdict or budget wrong")
+  check(len(filter(lines($r.stdout), fn($line) = starts_with($line, "test_pool: record "))) == 1, "missing own record output")
+finally
+  remove_dir($temp)
+end
+print("pool budget integration: passed")
