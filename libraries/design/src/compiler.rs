@@ -80,10 +80,7 @@ fn compile_selected_using(
     document: &DesignSourceDocument,
     context: DesignContext,
     all_contexts: bool,
-    mut point: impl FnMut(
-        &DesignSourceDocument,
-        DesignContext,
-    ) -> Arc<DesignCompileResult>,
+    mut point: impl FnMut(&DesignSourceDocument, DesignContext) -> Arc<DesignCompileResult>,
 ) -> DesignCompileResult {
     let (equivalence_context, mut diagnostics) =
         crate::equivalence::validate_crosswalk_shape(document);
@@ -101,10 +98,7 @@ fn compile_selected_using(
 
     let equivalence_context =
         equivalence_context.expect("a structurally complete v0 subset has scheme and mode");
-    match point(
-        document,
-        equivalence_context.clone(),
-    ).as_ref() {
+    match point(document, equivalence_context.clone()).as_ref() {
         DesignCompileResult::Success(success) => {
             diagnostics.extend(crate::equivalence::validate_equivalence(
                 document,

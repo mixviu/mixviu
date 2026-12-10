@@ -55,9 +55,18 @@ fn cached_points_keep_contrast_style_app_accent_and_tints_distinct() {
     };
     for context in [
         base.clone(),
-        DesignContext { contrast: Contrast::High, ..base.clone() },
-        DesignContext { style: Some(crate::Style::Adwaita), ..base.clone() },
-        DesignContext { app: Some("term".into()), ..base.clone() },
+        DesignContext {
+            contrast: Contrast::High,
+            ..base.clone()
+        },
+        DesignContext {
+            style: Some(crate::Style::Adwaita),
+            ..base.clone()
+        },
+        DesignContext {
+            app: Some("term".into()),
+            ..base.clone()
+        },
         DesignContext {
             accent: crate::AccentChoice::from_name("#663399").unwrap(),
             ..base.clone()

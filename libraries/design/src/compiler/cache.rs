@@ -34,11 +34,7 @@ struct Cache {
 }
 
 impl Cache {
-    fn get(
-        &self,
-        key: &SourceKey,
-        context: &DesignContext,
-    ) -> Option<Arc<DesignCompileResult>> {
+    fn get(&self, key: &SourceKey, context: &DesignContext) -> Option<Arc<DesignCompileResult>> {
         self.sources
             .iter()
             .find(|entry| entry.key == *key)?
@@ -77,7 +73,9 @@ impl Cache {
 // unlike PartialEq on a document containing floats. Include the diagnostic
 // identity too. Context contains every other compiler input. Nothing here is
 // persisted or revision-stamped.
-static CACHE: Mutex<Cache> = Mutex::new(Cache { sources: VecDeque::new() });
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    sources: VecDeque::new(),
+});
 
 pub(super) fn compile(
     key: &SourceKey,
@@ -111,9 +109,16 @@ mod tests {
             crate::EMBEDDED_DEFAULT_SOURCE,
         )
         .unwrap();
-        zero.v1.primitives.metrics.insert("cache-key-control".into(), crate::MetricSource::ratio(0.0));
+        zero.v1
+            .primitives
+            .metrics
+            .insert("cache-key-control".into(), crate::MetricSource::ratio(0.0));
         let mut negative = zero.clone();
-        negative.v1.primitives.metrics.insert("cache-key-control".into(), crate::MetricSource::ratio(-0.0));
+        negative
+            .v1
+            .primitives
+            .metrics
+            .insert("cache-key-control".into(), crate::MetricSource::ratio(-0.0));
         assert_eq!(zero, negative, "PartialEq alone would lose the sign");
         assert_ne!(SourceKey::new(&zero), SourceKey::new(&negative));
         let mut renamed = zero.clone();
@@ -134,18 +139,29 @@ mod tests {
                 identity: crate::SourceIdentity::new("bound-control"),
             };
             for app in 0..MAX_CONTEXTS * 2 + 1 {
-                let context = DesignContext { app: Some(format!("app-{app}")), ..Default::default() };
+                let context = DesignContext {
+                    app: Some(format!("app-{app}")),
+                    ..Default::default()
+                };
                 cache.insert(&key, context.clone(), result.clone());
                 assert!(Arc::ptr_eq(&cache.get(&key, &context).unwrap(), &result));
                 assert!(cache.sources.len() <= MAX_SOURCES);
-                assert!(cache.sources.iter().all(|entry| entry.contexts.len() <= MAX_CONTEXTS));
+                assert!(
+                    cache
+                        .sources
+                        .iter()
+                        .all(|entry| entry.contexts.len() <= MAX_CONTEXTS)
+                );
             }
         }
         let evicted = SourceKey {
             content: "0".into(),
             identity: crate::SourceIdentity::new("bound-control"),
         };
-        let last_context = DesignContext { app: Some(format!("app-{}", MAX_CONTEXTS * 2)), ..Default::default() };
+        let last_context = DesignContext {
+            app: Some(format!("app-{}", MAX_CONTEXTS * 2)),
+            ..Default::default()
+        };
         assert!(cache.get(&evicted, &last_context).is_none());
     }
 }
