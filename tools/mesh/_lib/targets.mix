@@ -17,6 +17,15 @@ fn exact_keys($value, $allowed, $where)
   end
 end
 
+-- desk-server's node broker uses the installed system roots: the @{etc},
+-- @{var} and @{run} that noded.service is rendered with under the one
+-- canonical prefix, independent of the project label. desk_worker.mix ships
+-- alone to the namespace and repeats these values; desk_kind_test keeps the
+-- two copies equal.
+fn desk_server_roots()
+  return {etc:"/opt/mix/etc", var:"/opt/mix/var", run:"/opt/mix/run"}
+end
+
 fn parse_targets($document)
   exact_keys($document, ["schema_version", "project", "targets"], "mesh targets")
   if not contains([1,2],$document.schema_version) then fail("schema_version must be 1 or 2") end
@@ -63,9 +72,10 @@ fn parse_targets($document)
         run:"/run/" .. $project .. "/session/" .. to_string($session),admission:$admission}
       if $kind == "desk-server" then
         if $broker != nil then fail("desk-server uses the node broker, not the separate-principal preview") end
-        $entry.etc = "/etc/" .. $project
-        $entry.var = "/var/lib/" .. $project
-        $entry.run = "/run/" .. $project
+        $roots = desk_server_roots()
+        $entry.etc = $roots.etc
+        $entry.var = $roots.var
+        $entry.run = $roots.run
         $entry.unit = "noded.service"
         $entry.broker_account = "noded"
         $entry.broker_endpoint = $entry.run .. "/noded/bus.sock"

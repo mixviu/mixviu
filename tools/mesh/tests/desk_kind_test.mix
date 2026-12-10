@@ -13,7 +13,15 @@ $document = {schema_version:1,project:"example",targets:[$raw]}
 $t = $targets.parse_targets($document).targets[0]
 check(deep_eq($targets.checked_target($t),$t),"reconstruct third kind")
 $p = $targets.plan($t)
-check($p.unit == "noded.service" and $p.run == "/run/example" and $p.inventory == "/var/lib/example/noded/inventory.signed","system roots")
+check($p.unit == "noded.service" and $p.run == "/opt/mix/run" and $p.inventory == "/opt/mix/var/noded/inventory.signed","system roots")
+-- The roots are noded.service's rendered @{etc}/@{var}/@{run}, whatever the
+-- project label; the shipped worker repeats them and must agree.
+check(deep_eq({etc:$t.etc,var:$t.var,run:$t.run},{etc:"/opt/mix/etc",var:"/opt/mix/var",run:"/opt/mix/run"}),"desk-server roots under the install prefix")
+check(deep_eq($targets.desk_server_roots(),$worker.desk_server_roots()),"worker repeats the target roots")
+$mix_raw = $raw
+$mix_raw.profile = "/var/lib/mix/profile-a"
+$mix_t = $targets.parse_targets({schema_version:1,project:"mix",targets:[$mix_raw]}).targets[0]
+check($mix_t.broker_endpoint == "/opt/mix/run/noded/bus.sock" and $mix_t.etc == "/opt/mix/etc","project mix uses the installed broker socket")
 check($p.broker_account == "noded","node-owned broker")
 check(deep_eq($kind.install_plan($t,[],[3]).mask,["noded@3.service","maild@3.service"]),"mask session competitors")
 for $unit in ["noded@3.service","noded@4.service","maild@3.service","clipd.service","settingsd.service","settingsd-seat.service"]
@@ -45,14 +53,14 @@ for $key in ["MIX_BUS_SOCKET","MIX_NODED_URL","MIX_BROKER_ACCOUNT"]
   check(not has_key($selected,$key),"override stripped: " .. $key)
 end
 check($selected.MIX_NODE_CONFIG == $t.client_config,"public config selected")
-check(deep_eq($kind.client_config($t),{node:"node-a",noded:{unix_socket:"/run/example/noded/bus.sock",account:"noded"}}),"public config has no private state")
+check(deep_eq($kind.client_config($t),{node:"node-a",noded:{unix_socket:"/opt/mix/run/noded/bus.sock",account:"noded"}}),"public config has no private state")
 $node_config = $kind.node_config($t,{node:"node-a",noded:{admission:"observe"}})
 check(deep_eq($node_config.noded.name_owners,$kind.name_owners()),"installer writes name_owners by name")
-check($node_config.noded.account == "noded" and $node_config.noded.unix_socket == "/run/example/noded/bus.sock","private node endpoint")
+check($node_config.noded.account == "noded" and $node_config.noded.unix_socket == "/opt/mix/run/noded/bus.sock","private node endpoint")
 check(not has_key($node_config.noded.name_owners,"settingsd") and not has_key($node_config.noded.name_owners,"clipd") and not has_key($node_config.noded.name_owners,"agent"),"session and desk-account names remain unbound")
-check($worker.transaction_root($t) == "/var/lib/example/noded/.mesh-rollout","transactions remain broker-private")
-$properties = {Type:"simple",KillMode:"control-group",RuntimeDirectory:"",User:"noded",EnvironmentFiles:"/etc/example/noded/service.env (ignore_errors=no)",UnsetEnvironment:"",ExecStart:"{ path=/srv/example/bin/noded ; argv[]=noded serve --no-monitor ; ignore_errors=no ; pid=42 }"}
-$service_env = "EXAMPLE_ETC=/etc/example\nEXAMPLE_VAR=/var/lib/example\nEXAMPLE_NODE_CONFIG=/etc/example/node.conf.mix\nEXAMPLE_RUN=/run/example\nEXAMPLE_BROKER_ACCOUNT=noded\nEXAMPLE_NODED_URL=\n"
+check($worker.transaction_root($t) == "/opt/mix/var/noded/.mesh-rollout","transactions remain broker-private")
+$properties = {Type:"simple",KillMode:"control-group",RuntimeDirectory:"",User:"noded",EnvironmentFiles:"/opt/mix/etc/noded/service.env (ignore_errors=no)",UnsetEnvironment:"",ExecStart:"{ path=/srv/example/bin/noded ; argv[]=noded serve --no-monitor ; ignore_errors=no ; pid=42 }"}
+$service_env = "EXAMPLE_ETC=/opt/mix/etc\nEXAMPLE_VAR=/opt/mix/var\nEXAMPLE_NODE_CONFIG=/opt/mix/etc/node.conf.mix\nEXAMPLE_RUN=/opt/mix/run\nEXAMPLE_BROKER_ACCOUNT=noded\nEXAMPLE_NODED_URL=\n"
 $state = {present:true,uid:0,gid:500,perm:0o640}
 $worker.validate_service($t,500,$state,$properties,$service_env)
 $bad_properties = $properties

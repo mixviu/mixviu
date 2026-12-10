@@ -1,10 +1,16 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- version: 0.0.2
+-- version: 0.0.3
 -- Namespace-local primitives. dispatch is the only remote entry point.
 -- Requiring this module never performs I/O or runs a service command.
 
 fn refuse($message)
   raise("DESK_DISTRIBUTOR", $message)
+end
+
+-- The installed system roots of desk-server's node broker. This file ships
+-- alone, so it repeats targets.mix desk_server_roots (the test keeps them equal).
+fn desk_server_roots()
+  return {etc:"/opt/mix/etc", var:"/opt/mix/var", run:"/opt/mix/run"}
 end
 
 fn transaction_root($target)
@@ -139,7 +145,7 @@ fn namespace_context($request)
   if type($t.session) != "number" or floor($t.session) != $t.session or $t.session < 1 or $t.session > 6 then refuse("invalid session") end
   if not re_match($t.profile,"^/var/lib/" .. $t.project .. "/[a-z][a-z0-9-]{0,31}$") then refuse("invalid profile") end
   if $t.kind == "desk-server" then
-    if $t.etc != "/etc/" .. $t.project or $t.var != "/var/lib/" .. $t.project or $t.run != "/run/" .. $t.project or $t.unit != "noded.service" or $t.broker_account != "noded" then refuse("inconsistent desk-server paths") end
+    if not deep_eq({etc:$t.etc,var:$t.var,run:$t.run},desk_server_roots()) or $t.unit != "noded.service" or $t.broker_account != "noded" then refuse("inconsistent desk-server paths") end
     -- Read-only preflight, before creating a lock or touching authority files.
     $forbidden = ["clipd.service","settingsd.service","settingsd-seat.service"]
     for $session in [1,2,3,4,5,6]

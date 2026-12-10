@@ -5,7 +5,8 @@ as `noded`. One desktop session connects as a local client. Plain `desk`
 nodes retain `noded@N.service` and their existing session broker paths.
 
 Mesh target documents use the same machine, profile, account and session
-fields as a schema 1 desk. The broker uses system etc, var and run roots;
+fields as a schema 1 desk. The broker uses the installed system roots that
+`noded.service` is rendered with (`/opt/mix/etc`, `/opt/mix/var`, `/opt/mix/run`);
 the profile remains the desktop's state. A node identity cannot name both
 brokers, and a desk-server machine cannot have a second desktop session.
 
