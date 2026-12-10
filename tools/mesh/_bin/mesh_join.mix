@@ -322,7 +322,7 @@ $desk_target = nil
 $targets_path = $HUB .. "/_etc/mesh_targets.conf.mix"
 if is_file($targets_path) then
   for $target in $targets.parse_targets(load_data($targets_path)).targets
-    if $target.node == $node and contains(["desk","desk-server"],$target.kind) then $desk_target = $target end
+    if $target.node == $node and $target.kind == "desk" then $desk_target = $target end
   end
 end
 $remote_mix = $d.remote_mix($node)

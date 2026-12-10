@@ -38,7 +38,7 @@ end
 fn request($target, $inventory, $genesis, $mix_bin, $prefix)
   $target = $targets.checked_target($target)
   $native = $targets.checked_native($target,{node:$target.node,mix_bin:$mix_bin,prefix:$prefix})
-  if not contains(["desk","desk-server"],$target.kind) or $target.admission == nil then fail("desk target lacks explicit policy") end
+  if $target.kind != "desk" or $target.admission == nil then fail("desk target lacks explicit policy") end
   $member = member_named($inventory,$target.node)
   $d2_keys = []
   for $credential in ($member.credentials ?? [])
@@ -80,8 +80,7 @@ fn call($base, $operation, $extra, $program, $executor)
   $job.mix_bin = $base.mix_bin
   $job.operation = $operation
   if $executor == nil and has_key($extra,"token") then
-    $root = if $base.target.kind == "desk-server" then $base.target.var .. "/noded" else $base.target.profile end
-    print("DESK_TRANSACTION " .. $base.target.node .. " " .. $operation .. " receipt=" .. $root .. "/.mesh-rollout/" .. $extra.token .. "/receipt.json")
+    print("DESK_TRANSACTION " .. $base.target.node .. " " .. $operation .. " receipt=" .. $base.target.profile .. "/.mesh-rollout/" .. $extra.token .. "/receipt.json")
   end
   $result = if $executor == nil then live_execute($job) else $executor($job) end
   if not $result.ok or $result.stdout_truncated or $result.stderr_truncated then fail("native " .. $operation .. " transport refused or truncated") end
