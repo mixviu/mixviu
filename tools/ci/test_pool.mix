@@ -200,11 +200,12 @@ $rec = path_join($rec_dir, "runs.jsonl")
 write_file($rec, "")
 chmod($rec, 0o600)
 
-fn run_spec($jobs)
-  return map($jobs, fn($j) = {argv: (if $evidence_out == "" then $j.argv else concat(
+fn run_spec($jobs, $record = true)
+  return map($jobs, fn($j) = {argv: (if $evidence_out == "" or not $record then $j.argv else concat(
       [$mix_exe, path_join(dirname($recorder), "binary_run.mix"), $evidence_out, $evidence_step, $j.key, $evidence_run, env("CI_RECOVERY", "")], $j.argv) end),
     env: $j.env, clear_env: true, cwd: $j.cwd,
-    timeout: $j.timeout + 60, max_output: $j.max_output, stdout: $j.stdout, stderr: $j.stderr})
+    timeout: (if $evidence_out != "" and $record then $j.timeout + 60 else $j.timeout end),
+    max_output: $j.max_output, stdout: $j.stdout, stderr: $j.stderr})
 end
 fn selected($key)
   return $selection == nil or contains($selection, $key)
@@ -437,10 +438,17 @@ try
         print("::notice::test_pool: no retry: this run already retried a binary (" .. $retry_report .. ")")
       else
         print("     Running " .. json_encode($j.label) .. " (retry, alone)")
-        $again = run_parallel(run_spec([$j]), {max: 1})[0]
+        -- Publish a successful retry only after its FLAKY budget is durable.
+        -- If killed in between, the first failure remains recoverable.
+        $again = run_parallel(run_spec([$j], false), {max: 1})[0]
         $quarantine.child_output($again.stdout)
-        if $again.ok then
+        if $again.ok and not $again.stdout_truncated then
           $retry_tools.record($retry_report, $j.key, $j.label, $first, $cargo_args)
+          if $evidence_out != "" then
+            $entry = $evidence.entry($j.key, $j.argv, $again, $evidence_run, env("CI_RECOVERY", "") == "1")
+            $entry.flaky = true
+            $evidence.binary($evidence_out, $evidence_step, $entry, $evidence.file_identity($retry_report))
+          end
           $where = if $i < len($pool) then "beside other binaries" else "alone (serial list)" end
           print("::warning::FLAKY: " .. $j.key .. " failed " .. $where .. " (" .. $failed[0] .. ") and passed when run again alone; recorded for a fix")
           $failed = []

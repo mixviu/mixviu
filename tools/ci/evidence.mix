@@ -106,10 +106,11 @@ fn pool_plan($path, $name, $keys)
   end)
 end
 
-fn binary($path, $name, $entry)
+fn binary($path, $name, $entry, $retry_budget = nil)
   return locked($path, fn($m);
     if not contains($m.pools[$name].expected, $entry.name) then refuse("unknown pool binary") end;
     $m.pools[$name].entries = merge_entry($m.pools[$name].entries, $entry);
+    if $retry_budget != nil then $m.pins.retry_budget = $retry_budget end;
     return $m;
   end)
 end
