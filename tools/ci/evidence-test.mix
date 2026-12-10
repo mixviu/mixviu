@@ -61,6 +61,7 @@ try
   $e.save($path, $next)
   $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "post-build-sha256"})
   check(json_parse(read_file($path)).pins.fixtures.viud == "post-build-sha256", "pool kept pre-build fixture identity")
+  refuses(fn() = $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"], {viud: "different"}), "changed pool fixture accepted after restoring another profile")
   $e.binary($path, "a", $e.entry("pkg/lib", ["bin"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
   check(len(json_parse(read_file($path)).pools.a.entries) == 1, "incremental binary result missing")
   $incomplete = json_parse(read_file($path))

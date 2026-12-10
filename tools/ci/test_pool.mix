@@ -366,6 +366,9 @@ try
     if type($current.pins.fixtures) == "map" and has_key($current.pins.fixtures, "selected_mix") then
       $fixture_pins = $evidence.fixtures($mix_exe)
     end
+    -- Pool fixtures use debug viud unless explicitly overridden. The release
+    -- viud is built later for the separate capture steps; an explicit
+    -- override is retained under its registered executable environment key.
     $updated = $evidence.pool_plan($evidence_out, $evidence_step, $expected, $fixture_pins, not $record_failed)
     $expected = $updated.pools[$evidence_step].expected
   end

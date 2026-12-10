@@ -52,6 +52,7 @@ fn check_manifest($m, $names, $complete = false)
   for $name in keys($m.pools)
     if not contains($names, $name) then refuse("unknown pool step") end
     $pool = $m.pools[$name]
+    if $complete and type($m.pins.fixtures) == "map" and has_key($m.pins.fixtures, "selected_mix") and type($pool.fixtures) != "map" then refuse("missing pool fixture identities: " .. $name) end
     if $complete and $pool.selection_complete != true then refuse("incomplete pool inventory: " .. $name) end
     if $complete and len($pool.expected) == 0 then refuse("empty pool inventory: " .. $name) end
     if len(unique($pool.expected)) != len($pool.expected) then refuse("duplicate expected binary") end
@@ -111,15 +112,18 @@ end
 
 fn pool_plan($path, $name, $keys, $fixture_pins = nil, $selection_complete = true)
   return locked($path, fn($m);
+    $pool_fixtures = if $fixture_pins == nil then nil else delete($fixture_pins, "target/release/viud") end;
     if has_key($m.pools, $name) then;
       $prior = $m.pools[$name];
       if $prior.selection_complete == true and not deep_eq($prior.expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
       if $selection_complete and any($prior.expected, fn($key) = not contains($keys, $key)) then refuse("previous pool binary disappeared: " .. $name) end;
+      if $pool_fixtures != nil and type($prior.fixtures) == "map" and not deep_eq($prior.fixtures, $pool_fixtures) then refuse("pool fixture identities changed: " .. $name) end;
       $m.pools[$name].expected = if $selection_complete then $keys else unique(concat($prior.expected, $keys)) end;
     else;
       $m.pools[$name] = {expected: $keys, entries: []};
     end;
     $m.pools[$name].selection_complete = $selection_complete;
+    if $pool_fixtures != nil then $m.pools[$name].fixtures = $pool_fixtures end;
     if $fixture_pins != nil then $m.pins.fixtures = $fixture_pins end;
     return $m;
   end)
@@ -231,9 +235,14 @@ fn pins($recipe, $mix = "")
   $environment.changed_paths = file_identity($paths)
   $tool_tree = run_argv_must(["git", "ls-tree", "-r", "HEAD", "--", "tools"])
   $tools = join(filter(lines($tool_tree), fn($line) = contains($line, "\ttools/ci")), "\n")
+  $programs = ["rustc", "cargo"]
+  for $name in ["RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFMT", "CC", "CXX", "AR", "LD"]
+    if env($name, "") != "" then push($programs, env($name)) end
+  end
+  $executables = file_identities(map($programs, fn($p) = which($p) ?? $p))
   return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
     tools: {candidate: hash_sha256($tools), executing: tools_identity(script_path())},
-    toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe"))},
+    toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe")), executables: $executables},
     features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixtures($mix), environment: $environment,
     worker: {hostname: trim(run_argv_must(["hostname"])), cwd: realpath(".")}, recipe: $recipe,
     retry_budget: file_identity(env("TEST_POOL_RETRY_REPORT", ""))}
