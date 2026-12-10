@@ -99,7 +99,7 @@ fn from_devices($info, $sinks, $sources, $inputs, $capped=true)
   return $out
 end
 
-$pw=require("pipewire.mix")
+$pw=require("../../../share/scenes/lib/pipewire.mix")
 fn from_graph($graph,$capped=true)
   $raw=$pw.lists($graph)
   return from_devices($raw.info,$raw.sinks,$raw.sources,$raw.sink_inputs,$capped)
