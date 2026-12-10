@@ -31,7 +31,7 @@ fn parse_targets($document)
     if contains($seen, $node) then fail("duplicate node " .. $node) end
     push($seen, $node)
     $kind = $item.kind
-    if $kind != "system" and $kind != "desk" then fail("kind must be system or desk") end
+    if not contains(["system","desk","desk-server"],$kind) then fail("kind must be system, desk or desk-server") end
     if $kind == "system" then
       for $key in ["machine", "profile", "session", "account", "client_account", "broker_account", "admission"]
         if has_key($item, $key) then fail("system target cannot carry " .. $key) end
@@ -61,6 +61,16 @@ fn parse_targets($document)
       $entry = {project:$project, node:$node, host:$host, kind:$kind, profile:$profile, etc:$profile .. "/etc", var:$profile .. "/var",
         unit:"noded@" .. to_string($session) .. ".service", account:$account, machine:$machine, session:$session,
         run:"/run/" .. $project .. "/session/" .. to_string($session),admission:$admission}
+      if $kind == "desk-server" then
+        if $broker != nil then fail("desk-server uses the node broker, not the separate-principal preview") end
+        $entry.etc = "/etc/" .. $project
+        $entry.var = "/var/lib/" .. $project
+        $entry.run = "/run/" .. $project
+        $entry.unit = "noded.service"
+        $entry.broker_account = "noded"
+        $entry.broker_endpoint = $entry.run .. "/noded/bus.sock"
+        $entry.client_config = $profile .. "/etc/client.conf.mix"
+      end
       if $broker != nil then
         $entry.identity_schema = 2
         $entry.client_account = $account
@@ -75,6 +85,11 @@ fn parse_targets($document)
   $locations = []
   $profiles = []
   for $target in $normal
+    for $other in $normal
+      if $target.kind == "desk-server" and $other.node != $target.node and $other.host == $target.host and $other.machine == $target.machine then
+        fail("desk-server permits one node identity and one desktop session per machine")
+      end
+    end
     if $target.identity_schema == 2 then
       for $other in $normal
         if $other.kind == "desk" and $other.host == $target.host and $other.machine == $target.machine and $other.node != $target.node then
@@ -85,7 +100,7 @@ fn parse_targets($document)
     $location = $target.host .. "/" .. ($target.machine ?? "host") .. "/" .. $target.unit
     if contains($locations, $location) then fail("multiple node identities share one broker target") end
     push($locations, $location)
-    if $target.kind == "desk" then
+    if contains(["desk","desk-server"],$target.kind) then
       $profile_key = $target.host .. "/" .. $target.machine .. $target.profile
       if contains($profiles, $profile_key) then fail("multiple node identities share one profile store") end
       push($profiles, $profile_key)
@@ -96,7 +111,7 @@ end
 
 fn checked_target($target)
   $raw = {node:$target.node,host:$target.host,kind:$target.kind}
-  if $target.kind == "desk" then
+  if contains(["desk","desk-server"],$target.kind) then
     $raw.machine = $target.machine
     $raw.profile = $target.profile
     $raw.session = $target.session
@@ -126,6 +141,12 @@ fn plan($target)
     $out.broker_endpoint = $target.broker_endpoint
     $out.client_config = $target.client_config
     $out.identity_boundary = "separate-principal-preview"
+  end
+  if $target.kind == "desk-server" then
+    $out.broker_account = $target.broker_account
+    $out.broker_endpoint = $target.broker_endpoint
+    $out.client_config = $target.client_config
+    $out.identity_boundary = "node-broker-session-client"
   end
   return $out
 end
@@ -164,6 +185,19 @@ fn stdin_job($target, $program, $bindings, $role, $mix_bin, $native)
   end
   $body = $body .. $program
   $prefix = upper($target.project)
+  if $target.kind == "desk-server" then
+    $environment = {}
+    $environment[$prefix .. "_ETC"] = if $role == "admin" then $target.etc else $target.profile .. "/etc" end
+    $environment[$prefix .. "_VAR"] = if $role == "admin" then $target.var else $target.profile .. "/var" end
+    $environment[$prefix .. "_RUN"] = if $role == "admin" then $target.run else "/run/" .. $target.project .. "/session/" .. to_string($target.session) end
+    $environment[$prefix .. "_NODE_CONFIG"] = if $role == "admin" then $target.etc .. "/node.conf.mix" else $target.client_config end
+    $account = if $role == "admin" then "root" else $target.account end
+    for $suffix in ["_BUS_SOCKET","_NODED_URL","_BROKER_ACCOUNT"]
+      $environment[$prefix .. $suffix] = nil
+    end
+    $wrapper = "$r = run_argv([" .. data_encode($mix_bin) .. ", \"-\"], {stdin: " .. data_encode($body) .. ", env: " .. data_encode($environment) .. ", timeout:120}); print($r.stdout); if not $r.ok then raise(\"MESH_TARGET_JOB\",\"namespace job failed\") end"
+    return {host:$target.host,argv:["sudo","-n","systemd-run","--machine=" .. $target.machine,"--pipe","--wait","--collect","--quiet","--property=RuntimeMaxSec=135s","--property=TimeoutStopSec=5s","--property=KillMode=control-group","--uid=" .. $account,$mix_bin,"-"],stdin:$wrapper,env:{}}
+  end
   $environment = {}
   $environment[$prefix .. "_ETC"] = $target.etc
   -- Citizen queries must not inherit the broker's private state directory.

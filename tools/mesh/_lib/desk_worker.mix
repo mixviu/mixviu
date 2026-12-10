@@ -7,6 +7,10 @@ fn refuse($message)
   raise("DESK_DISTRIBUTOR", $message)
 end
 
+fn transaction_root($target)
+  return (if $target.kind == "desk-server" then $target.var .. "/noded" else $target.profile end) .. "/.mesh-rollout"
+end
+
 fn config_address($config)
   if contains(keys($config),"mesh_addr") and contains(keys($config),"wg_ip") then refuse("setting both mesh_addr and wg_ip refuses startup") end
   return $config.mesh_addr ?? $config.wg_ip
@@ -85,8 +89,10 @@ end
 fn validate_service($target, $gid, $s, $properties, $text)
   $path = $target.etc .. "/noded/service.env"
   if not $s.present or $s.uid != 0 or $s.gid != $gid or $s.perm != 0o640 then refuse("dedicated service environment is not root-owned 0640") end
-  if $properties.User != $target.account then refuse("session unit account mismatch") end
-  if $properties.Type != "simple" or $properties.KillMode != "control-group" or $properties.RuntimeDirectory != $target.project .. "/session/" .. to_string($target.session) .. "/noded" then refuse("unit lifecycle or runtime directory differs from native session contract") end
+  $broker = $target.broker_account ?? $target.account
+  if $properties.User != $broker then refuse("broker unit account mismatch") end
+  $runtime = if $target.kind == "desk-server" then "" else $target.project .. "/session/" .. to_string($target.session) .. "/noded" end
+  if $properties.Type != "simple" or $properties.KillMode != "control-group" or $properties.RuntimeDirectory != $runtime then refuse("unit lifecycle or runtime directory differs from broker contract") end
   $final_file = $path .. " (ignore_errors=no)"
   if $properties.EnvironmentFiles != $final_file and not ends_with($properties.EnvironmentFiles," " .. $final_file) then refuse("dedicated environment must be the final mandatory unit environment file") end
   $prefix = upper($target.project)
@@ -95,7 +101,7 @@ fn validate_service($target, $gid, $s, $properties, $text)
   $expected[$prefix .. "_VAR"] = $target.var
   $expected[$prefix .. "_NODE_CONFIG"] = $target.etc .. "/node.conf.mix"
   $expected[$prefix .. "_RUN"] = $target.run
-  $expected[$prefix .. "_BROKER_ACCOUNT"] = $target.account
+  $expected[$prefix .. "_BROKER_ACCOUNT"] = $broker
   $expected[$prefix .. "_NODED_URL"] = ""
   $actual = {}
   for $line in lines($text)
@@ -129,15 +135,38 @@ fn namespace_context($request)
   $native = $request.native
   if type($native) != "map" or $native.node != $t.node or $native.mix_bin != $request.mix_bin then refuse("native configuration differs from target request") end
   if $t.identity_schema == 2 then refuse("separate-principal transactions are not implemented; target preview only") end
-  if type($t) != "map" or $t.kind != "desk" or not plain($t.project) or not plain($t.node) or not plain($t.account) or $t.account == "root" then refuse("invalid desk identity") end
+  if type($t) != "map" or not contains(["desk","desk-server"],$t.kind) or not plain($t.project) or not plain($t.node) or not plain($t.account) or $t.account == "root" then refuse("invalid desk identity") end
   if type($t.session) != "number" or floor($t.session) != $t.session or $t.session < 1 or $t.session > 6 then refuse("invalid session") end
   if not re_match($t.profile,"^/var/lib/" .. $t.project .. "/[a-z][a-z0-9-]{0,31}$") then refuse("invalid profile") end
-  if $t.etc != $t.profile .. "/etc" or $t.var != $t.profile .. "/var" or $t.run != "/run/" .. $t.project .. "/session/" .. to_string($t.session) or $t.unit != "noded@" .. to_string($t.session) .. ".service" then refuse("inconsistent desk paths") end
+  if $t.kind == "desk-server" then
+    if $t.etc != "/etc/" .. $t.project or $t.var != "/var/lib/" .. $t.project or $t.run != "/run/" .. $t.project or $t.unit != "noded.service" or $t.broker_account != "noded" then refuse("inconsistent desk-server paths") end
+    -- Read-only preflight, before creating a lock or touching authority files.
+    $forbidden = ["clipd.service","settingsd.service","settingsd-seat.service"]
+    for $session in [1,2,3,4,5,6]
+      push($forbidden,"noded@" .. to_string($session) .. ".service")
+      push($forbidden,"maild@" .. to_string($session) .. ".service")
+      if $session != $t.session then push($forbidden,"session@" .. to_string($session) .. ".target") end
+    end
+    for $unit in $forbidden
+      if starts_with(property($unit,"UnitFileState"),"enabled") or property($unit,"ActiveState") == "active" then refuse("desk-server forbids " .. $unit) end
+    end
+    if starts_with(property("agentd.service","UnitFileState"),"enabled") or property("agentd.service","ActiveState") == "active" then
+      for $session in [1,2,3,4,5,6]
+        $unit = "agentd@" .. to_string($session) .. ".service"
+        if starts_with(property($unit,"UnitFileState"),"enabled") or property($unit,"ActiveState") == "active" then refuse("two agent owners") end
+      end
+    end
+  elif $t.etc != $t.profile .. "/etc" or $t.var != $t.profile .. "/var" or $t.run != "/run/" .. $t.project .. "/session/" .. to_string($t.session) or $t.unit != "noded@" .. to_string($t.session) .. ".service" then
+    refuse("inconsistent desk paths")
+  elif starts_with(property("noded.service","UnitFileState"),"enabled") or property("noded.service","ActiveState") == "active" then
+    refuse("plain desk forbids noded.service")
+  end
   if trim(run_argv_must(["id","-u"])) != "0" then refuse("admin operation requires namespace root") end
-  $uid = to_number(trim(run_argv_must(["id","-u",$t.account])))
-  $gid = to_number(trim(run_argv_must(["id","-g",$t.account])))
+  $broker = $t.broker_account ?? $t.account
+  $uid = to_number(trim(run_argv_must(["id","-u",$broker])))
+  $gid = to_number(trim(run_argv_must(["id","-g",$broker])))
   if $uid == 0 or $gid == 0 then refuse("desk account must have private unprivileged ids") end
-  $ancestor = dirname($t.profile)
+  $ancestor = if $t.kind == "desk-server" then dirname($t.var) else dirname($t.profile) end
   while $ancestor != "/"
     no_links($ancestor)
     $a = stat($ancestor,{follow_symlinks:false})
@@ -147,8 +176,15 @@ fn namespace_context($request)
     $ancestor = dirname($ancestor)
   end
   $dirs = {}
-  for $path in [$t.profile,$t.etc,$t.etc .. "/noded",$t.var]
-    $dirs[$path] = directory($path,0,$gid,0o750)
+  if $t.kind == "desk-server" then
+    for $path in [$t.etc,$t.var]
+      $dirs[$path] = directory($path,0,0,0o755)
+    end
+    $dirs[$t.etc .. "/noded"] = directory($t.etc .. "/noded",0,$gid,0o750)
+  else
+    for $path in [$t.profile,$t.etc,$t.etc .. "/noded",$t.var]
+      $dirs[$path] = directory($path,0,$gid,0o750)
+    end
   end
   $dirs[$t.var .. "/noded"] = directory($t.var .. "/noded",$uid,$gid,0o700)
   $binding = service_binding($t,$gid)
@@ -191,7 +227,7 @@ end
 -- checked namespace preflight above; remote dispatch cannot supply a context.
 fn apply_files($ctx, $payloads, $before, $token)
   if not re_match($token,"^[a-zA-Z0-9-]{8,64}$") then refuse("invalid run token") end
-  $root = $ctx.target.profile .. "/.mesh-rollout"
+  $root = transaction_root($ctx.target)
   no_links($root)
   if not exists($root,{follow_symlinks:false}) then mkdir($root); chown($root,$ctx.writer,$ctx.gid); chmod($root,0o700) end
   directory($root,$ctx.writer,$ctx.gid,0o700)
@@ -251,7 +287,7 @@ end
 
 fn restore_files($ctx, $token)
   if not re_match($token,"^[a-zA-Z0-9-]{8,64}$") then refuse("invalid run token") end
-  $root = $ctx.target.profile .. "/.mesh-rollout"
+  $root = transaction_root($ctx.target)
   directory($root,$ctx.writer,$ctx.gid,0o700)
   if not flock($root .. "/writer.lock",{wait:0}) then refuse("desk writer lock contended") end
   $backup = $root .. "/" .. $token
@@ -320,7 +356,7 @@ fn live_process($ctx)
     end
   end
   $prefix = upper($ctx.target.project)
-  for $pair in [["_ETC",$ctx.target.etc],["_VAR",$ctx.target.var],["_NODE_CONFIG",$ctx.target.etc .. "/node.conf.mix"],["_RUN",$ctx.target.run],["_BROKER_ACCOUNT",$ctx.target.account],["_NODED_URL",""]]
+  for $pair in [["_ETC",$ctx.target.etc],["_VAR",$ctx.target.var],["_NODE_CONFIG",$ctx.target.etc .. "/node.conf.mix"],["_RUN",$ctx.target.run],["_BROKER_ACCOUNT",$ctx.target.broker_account ?? $ctx.target.account],["_NODED_URL",""]]
     if $environment[$prefix .. $pair[0]] != $pair[1] then refuse("live daemon profile environment mismatch") end
   end
   return {pid:$pid,sha256:$ctx.binary.sha256,uid:$ctx.uid}
@@ -334,7 +370,7 @@ fn dispatch($request)
   if $request.operation == "restore" then return restore_files($ctx,$request.token) end
   if $request.operation == "live" then return live_process($ctx) end
   if $request.operation == "restart" then
-    $lock_root = $ctx.target.profile .. "/.mesh-rollout"
+    $lock_root = transaction_root($ctx.target)
     directory($lock_root,0,$ctx.gid,0o700)
     if not flock($lock_root .. "/writer.lock",{wait:0,create:false}) then refuse("desk writer lock contended during restart") end
     if not deep_eq(namespace_context($request),$request.before) then refuse("target preimage changed before restart") end
