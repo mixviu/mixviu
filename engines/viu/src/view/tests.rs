@@ -1477,7 +1477,8 @@ fn a_scrolling_column_clamps_and_clips_its_descendants() {
         )),
         ..Default::default()
     };
-    let output = ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()));
+    let mut output = ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()));
+    output.textures_delta.clear();
     let pane = scene.layout.lists["pane"].rect;
     assert_eq!(pane.height(), 100.0, "the parent fixes the viewport");
     assert_eq!(scene.layout.lists["pane"].content_height, 160.0);
@@ -1551,7 +1552,8 @@ fn a_short_column_shows_no_bar_and_an_overflowing_column_does() {
         let colour = paint::scene_colour(&scene.theme(), "panel.muted").unwrap();
         for offset in [0.0, 60.0] {
             scene.scroll.insert("pane".into(), offset);
-            let output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+            let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+            output.textures_delta.clear();
             let bars: Vec<_> = output
                 .shapes
                 .iter()
