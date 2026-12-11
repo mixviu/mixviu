@@ -11,7 +11,7 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
     let lengths = state
         .look
         .as_ref()
-        .map(|look| viu::lengths::Lengths::new(&look.theme.style()));
+        .map(|look| viu::lengths::Lengths::new(&look.length_style));
     let (w, h, _, _) = mount::toast_geometry_with_lengths(
         entry.tree(),
         lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults()),

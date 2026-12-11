@@ -443,7 +443,7 @@ impl LayerProgram for Program {
                 let lengths = state
                     .look
                     .as_ref()
-                    .map(|look| viu::lengths::Lengths::new(&look.theme.style()));
+                    .map(|look| viu::lengths::Lengths::new(&look.length_style));
                 lengths
                     .as_ref()
                     .unwrap_or_else(|| viu::lengths::defaults())

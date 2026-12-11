@@ -144,7 +144,7 @@ pub fn panel_palette_preview(
 }
 
 /// What one surface draws: an accepted revision and its prepared rows.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Content {
     pub tree: ResolvedScene,
     pub lists: crate::templates::PreparedLists,
@@ -509,7 +509,8 @@ impl SceneUi {
     }
 
     fn resolve_lengths(&mut self) {
-        let lengths = viu::lengths::Lengths::new(&self.theme().style());
+        let style = self.look.as_ref().map_or_else(|| self.theme().style(), |look| look.length_style);
+        let lengths = viu::lengths::Lengths::new(&style);
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {
             for list in content.lists.values_mut() {
@@ -523,7 +524,9 @@ impl SceneUi {
         });
         match result {
             Ok(()) => {
-                self.content = Arc::new(content);
+                if self.content.as_ref() != &content {
+                    self.content = Arc::new(content);
+                }
                 self.images = crate::images::prepare(
                     &self.content.tree,
                     &self.content.lists,
@@ -616,7 +619,6 @@ impl SceneUi {
 
 impl SceneUi {
     pub fn setup(&mut self, ctx: &egui::Context) {
-        self.resolve_lengths();
         // Before the first pass: egui binds new fonts from the next pass on,
         // and the first pass already measures text in the named families.
         let identity = self
