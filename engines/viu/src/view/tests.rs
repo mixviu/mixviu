@@ -245,20 +245,32 @@ fn length_tokens_relayout_live_density_but_not_colour() {
         desktop.appearance.mode = mode.into();
         Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
     };
-    let mut rt = UiRuntime::headless(SceneUi::with_look(content(source,None,false),look(1.0,"dark")),(300,200),1.0);
+    let mut rt = UiRuntime::headless(
+        SceneUi::with_look(content(source, None, false), look(1.0, "dark")),
+        (300, 200),
+        1.0,
+    );
     rt.tick();
     let original = rt.program.layout.clone();
     let height = rt.program.content.tree.window.as_ref().unwrap()["h"].clone();
-    rt.program.apply_appearance(look(1.2,"dark"));
+    rt.program.apply_appearance(look(1.2, "dark"));
     rt.tick();
     let dense = rt.program.layout.clone();
     assert_ne!(original.nodes["list"], dense.nodes["list"]);
-    assert_ne!(height, rt.program.content.tree.window.as_ref().unwrap()["h"]);
+    assert_ne!(
+        height,
+        rt.program.content.tree.window.as_ref().unwrap()["h"]
+    );
     let list = &rt.program.content.lists["list"].instances["one"]["item"];
-    assert_eq!(list.ports["height"],rt.program.content.tree.nodes["list"].ports["row_height"]);
-    rt.program.apply_appearance(look(1.2,"light"));
+    assert_eq!(
+        list.ports["height"],
+        rt.program.content.tree.nodes["list"].ports["row_height"]
+    );
+    rt.program.apply_appearance(look(1.2, "light"));
     rt.tick();
-    for (id,node) in &dense.nodes { assert_eq!(*node,rt.program.layout.nodes[id],"{id}"); }
+    for (id, node) in &dense.nodes {
+        assert_eq!(*node, rt.program.layout.nodes[id], "{id}");
+    }
 }
 
 #[test]

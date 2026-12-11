@@ -440,8 +440,15 @@ impl LayerProgram for Program {
             .as_ref()
             .and_then(|(_, c)| mount::mount_config(&c.tree))
             .and_then(|mut config| {
-                let lengths = state.look.as_ref().map(|look| viu::lengths::Lengths::new(&look.theme.style()));
-                lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults()).window(&mut config).ok()?;
+                let lengths = state
+                    .look
+                    .as_ref()
+                    .map(|look| viu::lengths::Lengths::new(&look.theme.style()));
+                lengths
+                    .as_ref()
+                    .unwrap_or_else(|| viu::lengths::defaults())
+                    .window(&mut config)
+                    .ok()?;
                 Some(config)
             })
             .and_then(|c| {

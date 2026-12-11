@@ -61,6 +61,7 @@ mod registry_tests;
 mod sse;
 pub mod svg_image;
 
+pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;
 pub mod runtime;
@@ -73,7 +74,6 @@ pub mod thumbnail;
 pub mod timers;
 pub mod tree_table;
 pub mod view;
-pub mod lengths;
 mod widget_rects;
 pub mod widgets;
 pub mod window_frame;

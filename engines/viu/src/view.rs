@@ -476,6 +476,8 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
+        self.look = Some(look.clone());
+        self.resolve_lengths();
         // Theme precedence can change while stroke and scene content stay fixed.
         {
             self.images = crate::images::prepare(
@@ -493,8 +495,6 @@ impl SceneUi {
                 .collect();
             self.textures.retain(|(id, _, _), _| live.contains(id));
         }
-        self.look = Some(look);
-        self.resolve_lengths();
         self.installed = None;
     }
 
@@ -504,13 +504,22 @@ impl SceneUi {
         let result = lengths.scene(&mut content.tree).and_then(|()| {
             for list in content.lists.values_mut() {
                 for nodes in list.instances.values_mut() {
-                    for (id, node) in nodes { lengths.node(id, node)?; }
+                    for (id, node) in nodes {
+                        lengths.node(id, node)?;
+                    }
                 }
             }
             Ok(())
         });
         match result {
-            Ok(()) => self.content = Arc::new(content),
+            Ok(()) => {
+                self.content = Arc::new(content);
+                self.images = crate::images::prepare(
+                    &self.content.tree,
+                    &self.content.lists,
+                    toolkit::icons::stroke_width(&self.theme()),
+                );
+            }
             Err(error) => tracing::error!(?error, "scene length validation failed"),
         }
     }

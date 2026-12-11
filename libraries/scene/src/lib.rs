@@ -297,7 +297,9 @@ fn check_window_declaration<'a>(
             ));
         }
         for key in ["w", "h"] {
-            if get(key).is_some_and(|v| !schema::length_token(v) && v.as_f64().is_none_or(|n| n < 0.0)) {
+            if get(key)
+                .is_some_and(|v| !schema::length_token(v) && v.as_f64().is_none_or(|n| n < 0.0))
+            {
                 out.push(Diagnostic::error(
                     "port-type",
                     line,
@@ -1004,7 +1006,9 @@ pub fn validate_lengths(id: &str, node: &Node) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (key, value) in &node.ports {
         if let Some(port) = port_for(&node.family, key) {
-            if port.ty == "length" { check_port_value(id, node.line, port, value, &mut out); }
+            if port.ty == "length" {
+                check_port_value(id, node.line, port, value, &mut out);
+            }
         }
     }
     check_layout_bounds(id, node, &mut out);

@@ -67,7 +67,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
-    length_style: Option<crate::lengths::Lengths>,
+    length_style: Option<design::ResolvedStyle>,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -605,10 +605,10 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
-        let lengths = crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
-        if self.length_style.as_ref() != Some(&lengths) {
+        let length_style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+        if self.length_style.as_ref() != Some(&length_style) {
             self.measurement_nodes = None;
-            self.length_style = Some(lengths.clone());
+            self.length_style = Some(length_style);
         }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
@@ -652,6 +652,7 @@ impl SceneView {
             .is_none_or(|(revision, ..)| *revision != self.revision)
         {
             let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
+            let lengths = crate::lengths::Lengths::new(&length_style);
             for (id, node) in &mut nodes {
                 if let Err(error) = lengths.node(id, node) {
                     self.focus_error = Some(error.message);
@@ -2753,7 +2754,9 @@ fn validate_controls(
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
     let mut resolved = tree.clone();
-    crate::lengths::defaults().scene(&mut resolved).map_err(|e| e.message)?;
+    crate::lengths::defaults()
+        .scene(&mut resolved)
+        .map_err(|e| e.message)?;
     let tree = &resolved;
     if let Some(families) = families {
         for node in tree.nodes.values() {
@@ -3035,7 +3038,6 @@ fn validate_controls(
     }
     Ok(())
 }
-
 
 fn band_groups(
     node: &Node,
