@@ -926,6 +926,39 @@ mod tests {
         assert!(differences.is_empty(), "{}", differences.join("\n"));
     }
 
+    #[test]
+    fn s7_selected_ink_recalibration_preserves_drawn_floor() {
+        let mut failures = Vec::new();
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                let theme = Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Adwaita),
+                    ..Default::default()
+                });
+                let v = crate::style::visuals(&theme);
+                let ink = v.selection.stroke.color;
+                let fill = v.panel_fill.blend(v.selection.bg_fill);
+                let ratio = design::roles::ratio(
+                    design::roles::from_bytes(ink.to_srgba_unmultiplied()),
+                    design::roles::from_bytes(fill.to_srgba_unmultiplied()),
+                );
+                println!(
+                    "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?} ink={} drawn_selected={} ratio={ratio:.9}",
+                    hex(ink), hex(fill)
+                );
+                if ratio < 4.5 {
+                    failures.push(format!(
+                        "{scheme:?}/{mode:?} selected.ink={} drawn_selected={}: {ratio:.9} < 4.5",
+                        hex(ink), hex(fill)
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
     fn theme(scheme: Scheme, mode: Mode) -> Theme {
         Theme::for_context(DesignContext {
             scheme,
