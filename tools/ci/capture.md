@@ -46,3 +46,13 @@ native broker requires traversal; the lane's HOME, XDG state and compositor
 roots remain 0700. Existing fixture helpers keep their original permissions
 and native ingress contract. `all` stays serial until concurrent
 measurement evidence justifies a separate change.
+
+The named serial group `panel-settings-deadlines` contains
+`panel_snapshot::panel_modes_persist_through_settings_and_host_restart`.
+Its strict three-second settings RPC deadline failed under three-shard
+contention after the fixture command files were made atomic. It keeps its
+normal shard assignment and runs exactly once. Every fixture takes Mix's
+native advisory lock for the checkout: ordinary fixtures share it; this
+group takes it exclusively. Peers pause between fixtures until it finishes.
+The lock file stays in `/tmp` so unlinking it cannot split the lock namespace.
+It contains no fixture state and adds no worker program requirement.
