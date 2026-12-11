@@ -487,7 +487,7 @@ mod tests {
                         tokens.scroll_width_hot
                     } as f32
                 );
-                let ink = toolkit::chrome::Chrome::for_theme(&theme).role("ink");
+                let ink = toolkit::style::colour(toolkit::style::roles(&theme).colour("ink").unwrap());
                 for (hot, active, handle, track) in [
                     (
                         false,
@@ -1986,7 +1986,8 @@ impl Views {
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
         let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;
         let roles = crate::appearance::roles(ui.ctx());
-        let role = |name| toolkit::style::colour(roles.colour(name).expect("terminal semantic role"));
+        let role =
+            |name| toolkit::style::colour(roles.colour(name).expect("terminal semantic role"));
         let metrics = terminal.scroll_metrics();
         let content_area = scroll_grid_area(area, metrics.0, &tokens);
         let ((cols, rows), grid, border) = grid_geometry(

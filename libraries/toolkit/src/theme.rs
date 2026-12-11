@@ -75,7 +75,11 @@ impl editor::palette::Theme for Theme {
         )
     }
     fn editor_colour(&self, role: &str) -> egui::Color32 {
-        crate::style::colour(crate::style::roles(self).colour(role).expect("editor semantic role"))
+        crate::style::colour(
+            crate::style::roles(self)
+                .colour(role)
+                .expect("editor semantic role"),
+        )
     }
 }
 

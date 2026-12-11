@@ -363,7 +363,10 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     );
     let m = chrome.metrics;
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique("viu-design-roles"), std::sync::Arc::new(toolkit::style::roles(theme)));
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(toolkit::style::roles(theme)),
+        );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme.clone());
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), editor_palette);
         d.insert_temp(egui::Id::unique("viu-gold-fonts"), true);
@@ -441,7 +444,10 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     );
     ctx.data_mut(|d| {
         d.insert_temp(key, value.clone());
-        d.insert_temp(egui::Id::unique("viu-design-roles"), std::sync::Arc::new(toolkit::style::roles(&theme)));
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(toolkit::style::roles(&theme)),
+        );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme);
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), palette);
         d.insert_temp(
@@ -504,7 +510,10 @@ pub fn install_style(ctx: &egui::Context, description: &Value, appearance: Resol
     };
     let style = appearance.style.clone();
     ctx.data_mut(|d| {
-        d.insert_temp(egui::Id::unique("viu-design-roles"), std::sync::Arc::new(appearance.roles));
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(appearance.roles),
+        );
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), editor_palette);
         d.insert_temp(egui::Id::unique("viu-window-metrics"), appearance.frame);
         d.insert_temp(

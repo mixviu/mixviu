@@ -25,8 +25,8 @@ pub trait Theme {
 
 impl Theme for design::roles::Roles {
     fn editor_colour(&self, name: &str) -> Color32 {
-        let [r,g,b,a] = self.colour(name).expect("editor semantic role").to_srgba8();
-        Color32::from_rgba_unmultiplied(r,g,b,a)
+        let [r, g, b, a] = self.colour(name).expect("editor semantic role").to_srgba8();
+        Color32::from_rgba_unmultiplied(r, g, b, a)
     }
 }
 
@@ -269,10 +269,17 @@ mod tests {
     impl super::Theme for TestTheme {
         fn surface_pair(&self) -> (Color32, Color32) {
             let roles = toolkit::style::roles(&self.0);
-            (toolkit::style::colour(roles.colour("surface").unwrap()), toolkit::style::colour(roles.colour("ink").unwrap()))
+            (
+                toolkit::style::colour(roles.colour("surface").unwrap()),
+                toolkit::style::colour(roles.colour("ink").unwrap()),
+            )
         }
         fn editor_colour(&self, role: &str) -> Color32 {
-            toolkit::style::colour(toolkit::style::roles(&self.0).colour(role).expect("editor semantic role"))
+            toolkit::style::colour(
+                toolkit::style::roles(&self.0)
+                    .colour(role)
+                    .expect("editor semantic role"),
+            )
         }
     }
 

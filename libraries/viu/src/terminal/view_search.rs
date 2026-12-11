@@ -11,7 +11,10 @@ use serde_json::{Value, json};
 pub(super) fn colors(ctx: &egui::Context) -> SearchColors {
     let roles = crate::appearance::roles(ctx);
     let rgb = |name| {
-        let [r, g, b, _] = roles.colour(name).expect("terminal semantic role").to_srgba8();
+        let [r, g, b, _] = roles
+            .colour(name)
+            .expect("terminal semantic role")
+            .to_srgba8();
         [r, g, b]
     };
     SearchColors {
@@ -160,24 +163,42 @@ mod tests {
         background: [80, 90, 100],
     };
 
-
     #[test]
     fn s7_search_roles_preserve_the_drawn_highlight_in_all_twelve_contexts() {
-        let before: Value = serde_json::from_str(include_str!("../../../toolkit/src/s7_house_colours.json")).unwrap();
+        let before: Value =
+            serde_json::from_str(include_str!("../../../toolkit/src/s7_house_colours.json"))
+                .unwrap();
         for scheme in design::Scheme::REVISION_ONE {
             for mode in design::Mode::ALL {
-                let description = json!({"scheme":scheme.name(), "mode":mode.name(), "style":"adwaita"});
+                let description =
+                    json!({"scheme":scheme.name(), "mode":mode.name(), "style":"adwaita"});
                 let ctx = egui::Context::default();
                 let appearance = crate::appearance::resolve(&description).unwrap();
                 crate::appearance::install_style(&ctx, &description, appearance);
                 let key = format!("viu/{}/{}", scheme.name(), mode.name());
                 let rgb = |name| {
                     let values = before[&key][name].as_array().unwrap();
-                    [values[0].as_u64().unwrap() as u8, values[1].as_u64().unwrap() as u8, values[2].as_u64().unwrap() as u8]
+                    [
+                        values[0].as_u64().unwrap() as u8,
+                        values[1].as_u64().unwrap() as u8,
+                        values[2].as_u64().unwrap() as u8,
+                    ]
                 };
-                let expected = SearchColors {foreground: rgb("palette.menu_highlight_text"), background: rgb("palette.menu_highlight")};
+                let expected = SearchColors {
+                    foreground: rgb("palette.menu_highlight_text"),
+                    background: rgb("palette.menu_highlight"),
+                };
                 assert_eq!(colors(&ctx), expected, "{key} scene installation");
-                crate::appearance::install_theme(&ctx, &toolkit::Theme::for_context(design::DesignContext {scheme, mode, style: Some(design::Style::Adwaita), ..Default::default()})).unwrap();
+                crate::appearance::install_theme(
+                    &ctx,
+                    &toolkit::Theme::for_context(design::DesignContext {
+                        scheme,
+                        mode,
+                        style: Some(design::Style::Adwaita),
+                        ..Default::default()
+                    }),
+                )
+                .unwrap();
                 assert_eq!(colors(&ctx), expected, "{key} toolkit installation");
             }
         }
