@@ -51,6 +51,9 @@ end
 $stage = $o.rest[0]
 $mix = $o.opts.mix ?? "target/debug/mix"
 $baseline_path = "tools/ci/mix-lint-baseline.json"
+-- Cargo may replace this executable while the recipe is running. Resolve its
+-- launch path before that happens; /proc/self/exe then names a deleted inode.
+$recipe_mix = realpath("/proc/self/exe")
 $steps = require("ci/steps.mix")
 $gate_state = {failed: [], fatal: false}
 $planning = false
@@ -80,7 +83,7 @@ fn recipe_path($path)
 end
 
 fn internal_step($stage)
-  run_step([realpath("/proc/self/exe"), script_path(), $stage, "--mix", $mix])
+  run_step([$recipe_mix, script_path(), $stage, "--mix", $mix])
 end
 
 fn ensure_mix($mix)

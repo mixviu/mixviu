@@ -334,7 +334,7 @@ fn pins($recipe, $mix = "")
   $fixture_sources = fixture_sources($mix)
   return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
     tools: {candidate: hash_sha256($tools), executing: tools_identity(script_path())},
-    toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe")), executables: $executables},
+    toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity("/proc/" .. to_string(pid()) .. "/exe"), executables: $executables},
     features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixture_hashes($fixture_sources), fixture_sources: $fixture_sources, environment: $environment,
     worker: {hostname: trim(run_argv_must(["hostname"])), cwd: realpath(".")}, recipe: $recipe,
     retry_budget: file_identity(env("TEST_POOL_RETRY_REPORT", ""))}

@@ -45,6 +45,23 @@ try
     $state = $steps.execute({failed: [], fatal: false}, [$mix, $fixture, to_string($case.rc), $case.stage])
     check($state.fatal == $case.fatal and len($state.failed) == 1, "atomic restoration failure classification changed")
   end
+  -- Rebuilding the interpreter unlinks its running inode. Exercise the real
+  -- internal_step through a shortened recipe, with a replacement fake Cargo.
+  $runner = $temp .. "/running-mix"
+  copy($mix, $runner)
+  chmod($runner, 0o700)
+  run_argv_must(["ln", "-s", dirname($ci) .. "/ci", $temp .. "/ci"])
+  $source = read_file($ci)
+  $source = re_replace($source, '(?s)fn stage_mix_lint\(\$mix\).*?\nend', "fn stage_mix_lint($$mix)\n  ensure_mix($$mix)\n  internal_step(\"lint-check\")\nend")
+  $source = re_replace($source, '(?s)fn lint_check\(\$mix\).*?\nend', "fn lint_check($$mix)\n  print(\"replaced interpreter: PASS\")\nend")
+  write_file($temp .. "/ci.mix", $source)
+  write_file($temp .. "/cargo", "#!" .. $mix .. "\n" ..
+    'remove(' .. json_encode($runner) .. ")\n" ..
+    'copy(' .. json_encode($mix) .. ', ' .. json_encode($runner) .. ")\n" ..
+    'chmod(' .. json_encode($runner) .. ", 0o700)\n")
+  $r = run_argv([$runner, $temp .. "/ci.mix", "mix-lint", "--mix", $temp .. "/not-built"],
+    {timeout: 5, env: {PATH: $temp .. ":" .. env("PATH")}, stderr: "stdout"})
+  check($r.ok and contains($r.stdout, "replaced interpreter: PASS"), "internal step lost its interpreter after rebuild: " .. $r.stdout)
   print("keep-going fixtures: PASS")
 finally
   remove_dir($temp)
