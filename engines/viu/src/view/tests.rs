@@ -1446,6 +1446,595 @@ fn a_shrunk_list_pulls_its_scroll_back_into_its_content() {
     );
 }
 
+fn scroll_column_source(height: f32) -> String {
+    format!(
+        r##"---
+scene: 1
+name: scroll-column
+citizen: c
+---
+```mix
+root: {{widget: "column", children: ["pane"]}}
+pane: {{widget: "column", scroll: true, min_width: 120, max_width: 120, min_height: {height}, max_height: {height}, shrink: 0, children: ["first", "last"]}}
+first: {{widget: "row", min_height: 80, max_height: 80, min_width: 120, max_width: 120, shrink: 0, align: "end", background: "#123456", on_click: "first", children: ["label"]}}
+label: {{widget: "text", text: "First", width: 120, height: 20}}
+last: {{widget: "row", min_height: 80, max_height: 80, min_width: 120, max_width: 120, shrink: 0, background: "#654321", on_click: "last", children: []}}
+```
+"##
+    )
+}
+
+fn volume_content() -> Arc<Content> {
+    // PR #609's edge scene, retained verbatim from 58858868321a.
+    let mut doc = scene::parse(include_str!("../../tests/fixtures/volume.scene.mix")).unwrap();
+    let model = doc.model.as_mut().unwrap();
+    for key in [
+        "has_in",
+        "has_out",
+        "has_inputs",
+        "has_outputs",
+        "has_streams",
+    ] {
+        model[key] = json!(true);
+    }
+    for key in ["inputs", "outputs", "streams"] {
+        model[key] = json!((0..4).map(|i| json!({
+            "id": format!("r{i}"), "cells": ["Device"], "name": format!("Device {i}"), "sub": "Stereo",
+            "mark": "•", "level_text": "50%", "background": "panel.raised"
+        })).collect::<Vec<_>>());
+    }
+    for key in ["inp", "out", "stream"] {
+        model[key]["shown"] = json!(true);
+        model[key]["name"] = json!("Device");
+        model[key]["level_text"] = json!("50%");
+        model[key]["bar"] =
+            json!([{ "id": "b", "cells": [""], "w": 18, "background": "panel.accent" }]);
+    }
+    let tree = scene::resolve(&doc).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    })
+}
+
+fn volume_list_source(count: usize, scroll: bool) -> String {
+    let rows = (0..count).map(|i| format!(r##"{{id: "r{i}", cells: ["Device"], name: "Device {i}", sub: "Stereo", mark: "•", background: "panel.raised"}}"##)).collect::<Vec<_>>().join(", ");
+    format!(
+        r##"---
+scene: 1
+name: volume-list
+citizen: test
+---
+```mix
+root: {{widget: "column", scroll: true, fill: true, children: ["v_outs"]}}
+v_outs: {{shrink: 0, gap: 4, on_click: "vol_output_pick", scroll: {scroll}, row: "vo_row", row_height: 36, rows: [{rows}], widget: "list"}}
+vo_row: {{align: "center", background: "= $item.background", children: ["vo_mark", "vo_dname", "vo_dsub"], gap: 8, height: 36, hover: "panel.hover", padding: 8, radius: 8, widget: "row"}}
+vo_mark: {{widget: "text", text: "= $item.mark", size: 12}}
+vo_dname: {{widget: "text", text: "= $item.name", size: 13, elide: true, fill: true}}
+vo_dsub: {{widget: "text", text: "= $item.sub", size: 11}}
+```
+"##
+    )
+}
+
+fn wheel_at(pos: egui::Pos2, delta: f32) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -delta),
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+        },
+    ]
+}
+
+fn edge_pass(
+    scene: &mut SceneUi,
+    ctx: &egui::Context,
+    height: f32,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    // Layer surfaces need not have keyboard focus to receive the wheel.
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, height),
+            )),
+            focused: false,
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let (rect, _) = crate::panels::inner_edge("right", ui.max_rect());
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            inner.set_clip_rect(ui.clip_rect().intersect(rect));
+            scene.show(&mut inner, &mut Vec::new());
+        },
+    )
+}
+
+#[test]
+fn volume_edge_scrolls_the_whole_panel_over_cards_and_lists_without_focus() {
+    for height in [640.0, 800.0] {
+        for target in ["v_out", "v_outs", "v_in", "v_ins"] {
+            let mut scene = SceneUi::new(volume_content());
+            let ctx = egui::Context::default();
+            scene.setup(&ctx);
+            edge_pass(&mut scene, &ctx, height, vec![]).drop_without_applying_deltas();
+            assert_eq!(scene.layout.lists.len(), 1, "only the root scrolls");
+            let root = &scene.layout.lists["root"];
+            assert_eq!(root.rect.height(), height);
+            assert!(
+                root.max_scroll() > 0.0,
+                "the real scene extends below the edge"
+            );
+            let at = scene.layout.nodes[target].intersect(root.rect).center();
+            let before = scene
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == "v_stream")
+                .unwrap()
+                .rect
+                .top();
+            edge_pass(&mut scene, &ctx, height, wheel_at(at, 100.0)).drop_without_applying_deltas();
+            let offset = scene.scrolled("root");
+            assert!(offset > 0.0, "wheel over {target} at height {height}");
+            for id in ["v_outs", "v_ins", "v_streams"] {
+                assert_eq!(scene.scrolled(id), 0.0);
+            }
+            let last = scene
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == "v_stream")
+                .unwrap();
+            let (rect, clip) =
+                last.scrolled(&scene.layout, &scene.scroll, scene.layout.nodes["root"]);
+            assert_eq!(rect.top(), before - offset);
+            assert_eq!(clip, scene.layout.lists["root"].rect);
+            // A large wheel reaches the bottom, including its padding.
+            let at = scene.layout.nodes["root"].center();
+            for _ in 0..4 {
+                edge_pass(&mut scene, &ctx, height, wheel_at(at, 400.0))
+                    .drop_without_applying_deltas();
+            }
+            let last = scene
+                .layout
+                .placed
+                .iter()
+                .find(|p| p.id == "v_stream")
+                .unwrap();
+            let (rect, _) = last.scrolled(&scene.layout, &scene.scroll, scene.layout.nodes["root"]);
+            assert!(
+                rect.bottom() <= height,
+                "the final card can be fully revealed: {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_exact_four_row_volume_list_fits_and_draws_no_bar() {
+    for scroll in [false, true] {
+        let mut scene = SceneUi::new(content(&volume_list_source(4, scroll), None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let output = edge_pass(&mut scene, &ctx, 800.0, vec![]);
+        let list = scene.layout.nodes["v_outs"];
+        assert_eq!(list.height(), 156.0, "four rows and three gaps");
+        assert_eq!(
+            scene.layout.instances["v_outs"]["r3"].bottom(),
+            list.bottom()
+        );
+        assert!(scene.layout.lists.values().all(|a| a.max_scroll() == 0.0));
+        let colour = colour(scene.palette().base.foreground)
+            .gamma_multiply(scene.theme().style().scroll_handle_alpha_rest as f32);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour))
+        );
+        output.drop_without_applying_deltas();
+        edge_pass(&mut scene, &ctx, 800.0, wheel_at(list.center(), 100.0))
+            .drop_without_applying_deltas();
+        assert_eq!(scene.scrolled("root"), 0.0);
+        assert_eq!(scene.scrolled("v_outs"), 0.0);
+    }
+}
+
+#[test]
+fn nine_expanded_volume_rows_scroll_with_their_column() {
+    let mut scene = SceneUi::new(content(&volume_list_source(9, false), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    edge_pass(&mut scene, &ctx, 200.0, vec![]).drop_without_applying_deltas();
+    let list = scene.layout.nodes["v_outs"];
+    assert_eq!(list.height(), 356.0, "max_rows does not cap scroll:false");
+    assert!(!scene.layout.lists.contains_key("v_outs"));
+    assert_eq!(scene.layout.lists["root"].content_height, 356.0);
+    let at = egui::pos2(100.0, 100.0);
+    edge_pass(&mut scene, &ctx, 200.0, wheel_at(at, 80.0)).drop_without_applying_deltas();
+    assert_eq!(scene.scrolled("v_outs"), 0.0);
+    assert!(scene.scrolled("root") > 0.0);
+    let row = scene.layout.placed.iter().find(|p| p.cell).unwrap();
+    assert_eq!(row.scroll_ancestors, ["root"]);
+}
+
+#[test]
+fn scroll_overflow_below_one_logical_pixel_fits() {
+    let rect = egui::Rect::from_min_size(egui::pos2(0.0, 11.25), egui::vec2(100.0, 100.0));
+    for (overflow, expected) in [
+        (0.0, 0.0),
+        (0.001, 0.0),
+        (0.999, 0.0),
+        (1.0, 1.0),
+        (1.25, 1.25),
+    ] {
+        let area = flex::ListBox {
+            rect,
+            content_height: 100.0 + overflow,
+        };
+        assert_eq!(area.max_scroll(), expected);
+    }
+    for (source, id) in [
+        (scroll_column_source(200.0), "pane"),
+        (volume_list_source(4, true), "v_outs"),
+    ] {
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+        let area = scene.layout.lists.get_mut(id).unwrap();
+        area.content_height = area.rect.height() + 0.75;
+        let pos = area.rect.center();
+        scene.scroll.insert(id.into(), 0.5);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events: wheel_at(pos, 30.0),
+                ..Default::default()
+            },
+            |ui| paint::paint(&mut scene, ui, &mut Vec::new()),
+        );
+        assert_eq!(
+            scene.scrolled(id),
+            0.0,
+            "{id}: measurement noise cannot scroll"
+        );
+        let ink = colour(scene.palette().base.foreground)
+            .gamma_multiply(scene.theme().style().scroll_handle_alpha_rest as f32);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == ink))
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
+    use settings::view::{Appearance, View};
+
+    for mode in ["light", "dark"] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.mode = mode.into();
+        let snapshot = crate::appearance::snapshot_of(desktop);
+        let appearance = Appearance::of(&snapshot.values);
+        assert!(appearance.source.is_none());
+        assert_eq!(appearance.form, "mixviu");
+        assert_eq!(snapshot.effective["desktop"].scheme, "mono");
+        let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
+        let tokens = look.theme.style();
+        assert_eq!(tokens.scroll_bars, design::family::style::ScrollBars::Solid);
+        assert_eq!(tokens.scroll_handle_alpha_rest, 0.12);
+        assert_eq!(tokens.scroll_track_alpha_rest, 0.03);
+        let mut scene =
+            SceneUi::with_look(content(&scroll_column_source(100.0), None, false), look);
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerGone],
+                ..Default::default()
+            },
+            |ui| {
+                // Solid is egui's floating bar with its width allocated
+                // beside the content (egui paints non-floating bars opaque).
+                let scroll = &ui.style().spacing.scroll;
+                assert!(scroll.floating, "{mode}: opacities honoured");
+                assert_eq!(
+                    scroll.floating_allocated_width, scroll.bar_width,
+                    "{mode}: solid bar keeps its own column"
+                );
+                scene.show(ui, &mut Vec::new());
+            },
+        );
+        assert!(scene.layout.lists["pane"].max_scroll() > 0.0);
+        let ink = colour(scene.palette().base.foreground);
+        for alpha in [0.12, 0.03] {
+            let expected = ink.gamma_multiply(alpha);
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                // Rounded like egui's own (floating) app bars, so panels and
+                // apps match.
+                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width as f32)),
+                "{mode}: quiet bar at rest, alpha={alpha}"
+            );
+        }
+        let old_handle = ink.gamma_multiply(0.6);
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.fill == old_handle && r.rect.width() == scene.theme().style().scroll_width as f32)));
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn scene_scroll_bars_follow_design_tokens_in_both_styles_and_all_states() {
+    use design::StyleValueSource::{Name, Number};
+    for mode in ["solid", "thin"] {
+        let theme = Theme::embedded()
+            .with_overlay(toolkit::theme::Overlay {
+                style: BTreeMap::from([
+                    ("scroll_bars".into(), Name(mode.into())),
+                    ("scroll_width".into(), Number(5.0)),
+                    ("scroll_width_hot".into(), Number(11.0)),
+                    ("scroll_handle_min".into(), Number(17.0)),
+                    ("scroll_handle_alpha_rest".into(), Number(0.13)),
+                    ("scroll_handle_alpha_hot".into(), Number(0.23)),
+                    ("scroll_handle_alpha_active".into(), Number(0.33)),
+                    ("scroll_track_alpha_rest".into(), Number(0.04)),
+                    ("scroll_track_alpha_hot".into(), Number(0.07)),
+                    ("scroll_track_alpha_active".into(), Number(0.09)),
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut scene = SceneUi::with_theme(
+            content(&scroll_column_source(100.0), None, false),
+            Arc::new(theme),
+        );
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let draw = |scene: &mut SceneUi, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            )
+        };
+        draw(&mut scene, vec![]).drop_without_applying_deltas();
+        let rect = scene.layout.lists["pane"].rect;
+        let at = egui::pos2(rect.right() - 2.0, rect.top() + 10.0);
+        for (hot, active, handle, track) in [
+            (false, false, 0.13, 0.04),
+            (true, false, 0.23, 0.07),
+            (true, true, 0.33, 0.09),
+        ] {
+            let mut events = if hot {
+                vec![egui::Event::PointerMoved(at)]
+            } else {
+                vec![egui::Event::PointerGone]
+            };
+            if active {
+                events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let output = draw(&mut scene, events);
+            let ink = colour(scene.palette().base.foreground);
+            let width = if mode == "thin" && hot { 11.0 } else { 5.0 };
+            for alpha in [handle, track] {
+                let expected = ink.gamma_multiply(alpha);
+                assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == expected && r.rect.width() == width)), "{mode} hot={hot} active={active} alpha={alpha}");
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn a_scrolling_column_clamps_and_clips_its_descendants() {
+    let mut scene = SceneUi::new(content(&scroll_column_source(100.0), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scene.scroll.insert("pane".into(), 1000.0);
+    let raw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(300., 300.),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()));
+    output.textures_delta.clear();
+    let pane = scene.layout.lists["pane"].rect;
+    assert_eq!(pane.height(), 100.0, "the parent fixes the viewport");
+    assert_eq!(scene.layout.lists["pane"].content_height, 160.0);
+    assert_eq!(scene.scrolled("pane"), 60.0);
+    let first = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x12, 0x34, 0x56) => {
+                Some((r.rect, s.clip_rect))
+            }
+            _ => None,
+        })
+        .expect("partly visible first section paints");
+    assert_eq!(first.0.top(), pane.top() - 60.0);
+    assert_eq!(first.1, pane, "descendants clip at the fixed viewport");
+    let label = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.job.text == "First" => Some((t.pos, s.clip_rect)),
+            _ => None,
+        })
+        .expect("nested text paints with its section");
+    assert!(label.0.y >= pane.top() && label.0.y < pane.top() + 20.0);
+    assert_eq!(label.1, pane);
+
+    // The last section extends below the viewport but cannot take a click there.
+    let pos = egui::pos2(pane.center().x, pane.bottom() + 10.0);
+    for pressed in [true, false] {
+        let mut input = raw();
+        input.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let mut messages = Vec::new();
+        ctx.run_ui(input, |ui| scene.show(ui, &mut messages))
+            .drop_without_applying_deltas();
+        assert!(
+            messages
+                .iter()
+                .all(|m| !matches!(m, SceneMessage::Click(_)))
+        );
+    }
+    scene.scroll.insert("pane".into(), -100.0);
+    ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+    assert_eq!(scene.scrolled("pane"), 0.0);
+    scene.scroll.insert("pane".into(), 60.0);
+    scene.content = content(&scroll_column_source(200.0), None, false);
+    ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()))
+        .drop_without_applying_deltas();
+    assert_eq!(
+        scene.scrolled("pane"),
+        0.0,
+        "a grown viewport clamps without a wheel"
+    );
+}
+
+#[test]
+fn a_short_column_shows_no_bar_and_an_overflowing_column_does() {
+    for height in [100.0, 200.0] {
+        let mut scene = SceneUi::new(content(&scroll_column_source(height), None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let tokens = scene.theme().style();
+        let colour = colour(scene.palette().base.foreground)
+            .gamma_multiply(tokens.scroll_handle_alpha_rest as f32);
+        for offset in [0.0, 60.0] {
+            scene.scroll.insert("pane".into(), offset);
+            let mut output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+            output.textures_delta.clear();
+            let bars: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == colour && r.rect.width() == tokens.scroll_width as f32 =>
+                    {
+                        Some(r)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bars.len(), usize::from(height < 160.0));
+            if let Some(bar) = bars.first() {
+                let pane = scene.layout.lists["pane"].rect;
+                assert_eq!(bar.rect.right(), pane.right());
+                assert_eq!(bar.rect.height(), 62.5, "visible fraction of 100/160");
+                assert_eq!(
+                    bar.rect.top(),
+                    pane.top() + if offset == 0.0 { 0.0 } else { 37.5 }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nested_list_takes_the_wheel_only_when_it_overflows_its_own_box() {
+    for count in [1, 8] {
+        let rows = (0..count)
+            .map(|i| format!("{{id: \"r{i}\", cells: [\"row\"]}}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            r#"---
+scene: 1
+name: nested-scroll
+citizen: c
+---
+```mix
+root: {{widget: "column", scroll: true, min_height: 100, max_height: 100, min_width: 120, max_width: 120, shrink: 0, children: ["head", "list", "tail"]}}
+head: {{widget: "row", min_height: 60, max_height: 60, shrink: 0, children: []}}
+list: {{widget: "list", min_height: 40, max_height: 40, min_width: 120, max_width: 120, shrink: 0, row_height: 20, row: "item", rows: [{rows}]}}
+item: {{widget: "row", children: ["label"]}}
+label: {{widget: "text", text: "row"}}
+tail: {{widget: "row", min_height: 120, max_height: 120, shrink: 0, children: []}}
+```
+"#
+        );
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        scene.scroll.insert("root".into(), 20.0);
+        ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+        assert_eq!(
+            scene.layout.lists["root"].content_height, 220.0,
+            "nested overflow stays inside its list"
+        );
+        let pos = scene.layout.lists["list"].rect.center() - egui::vec2(0.0, 20.0);
+        let input = egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -20.0),
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
+                },
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| scene.show(ui, &mut Vec::new()))
+            .drop_without_applying_deltas();
+        if count == 1 {
+            assert_eq!(scene.scrolled("list"), 0.0);
+            assert!(
+                scene.scrolled("root") > 20.0,
+                "short list leaves wheel to its column"
+            );
+        } else {
+            assert!(scene.scrolled("list") > 0.0);
+            assert_eq!(
+                scene.scrolled("root"),
+                20.0,
+                "one wheel scrolls only the inner area"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar() {
     let rt = {
