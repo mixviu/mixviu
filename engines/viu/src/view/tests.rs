@@ -443,7 +443,9 @@ fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
     let mut scene = SceneUi::new(content(&source, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
-    let colour = paint::scene_colour(&scene.theme(), "panel.muted").unwrap();
+    let tokens = scene.theme().style();
+    let colour = colour(scene.palette().base.foreground)
+        .gamma_multiply(tokens.scroll_handle_alpha_rest as f32);
     for (width, overflowing) in [(836., false), (412., true), (836., false)] {
         let mut messages = Vec::new();
         let output = ctx.run_ui(
@@ -460,7 +462,7 @@ fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
             messages.is_empty(),
             "resize and wrapping send no state changes"
         );
-        let bars = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == 6.)).count();
+        let bars = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == tokens.scroll_width as f32)).count();
         assert_eq!(bars, usize::from(overflowing));
         let pane = &scene.layout.lists["root"];
         assert_eq!(pane.rect.width(), width);
