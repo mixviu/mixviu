@@ -14,8 +14,8 @@ before starting several shard processes on one worker, avoiding competing
 engine builds. Cargo's build lock still protects concurrent invocations.
 
 `--engines DIR` skips engine builds and uses executable `mix`, `mixd`, `noded`,
-`settingsd`, `viu` and `viud` from DIR. Supply a compositor built with
-`backend-native,test-support` and engines matching the tested tree. Fixture
+`settingsd`, `viu` and `viud` from DIR. Supply `viu` with `test-support`, a
+compositor with `backend-native,test-support`, and engines matching the tested tree. Fixture
 client binaries still come from Cargo's debug profile, and the capture test
 target is always built from the current tree. This option neither downloads
 nor installs tools.
