@@ -775,6 +775,44 @@ mod tests {
                         ));
                     }
                 }
+                let v = crate::style::visuals(&theme);
+                for (slot, before, role) in [
+                    ("panel_fill", v.panel_fill, "surface"),
+                    ("window_fill", v.window_fill, "surface"),
+                    ("faint_bg_color", v.faint_bg_color, "surface"),
+                    ("extreme_bg_color", v.extreme_bg_color, "surface"),
+                    ("code_bg_color", v.code_bg_color, "surface"),
+                    ("text_edit_bg_color", v.text_edit_bg_color.unwrap(), "surface"),
+                    ("override_text_color", v.override_text_color.unwrap(), "ink"),
+                    ("weak_text_color", v.weak_text_color(), "ink.faint"),
+                    ("window_stroke.color", v.window_stroke.color, "border"),
+                    ("widgets.noninteractive.bg_fill", v.widgets.noninteractive.bg_fill, "surface"),
+                    ("widgets.noninteractive.weak_bg_fill", v.widgets.noninteractive.weak_bg_fill, "surface"),
+                    ("widgets.noninteractive.fg_stroke.color", v.widgets.noninteractive.fg_stroke.color, "ink"),
+                    ("widgets.noninteractive.bg_stroke.color", v.widgets.noninteractive.bg_stroke.color, "separator"),
+                ] {
+                    let after = colour(roles.colour(role).unwrap());
+                    if before != after {
+                        differences.push(format!("{scheme:?}/{mode:?} Visuals.{slot} -> {role}: {} -> {}", hex(before), hex(after)));
+                    }
+                }
+                for (name, widget, fill, border) in [
+                    ("inactive", v.widgets.inactive, "surface", "border.strong"),
+                    ("hovered", v.widgets.hovered, "hover", "border.strong"),
+                    ("open", v.widgets.open, "hover", "border.strong"),
+                ] {
+                    for (slot, before, role) in [
+                        ("bg_fill", widget.bg_fill, fill),
+                        ("weak_bg_fill", widget.weak_bg_fill, fill),
+                        ("bg_stroke.color", widget.bg_stroke.color, border),
+                        ("fg_stroke.color", widget.fg_stroke.color, "ink"),
+                    ] {
+                        let after = colour(roles.colour(role).unwrap());
+                        if before != after {
+                            differences.push(format!("{scheme:?}/{mode:?} Visuals.widgets.{name}.{slot} -> {role}: {} -> {}", hex(before), hex(after)));
+                        }
+                    }
+                }
             }
         }
         assert!(differences.is_empty(), "{}", differences.join("\n"));
