@@ -735,6 +735,11 @@ mod tests {
                 )
                 .unwrap();
                 let palette = Chrome::for_theme(&theme).palette;
+                for name in ["canvas_dot", "icon", "accent", "accent_soft", "accent_border", "menu_highlight", "menu_highlight_text", "primary_bg", "primary_text", "caption_close", "caption_close_text"] {
+                    let before = palette.get(name).unwrap();
+                    let matches: Vec<_> = roles.values.iter().filter(|(_, r)| colour(r.colour) == before).map(|(name, _)| *name).collect();
+                    println!("S7_ALIAS {scheme:?}/{mode:?} {name}={} matches={matches:?}", hex(before));
+                }
                 for name in ["danger", "warning"] {
                     let ink = palette.get(name).unwrap();
                     let contrast = design::roles::ratio(
