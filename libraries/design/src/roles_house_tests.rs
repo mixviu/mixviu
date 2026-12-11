@@ -129,10 +129,12 @@ const BEFORE: [[&str; 8]; 12] = [
     ],
 ];
 
-// Round 2's sole normal-contrast exception to the frozen before colours.
+// Round 2's normal-contrast exceptions to the frozen before colours.
 // List every clamp explicitly so another context cannot silently change.
-const MUTED_CLAMPS: &[(Scheme, Mode, &str, &str)] =
-    &[(Scheme::Crimson, Mode::Light, "#2b1312", "#321a18")];
+const MUTED_CLAMPS: &[(Scheme, Mode, &str, &str)] = &[
+    (Scheme::Crimson, Mode::Light, "#2b1312", "#321a18"),
+    (Scheme::Sunset, Mode::Light, "#2e0d00", "#4d1e04"),
+];
 
 #[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
@@ -227,12 +229,18 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                 let actual = roles.colour(role).unwrap().to_srgba8();
                 let expected = expected.to_srgba8();
                 let tolerance = u8::from(role == "selected");
-                if actual.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > tolerance) {
+                if actual
+                    .iter()
+                    .zip(expected)
+                    .any(|(a, b)| a.abs_diff(b) > tolerance)
+                {
                     differences.push(format!(
                         "{scheme:?}/{mode:?} {legacy} -> {role}: {expected:?} -> {actual:?}"
                     ));
                 }
-                println!("HOUSE_ROLE {scheme:?}/{mode:?} {role} before={expected:?} after={actual:?}");
+                println!(
+                    "HOUSE_ROLE {scheme:?}/{mode:?} {role} before={expected:?} after={actual:?}"
+                );
             }
         }
     }
@@ -279,16 +287,25 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                         ["ink", "ink.muted", "ink.faint"].map(|name| ratio(c(name), c("surface")));
                     let context = format!("{scheme:?}/{mode:?}/{contrast:?} strength={strength}");
                     let epsilon = 0.005;
-                    for (index, name) in ["ink >= muted", "muted >= faint"].into_iter().enumerate() {
+                    for (index, name) in ["ink >= muted", "muted >= faint"].into_iter().enumerate()
+                    {
                         if ratios[index] + epsilon < ratios[index + 1] {
                             failures.push(format!("{context}: {name}: {ratios:?}"));
                         }
                     }
                     for (name, actual, floor) in [
                         ("ink", ratios[0], 7.0),
-                        ("ink.muted", ratios[1], if contrast == Contrast::High { 7.0 } else { 4.5 }),
+                        (
+                            "ink.muted",
+                            ratios[1],
+                            if contrast == Contrast::High { 7.0 } else { 4.5 },
+                        ),
                         ("ink.faint", ratios[2], 4.5),
-                        ("border.strong", ratio(c("border.strong"), c("surface")), 3.0),
+                        (
+                            "border.strong",
+                            ratio(c("border.strong"), c("surface")),
+                            3.0,
+                        ),
                     ] {
                         if actual < floor {
                             failures.push(format!("{context}: {name} {actual:.9} < {floor}"));
