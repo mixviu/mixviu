@@ -94,20 +94,20 @@ impl Lengths {
             if matches!(port.as_str(), "placements" | "groups")
                 && let Some(groups) = value.as_object_mut()
             {
-                    for (child, group) in groups {
-                        if port == "placements" && group["size"] == "design.status_height" {
-                            group["__status_height"] = json!(true);
-                        }
-                        for key in if port == "placements" {
-                            &["size"][..]
-                        } else {
-                            &["preferred", "minimum"][..]
-                        } {
-                            if let Some(v) = group.get_mut(*key) {
-                                self.value(id, &format!("{port}.{child}.{key}"), node.line, v)?;
-                            }
+                for (child, group) in groups {
+                    if port == "placements" && group["size"] == "design.status_height" {
+                        group["__status_height"] = json!(true);
+                    }
+                    for key in if port == "placements" {
+                        &["size"][..]
+                    } else {
+                        &["preferred", "minimum"][..]
+                    } {
+                        if let Some(v) = group.get_mut(*key) {
+                            self.value(id, &format!("{port}.{child}.{key}"), node.line, v)?;
                         }
                     }
+                }
             }
         }
         if let Some(error) = scene::validate_lengths(id, node).into_iter().next() {

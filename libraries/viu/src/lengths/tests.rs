@@ -146,36 +146,36 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
                 if let Some(nodes) = value.get("scene").and_then(Value::as_object)
                     && nodes.contains_key("root")
                 {
-                        for (id, raw) in nodes {
-                            let Some(family) = raw["widget"].as_str() else {
-                                continue;
-                            };
-                            let mut node = Node {
-                                family: family.into(),
-                                ports: raw
-                                    .as_object()
-                                    .unwrap()
-                                    .iter()
-                                    .filter(|(k, _)| k.as_str() != "widget")
-                                    .map(|(k, v)| (k.clone(), v.clone()))
-                                    .collect(),
-                                line: 1,
-                                is_template: false,
-                            };
-                            let old = node.clone();
-                            lengths.node(id, &mut node).unwrap();
-                            for (port, value) in &old.ports {
-                                if scene::is_length_port(port) {
-                                    assert!(
-                                        value.is_number(),
-                                        "unconverted JSON length oracle: {id}.{port}"
-                                    );
-                                    assert_eq!(&node.ports[port], value, "{id}.{port}");
-                                    *ports += 1;
-                                }
+                    for (id, raw) in nodes {
+                        let Some(family) = raw["widget"].as_str() else {
+                            continue;
+                        };
+                        let mut node = Node {
+                            family: family.into(),
+                            ports: raw
+                                .as_object()
+                                .unwrap()
+                                .iter()
+                                .filter(|(k, _)| k.as_str() != "widget")
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                            line: 1,
+                            is_template: false,
+                        };
+                        let old = node.clone();
+                        lengths.node(id, &mut node).unwrap();
+                        for (port, value) in &old.ports {
+                            if scene::is_length_port(port) {
+                                assert!(
+                                    value.is_number(),
+                                    "unconverted JSON length oracle: {id}.{port}"
+                                );
+                                assert_eq!(&node.ports[port], value, "{id}.{port}");
+                                *ports += 1;
                             }
                         }
-                        *scenes += 1;
+                    }
+                    *scenes += 1;
                 }
                 match value {
                     Value::Object(o) => {
