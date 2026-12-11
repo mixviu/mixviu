@@ -1559,6 +1559,17 @@ impl Terminal {
     pub fn display_offset(&self) -> usize {
         self.grid.lock().display_offset()
     }
+    /// One coherent scrollbar observation; alternate screens have no history.
+    pub(super) fn scroll_metrics(&self) -> (usize, usize, usize) {
+        use rio_vt::crosswords::grid::Dimensions;
+        let term = self.grid.lock();
+        let history = if term.mode().contains(rio_vt::crosswords::Mode::ALT_SCREEN) {
+            0
+        } else {
+            term.grid.history_size()
+        };
+        (history, term.screen_lines(), term.display_offset())
+    }
     pub(crate) fn dimensions(&self) -> (usize, usize) {
         let grid = self.grid.lock();
         (grid.columns(), grid.screen_lines())
