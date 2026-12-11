@@ -2,10 +2,10 @@
 use design::{Contrast, DesignCompileResult, DesignContext, Mode, Scheme, SourceIdentity, Style};
 
 /// Dump every resolved colour and metric, including style tokens, pairs,
-/// scales and terminal colours. The retained source is the pre-S8 oracle;
-/// only #610's explicitly named scroll tokens may change.
+/// scales and terminal colours. The retained source includes main's scroll
+/// tokens, so moving its bundles behind compatibility changes no values.
 #[test]
-fn house_form_dump_is_byte_equal_except_610_scroll_tokens() {
+fn house_form_dump_is_byte_equal_to_main_tokens() {
     let after = design::parse_design_source(
         SourceIdentity::new("house-form"),
         design::EMBEDDED_DEFAULT_SOURCE,
@@ -51,18 +51,7 @@ fn house_form_dump_is_byte_equal_except_610_scroll_tokens() {
                     .filter(|(key, value)| new_style.values().get(key) != Some(value))
                     .map(|(key, _)| key)
                     .collect();
-                assert_eq!(
-                    changes,
-                    [
-                        "scroll_bars",
-                        "scroll_handle_alpha_active",
-                        "scroll_handle_alpha_hot",
-                        "scroll_handle_alpha_rest",
-                        "scroll_track_alpha_active",
-                        "scroll_track_alpha_hot",
-                        "scroll_track_alpha_rest",
-                    ]
-                );
+                assert!(changes.is_empty(), "changed style tokens: {changes:?}");
                 assert_eq!(
                     [
                         new_style.scroll_handle_alpha_rest,

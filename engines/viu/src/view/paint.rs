@@ -2,8 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Draw and hit-test a laid-out scene: each node at exactly the rectangle
 //! [`super::flex`] gave it, parents before children (so a control inside a
-//! clickable row takes its own press), rows of a scrolling list offset by
-//! its scroll and clipped to its box.
+//! clickable row takes its own press), descendants of scroll containers
+//! offset and clipped to their enclosing boxes.
 
 use std::sync::Arc;
 
@@ -242,24 +242,104 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
-    // Scroll the lists under the pointer, and keep every offset inside its
-    // list's current content (rows removed, box grown) or drop it with the
-    // list.
+    // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
     let lists = &scene.layout.lists;
     scene.scroll.retain(|id, _| lists.contains_key(id));
     for (id, list) in lists {
-        let most = (list.content_height - list.rect.height()).max(0.0);
-        if wheel != 0.0 && pointer.is_some_and(|at| list.rect.contains(at)) {
-            let offset = scene.scroll.entry(id.clone()).or_insert(0.0);
-            *offset -= wheel;
-        }
+        let most = list.max_scroll();
         if let Some(offset) = scene.scroll.get_mut(id) {
             *offset = offset.clamp(0.0, most);
         }
     }
     let placed = scene.layout.placed.clone();
+    if wheel != 0.0 {
+        // Children follow parents in paint order. Only the innermost
+        // overflowing area under the pointer takes this wheel delta.
+        if let Some(item) = placed.iter().rev().find(|item| {
+            lists.get(item.scroll_id()).is_some_and(|area| {
+                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+                area.max_scroll() > 0.0
+                    && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
+            })
+        }) {
+            let id = item.scroll_id();
+            let area = &lists[id];
+            let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+            *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
+        }
+    }
+    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
+    let mut bars = std::collections::BTreeMap::new();
+    for item in &placed {
+        let id = item.scroll_id();
+        let Some(area) = scene
+            .layout
+            .lists
+            .get(id)
+            .filter(|area| area.max_scroll() > 0.0)
+        else {
+            continue;
+        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+        if !rect.is_positive() {
+            continue;
+        }
+        // Floating bars expand only when the pointer reaches the bar.
+        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
+        let response_id = Id::unique(("scene-scroll", id));
+        let response = ui.interact(
+            hot_rect.intersect(clip),
+            response_id,
+            Sense::click_and_drag(),
+        );
+        let active = response.is_pointer_button_down_on();
+        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+        let mut bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        if response.drag_started() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(response_id, *offset));
+        }
+        if response.dragged() {
+            let from = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(response_id))
+                .unwrap_or(*offset);
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = (from + response.drag_delta().y * area.max_scroll() / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && !bar.thumb.contains(at)
+        {
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
+                    / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        }
+        bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        bars.insert(id.to_owned(), bar);
+    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -270,11 +350,19 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let mut layers = std::collections::BTreeMap::new();
     let mut opacities = std::collections::BTreeMap::<String, f64>::new();
     let mut disabled = std::collections::BTreeSet::new();
+    let mut hover_surfaces = std::collections::BTreeSet::new();
     for item in &placed {
         let Some(node) = node_of(scene, item) else {
             continue;
         };
         let mut node = node.clone();
+        if item
+            .parent
+            .as_ref()
+            .is_some_and(|p| hover_surfaces.contains(p))
+        {
+            hover_surfaces.insert(item.key.clone());
+        }
         let motion_enabled = node.ports.get("motion") != Some(&serde_json::Value::Bool(false))
             && !item.parent.as_ref().is_some_and(|p| disabled.contains(p));
         if !motion_enabled {
@@ -293,18 +381,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 node.ports.insert(prop.into(), value);
             }
         }
-        // A row of a scrolling list moves with its scroll and stays in its box.
-        let (rect, clip) = match item
-            .in_list
-            .as_ref()
-            .and_then(|list| scene.layout.lists.get(list).map(|b| (list, b)))
-        {
-            Some((list, boxed)) => {
-                let offset = scene.scrolled(list);
-                (item.rect.translate(vec2(0.0, -offset)), boxed.rect)
-            }
-            None => (item.rect, full),
-        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
         let visible = rect.intersect(clip);
         if !visible.is_positive() && !(rect.width() == 0.0 || rect.height() == 0.0) {
             motion.keep_unpainted(&item.key);
@@ -482,6 +559,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         });
                     }
                     if let Some(fill) = if hovered { hover } else { normal } {
+                        if Some(fill) == scene_colour(&scene.theme(), "panel.hover") {
+                            hover_surfaces.insert(item.key.clone());
+                        } else {
+                            hover_surfaces.remove(&item.key);
+                        }
                         let mut background_rect = rect;
                         if let Some(a) = node
                             .ports
@@ -525,8 +607,13 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let style = if mono { styles.mono } else { styles.ui };
                     let size = style.size(number(&node, "size"));
                     let font = font(size, mono, flag(&node, "bold"));
-                    let colour =
-                        scene_colour(&scene.theme(), port_text(&node, "color")).unwrap_or(ink);
+                    let role = port_text(&node, "color");
+                    let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
+                        "panel.hover.ink.muted"
+                    } else {
+                        role
+                    };
+                    let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
                     if flag(&node, "wrap") {
                         let lines = super::flex::wrap_text(
@@ -777,6 +864,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
+    // The foreground at the design's alpha blends into the surface beneath it.
+    for item in &placed {
+        if let Some(bar) = bars.get(item.scroll_id()) {
+            let (_, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+            let painter = ui
+                .ctx()
+                .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+                .with_clip_rect(clip.intersect(ui.clip_rect()));
+            painter.rect_filled(bar.track, bar.radius, bar.track_colour);
+            painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
+        }
+    }
     motion.end(ui);
     scene.motion = motion;
     scene.textures.retain(|key, _| drawn.contains(key));
@@ -788,6 +887,63 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             Stroke::new(1.0, colour(palette.border)),
             StrokeKind::Inside,
         );
+    }
+}
+
+pub(super) struct ScrollBar {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub handle_colour: Color32,
+    pub track_colour: Color32,
+    radius: f32,
+}
+
+fn scroll_track(rect: Rect, width: f32, margin: f32) -> Rect {
+    let right = (rect.right() - margin).max(rect.left());
+    Rect::from_min_max(
+        pos2((right - width).max(rect.left()), rect.top()),
+        pos2(right, rect.bottom()),
+    )
+}
+
+/// Scene bars use the same resolved scroll style as egui widgets.
+pub(super) fn scroll_bar(
+    rect: Rect,
+    content_height: f32,
+    offset: f32,
+    style: &egui::style::ScrollStyle,
+    (hot, active): (bool, bool),
+    ink: Color32,
+) -> ScrollBar {
+    let width = if style.floating && !hot && !active {
+        style.floating_width
+    } else {
+        style.bar_width
+    };
+    let track = scroll_track(rect, width, style.bar_outer_margin);
+    let length = (rect.height() * rect.height() / content_height)
+        .clamp(style.handle_min_length.min(rect.height()), rect.height());
+    let start =
+        (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
+    let (handle, background) = if active {
+        (style.active_handle_opacity, style.active_background_opacity)
+    } else if hot {
+        (
+            style.interact_handle_opacity,
+            style.interact_background_opacity,
+        )
+    } else {
+        (
+            style.dormant_handle_opacity,
+            style.dormant_background_opacity,
+        )
+    };
+    ScrollBar {
+        track,
+        thumb: Rect::from_min_size(track.min + vec2(0.0, start), vec2(track.width(), length)),
+        handle_colour: ink.gamma_multiply(handle),
+        track_colour: ink.gamma_multiply(background),
+        radius: if style.floating { width / 2.0 } else { 0.0 },
     }
 }
 
