@@ -91,8 +91,9 @@ impl Lengths {
             }
             // Dock and title-band metrics are nested geometry, not arbitrary
             // application data such as a control definition or model.
-            if matches!(port.as_str(), "placements" | "groups") {
-                if let Some(groups) = value.as_object_mut() {
+            if matches!(port.as_str(), "placements" | "groups")
+                && let Some(groups) = value.as_object_mut()
+            {
                     for (child, group) in groups {
                         if port == "placements" && group["size"] == "design.status_height" {
                             group["__status_height"] = json!(true);
@@ -107,7 +108,6 @@ impl Lengths {
                             }
                         }
                     }
-                }
             }
         }
         if let Some(error) = scene::validate_lengths(id, node).into_iter().next() {

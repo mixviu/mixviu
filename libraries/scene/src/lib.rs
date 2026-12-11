@@ -1005,10 +1005,10 @@ pub fn source(d: &SceneDocument) -> &str {
 pub fn validate_lengths(id: &str, node: &Node) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (key, value) in &node.ports {
-        if let Some(port) = port_for(&node.family, key) {
-            if port.ty == "length" {
-                check_port_value(id, node.line, port, value, &mut out);
-            }
+        if let Some(port) = port_for(&node.family, key)
+            && port.ty == "length"
+        {
+            check_port_value(id, node.line, port, value, &mut out);
         }
     }
     check_layout_bounds(id, node, &mut out);

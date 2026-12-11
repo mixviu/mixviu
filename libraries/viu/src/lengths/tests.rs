@@ -143,8 +143,9 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
         let source = std::fs::read_to_string(path).unwrap();
         if path.extension().is_some_and(|e| e == "json") {
             fn embedded(value: &Value, lengths: &Lengths, scenes: &mut usize, ports: &mut usize) {
-                if let Some(nodes) = value.get("scene").and_then(Value::as_object) {
-                    if nodes.contains_key("root") {
+                if let Some(nodes) = value.get("scene").and_then(Value::as_object)
+                    && nodes.contains_key("root")
+                {
                         for (id, raw) in nodes {
                             let Some(family) = raw["widget"].as_str() else {
                                 continue;
@@ -175,7 +176,6 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
                             }
                         }
                         *scenes += 1;
-                    }
                 }
                 match value {
                     Value::Object(o) => {
