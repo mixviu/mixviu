@@ -301,7 +301,7 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
             };
             let blue = make("#3584e4");
             let red = make("#e43535");
-            assert_ne!(blue.accent(), red.accent());
+            assert_ne!(blue.context().accent, red.context().accent);
             for theme in [&blue, &red] {
                 let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
                 for (alias, role) in [
