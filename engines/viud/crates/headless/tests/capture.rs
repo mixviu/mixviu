@@ -5214,7 +5214,10 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     let deadline = Instant::now() + Duration::from_secs(3);
     while pattern.state.callbacks == before_trickle {
         pattern.pump();
-        assert!(Instant::now() < deadline, "hidden trickle callback deadline");
+        assert!(
+            Instant::now() < deadline,
+            "hidden trickle callback deadline"
+        );
         thread::sleep(Duration::from_millis(5));
     }
     let callbacks = pattern.state.callbacks;
