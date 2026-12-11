@@ -268,8 +268,15 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                 expected.values.keys().collect::<Vec<_>>()
             );
             for (name, value) in &expected.values {
+                let alias = match *name {
+                    "accent" => "accent-fill",
+                    "accent.hover" => "accent-hover",
+                    "accent.soft" => "accent-soft",
+                    "accent.ink" => "accent",
+                    other => other,
+                };
                 assert_eq!(
-                    scene_colour(&after, &format!("panel.{name}")),
+                    scene_colour(&after, &format!("panel.{alias}")),
                     Some(linear(value.colour)),
                     "{scheme:?}/{mode:?} panel.{name}"
                 );
