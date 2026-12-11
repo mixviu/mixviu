@@ -2021,12 +2021,19 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
     draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
     assert!(draw(&mut scene, vec![button(start, true)]).is_empty());
     let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
-    // Cross egui\u0027s click-to-drag threshold before the small movement frames.
-    draw(&mut scene, vec![egui::Event::PointerMoved(start + egui::vec2(0.0, 8.0))]);
+    // Cross the click-to-drag threshold before the small movement frames.
+    draw(
+        &mut scene,
+        vec![egui::Event::PointerMoved(start + egui::vec2(0.0, 8.0))],
+    );
     for step in 1..=6 {
         let at = start + egui::vec2(0.0, 8.0 + step as f32 * 3.0);
         assert!(draw(&mut scene, vec![egui::Event::PointerMoved(at)]).is_empty());
-        assert!((scene.scrolled("pane") - (8.0 + step as f32 * 3.0) * scale).abs() < 0.01, "step={step} offset={} scale={scale}", scene.scrolled("pane"));
+        assert!(
+            (scene.scrolled("pane") - (8.0 + step as f32 * 3.0) * scale).abs() < 0.01,
+            "step={step} offset={} scale={scale}",
+            scene.scrolled("pane")
+        );
     }
     assert!(draw(&mut scene, vec![]).is_empty());
     assert!((scene.scrolled("pane") - 26.0 * scale).abs() < 0.01);
