@@ -890,13 +890,16 @@ pub fn parse_design_source(
             "missing design.v1 section",
         )
     })?;
-    let v1 = strict::from_value(v1_value).map_err(|error| {
+    let mut v1: DesignV1Source = strict::from_value(v1_value).map_err(|error| {
         DesignSourceError::new(
             &identity,
             DesignSourceErrorCode::InvalidVersionedSource,
             error.to_string(),
         )
     })?;
+    if let Some(family) = &mut v1.families.style {
+        crate::family::style::retain_legacy(family);
+    }
     let legacy = strict::from_value(&value).map_err(|error| {
         DesignSourceError::new(
             &identity,

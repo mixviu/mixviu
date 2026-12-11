@@ -219,7 +219,11 @@ mod tests {
 
     fn registry() -> Registry<App> {
         let mut r = Registry::new();
-        r.theme_menu("menu-view", |a: &App| a.choice, |a, choice| a.choice = choice);
+        r.theme_menu(
+            "menu-view",
+            |a: &App| a.choice,
+            |a, choice| a.choice = choice,
+        );
         r
     }
 
@@ -229,50 +233,96 @@ mod tests {
         let strings = Strings::new("menu-view = View\n");
         let app = App::default();
         let described = r.describe(&app, &strings);
-        let schemes: Vec<_> = described.iter()
+        let schemes: Vec<_> = described
+            .iter()
             .filter(|d| d.id.starts_with("view.theme."))
             .map(|d| d.id)
             .collect();
-        assert_eq!(schemes, [
-            "view.theme.ocean", "view.theme.crimson", "view.theme.stone",
-            "view.theme.forest", "view.theme.sunset", "view.theme.mono",
-            SESSION_SCHEME,
-        ]);
+        assert_eq!(
+            schemes,
+            [
+                "view.theme.ocean",
+                "view.theme.crimson",
+                "view.theme.stone",
+                "view.theme.forest",
+                "view.theme.sunset",
+                "view.theme.mono",
+                SESSION_SCHEME,
+            ]
+        );
         assert!(!described.iter().any(|d| d.id.starts_with("view.style.")));
-        for name in ["pro", "studio", "classic", "breeze", "adwaita", "plain", "mixos"] {
+        for name in [
+            "pro", "studio", "classic", "breeze", "adwaita", "plain", "mixos",
+        ] {
             assert!(r.search(name, &app, &strings).is_empty(), "{name}");
             let mut app = App::default();
             for axis in ["theme", "style"] {
-                assert!(r.execute(&format!("view.{axis}.{name}"), &mut app, Origin::Bus).is_err());
+                assert!(
+                    r.execute(&format!("view.{axis}.{name}"), &mut app, Origin::Bus)
+                        .is_err()
+                );
             }
         }
         let model = r.model(&egui::Context::default(), &app, &strings);
         let theme = model[0].entries[0].row().unwrap();
-        let ticked: Vec<_> = theme.children.iter().filter_map(|entry| entry.row())
-            .filter(|row| row.checked == Some(true)).map(|row| row.label.as_str()).collect();
-        assert_eq!(ticked, ["Session theme", "Session mode", "App title bar (CSD)", "Style default captions"]);
+        let ticked: Vec<_> = theme
+            .children
+            .iter()
+            .filter_map(|entry| entry.row())
+            .filter(|row| row.checked == Some(true))
+            .map(|row| row.label.as_str())
+            .collect();
+        assert_eq!(
+            ticked,
+            [
+                "Session theme",
+                "Session mode",
+                "App title bar (CSD)",
+                "Style default captions"
+            ]
+        );
     }
 
     #[test]
     fn choices_set_one_axis_and_session_rows_restore_the_session() {
         let r = registry();
         let mut app = App::default();
-        for id in ["view.theme.forest", "view.mode.dark", "view.decorations.ssd", "view.captions.left"] {
+        for id in [
+            "view.theme.forest",
+            "view.mode.dark",
+            "view.decorations.ssd",
+            "view.captions.left",
+        ] {
             r.execute(id, &mut app, Origin::Bus).unwrap();
         }
-        assert_eq!(app.choice, Choice {
-            scheme: Some(Scheme::Forest), mode: Some(Mode::Dark),
-            decorations: Some(Decorations::Server), captions: Some(CaptionSide::Left),
-            ..Choice::default()
-        });
+        assert_eq!(
+            app.choice,
+            Choice {
+                scheme: Some(Scheme::Forest),
+                mode: Some(Mode::Dark),
+                decorations: Some(Decorations::Server),
+                captions: Some(CaptionSide::Left),
+                ..Choice::default()
+            }
+        );
         for id in [SESSION_SCHEME, SESSION_MODE] {
             r.execute(id, &mut app, Origin::Bus).unwrap();
         }
-        assert_eq!((app.choice.scheme, app.choice.mode, app.choice.style), (None, None, None));
+        assert_eq!(
+            (app.choice.scheme, app.choice.mode, app.choice.style),
+            (None, None, None)
+        );
         assert_eq!(app.choice.decorations, Some(Decorations::Server));
         let strings = Strings::new("menu-view = View\n");
         let described = r.describe(&app, &strings);
-        assert_eq!(described.iter().find(|d| d.id == SESSION_SCHEME).unwrap().checked, Some(true));
+        assert_eq!(
+            described
+                .iter()
+                .find(|d| d.id == SESSION_SCHEME)
+                .unwrap()
+                .checked,
+            Some(true)
+        );
     }
 
     #[test]
@@ -287,10 +337,16 @@ mod tests {
         for id in ["view.theme.forest", "view.mode.light"] {
             r.execute(id, &mut app, Origin::Bus).unwrap();
         }
-        assert_ne!(session.with_choice(&app.choice).unwrap().dictionary(), session.dictionary());
+        assert_ne!(
+            session.with_choice(&app.choice).unwrap().dictionary(),
+            session.dictionary()
+        );
         for id in [SESSION_SCHEME, SESSION_MODE] {
             r.execute(id, &mut app, Origin::Bus).unwrap();
         }
-        assert_eq!(session.with_choice(&app.choice).unwrap().dictionary(), session.dictionary());
+        assert_eq!(
+            session.with_choice(&app.choice).unwrap().dictionary(),
+            session.dictionary()
+        );
     }
 }

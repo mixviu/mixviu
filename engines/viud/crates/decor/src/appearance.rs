@@ -27,8 +27,8 @@ use crate::{
     layout::{ChromeStyle, DecoFontFamily, DecoFontWeight},
 };
 use design::{
-    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme,
-    TypographyGeneric, TypographyRole,
+    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme, TypographyGeneric,
+    TypographyRole,
 };
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;

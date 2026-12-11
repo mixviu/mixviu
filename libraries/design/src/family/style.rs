@@ -778,29 +778,38 @@ fn select(
     })
 }
 
-fn complete_family(
-    family: &StyleFamilySource,
-    table: &crate::compat::Table,
-) -> (StyleFamilySource, BTreeMap<String, String>) {
-    let mut family = family.clone();
+pub(crate) fn retain_legacy(family: &mut StyleFamilySource) {
     // Current sources expose only the house form. Keep the retired bundles
     // behind this compatibility boundary until their palette consumers leave.
     // Historical sources keep their authored tokens and append-only defaults.
-    if Scheme::REVISION_ONE.iter().all(|scheme| {
-            family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu")
-        })
+    if family.styles.is_empty() && Scheme::REVISION_ONE
+        .iter()
+        .all(|scheme| family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu"))
     {
         static LEGACY: LazyLock<StyleFamilySource> = LazyLock::new(|| {
             strict::from_str(include_str!("../defaults/legacy-styles.conf.mix"))
                 .expect("retained style compatibility data parses")
         });
         for (name, tokens) in &LEGACY.styles {
-            family.styles.entry(name.clone()).or_insert_with(|| tokens.clone());
+            family
+                .styles
+                .entry(name.clone())
+                .or_insert_with(|| tokens.clone());
         }
         for (scheme, style) in &LEGACY.schemes {
-            family.schemes.entry(scheme.clone()).or_insert_with(|| style.clone());
+            family
+                .schemes
+                .entry(scheme.clone())
+                .or_insert_with(|| style.clone());
         }
     }
+}
+
+fn complete_family(
+    family: &StyleFamilySource,
+    table: &crate::compat::Table,
+) -> (StyleFamilySource, BTreeMap<String, String>) {
+    let mut family = family.clone();
     for form in crate::form::Form::ALL {
         family
             .styles
@@ -1445,7 +1454,16 @@ mod tests {
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
                 Scheme::Adwaita | Scheme::Mixos => adwaita(),
-                _ => adwaita(),
+                _ => ResolvedStyle {
+                    scroll_bars: ScrollBars::Solid,
+                    scroll_handle_alpha_rest: 0.12,
+                    scroll_handle_alpha_hot: 0.22,
+                    scroll_handle_alpha_active: 0.28,
+                    scroll_track_alpha_rest: 0.03,
+                    scroll_track_alpha_hot: 0.06,
+                    scroll_track_alpha_active: 0.08,
+                    ..adwaita()
+                },
             };
             for mode in Mode::ALL {
                 let context = DesignContext {
@@ -1731,7 +1749,6 @@ mod tests {
         }
         let mut missing = family();
         missing.schemes.insert("classic".into(), "studio".into());
-        missing.schemes.insert("forest".into(), "studio".into());
         missing.styles.remove("classic");
         let codes: Vec<_> = select(&missing, Scheme::Forest, Some(Style::Classic))
             .unwrap_err()
