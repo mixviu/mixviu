@@ -468,12 +468,51 @@ impl Roles {
         } else {
             selected.ink
         };
+        // Consumer roles retain the house look. Repair icon ink here, once,
+        // using the same ten gamma steps the old paint adapters used.
+        let icon = if projected {
+            let today = chrome_colour("icon")?;
+            fixed(
+                (0..=10)
+                    .map(|step| gamma(today, original_ink, step as f32 / 10.0))
+                    .find(|c| ratio(*c, surface) >= if high { 7.0 } else { 4.5 })
+                    .unwrap_or(original_ink),
+            )
+        } else {
+            ink
+        };
+        let highlight = if projected {
+            fixed(chrome_colour("menu_highlight")?)
+        } else {
+            fixed(over)
+        };
+        let highlight_ink = if projected {
+            fixed(chrome_colour("menu_highlight_text")?)
+        } else {
+            ink
+        };
+        let highlight_ink = if ratio(highlight_ink.colour, highlight.colour)
+            >= if high { 7.0 } else { 4.5 }
+        {
+            highlight_ink
+        } else {
+            terminal(mode)
+        };
+        let control = fixed(if projected {
+            chrome_colour("field")?
+        } else {
+            d.colours.pairs.get("secondary").map_or(surface, |p| p.rendered_surface)
+        });
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
             ("ink.muted", muted),
             ("hover.ink.muted", hover_muted),
             ("ink.faint", faint),
+            ("icon", icon),
+            ("highlight", highlight),
+            ("highlight.ink", highlight_ink),
+            ("control", control),
             ("hover", fixed(over)),
             ("pressed", fixed(pressed)),
             ("raised", fixed(raised)),
@@ -584,6 +623,7 @@ impl Roles {
             "accent-soft" => "accent.soft",
             "selected-hover" => "selected.hover",
             "selected-foreground" => "selected.ink",
+            "highlight-foreground" => "highlight.ink",
             "selected-border" => "selected.border",
             "selected-hover-border" => "selected.hover.border",
             "hover-border" => "hover.border",

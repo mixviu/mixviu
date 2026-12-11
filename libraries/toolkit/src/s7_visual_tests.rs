@@ -68,3 +68,94 @@ fn selected_ink_exception(
     let bytes = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
     Some((bytes(old), bytes(new)))
 }
+
+type Colours = std::collections::BTreeMap<String, [u8; 4]>;
+
+fn house_colours(consumer: &str, scheme: design::Scheme, mode: design::Mode) -> Colours {
+    let snapshots: std::collections::BTreeMap<String, Colours> = serde_json::from_str(include_str!(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../toolkit/src/s7_house_colours.json")
+    )).unwrap();
+    snapshots[&format!("{consumer}/{}/{}", scheme.name(), mode.name())].clone()
+}
+
+// Fifth ruling: the seven primary-button text exceptions, all towards the
+// existing on.accent endpoint. Caption-close text remains byte-exact.
+fn primary_text_exception(scheme: design::Scheme, mode: design::Mode) -> Option<([u8; 4], [u8; 4])> {
+    use design::{Mode::*, Scheme::*};
+    let (old, new) = match (scheme, mode) {
+        (Ocean, Dark) => (0x000101, 0x000000),
+        (Crimson, Light) => (0xfff6f5, 0xffffff),
+        (Crimson, Dark) => (0x0e0504, 0x000000),
+        (Stone, Light) => (0xfdefe5, 0xffffff),
+        (Stone, Dark) => (0x050302, 0x000000),
+        (Mono, Light) => (0xf1f1f1, 0xffffff),
+        (Mono, Dark) => (0x0b0b0b, 0x000000),
+        _ => return None,
+    };
+    let bytes = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
+    Some((bytes(old), bytes(new)))
+}
+
+fn assert_palette_colours(scheme: design::Scheme, mode: design::Mode, before: &Colours, after: Colours) {
+    compare_house_colours(scheme, mode, before, &after);
+}
+
+fn assert_house_colours(consumer: &str, scheme: design::Scheme, mode: design::Mode, after: Colours) {
+    let before = house_colours(consumer, scheme, mode);
+    assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>(), "{consumer}/{scheme:?}/{mode:?}: emitted colour vocabulary");
+    compare_house_colours(scheme, mode, &before, &after);
+}
+
+fn compare_house_colours(scheme: design::Scheme, mode: design::Mode, before: &Colours, after: &Colours) {
+    let mut differences = Vec::new();
+    for (name, new) in after {
+        let mut old = before[name];
+        // The old inventory captured row_selected after drawing, but accent_soft
+        // still as a wash. Compare both at the renderer's drawn quantisation.
+        if name == "palette.accent_soft" {
+            let bg = egui::Color32::from_rgba_premultiplied(before["palette.surface.background"][0], before["palette.surface.background"][1], before["palette.surface.background"][2], 255);
+            old = bg.blend(egui::Color32::from_rgba_premultiplied(old[0], old[1], old[2], old[3])).to_array();
+        }
+        if matches!(name.as_str(), "selected" | "palette.row_selected" | "palette.accent_soft") {
+            assert!(old.into_iter().zip(*new).all(|(a,b)| a.abs_diff(b) <= 1), "{scheme:?}/{mode:?} {name}: {old:?} -> {new:?}");
+            continue;
+        }
+        if matches!(name.as_str(), "selected.ink" | "palette.accent_text")
+            && let Some((expected_old, expected_new)) = selected_ink_exception(scheme, mode)
+        {
+            assert_eq!(old, expected_old);
+            assert_eq!(*new, expected_new);
+            continue;
+        }
+        if name == "palette.primary_text"
+            && let Some((expected_old, expected_new)) = primary_text_exception(scheme, mode)
+        {
+            assert_eq!(old, expected_old);
+            assert_eq!(*new, expected_new);
+            assert!(old.into_iter().zip(*new).all(|(a,b)| a.abs_diff(b) <= 16));
+            let c = design::roles::from_bytes;
+            let fill = c(before["palette.primary_bg"]);
+            let light = |ink| design::colour_model::relative_luminance(c(ink)) > design::colour_model::relative_luminance(fill);
+            assert_eq!(light(old), light(*new), "primary ink polarity");
+            assert!(design::roles::ratio(c(*new), fill) >= design::roles::ratio(c(old), fill));
+            continue;
+        }
+        // #614's two named muted hierarchy clamps.
+        if name == "palette.text_dim" && mode == design::Mode::Light {
+            let clamp = match scheme {
+                design::Scheme::Crimson => Some(([43,19,18,255], [50,26,24,255])),
+                design::Scheme::Sunset => Some(([46,13,0,255], [77,30,4,255])),
+                _ => None,
+            };
+            if let Some((expected_old, expected_new)) = clamp {
+                assert_eq!(old, expected_old);
+                assert_eq!(*new, expected_new);
+                continue;
+            }
+        }
+        if old != *new {
+            differences.push(format!("{scheme:?}/{mode:?} {name}: {old:?} -> {new:?}"));
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}

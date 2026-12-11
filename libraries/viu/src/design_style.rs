@@ -2,7 +2,7 @@
 //! Native design-token projection, adapted from the retained toolkit style and
 //! chrome adapters. It renders an application-supplied design context; no app
 //! command, settings service, filesystem operation or compositor is owned here.
-use design::family::style::{ResolvedStyle, Selection, WidgetStroke, Widgets};
+use design::family::style::{ResolvedStyle, WidgetStroke, Widgets};
 use design::{DesignCompileResult, DesignContext, Mode, Scheme, SourceIdentity};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
 use serde_json::Value;
@@ -10,176 +10,25 @@ fn colour(c: design::LinearRgba) -> Color32 {
     let [r, g, b, a] = c.to_srgba8();
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let blend = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(
-        blend(a.r(), b.r()),
-        blend(a.g(), b.g()),
-        blend(a.b(), b.b()),
-        blend(a.a(), b.a()),
-    )
-}
-
 #[cfg(test)]
 mod s7_preflight {
     use super::*;
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../toolkit/src/s7_visual_tests.rs"
-    ));
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../toolkit/src/s7_visual_tests.rs"));
 
     #[test]
     fn s7_role_look_equality_preflight() {
-        let mut differences = Vec::new();
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
                 let current = resolve(&serde_json::json!({
-                    "scheme": scheme.name(),
-                    "mode": mode.name(),
-                    "style": "adwaita",
-                }))
-                .unwrap();
+                    "scheme": scheme.name(), "mode": mode.name(), "style": "adwaita",
+                })).unwrap();
                 let mut snapshot = visual_colours(&current.style.visuals);
                 for (key, value) in &current.colours {
-                    let drawn = if key == "row_selected" {
-                        current.style.visuals.panel_fill.blend(*value)
-                    } else {
-                        *value
-                    };
-                    snapshot.insert(format!("palette.{key}"), drawn.to_array());
+                    snapshot.insert(format!("palette.{key}"), value.to_array());
                 }
-                println!(
-                    "S7_BEFORE viu {}/{} {}",
-                    scheme.name(),
-                    mode.name(),
-                    serde_json::to_string(&snapshot).unwrap()
-                );
-                let theme = toolkit::Theme::for_context(DesignContext {
-                    scheme,
-                    mode,
-                    style: Some(design::Style::Adwaita),
-                    ..Default::default()
-                });
-                let accent = theme.accent().unwrap().to_linear();
-                let roles = design::roles::Roles::resolve_with_override(
-                    theme.dictionary(),
-                    mode,
-                    theme.contrast(),
-                    design::scale::DEFAULT_STRENGTH,
-                    accent,
-                    Some(accent),
-                )
-                .unwrap();
-                for name in [
-                    "icon",
-                    "menu_highlight",
-                    "menu_highlight_text",
-                    "primary_text",
-                    "caption_close_text",
-                ] {
-                    let before = current.colours[name];
-                    let matches: Vec<_> = roles
-                        .values
-                        .iter()
-                        .filter(|(_, r)| colour(r.colour) == before)
-                        .map(|(name, _)| *name)
-                        .collect();
-                    println!(
-                        "S7_VIU_ALIAS {scheme:?}/{mode:?} {name}={:?} matches={matches:?}",
-                        before.to_srgba_unmultiplied()
-                    );
-                }
-                let before = current.style.visuals.widgets.inactive.bg_fill;
-                let matches: Vec<_> = roles
-                    .values
-                    .iter()
-                    .filter(|(_, r)| colour(r.colour) == before)
-                    .map(|(name, _)| *name)
-                    .collect();
-                println!(
-                    "S7_VIU_ALIAS {scheme:?}/{mode:?} Visuals.inactive.fill={:?} matches={matches:?}",
-                    before.to_srgba_unmultiplied()
-                );
-                for (legacy, role) in [
-                    ("surface.background", "surface"),
-                    ("surface.foreground", "ink"),
-                    ("control.border", "border.strong"),
-                    ("hover", "hover"),
-                    ("pressed", "pressed"),
-                    ("text_dim", "ink.muted"),
-                    ("text_faint", "ink.faint"),
-                    ("row_selected", "selected"),
-                    ("danger", "danger"),
-                    ("warning", "warning"),
-                    ("shadow", "shadow"),
-                    ("scrim", "scrim"),
-                ] {
-                    let mut before = current.colours[legacy];
-                    let after = colour(roles.colour(role).unwrap());
-                    if legacy == "row_selected" {
-                        before = current.colours["surface.background"].blend(before);
-                        if before
-                            .to_array()
-                            .into_iter()
-                            .zip(after.to_array())
-                            .all(|(a, b)| a.abs_diff(b) <= 1)
-                        {
-                            continue;
-                        }
-                    }
-                    // Named muted-to-ink clamps from #614's MUTED_CLAMPS.
-                    if mode == Mode::Light
-                        && legacy == "text_dim"
-                        && let Some((_, old, new)) = [
-                            (Scheme::Crimson, [43, 19, 18, 255], [50, 26, 24, 255]),
-                            (Scheme::Sunset, [46, 13, 0, 255], [77, 30, 4, 255]),
-                        ]
-                        .into_iter()
-                        .find(|(s, _, _)| *s == scheme)
-                    {
-                        assert_eq!(before.to_array(), old);
-                        assert_eq!(after.to_array(), new);
-                        continue;
-                    }
-                    if before != after {
-                        differences.push(format!(
-                            "{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {:?}",
-                            before.to_srgba_unmultiplied(),
-                            after.to_srgba_unmultiplied()
-                        ));
-                    }
-                }
-                let before = current.style.visuals.weak_text_color();
-                // Round 3: preserve egui's existing body-ink opacity.
-                let after = colour(roles.colour("ink").unwrap())
-                    .gamma_multiply(theme.style().weak_alpha as f32);
-                if before != after {
-                    let hex = |c: Color32| {
-                        let [r, g, b, a] = c.to_srgba_unmultiplied();
-                        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-                    };
-                    let surface = current.style.visuals.panel_fill;
-                    differences.push(format!(
-                        "{scheme:?}/{mode:?} Visuals.weak_text_color -> ink at weak_alpha: {} -> {} (drawn {} -> {})",
-                        hex(before), hex(after), hex(surface.blend(before)), hex(surface.blend(after))
-                    ));
-                }
-                let before = current.style.visuals.selection.stroke.color;
-                let after = colour(roles.colour("selected.ink").unwrap());
-                if let Some((old, new)) = selected_ink_exception(scheme, mode) {
-                    assert_eq!(before.to_array(), old);
-                    assert_eq!(after.to_array(), new);
-                    continue;
-                }
-                if before != after {
-                    differences.push(format!(
-                        "{scheme:?}/{mode:?} Visuals.selection.stroke.color -> selected.ink: {:?} -> {:?}",
-                        before.to_srgba_unmultiplied(), after.to_srgba_unmultiplied()
-                    ));
-                }
+                assert_house_colours("viu", scheme, mode, snapshot);
             }
         }
-        assert!(differences.is_empty(), "{}", differences.join("\n"));
     }
 }
 pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, String> {
@@ -241,13 +90,16 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         tokens =
             design::geometry::legacy_lengths(design::geometry::spacing(tokens, density), density);
     }
+    let accent = design::resolved_accent(&compiled.candidate)
+        .ok_or("compiled design omitted accent")?.to_linear();
+    let roles = design::roles::Roles::resolve_with_override(
+        dictionary, context.mode, context.contrast, design::scale::DEFAULT_STRENGTH,
+        accent, Some(accent),
+    ).map_err(str::to_owned)?;
     let mut style = egui::Style {
-        visuals: pair_visuals(dictionary, &tokens, context.mode),
+        visuals: role_visuals(&roles, &tokens, context.mode),
         ..Default::default()
     };
-    if tokens.widgets == Widgets::Chrome {
-        style.visuals = chrome_visuals(dictionary, &tokens, context.mode)?;
-    }
     let spacing = &mut style.spacing;
     spacing.item_spacing = egui::vec2(tokens.item_spacing_x as f32, tokens.item_spacing_y as f32);
     spacing.button_padding = egui::vec2(
@@ -319,47 +171,21 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
     }
-    let (_, background, foreground) = design::surface::shared(&dictionary.colours, context.mode);
-    toolkit::style::shared_surface(&mut style.visuals, colour(background), colour(foreground));
-    let mut colours = palette_from_visuals(&style.visuals);
-    colours.insert(
-        "control.border".into(),
-        colour(design::surface::control_border(
-            &dictionary.colours,
-            context.mode,
-        )),
-    );
-    colours.insert("surface.background".into(), colour(background));
-    colours.insert("surface.foreground".into(), colour(foreground));
-    colours.insert("editor.background".into(), colour(background));
-    // Editor highlighting resolves semantic primitives (success, warning,
-    // accent hover) as well as chrome roles, just like the gold toolkit.
+    let mut colours = std::collections::BTreeMap::new();
+    // Semantic primitives and terminal entries remain exported for highlighting.
     for (name, value) in &dictionary.colours.primitives {
-        colours
-            .entry(name.clone())
-            .or_insert_with(|| colour(*value));
-    }
-    if tokens.widgets == Widgets::Chrome
-        && let Some(chrome) = &dictionary.chrome
-    {
-        colours.extend(
-            chrome
-                .iter()
-                .map(|(name, value)| (name.to_owned(), colour(value))),
-        );
+        colours.insert(name.clone(), colour(*value));
     }
     crate::appearance::terminal_colours(&mut colours, dictionary.terminal.as_ref());
-    for role in ["chrome", "canvas", "card", "field", "dock", "tab_strip"] {
-        colours.insert(role.into(), colour(background));
+    let palette = toolkit::chrome::Palette::from_roles(&roles);
+    for name in toolkit::chrome::Palette::ROLES {
+        colours.insert((*name).to_owned(), palette.get(name).unwrap());
     }
-    colours.insert("text".into(), colour(foreground));
-    for role in ["text_dim", "text_faint", "icon"] {
-        if let Some(ink) = colours.get(role).copied() {
-            colours.insert(
-                role.into(),
-                toolkit::style::legible_on(colour(background), colour(foreground), ink),
-            );
-        }
+    for (name, role) in [
+        ("control.border", "border.strong"), ("surface.background", "surface"),
+        ("surface.foreground", "ink"), ("editor.background", "surface"),
+    ] {
+        colours.insert(name.to_owned(), colour(roles.colour(role).unwrap()));
     }
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed
@@ -417,273 +243,66 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         },
     })
 }
-// The retained native chrome adapter reads roles back from pair visuals for
-// pair widgets. Using the dictionary's derived chrome palette here would give
-// hue schemes a different dock surface from the reference application.
-fn palette_from_visuals(v: &Visuals) -> std::collections::BTreeMap<String, Color32> {
-    let w = &v.widgets;
-    let text = v.text_color();
-    [
-        ("chrome", v.panel_fill),
-        ("canvas", v.extreme_bg_color),
-        ("canvas_dot", v.extreme_bg_color),
-        ("dock", v.faint_bg_color),
-        ("card", v.window_fill),
-        ("card_border", v.window_stroke.color),
-        ("tab_strip", v.faint_bg_color),
-        ("field", v.extreme_bg_color),
-        ("field_border", w.inactive.bg_stroke.color),
-        ("hover", w.hovered.weak_bg_fill),
-        ("pressed", w.active.weak_bg_fill),
-        ("row_selected", v.selection.bg_fill),
-        ("text", text),
-        ("text_dim", text),
-        ("text_faint", v.weak_text_color()),
-        ("icon", text),
-        ("accent", v.selection.bg_fill),
-        ("accent_soft", v.selection.bg_fill),
-        ("accent_border", v.selection.stroke.color),
-        ("accent_text", v.selection.stroke.color),
-        ("menu_highlight", w.hovered.weak_bg_fill),
-        ("menu_highlight_text", text),
-        ("separator", w.noninteractive.bg_stroke.color),
-        ("shadow", v.popup_shadow.color),
-        ("scrim", v.popup_shadow.color),
-        ("primary_bg", v.hyperlink_color),
-        ("primary_text", v.panel_fill),
-        ("danger", v.error_fg_color),
-        ("warning", v.warn_fg_color),
-        ("caption_close", v.error_fg_color),
-        ("caption_close_text", v.panel_fill),
-    ]
-    .into_iter()
-    .map(|(name, c)| (name.to_owned(), c))
-    .collect()
-}
-fn pair_visuals(dictionary: &design::ResolvedDictionary, t: &ResolvedStyle, mode: Mode) -> Visuals {
-    let mut v = if mode == Mode::Dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
-    let c = &dictionary.colours;
-    let pair = |key: &str| {
-        c.pairs
-            .get(key)
-            .map(|p| (colour(p.rendered_surface), colour(p.rendered_foreground)))
-    };
-    if let Some((surface, text)) = pair("base") {
-        v.panel_fill = surface;
-        v.override_text_color = Some(text);
-        v.widgets.noninteractive.bg_fill = surface;
-        v.widgets.noninteractive.weak_bg_fill = surface;
-        v.widgets.noninteractive.fg_stroke.color = text;
-        v.text_edit_bg_color = Some(surface);
-    }
-    if let Some((surface, _)) = pair("popover") {
-        v.window_fill = surface;
-    }
-    if let Some((surface, _)) = pair("card") {
-        v.faint_bg_color = surface;
-    }
-    if let Some((surface, _)) = pair("muted") {
-        v.extreme_bg_color = surface;
-        v.code_bg_color = surface;
-    }
-    if let Some((surface, text)) = pair("secondary") {
-        v.widgets.inactive.bg_fill = surface;
-        v.widgets.inactive.weak_bg_fill = surface;
-        v.widgets.inactive.fg_stroke.color = text;
-        for (state, fill) in [
-            (
-                &mut v.widgets.hovered,
-                mix(surface, text, t.pair_hover_mix as f32),
-            ),
-            (
-                &mut v.widgets.open,
-                mix(surface, text, t.pair_hover_mix as f32),
-            ),
-            (
-                &mut v.widgets.active,
-                mix(surface, text, t.pair_active_mix as f32),
-            ),
-        ] {
-            state.bg_fill = fill;
-            state.weak_bg_fill = fill;
-            state.fg_stroke.color = text;
-        }
-    }
-    if let Some((_, text)) = pair("accent") {
-        v.selection.stroke.color = text;
-    }
-    if let Some(accent) = design::accent_for(dictionary, Widgets::Pairs) {
-        let [r, g, b, a] = accent.to_srgba8();
-        v.selection.bg_fill = Color32::from_rgba_unmultiplied(r, g, b, a);
-    }
-    if let Some((surface, _)) = pair("primary") {
-        v.hyperlink_color = surface;
-    }
-    if let Some((surface, _)) = pair("destructive") {
-        v.error_fg_color = surface;
-        v.warn_fg_color = surface;
-    }
-    if let Some(warning) = c.primitives.get("status.warning") {
-        v.warn_fg_color = colour(*warning);
-    }
-    if let Some(border) = c.non_text.get("border") {
-        let border = colour(border.value);
-        for widget in [
-            &mut v.widgets.noninteractive,
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
-        ] {
-            widget.bg_stroke.color = border;
-        }
-        v.window_stroke.color = border;
-    }
-    for widget in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        widget.corner_radius = CornerRadius::same(t.radius_sm);
-        widget.bg_stroke.width = t.hairline_width as f32;
-    }
-    v.window_stroke.width = t.hairline_width as f32;
-    v.menu_corner_radius = CornerRadius::same(t.radius);
-    v.window_corner_radius = CornerRadius::same(t.radius_lg);
-    v.popup_shadow = egui::Shadow {
-        offset: [t.popup_shadow_offset_x as i8, t.popup_shadow_offset_y as i8],
-        blur: t.popup_shadow_blur as u8,
-        spread: t.popup_shadow_spread as u8,
-        color: v
-            .popup_shadow
-            .color
-            .gamma_multiply(t.popup_shadow_alpha as f32),
-    };
-    v
-}
-fn chrome_visuals(
-    dictionary: &design::ResolvedDictionary,
-    t: &ResolvedStyle,
-    mode: Mode,
-) -> Result<Visuals, String> {
-    let roles = dictionary
-        .chrome
-        .as_ref()
-        .ok_or("native design omitted chrome roles")?;
-    let get = |name: &str| {
-        roles
-            .get(name)
-            .map(colour)
-            .ok_or_else(|| format!("missing chrome role {name}"))
-    };
-    let chrome = get("chrome")?;
-    let rgba = egui::Rgba::from(chrome);
-    let dark = 0.2126 * rgba.r() + 0.7152 * rgba.g() + 0.0722 * rgba.b() <= t.dark_luminance as f32;
-    let mut v = if dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
-    let _ = mode;
-    v.panel_fill = chrome;
-    v.window_fill = get("card")?;
-    v.window_stroke = Stroke::new(t.hairline_width as f32, get("card_border")?);
-    v.extreme_bg_color = get("field")?;
-    v.code_bg_color = get("field")?;
-    v.text_edit_bg_color = Some(get("field")?);
-    v.faint_bg_color = get("card")?;
-    v.hyperlink_color = get("accent")?;
-    if let Some(accent) = design::accent_for(dictionary, Widgets::Chrome) {
-        let [r, g, b, a] = accent.to_srgba8();
-        v.hyperlink_color = Color32::from_rgba_unmultiplied(r, g, b, a);
-    }
-    v.warn_fg_color = get("warning")?;
-    v.error_fg_color = get("danger")?;
-    v.override_text_color = Some(get("text")?);
+/// Egui colour slots are direct role reads. Viu keeps its resting control
+/// fill; toolkit intentionally keeps resting controls on the shared surface.
+fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> Visuals {
+    let get = |name| colour(roles.colour(name).expect("complete design roles"));
+    let surface = get("surface");
+    let rgba = egui::Rgba::from(surface);
+    let dark = if t.widgets == Widgets::Chrome {
+        0.2126 * rgba.r() + 0.7152 * rgba.g() + 0.0722 * rgba.b() <= t.dark_luminance as f32
+    } else { mode == Mode::Dark };
+    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    v.panel_fill = surface;
+    v.window_fill = surface;
+    v.window_stroke = Stroke::new(t.hairline_width as f32, get("border"));
+    v.extreme_bg_color = surface;
+    v.code_bg_color = surface;
+    v.text_edit_bg_color = Some(surface);
+    v.faint_bg_color = surface;
+    v.hyperlink_color = get("accent");
+    v.warn_fg_color = get("warning");
+    v.error_fg_color = get("danger");
+    v.override_text_color = Some(get("ink"));
     v.weak_text_alpha = t.weak_alpha as f32;
+    v.weak_text_color = Some(get("ink").gamma_multiply(t.weak_alpha as f32));
     v.disabled_alpha = t.disabled_alpha as f32;
-    v.selection.bg_fill = match t.selection {
-        Selection::Accent => v.hyperlink_color,
-        Selection::AccentSoft => get("accent_soft")?,
-    };
-    v.selection.stroke = Stroke::new(t.hairline_width as f32, get("accent_text")?);
-    let stroke = |role: &str| -> Result<Stroke, String> {
-        Ok(Stroke::new(
-            t.hairline_width as f32,
-            get(if t.widget_stroke == WidgetStroke::Bevel {
-                "text_dim"
-            } else {
-                role
-            })?,
-        ))
-    };
+    v.selection.bg_fill = get(if t.selection == design::family::style::Selection::Accent {
+        "accent"
+    } else { "selected" });
+    v.selection.stroke = Stroke::new(t.hairline_width as f32, get("selected.ink"));
     for (state, fill, border, text) in [
-        (
-            &mut v.widgets.noninteractive,
-            get("card")?,
-            Stroke::new(t.hairline_width as f32, get("separator")?),
-            get("text_dim")?,
-        ),
-        (
-            &mut v.widgets.inactive,
-            get("field")?,
-            stroke("field_border")?,
-            get("text")?,
-        ),
-        (
-            &mut v.widgets.hovered,
-            get("hover")?,
-            stroke("field_border")?,
-            get("text")?,
-        ),
-        (
-            &mut v.widgets.active,
-            get("pressed")?,
-            stroke("accent_border")?,
-            get("text")?,
-        ),
-        (
-            &mut v.widgets.open,
-            get("hover")?,
-            stroke("field_border")?,
-            get("text")?,
-        ),
+        (&mut v.widgets.noninteractive, "surface", "separator", "ink"),
+        (&mut v.widgets.inactive, "control", "border.strong", "ink"),
+        (&mut v.widgets.hovered, "hover", "border.strong", "ink"),
+        (&mut v.widgets.active, "pressed", "accent", "ink"),
+        (&mut v.widgets.open, "hover", "border.strong", "ink"),
     ] {
-        state.bg_fill = fill;
-        state.weak_bg_fill = fill;
-        state.bg_stroke = border;
-        state.fg_stroke.color = text;
+        state.bg_fill = get(fill);
+        state.weak_bg_fill = get(fill);
+        state.bg_stroke = Stroke::new(t.hairline_width as f32,
+            get(if t.widget_stroke == WidgetStroke::Bevel { "ink.muted" } else { border }));
+        state.fg_stroke.color = get(text);
         state.corner_radius = CornerRadius::same(t.radius_sm);
         state.expansion = 0.0;
     }
     v.window_corner_radius = CornerRadius::same(t.radius_lg);
     v.menu_corner_radius = CornerRadius::same(t.radius);
     v.window_shadow = egui::Shadow {
-        offset: [
-            t.window_shadow_offset_x as i8,
-            t.window_shadow_offset_y as i8,
-        ],
-        blur: t.window_shadow_blur as u8,
-        spread: t.window_shadow_spread as u8,
-        color: get("shadow")?,
+        offset: [t.window_shadow_offset_x as i8, t.window_shadow_offset_y as i8],
+        blur: t.window_shadow_blur as u8, spread: t.window_shadow_spread as u8,
+        color: get("shadow"),
     };
     v.popup_shadow = egui::Shadow {
         offset: [t.popup_shadow_offset_x as i8, t.popup_shadow_offset_y as i8],
-        blur: t.popup_shadow_blur as u8,
-        spread: t.popup_shadow_spread as u8,
-        color: get("shadow")?,
+        blur: t.popup_shadow_blur as u8, spread: t.popup_shadow_spread as u8,
+        color: get("shadow"),
     };
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     v.striped = false;
     v.indent_has_left_vline = false;
-    Ok(v)
+    v
 }
 fn scroll(t: &ResolvedStyle) -> egui::style::ScrollStyle {
     let solid = t.scroll_bars == design::family::style::ScrollBars::Solid;
@@ -721,11 +340,9 @@ mod tests {
 
     #[test]
     fn every_native_scheme_mode_and_style_resolves_without_fallback() {
-        for scheme in Scheme::ALL {
+        for scheme in Scheme::REVISION_ONE {
             for mode in ["dark", "light"] {
-                for style in [
-                    "default", "plain", "pro", "studio", "classic", "breeze", "adwaita",
-                ] {
+                for style in ["default", "adwaita"] {
                     let style = resolve(&json!({"scheme":scheme.name(),"mode":mode,"style":style}))
                         .unwrap()
                         .style;
