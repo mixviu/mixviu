@@ -1469,7 +1469,7 @@ mod tests {
                 };
                 result.candidate.dictionary().clone()
             };
-            let reference = resolve(Scheme::Adwaita);
+            let reference = resolve(Scheme::Ocean);
             let mut colours = Vec::new();
             for scheme in [
                 Scheme::Ocean,

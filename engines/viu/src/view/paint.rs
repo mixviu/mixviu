@@ -248,7 +248,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let lists = &scene.layout.lists;
     scene.scroll.retain(|id, _| lists.contains_key(id));
     for (id, list) in lists {
-        let most = (list.content_height - list.rect.height()).max(0.0);
+        let most = list.max_scroll();
         if let Some(offset) = scene.scroll.get_mut(id) {
             *offset = offset.clamp(0.0, most);
         }
@@ -260,16 +260,52 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         if let Some(item) = placed.iter().rev().find(|item| {
             lists.get(item.scroll_id()).is_some_and(|area| {
                 let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-                area.content_height > rect.height()
+                area.max_scroll() > 0.0
                     && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
             })
         }) {
             let id = item.scroll_id();
             let area = &lists[id];
             let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-            *offset =
-                (*offset - wheel).clamp(0.0, (area.content_height - area.rect.height()).max(0.0));
+            *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
         }
+    }
+    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
+    let mut bars = std::collections::BTreeMap::new();
+    for item in &placed {
+        let id = item.scroll_id();
+        let Some(area) = scene.layout.lists.get(id).filter(|area| area.max_scroll() > 0.0) else {
+            continue;
+        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+        if !rect.is_positive() {
+            continue;
+        }
+        // Floating bars expand only when the pointer reaches the bar.
+        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
+        let response_id = Id::unique(("scene-scroll", id));
+        let response = ui.interact(hot_rect.intersect(clip), response_id, Sense::click_and_drag());
+        let active = response.is_pointer_button_down_on();
+        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+        let mut bar = scroll_bar(rect, area.content_height, *offset, &scroll_style, (hot, active), ink);
+        if response.drag_started() {
+            ui.ctx().data_mut(|data| data.insert_temp(response_id, *offset));
+        }
+        if response.dragged() {
+            let from = ui.ctx().data(|data| data.get_temp::<f32>(response_id)).unwrap_or(*offset);
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = (from + response.drag_delta().y * area.max_scroll() / travel).clamp(0.0, area.max_scroll());
+            }
+        } else if response.clicked() && let Some(at) = response.interact_pointer_pos() && !bar.thumb.contains(at) {
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll() / travel).clamp(0.0, area.max_scroll());
+            }
+        }
+        bar = scroll_bar(rect, area.content_height, *offset, &scroll_style, (hot, active), ink);
+        bars.insert(id.to_owned(), bar);
     }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
@@ -777,21 +813,16 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    // Overlay bars after the content, using the scene's contrasting ink role.
-    if let Some(thumb_colour) = scene_colour(&scene.theme(), "panel.muted") {
-        for item in &placed {
-            if let Some(area) = scene.layout.lists.get(item.scroll_id()) {
-                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-                if let Some(thumb) =
-                    scroll_thumb(rect, area.content_height, scene.scrolled(item.scroll_id()))
-                {
-                    let painter = ui
-                        .ctx()
-                        .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
-                        .with_clip_rect(clip.intersect(ui.clip_rect()));
-                    painter.rect_filled(thumb, 3.0, thumb_colour);
-                }
-            }
+    // The foreground at the design's alpha blends into the surface beneath it.
+    for item in &placed {
+        if let Some(bar) = bars.get(item.scroll_id()) {
+            let (_, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+            let painter = ui
+                .ctx()
+                .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+                .with_clip_rect(clip.intersect(ui.clip_rect()));
+            painter.rect_filled(bar.track, bar.radius, bar.track_colour);
+            painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
         }
     }
     motion.end(ui);
@@ -808,19 +839,47 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     }
 }
 
-/// An instant, six-point overlay; the canvas owns proportional thumb sizing.
-fn scroll_thumb(rect: Rect, content_height: f32, offset: f32) -> Option<Rect> {
-    if !rect.is_positive() || content_height <= rect.height() {
-        return None;
+pub(super) struct ScrollBar {
+    pub track: Rect,
+    pub thumb: Rect,
+    pub handle_colour: Color32,
+    pub track_colour: Color32,
+    radius: f32,
+}
+
+fn scroll_track(rect: Rect, width: f32, margin: f32) -> Rect {
+    let right = (rect.right() - margin).max(rect.left());
+    Rect::from_min_max(pos2((right - width).max(rect.left()), rect.top()), pos2(right, rect.bottom()))
+}
+
+/// Scene bars use the same resolved scroll style as egui widgets.
+pub(super) fn scroll_bar(
+    rect: Rect,
+    content_height: f32,
+    offset: f32,
+    style: &egui::style::ScrollStyle,
+    (hot, active): (bool, bool),
+    ink: Color32,
+) -> ScrollBar {
+    let width = if style.floating && !hot && !active { style.floating_width } else { style.bar_width };
+    let track = scroll_track(rect, width, style.bar_outer_margin);
+    let length = (rect.height() * rect.height() / content_height)
+        .clamp(style.handle_min_length.min(rect.height()), rect.height());
+    let start = (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
+    let (handle, background) = if active {
+        (style.active_handle_opacity, style.active_background_opacity)
+    } else if hot {
+        (style.interact_handle_opacity, style.interact_background_opacity)
+    } else {
+        (style.dormant_handle_opacity, style.dormant_background_opacity)
+    };
+    ScrollBar {
+        track,
+        thumb: Rect::from_min_size(track.min + vec2(0.0, start), vec2(track.width(), length)),
+        handle_colour: ink.gamma_multiply(handle),
+        track_colour: ink.gamma_multiply(background),
+        radius: if style.floating { width / 2.0 } else { 0.0 },
     }
-    let thumb = toolkit::canvas::thumb(rect.height(), rect.height(), content_height, offset);
-    Some(Rect::from_min_size(
-        pos2(
-            (rect.right() - 6.0).max(rect.left()),
-            rect.top() + thumb.start,
-        ),
-        vec2(rect.width().min(6.0), thumb.length),
-    ))
 }
 
 /// Advance the hover tip: show, move, hide, or ask to be woken when the

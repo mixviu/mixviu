@@ -142,6 +142,14 @@ pub(crate) struct ListBox {
     pub content_height: f32,
 }
 
+impl ListBox {
+    /// Sub-pixel measurement noise is fitting content, for input and paint.
+    pub fn max_scroll(&self) -> f32 {
+        let overflow = self.content_height - self.rect.height();
+        if overflow >= 1.0 { overflow } else { 0.0 }
+    }
+}
+
 /// A scene laid out on a surface.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneLayout {
@@ -749,11 +757,19 @@ impl<'a> Builder<'a> {
                 height: length(gap),
             };
             style.align_items = AlignItems::STRETCH;
-            style.overflow = taffy::Point {
-                x: Overflow::Visible,
-                y: Overflow::Scroll,
-            };
-            style.scrollbar_width = 0.0;
+            if flag(node, "scroll") {
+                style.overflow.y = Overflow::Scroll;
+                style.scrollbar_width = 0.0;
+            } else {
+                // An expanded list belongs to its ancestor's scroll area.
+                // Neither max_rows nor flex shrinking may cut off its rows.
+                style.flex_grow = 0.0;
+                style.flex_shrink = 0.0;
+                style.flex_basis = Dimension::auto();
+                style.min_size.height = lpa(super::list_height(node));
+                style.max_size.height = LengthPercentageAuto::auto();
+                style.size.height = Dimension::auto();
+            }
             if style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
                 style.size.height = len(super::list_height(node));
             }
