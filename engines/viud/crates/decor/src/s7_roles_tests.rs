@@ -54,14 +54,36 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
                     checked += 1;
                 }
                 let p = chrome.palette;
-                for (name, button) in [("close", &chrome.deco.buttons.close), ("minimize", &chrome.deco.buttons.minimize), ("maximize", &chrome.deco.buttons.maximize)] {
+                for (name, button) in [
+                    ("close", &chrome.deco.buttons.close),
+                    ("minimize", &chrome.deco.buttons.minimize),
+                    ("maximize", &chrome.deco.buttons.maximize),
+                ] {
                     let base = roles.colour("surface").unwrap();
-                    for (state, fill, glyph) in [("idle", button.fill_idle, button.glyph), ("hover", button.fill_hover, button.glyph_hover), ("pressed", button.fill_pressed, button.glyph_hover)] {
+                    for (state, fill, glyph) in [
+                        ("idle", button.fill_idle, button.glyph),
+                        ("hover", button.fill_hover, button.glyph_hover),
+                        ("pressed", button.fill_pressed, button.glyph_hover),
+                    ] {
                         // The renderer composites the overlay in gamma space.
-                        let opaque = |c: Srgba| design::SrgbColour {red:c.r as f64,green:c.g as f64,blue:c.b as f64,alpha:1.0}.to_linear();
+                        let opaque = |c: Srgba| {
+                            design::SrgbColour {
+                                red: c.r as f64,
+                                green: c.g as f64,
+                                blue: c.b as f64,
+                                alpha: 1.0,
+                            }
+                            .to_linear()
+                        };
                         let bg = design::roles::gamma(base, opaque(fill), fill.a);
                         let ratio = design::roles::ratio(opaque(glyph), bg);
-                        if ratio < 4.5 {floors.push(format!("{scheme:?}/{mode:?}/{style:?}/{name}/{state}: {:?}/{:?} {ratio}", rgba8(glyph), bg.to_srgba8()));}
+                        if ratio < 4.5 {
+                            floors.push(format!(
+                                "{scheme:?}/{mode:?}/{style:?}/{name}/{state}: {:?}/{:?} {ratio}",
+                                rgba8(glyph),
+                                bg.to_srgba8()
+                            ));
+                        }
                     }
                 }
                 for (name, pair) in [
@@ -102,7 +124,11 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
         }
     }
     assert_eq!(checked, before.len());
-    assert_eq!(accepted, changes.len(), "every named old/new pair is exercised");
+    assert_eq!(
+        accepted,
+        changes.len(),
+        "every named old/new pair is exercised"
+    );
     assert!(floors.is_empty(), "DECOR_FLOORS\n{}", floors.join("\n"));
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
