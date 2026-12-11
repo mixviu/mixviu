@@ -31,6 +31,12 @@ try
   verify(not $r.ok and contains($r.stderr, "tools/missing.mix"), "cwd require fallback refused")
   $counts = require("preflight.mix").counts([{file: "a.mix", code: "MIX-E1201", severity: "error", message: "fixture"}, {file: "a.mix", code: "MIX-W2304", severity: "warning", message: "fixture"}])
   verify($counts["a.mix"]["MIX-E1201"] == 1 and $counts["a.mix"]["MIX-W2304"] == 1, "warnings and errors both count")
+  mkdir($tmp .. "/share")
+  run_argv_must(["cp", "-a", "share/scenes", $tmp .. "/share/scenes"])
+  $installer = $tmp .. "/share/scenes/install.mix"
+  write_file($installer, replace(read_file($installer), '"hostd.mix", ', ""))
+  $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $r = $p.scene_smoke(' .. json_encode($mix) .. '); print($r.stderr); exit($r.ok ? 0 : 1)'], {cwd: $tmp, timeout: 20})
+  verify(not $r.ok and contains($r.stdout, "hostd.mix"), "missing installed module fails without source-tree fallback")
   print("preflight controls: " .. $checks .. " passed")
 finally
   remove_dir($tmp)

@@ -8,6 +8,13 @@
 -- service before merging.
 --
 --   mix tools/ci.mix STAGE [--mix PATH]
+--   preflight [--base REF]: cargo-free changed-file checks, using the running
+--   installed Mix. Default base: merge-base(origin/main, HEAD).
+--   mix [--engines DIR] [--base REF]: the Mix tier, including the app host
+--   harness. --engines never builds; DIR also needs noded, settingsd, and the
+--   prebuilt app_mix/paths harnesses (in deps/ or as ci-app-mix-tests and
+--   ci-paths-tests). Selected captures need the capture harness and a
+--   test-support viud. Omit --engines to build the required prerequisites.
 --   --quarantine-dir DIR: caller-owned external record directory; test stage
 --   uses mix.jsonl, workspace.jsonl and portald.jsonl. Never discover via stdout.
 --   STAGE: fmt | env-registry | env | mix-services | mix-hygiene | clippy | viud | foreign | test | mix-lint | mix-lint-baseline | release-mix | all
@@ -32,7 +39,7 @@
 
 $o = getopt(args(), {mix: {arg: true}, engines: {arg: true}, base: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
-  eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|all [--mix PATH] [--dir DIR] [--quarantine-dir DIR]")
+  eprint("usage: mix tools/ci.mix preflight|mix|fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|all [--mix PATH] [--engines DIR] [--base REF] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
 end
 $stage = $o.rest[0]
@@ -116,11 +123,7 @@ fn stage_test($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
   -- `all` adds the external media oracle; GitHub CI runs `test` without it.
   if $stage == "all" then
-    $test_env.MIX_TEST_REQUIRE_FFMPEG = "1"
-    $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
-    run_step([$mix, "tools/opus_test_setup.mix", $vectors])
-    $test_env.MIX_TEST_OPUS_VECTORS = realpath($vectors)
-    run_step([$mix, "tools/media_bench/oracle_test.mix"], $test_env)
+    $test_env = stage_mix_media($mix, $test_env)
   end
   run_step(["cargo", "fetch", "--locked"])
   stage_mix_notices($mix, $test_env)
@@ -143,12 +146,31 @@ fn stage_mix_initial($mix, $abs)
   run_step([$mix, "tools/media_bench/test.mix"])
 end
 
+fn stage_mix_media($mix, $test_env)
+  $test_env.MIX_TEST_REQUIRE_FFMPEG = "1"
+  $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
+  run_step([$mix, "tools/opus_test_setup.mix", $vectors])
+  $test_env.MIX_TEST_OPUS_VECTORS = realpath($vectors)
+  run_step([$mix, "tools/media_bench/oracle_test.mix"], $test_env)
+  return $test_env
+end
+
 fn stage_mix_notices($mix, $test_env)
   run_step([$mix, "tools/third_party_notices.mix", "--check"])
   run_step([$mix, "tools/third_party_notices_test.mix"], $test_env)
 end
 
-fn stage_capture($mix, $test_env)
+fn stage_capture($mix, $test_env, $bin = nil)
+  if $bin != nil then
+    $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: $bin .. "/viud", MIX_TEST_VIU_EXE: $bin .. "/viu"})
+    for $exe in prebuilt_captures($bin)
+      run_step([$exe, "--test-threads=1"], $capture_env)
+      for $filter in ["review_", "placement_", "moved_window_clip"]
+        run_step([$exe, $filter, "--ignored", "--test-threads=1"], $capture_env)
+      end
+    end
+    return
+  end
   -- Only the scoped capture fixtures select an optimised test-hook compositor.
   run_step(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
   $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: realpath("target/release/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")})
@@ -198,6 +220,122 @@ fn stage_mix_services($mix, $bin = nil)
     end
   end
   run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+end
+
+-- The Mix lane uses the same standalone functions as all. Native Rust
+-- hygiene/profile tests remain in all; host_roots is the Mix-side member.
+fn stage_mix($mix)
+  $started = monotonic()
+  if $engines == nil then
+    ensure_mix($mix)
+    run_step(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
+    run_step(["cargo", "build", "--locked", "-p", "viu"])
+    run_step(["cargo", "build", "--locked", "-p", "viud"])
+  end
+  $bin = realpath($engines ?? dirname($mix))
+  if $bin == nil then raise("ENGINES", "engine directory does not exist") end
+  for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
+    if not is_file($bin .. "/" .. $name) or not access($bin .. "/" .. $name, "x") then
+      raise("ENGINES", "missing executable: " .. $bin .. "/" .. $name)
+    end
+  end
+  -- Fail on missing prerequisites before running a potentially long service
+  -- suite. Unknown paths deliberately select capture as well.
+  $capture = mix_selects_headless($o.opts.base)
+  if $engines != nil then
+    $_app = prebuilt_test($bin, "ci-app-mix-tests", "app_mix-*", "every_app_mix_test_runs_with_real_host_bindings")
+    $_paths = prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults")
+    if $capture then $_captures = prebuilt_captures($bin) end
+  end
+  $abs = realpath($mix)
+  $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs,
+    MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd",
+    MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/viud"}
+  run_step([$mix, "tools/host_roots_test.mix"], $test_env)
+  stage_mix_initial($mix, $abs)
+  stage_env()
+  stage_viud_egui_free()
+  stage_foreign($mix, $bin)
+  $test_env = stage_mix_media($mix, $test_env)
+  stage_mix_notices($mix, $test_env)
+  stage_mix_services($mix, $bin)
+  stage_mix_scripts($mix, $test_env, $bin)
+  stage_app_mix($mix, $bin, $test_env)
+  stage_mix_lint($mix)
+  stage_smoke($bin)
+  run_step([$mix, "tools/ci/preflight_test.mix"], $test_env)
+  $without_capture = monotonic() - $started
+  $capture_secs = 0
+  if $capture then
+    $capture_started = monotonic()
+    stage_capture($mix, $test_env, if $engines != nil then $bin else nil end)
+    $capture_secs = monotonic() - $capture_started
+  else
+    print("mix capture: not selected by changed paths")
+  end
+  print("mix: PASS in " .. round(monotonic() - $started, 3) .. "s; without capture " .. round($without_capture, 3) .. "s; capture " .. round($capture_secs, 3) .. "s")
+end
+
+-- Rust harnesses that host Mix scripts are runtime prerequisites too. A
+-- supplied engine directory must carry these helpers (or its warm deps/).
+-- Never invoke cargo to repair an explicit --engines directory.
+fn prebuilt_test($bin, $name, $pattern, $test)
+  if is_file($bin .. "/" .. $name) then return $bin .. "/" .. $name end
+  $found = []
+  for $exe in glob($bin .. "/deps/" .. $pattern)
+    if not is_file($exe) or not access($exe, "x") then continue end
+    $r = run_argv([$exe, "--list"], {timeout: 5})
+    if $r.ok and contains($r.stdout, $test .. ": test") then push($found, $exe) end
+  end
+  if len($found) == 1 then return $found[0] end
+  raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. " (found " .. len($found) .. " matching harnesses in deps/); provision it before --engines")
+end
+
+fn prebuilt_captures($bin)
+  if is_file($bin .. "/ci-capture-tests") then return [$bin .. "/ci-capture-tests"] end
+  $found = []
+  for $exe in glob($bin .. "/deps/capture-*")
+    if is_file($exe) and access($exe, "x") then push($found, $exe) end
+  end
+  if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "; provision ci-capture-tests") end
+  return sort($found)
+end
+
+fn stage_app_mix($mix, $bin, $test_env)
+  $exe = if $engines != nil then
+    prebuilt_test($bin, "ci-app-mix-tests", "app_mix-*", "every_app_mix_test_runs_with_real_host_bindings")
+  else
+    build_test_exe(["-p", "lib-viu", "--test", "app_mix"], "app_mix")
+  end
+  run_step([$exe, "--exact", "every_app_mix_test_runs_with_real_host_bindings", "--nocapture"], $test_env)
+end
+
+fn build_test_exe($selection, $name)
+  $r = run_argv(concat(["cargo", "test", "--locked", "--no-run", "--message-format", "json"], $selection), {timeout: 1800, max_output: 64000000})
+  print($r.stderr)
+  if not $r.ok then raise("BUILD_TEST", "cannot build " .. $name .. ": " .. $r.exit_code) end
+  for $line in lines($r.stdout)
+    if starts_with($line, "{") then
+      $m = json_parse($line)
+      if $m.reason == "compiler-artifact" and $m.executable != nil and $m.target.name == $name then return $m.executable end
+    end
+  end
+  raise("BUILD_TEST", "cargo named no executable for " .. $name)
+end
+
+fn mix_selects_headless($base = nil)
+  $paths = require("ci/preflight.mix").changed_paths($base)
+  $entries = load_data("tools/ci/outside-consumers.conf.mix").entries
+  $outside = require("ci/outside_consumers.mix")
+  $outside.validate_entries($entries, $outside.workspace_names())
+  -- Reuse the consumer graph and its conservative unknown-path rule.
+  $meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], {timeout: 30, max_output: 16000000}))
+  $selection = require("ci/retry_scope.mix").changed_packages($meta, $paths, $entries)
+  if $selection.outside != nil then
+    print("mix capture: selected by unmapped path " .. $selection.outside)
+    return true
+  end
+  return has_key($selection.pkgs, "headless")
 end
 
 -- Both normal binaries and opt-in fault-injection binaries are exercised.
@@ -408,12 +546,15 @@ end
 -- Foreign code (tools/foreign.conf.mix): every C-building crate is in allow,
 -- debt or admitted, the strict mix crates reach allow entries only and no desktop crate,
 -- and the built shell loads no display, GPU, input or audio library (ldd).
-fn stage_foreign($mix)
+fn stage_foreign($mix, $bin = nil)
   ensure_mix($mix)
-  run_step(["cargo", "build", "--locked", "-p", "mixd"])
+  if $bin == nil then
+    run_step(["cargo", "build", "--locked", "-p", "mixd"])
+    $bin = realpath("target/debug")
+  end
   run_step([$mix, "tools/foreign_admission_test.mix", "--cargo"])
   -- Both strict binaries: the gate names each one it scanned and fails on fewer.
-  run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", realpath($mix), "--elf", realpath("target/debug/mixd"), "--min-elf", "2"])
+  run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", realpath($mix), "--elf", $bin .. "/mixd", "--min-elf", "2"])
 end
 
 fn stage_mix_lint($mix)
@@ -598,7 +739,11 @@ fn paths_test_exe()
   return $exe
 end
 
-fn stage_smoke()
+fn stage_smoke($bin = nil)
+  if $bin != nil then
+    stage_prebuilt_smoke($bin)
+    return
+  end
   $dir = "target/stage-smoke"
   $exe = paths_test_exe()
   try
@@ -617,7 +762,32 @@ fn stage_smoke()
   end
 end
 
-if $stage == "preflight" then
+fn stage_prebuilt_smoke($bin)
+  $exe = if $engines != nil then prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults") else paths_test_exe() end
+  $dir = "target/stage-smoke"
+  $prefix = stage_dir($dir)
+  if exists($prefix) then raise("STAGE_SMOKE", "stage already exists: " .. $dir) end
+  mkdir($prefix .. "/bin", {parents: true})
+  write_file($prefix .. "/.mix-stage", "")
+  try
+    for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
+      run_argv_must(["cp", "--", $bin .. "/" .. $name, $prefix .. "/bin/" .. $name])
+    end
+    $commit = json_parse(run_argv_must([$prefix .. "/bin/mix", "--version", "--json"], {clear_env: true})).git_sha_full
+    require("env_mx.mix").write($prefix .. "/env.mx", "etc/env.conf.mix", $commit)
+    run_argv_must(["cp", "--", $exe, $prefix .. "/bin/paths-smoke"])
+    $r = run_argv([$prefix .. "/bin/paths-smoke", "--exact", "env_tests::staged_install_resolves_installed_defaults"], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $commit}, timeout: 30})
+    print($r.stdout .. $r.stderr)
+    if not $r.ok or not contains($r.stdout, "test result: ok. 1 passed") then raise("STAGE_SMOKE", "staged binary did not resolve installed defaults") end
+    print("stage-smoke: staged binary resolved its installed defaults")
+  finally
+    remove_dir($prefix)
+  end
+end
+
+if $stage == "mix" then
+  stage_mix($mix)
+elif $stage == "preflight" then
   exit(require("ci/preflight.mix").check($mix, $o.opts.base) ? 0 : 1)
 elif $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
