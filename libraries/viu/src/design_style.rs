@@ -23,7 +23,10 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 #[cfg(test)]
 mod s7_preflight {
     use super::*;
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../toolkit/src/s7_visual_tests.rs"));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../toolkit/src/s7_visual_tests.rs"
+    ));
 
     #[test]
     fn s7_role_look_equality_preflight() {
@@ -38,10 +41,19 @@ mod s7_preflight {
                 .unwrap();
                 let mut snapshot = visual_colours(&current.style.visuals);
                 for (key, value) in &current.colours {
-                    let drawn = if key == "row_selected" { current.style.visuals.panel_fill.blend(*value) } else { *value };
+                    let drawn = if key == "row_selected" {
+                        current.style.visuals.panel_fill.blend(*value)
+                    } else {
+                        *value
+                    };
                     snapshot.insert(format!("palette.{key}"), drawn.to_array());
                 }
-                println!("S7_BEFORE viu {}/{} {}", scheme.name(), mode.name(), serde_json::to_string(&snapshot).unwrap());
+                println!(
+                    "S7_BEFORE viu {}/{} {}",
+                    scheme.name(),
+                    mode.name(),
+                    serde_json::to_string(&snapshot).unwrap()
+                );
                 let theme = toolkit::Theme::for_context(DesignContext {
                     scheme,
                     mode,
@@ -58,14 +70,36 @@ mod s7_preflight {
                     Some(accent),
                 )
                 .unwrap();
-                for name in ["icon", "menu_highlight", "menu_highlight_text", "primary_text", "caption_close_text"] {
+                for name in [
+                    "icon",
+                    "menu_highlight",
+                    "menu_highlight_text",
+                    "primary_text",
+                    "caption_close_text",
+                ] {
                     let before = current.colours[name];
-                    let matches: Vec<_> = roles.values.iter().filter(|(_, r)| colour(r.colour) == before).map(|(name, _)| *name).collect();
-                    println!("S7_VIU_ALIAS {scheme:?}/{mode:?} {name}={:?} matches={matches:?}", before.to_srgba_unmultiplied());
+                    let matches: Vec<_> = roles
+                        .values
+                        .iter()
+                        .filter(|(_, r)| colour(r.colour) == before)
+                        .map(|(name, _)| *name)
+                        .collect();
+                    println!(
+                        "S7_VIU_ALIAS {scheme:?}/{mode:?} {name}={:?} matches={matches:?}",
+                        before.to_srgba_unmultiplied()
+                    );
                 }
                 let before = current.style.visuals.widgets.inactive.bg_fill;
-                let matches: Vec<_> = roles.values.iter().filter(|(_, r)| colour(r.colour) == before).map(|(name, _)| *name).collect();
-                println!("S7_VIU_ALIAS {scheme:?}/{mode:?} Visuals.inactive.fill={:?} matches={matches:?}", before.to_srgba_unmultiplied());
+                let matches: Vec<_> = roles
+                    .values
+                    .iter()
+                    .filter(|(_, r)| colour(r.colour) == before)
+                    .map(|(name, _)| *name)
+                    .collect();
+                println!(
+                    "S7_VIU_ALIAS {scheme:?}/{mode:?} Visuals.inactive.fill={:?} matches={matches:?}",
+                    before.to_srgba_unmultiplied()
+                );
                 for (legacy, role) in [
                     ("surface.background", "surface"),
                     ("surface.foreground", "ink"),
