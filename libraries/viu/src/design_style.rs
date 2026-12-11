@@ -124,6 +124,11 @@ mod s7_preflight {
                 }
                 let before = current.style.visuals.selection.stroke.color;
                 let after = colour(roles.colour("selected.ink").unwrap());
+                if let Some((old, new)) = selected_ink_exception(scheme, mode) {
+                    assert_eq!(before.to_array(), old);
+                    assert_eq!(after.to_array(), new);
+                    continue;
+                }
                 if before != after {
                     differences.push(format!(
                         "{scheme:?}/{mode:?} Visuals.selection.stroke.color -> selected.ink: {:?} -> {:?}",

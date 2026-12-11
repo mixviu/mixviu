@@ -49,3 +49,19 @@ fn visual_colours(v: &egui::Visuals) -> std::collections::BTreeMap<String, [u8; 
     }
     values
 }
+
+// Fourth ruling: the only normal-contrast selected-ink changes.
+fn selected_ink_exception(scheme: design::Scheme, mode: design::Mode) -> Option<([u8; 4], [u8; 4])> {
+    use design::{Scheme::*, Mode::*};
+    let (old, new) = match (scheme, mode) {
+        (Ocean, Light) => (0x006f87, 0x00657b),
+        (Ocean, Dark) => (0x3dbfe2, 0x4ec4e4),
+        (Crimson, Light) => (0xa10a69, 0x960c62),
+        (Forest, Light) => (0x1d7339, 0x1a6a34),
+        (Forest, Dark) => (0x63b376, 0x81c290),
+        (Sunset, Dark) => (0xee8266, 0xf29982),
+        _ => return None,
+    };
+    let bytes = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
+    Some((bytes(old), bytes(new)))
+}

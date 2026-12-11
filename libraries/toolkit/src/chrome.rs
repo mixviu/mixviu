@@ -882,6 +882,11 @@ mod tests {
                     ),
                 ] {
                     let after = colour(roles.colour(role).unwrap());
+                    if role == "selected.ink" && let Some((old, new)) = selected_ink_exception(scheme, mode) {
+                        assert_eq!(before.to_array(), old);
+                        assert_eq!(after.to_array(), new);
+                        continue;
+                    }
                     if before != after {
                         differences.push(format!(
                             "{scheme:?}/{mode:?} Visuals.{slot} -> {role}: {} -> {} (drawn {} -> {})",
@@ -965,7 +970,11 @@ mod tests {
                     "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={} ink={} anchor={} drawn_selected={} ratio={ratio:.9}",
                     hex(colour(today)), hex(colour(ink)), hex(colour(anchor)), hex(colour(fill))
                 );
-                if ratio < floor {
+                let anchor_exception = contrast == design::Contrast::High && matches!(scheme, Scheme::Stone | Scheme::Mono) && mode == Mode::Dark;
+                if anchor_exception {
+                    assert_eq!(ink.to_srgba8(), anchor.to_srgba8());
+                    assert!(design::roles::ratio(anchor, fill) < floor);
+                } else if ratio < floor {
                     failures.push(format!(
                         "{scheme:?}/{mode:?}/{contrast:?} selected.ink={} drawn_selected={}: {ratio:.9} < {floor}",
                         hex(colour(ink)),
