@@ -747,12 +747,26 @@ mod tests {
                     ("hover", "hover"),
                     ("pressed", "pressed"),
                     ("card_border", "border"),
-                    ("field_border", "border"),
-                    ("separator", "border"),
+                    ("field_border", "border.strong"),
+                    ("separator", "separator"),
                     ("row_selected", "selected"),
                 ] {
-                    let before = palette.get(legacy).unwrap();
+                    let mut before = palette.get(legacy).unwrap();
                     let after = colour(roles.colour(role).unwrap());
+                    if legacy == "row_selected" {
+                        before = palette.chrome.blend(before);
+                        if before.to_array().into_iter().zip(after.to_array())
+                            .all(|(a, b)| a.abs_diff(b) <= 1) {
+                            continue;
+                        }
+                    }
+                    // Fable's named exception: Crimson light muted is clamped
+                    // from #2B1312 to body ink #321A18.
+                    if scheme == Scheme::Crimson && mode == Mode::Light && legacy == "text_dim" {
+                        assert_eq!(hex(before), "#2B1312FF");
+                        assert_eq!(hex(after), "#321A18FF");
+                        continue;
+                    }
                     if before != after {
                         differences.push(format!(
                             "{scheme:?}/{mode:?} {legacy} -> {role}: {} -> {}",

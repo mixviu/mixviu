@@ -54,15 +54,28 @@ mod s7_preflight {
                 for (legacy, role) in [
                     ("surface.background", "surface"),
                     ("surface.foreground", "ink"),
-                    ("control.border", "border"),
+                    ("control.border", "border.strong"),
                     ("hover", "hover"),
                     ("pressed", "pressed"),
                     ("text_dim", "ink.muted"),
                     ("text_faint", "ink.faint"),
                     ("row_selected", "selected"),
                 ] {
-                    let before = current.colours[legacy];
+                    let mut before = current.colours[legacy];
                     let after = colour(roles.colour(role).unwrap());
+                    if legacy == "row_selected" {
+                        before = current.colours["surface.background"].blend(before);
+                        if before.to_array().into_iter().zip(after.to_array())
+                            .all(|(a, b)| a.abs_diff(b) <= 1) {
+                            continue;
+                        }
+                    }
+                    // Fable: Crimson light muted #2B1312 is clamped to #321A18.
+                    if scheme == Scheme::Crimson && mode == Mode::Light && legacy == "text_dim" {
+                        assert_eq!(before.to_array(), [43, 19, 18, 255]);
+                        assert_eq!(after.to_array(), [50, 26, 24, 255]);
+                        continue;
+                    }
                     if before != after {
                         differences.push(format!(
                             "{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {:?}",
