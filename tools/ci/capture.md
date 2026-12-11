@@ -42,7 +42,7 @@ Each fixture compositor uses a PID/label root beneath that shard's TMPDIR,
 so its fixed socket basename is private. Bus owners use fresh temporary
 roots, private Unix sockets and TCP port 0. Shards share engine files and the
 render device, never a compositor or Bus. Socket ancestors are 0711, as the
-native broker requires traversal; HOME, XDG state, compositor roots and Bus
-configuration/state remain 0700. The fixture helper also follows that existing
-ingress contract in `all`. `all` stays serial until concurrent
+native broker requires traversal; the lane's HOME, XDG state and compositor
+roots remain 0700. Existing fixture helpers keep their original permissions
+and native ingress contract. `all` stays serial until concurrent
 measurement evidence justifies a separate change.
