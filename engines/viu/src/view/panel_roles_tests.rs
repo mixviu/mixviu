@@ -245,7 +245,7 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
             let before = toolkit::Theme::from_source_in(
                 "frozen-house-panel",
                 include_str!(
-                    "../../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+                    "../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
                 ),
                 design::DesignContext {
                     scheme,
