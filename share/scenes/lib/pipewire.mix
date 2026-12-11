@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- One graph, normalised to the volume model's device/channel records.
+fn lists($graph)
+  $out={info:{},sinks:[],sources:[],sink_inputs:[]}
+  if type($graph)!="list" then return $out end
+  $links={}
+  for $o in $graph
+    if type($o)!="map" then continue end
+    if $o.type=="PipeWire:Interface:Link" then
+      $i=$o.info ?? {}
+      if $i["output-node-id"]!=nil then $links[to_string($i["output-node-id"])]=$i["input-node-id"] end
+    end
+    if $o.type=="PipeWire:Interface:Metadata" and (($o.props ?? {})["metadata.name"] ?? "")=="default" then
+      for $entry in $o.metadata ?? []
+        $v=$entry.value
+        if type($v)=="string" then try $v=json_parse($v) catch $m $v={} end end
+        if type($v)!="map" then continue end
+        if $entry.key=="default.audio.sink" then $out.info.default_sink_name=$v.name end
+        if $entry.key=="default.audio.source" then $out.info.default_source_name=$v.name end
+      end
+    end
+  end
+  for $o in $graph
+    if type($o)!="map" or $o.type!="PipeWire:Interface:Node" or type($o.info)!="map" then continue end
+    $p=$o.info.props ?? {}; $class=$p["media.class"] ?? ""
+    $key=if $class=="Audio/Sink" then "sinks" elif contains(["Audio/Source","Audio/Source/Virtual"],$class) then "sources" elif $class=="Stream/Output/Audio" then "sink_inputs" else nil end
+    if $key==nil then continue end
+    $control={}
+    for $props in ($o.info.params ?? {}).Props ?? []
+      if $props.channelVolumes!=nil or $props.volume!=nil or $props.mute!=nil then $control=merge($control,$props) end
+    end
+    $channels=$control.channelVolumes ?? (if $control.volume!=nil then [$control.volume] else [] end)
+    $volume={}
+    for $i=0 to len($channels)-1
+      if type($channels[$i])=="number" then
+        -- wpctl and Pulse use cubic perceptual volume; SPA stores amplitude.
+        $volume[to_string($i)]={value:pow(max(0,$channels[$i]),1/3)*65536}
+      end
+    end
+    $row={index:$o.id,name:$p["node.name"] ?? "",description:$p["node.description"] ?? $p["node.nick"] ?? "",properties:$p,
+      mute:$control.mute ?? false,volume:$volume,sink:$links[to_string($o.id)]}
+    $out[$key]=concat($out[$key],[$row])
+  end
+  return $out
+end
+
+-- Resolve only against this snapshot. A numeric-looking device name is a
+-- name to match, never an id supplied by a caller.
+fn target($snap,$kind,$key)
+  if not ($snap.ok ?? false) then return nil end
+  $rows=if $kind=="in" then $snap.sources elif $kind=="stream" then $snap.streams else $snap.sinks end
+  $found=filter($rows ?? [],fn($d)=if $kind=="stream" then to_string($d.index)==to_string($key) else $d.name==$key end)
+  if len($found)!=1 then return nil end
+  return to_string($found[0].index)
+end
+
+-- The panel's existing logical write vocabulary stays at its fixture
+-- boundary; only wpctl argv crosses the process edge.
+fn command($snap,$argv)
+  $op=$argv[0]; $kind=if contains($op,"sink-input") then "stream" elif contains($op,"source") then "in" else "out" end
+  $id=target($snap,$kind,$argv[1])
+  if $id==nil then return [] end
+  if starts_with($op,"set-default-") then return ["wpctl","set-default",$id] end
+  if ends_with($op,"-volume") then return ["wpctl","set-volume","--limit","1.5",$id,$argv[2]] end
+  if ends_with($op,"-mute") then return ["wpctl","set-mute",$id,$argv[2]] end
+  return []
+end

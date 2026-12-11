@@ -1,4 +1,21 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The installed layout puts this source vhosts/ tree at <prefix>/vhosts/shared.
+-- Stage that mapping for every shared include, including nested widget includes,
+-- and re-run with the same interpreter: MIX_PREFIX is read at process startup.
+if not contains(args(), "--test-prefix") then
+  $prefix = trim(run_argv_must(["mktemp", "-d", path_join(env("TMPDIR", "/tmp"), "webd-test-prefix-XXXXXXXX")]))
+  try
+    mkdir($prefix .. "/vhosts")
+    symlink(dirname(dirname(script_path())), $prefix .. "/vhosts/shared")
+    $r = run_argv([realpath("/proc/self/exe"), script_path(), "--test-prefix"], {
+      env: {MIX_PREFIX: $prefix}, timeout: 120, stdout: "inherit", stderr: "inherit"
+    })
+  finally
+    remove_dir($prefix)
+  end
+  exit($r.exit_code ?? 1)
+end
+
 -- lint: ignore MIX-W2401
 include "../lib/lib.mix"
 include "h_pim_mail.mix"

@@ -495,12 +495,19 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision) = {
+        let (content, look, look_revision, fully_visible) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
                 state.look.clone(),
                 state.look_revision,
+                state
+                    .panels
+                    .get(&(output.clone(), self.edge.clone()))
+                    .is_some_and(|panel| {
+                        let snap = panel.snapshot();
+                        snap.mapped && snap.visible_fraction == 1.0
+                    }),
             )
         };
         let Some((name, content)) = content else {
@@ -526,7 +533,24 @@ impl LayerProgram for Program {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        entry.1.show(ui, &mut messages);
+        let (content_rect, border_rect) = crate::panels::inner_edge(&self.edge, ui.max_rect());
+        let theme = entry.1.theme();
+        // The strip belongs to the layer surface, so it shares the panel's
+        // offset and lifetime. During motion it remains plain panel surface.
+        let strip = if fully_visible {
+            design::roles::window_border(theme.dictionary(), theme.mode())
+        } else {
+            design::surface::shared(&theme.dictionary().colours, theme.mode()).1
+        };
+        let [r, g, b, a] = strip.to_srgba8();
+        ui.painter().rect_filled(
+            border_rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a),
+        );
+        let mut content_ui = ui.new_child(egui::UiBuilder::new().max_rect(content_rect));
+        content_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
+        entry.1.show(&mut content_ui, &mut messages);
         if let Some(error) = self.state.lock().unwrap().errors.get(&name)
             && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
         {

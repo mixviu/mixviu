@@ -51,6 +51,12 @@ on calc.press
   try $a=$event.args ?? {};$actions.check_fields($a,["key"]);$state.calc=$core.press($state.calc,$a.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
+on calc.equals.hover
+  $state.hovered="equals";publish_calc()
+end
+on calc.equals.leave
+  $state.hovered=nil;publish_calc()
+end
 on calc.key
   if not $state.help_open then
   $id=substr($event.args.node,4);$key=$core.key_value($id)

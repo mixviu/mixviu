@@ -70,7 +70,6 @@ foreign: {
     "libseat-sys": {kind: "system", via: "smithay session", exit: "none planned: OS interface"},
     "khronos-egl": {kind: "system", via: "wgpu-hal GLES", exit: "none planned: GPU driver interface"},
     "x11-dl": {kind: "system", via: "winit X11 backend", exit: "disable winit's x11 feature"},
-    "libpulse-sys": {kind: "system", via: "drivers (audio)", exit: "PipeWire only"}
   },
   -- Crates that always declare a native helper but compile no foreign code
   -- when this feature is on (their build script skips it).

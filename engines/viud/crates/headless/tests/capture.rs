@@ -38,6 +38,70 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("outline-focus-authority");
+    let mut process = process::spawn_size("outline-focus-authority", &bus.url, "1280x720");
+    let mut a = Pattern::named(connect(&mut process), "outline-a", false);
+    let mut b = Pattern::named(connect(&mut process), "outline-b", false);
+    a.wait_callback(0);
+    b.wait_callback(0);
+    a.allow_resize();
+    b.allow_resize();
+    bus.ready();
+    let ar = bus.window_for("outline-a", &mut [&mut a, &mut b]);
+    let br = bus.window_for("outline-b", &mut [&mut a, &mut b]);
+    for (row, x) in [(&ar, 100), (&br, 500)] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":x,"y":100,"width":500,"height":400})),
+        );
+    }
+    pump_patterns(&mut [&mut a, &mut b]);
+    let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
+    let rgb = |c: decor::layout::Srgba| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+    let full = rgb(theme.palette.window_border);
+    let inactive = rgb(theme.palette.window_border_inactive);
+    assert_ne!(full, inactive);
+    for row in [&ar, &br, &ar] {
+        bus.call("comp.window.focus", target(row));
+        pump_patterns(&mut [&mut a, &mut b]);
+        for other in [&ar, &br] {
+            fullscreen_security::authority_fixture(
+                &process,
+                &mut a,
+                json!({"id":other["id"],"outline_activation":other["id"] != row["id"]}),
+            );
+        }
+        let state = bus.call("comp.windows.list", json!({}));
+        let focused = state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["focused"] == true)
+            .unwrap();
+        assert_eq!(focused["id"], row["id"]);
+        let (width, _, pixels) = ppm(&bus, &process, "outline-focus", None);
+        for (window, x) in [(&ar, 100usize), (&br, 999usize)] {
+            let expected = if window["id"] == focused["id"] {
+                full
+            } else {
+                inactive
+            };
+            assert_eq!(
+                &pixels[(250 * width + x) * 3..][..3],
+                expected,
+                "recorded focus {} window {}",
+                focused["id"],
+                window["id"]
+            );
+        }
+    }
+}
+
+#[test]
 fn capture_admission_native_and_tcp() {
     if !process::record_available() {
         return;
@@ -257,7 +321,9 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
         pixels[(y * w + x) * 3..][..3].try_into().unwrap()
     };
-    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    // #549: the clipped-away corner exposes the new soft shadow over the
+    // [18,20,25] backdrop, not an opaque square client pixel.
+    assert_eq!(at(&pixels, x, y), [15, 17, 21]);
     assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
     client.allow_resize();
     bus.call("comp.window.maximize", target(&row));
@@ -453,16 +519,7 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
-    if name == "noded" {
-        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
-    }
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(name)
+    test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"))
 }
 
 struct Bus {
@@ -3780,11 +3837,30 @@ fn hidden_window_thumbnail(minimised: bool) {
     ));
     let reply = bus.call("comp.capture.frame", args);
     assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
-    assert_eq!(
-        fs::read(path).unwrap(),
-        expected,
-        "must preserve the last client frame"
-    );
+    let actual = fs::read(path).unwrap();
+    let actual_pixels = actual.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    assert_eq!(actual.len(), expected.len());
+    // #549: losing focus changes the compositor border/shadow, even when the
+    // retained client buffer is unchanged. For this bounded preview these occupy the outer
+    // eight pixels; require exact equality throughout the client interior.
+    let dimensions: Vec<usize> =
+        std::str::from_utf8(expected.splitn(4, |b| *b == b'\n').nth(1).unwrap())
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+    let (width, height) = (dimensions[0], dimensions[1]);
+    assert!(width > 16 && height > 16);
+    for y in 8..height - 8 {
+        for x in 8..width - 8 {
+            let i = (y * width + x) * 3;
+            assert_eq!(
+                &actual_pixels[i..i + 3],
+                &pixels[i..i + 3],
+                "must preserve the last client frame at {x},{y}"
+            );
+        }
+    }
     pump_patterns(&mut [&mut pattern]);
     let callbacks = pattern.state.callbacks;
     pattern.commit(false);
@@ -5123,13 +5199,27 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
         thread::sleep(Duration::from_millis(5));
     }
     let buttons = pattern.state.pointer_buttons;
-    let callbacks = pattern.state.callbacks;
     let refused = bus.call_rc(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
         10,
     );
     assert_eq!(refused["error"], "no_pointer_target");
+    // The trickle timer may have been armed before this observation window.
+    // Fence one actual hidden callback before measuring a fresh request, as
+    // the fractional hidden-window fixtures do. Keep the strict 1 Hz bound.
+    let before_trickle = pattern.state.callbacks;
+    pattern.commit(true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pattern.state.callbacks == before_trickle {
+        pattern.pump();
+        assert!(
+            Instant::now() < deadline,
+            "hidden trickle callback deadline"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let callbacks = pattern.state.callbacks;
     let hidden_commit = Instant::now();
     pattern.commit(true);
     let blank = capture("hidden");

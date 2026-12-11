@@ -1,0 +1,93 @@
+[
+  [
+    "Email/query",
+    {
+      "accountId": "ue150411c",
+      "canCalculateChanges": true,
+      "ids": [
+        "Ma783e5cdf5f2deffbc97930a",
+        "M9bd17497e2a99cb345fc1d0a"
+      ],
+      "position": 0,
+      "queryState": "09aa9a075588-780599:0",
+      "total": 115
+    },
+    "0"
+  ],
+  [
+    "Email/get",
+    {
+      "accountId": "ue150411c",
+      "list": [
+        {
+          "id": "Ma783e5cdf5f2deffbc97930a",
+          "threadId": "T36703c2cfe9bd5ed"
+        },
+        {
+          "id": "M9bd17497e2a99cb345fc1d0a",
+          "threadId": "T0a22ad76e9c097a1"
+        }
+      ],
+      "notFound": [],
+      "state": "780599"
+    },
+    "1"
+  ],
+  [
+    "Thread/get",
+    {
+      "accountId": "ue150411c",
+      "list": [
+        {
+          "emailIds": [
+            "Ma783e5cdf5f2deffbc97930a"
+          ],
+          "id": "T36703c2cfe9bd5ed"
+        },
+        {
+          "emailIds": [
+            "M3b568670a63e5d100f518fa5",
+            "M9bd17497e2a99cb345fc1d0a"
+          ],
+          "id": "T0a22ad76e9c097a1"
+        }
+      ],
+      "notFound": [],
+      "state": "22a8728b"
+    },
+    "2"
+  ],
+  [
+    "Email/get",
+    {
+      "accountId": "ue150411c",
+      "list": [
+        {
+          "from": [
+            {
+              "email": "jdoe@example.com",
+              "name": "Jane Doe"
+            }
+          ],
+          "hasAttachment": true,
+          "id": "Ma783e5cdf5f2deffbc97930a",
+          "keywords": {
+            "$flagged": true,
+            "$seen": true
+          },
+          "mailboxIds": {
+            "fb666a55": true
+          },
+          "preview": "As you may be aware, we are required to prepare a presentation where we wow a panel of 5 random members of the public, on or before 30 June each year.  We have drafted...",
+          "receivedAt": "2018-06-27T00:20:35Z",
+          "size": 175047,
+          "subject": "The Big Reveal",
+          "threadId": "T36703c2cfe9bd5ed"
+        }
+      ],
+      "notFound": [],
+      "state": "780599"
+    },
+    "3"
+  ]
+]
