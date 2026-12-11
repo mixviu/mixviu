@@ -1982,6 +1982,60 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
 }
 
 #[test]
+fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
+    let mut scene = SceneUi::new(content(&scroll_column_source(100.0), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    let draw = |scene: &mut SceneUi, events| {
+        let mut messages = Vec::new();
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            scene.show(ui, &mut messages);
+        }).drop_without_applying_deltas();
+        messages
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    draw(&mut scene, vec![]);
+    let area = scene.layout.lists["pane"].clone();
+    let style = toolkit::style::scroll_style(&scene.theme().style());
+    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false), egui::Color32::WHITE);
+    let start = bar.thumb.center();
+    draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
+    assert!(draw(&mut scene, vec![button(start, true)]).is_empty());
+    let scale = area.max_scroll() / (area.rect.height() - bar.thumb.height());
+    for step in 1..=6 {
+        let at = start + egui::vec2(0.0, step as f32 * 3.0);
+        assert!(draw(&mut scene, vec![egui::Event::PointerMoved(at)]).is_empty());
+        assert!((scene.scrolled("pane") - step as f32 * 3.0 * scale).abs() < 0.01);
+    }
+    assert!(draw(&mut scene, vec![]).is_empty());
+    assert!((scene.scrolled("pane") - 18.0 * scale).abs() < 0.01);
+    assert!(draw(&mut scene, vec![button(start + egui::vec2(0.0, 18.0), false)]).is_empty());
+
+    // A track click over the second row jumps without selecting that row.
+    scene.scroll.insert("pane".into(), 0.0);
+    draw(&mut scene, vec![]);
+    let track = egui::pos2(start.x, area.rect.bottom() - 2.0);
+    draw(&mut scene, vec![egui::Event::PointerMoved(track)]);
+    assert!(draw(&mut scene, vec![button(track, true)]).is_empty());
+    assert!(draw(&mut scene, vec![button(track, false)]).is_empty());
+    assert_eq!(scene.scrolled("pane"), area.max_scroll());
+
+    scene.scroll.insert("pane".into(), 0.0);
+    draw(&mut scene, vec![]);
+    let row = area.rect.min + egui::vec2(20.0, 20.0);
+    draw(&mut scene, vec![egui::Event::PointerMoved(row)]);
+    draw(&mut scene, vec![button(row, true)]);
+    let messages = draw(&mut scene, vec![button(row, false)]);
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(&messages[0], SceneMessage::Click(_)));
+}
+
+#[test]
 fn scene_scroll_bars_follow_design_tokens_in_both_styles_and_all_states() {
     use design::StyleValueSource::{Name, Number};
     for mode in ["solid", "thin"] {
