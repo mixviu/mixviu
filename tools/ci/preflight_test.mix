@@ -29,6 +29,18 @@ try
   write_file($tmp .. "/missing.mix", "print(1)\n")
   $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $p.require_closure()'], {cwd: $tmp, timeout: 5})
   verify(not $r.ok and contains($r.stderr, "tools/missing.mix"), "cwd require fallback refused")
+  mkdir($tmp .. "/tools/ci")
+  write_file($tmp .. "/tools/ci/preflight.mix", "")
+  write_file($tmp .. "/tools/ci.mix", 'require("ci/cycle.mix")' .. "\n")
+  write_file($tmp .. "/tools/ci/cycle.mix", 'require("../ci.mix")' .. "\n")
+  $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $p.require_closure()'], {cwd: $tmp, timeout: 2})
+  verify($r.ok, "require closure terminates relative-path cycles")
+  $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $p.require_closure(' .. json_encode($tmp .. "/tools") .. ')'], {cwd: $tmp, timeout: 2})
+  verify($r.ok, "trusted require closure accepts an explicit tools directory")
+  run_argv_must(["cp", "-a", dirname(dirname($library)), $tmp .. "/trusted-tools"])
+  write_file($tmp .. "/trusted-tools/ci.mix", 'print("TRUSTED_REGISTRY_DRIVER"); exit(1)' .. "\n")
+  $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); exit($p.check(' .. json_encode($mix) .. ', "HEAD", ' .. json_encode($tmp .. "/trusted-tools/ci.mix") .. ') ? 0 : 1)'], {timeout: 10})
+  verify(not $r.ok and contains($r.stdout, "TRUSTED_REGISTRY_DRIVER"), "registry dispatch stays beside the trusted driver")
   $counts = require("preflight.mix").counts([{file: "a.mix", code: "MIX-E1201", severity: "error", message: "fixture"}, {file: "a.mix", code: "MIX-W2304", severity: "warning", message: "fixture"}])
   verify($counts["a.mix"]["MIX-E1201"] == 1 and $counts["a.mix"]["MIX-W2304"] == 1, "warnings and errors both count")
   mkdir($tmp .. "/share")
@@ -40,4 +52,7 @@ try
   print("preflight controls: " .. $checks .. " passed")
 finally
   remove_dir($tmp)
+end
+if contains(args(), "--check-head") then
+  print(run_argv_must([$mix, "tools/ci.mix", "preflight"], {timeout: 60}))
 end

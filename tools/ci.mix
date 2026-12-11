@@ -30,8 +30,8 @@
 -- MixViu has four engines: mix, mixd, viu, viud. The `mix` package is built and tested apart from the
 -- rest of the workspace: the workspace build would unify features and ship
 -- a service-profile mix, which its compile guard refuses.
--- Mix-level tests run with the mix built from this tree (--mix, default
--- target/debug/mix, built on demand), never an installed mix.
+-- Tests normally use the tree's mix (--mix, default target/debug/mix, built
+-- on demand). The mix stage can explicitly reuse an installed engine set.
 -- mix-lint is a ratchet: diagnostics may only shrink against
 -- tools/ci/mix-lint-baseline.json. Regenerate it only in a PR that fixes lint.
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
@@ -49,10 +49,11 @@ if $stage == "preflight" then $mix = $o.opts.mix ?? which("mix") end
 if $engines != nil and $stage != "mix" then raise("USAGE", "--engines is only valid with the mix stage") end
 if $o.opts.base != nil and not contains(["preflight", "mix"], $stage) then raise("USAGE", "--base is only valid with preflight or mix") end
 $baseline_path = "tools/ci/mix-lint-baseline.json"
+$engine_env = {}
 
 fn run_step($argv, $env = {})
   print("::group::" + join($argv, " "))
-  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: $env})
+  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: merge($engine_env, $env)})
   print("::endgroup::")
   if $r.exit_code != 0 then
     print("::error::step failed (rc " + to_string($r.exit_code ?? 124) + "): " + join($argv, " "))
@@ -209,9 +210,9 @@ fn stage_mix_services($mix, $bin = nil)
   ensure_mix($mix)
   if $bin == nil then
     run_step(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
-  -- noded and settingsd are where that build put them: the workspace target
-  -- directory's dev-profile output, not wherever --mix happens to live.
-  $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
+    -- noded and settingsd are where that build put them: the workspace target
+    -- directory's dev-profile output, not wherever --mix happens to live.
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
     $bin = $meta.target_directory .. "/debug"
   end
   for $exe in ["noded", "settingsd"]
@@ -220,12 +221,17 @@ fn stage_mix_services($mix, $bin = nil)
       exit(1)
     end
   end
-  run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+  if $stage == "mix" then
+    run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin, "--keep-going"])
+  else
+    run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+  end
 end
 
 -- The Mix lane uses the same standalone functions as all. Native Rust
 -- hygiene/profile tests remain in all; host_roots is the Mix-side member.
 fn stage_mix($mix)
+  global $engine_env
   $started = monotonic()
   if $engines == nil then
     ensure_mix($mix)
@@ -252,6 +258,7 @@ fn stage_mix($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs,
     MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd",
     MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/viud"}
+  $engine_env = $test_env
   run_step([$mix, "tools/host_roots_test.mix"], $test_env)
   stage_mix_initial($mix, $abs)
   stage_env()
@@ -281,7 +288,10 @@ end
 -- supplied engine directory must carry these helpers (or its warm deps/).
 -- Never invoke cargo to repair an explicit --engines directory.
 fn prebuilt_test($bin, $name, $pattern, $test)
-  if is_file($bin .. "/" .. $name) then return $bin .. "/" .. $name end
+  if is_file($bin .. "/" .. $name) then
+    require_test_harness($bin .. "/" .. $name, [$test .. ": test"])
+    return $bin .. "/" .. $name
+  end
   $found = []
   for $exe in glob($bin .. "/deps/" .. $pattern)
     if not is_file($exe) or not access($exe, "x") then continue end
@@ -292,13 +302,27 @@ fn prebuilt_test($bin, $name, $pattern, $test)
   raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. " (found " .. len($found) .. " matching harnesses in deps/); provision it before --engines")
 end
 
+fn require_test_harness($exe, $markers)
+  if not access($exe, "x") then raise("ENGINES", "test helper is not executable: " .. $exe) end
+  $r = run_argv([$exe, "--list"], {timeout: 5})
+  for $marker in $markers
+    if not $r.ok or not contains($r.stdout, $marker) then
+      raise("ENGINES", $exe .. ": missing test contract " .. $marker)
+    end
+  end
+end
+
 fn prebuilt_captures($bin)
-  if is_file($bin .. "/ci-capture-tests") then return [$bin .. "/ci-capture-tests"] end
+  if is_file($bin .. "/ci-capture-tests") then
+    require_test_harness($bin .. "/ci-capture-tests", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
+    return [$bin .. "/ci-capture-tests"]
+  end
   $found = []
   for $exe in glob($bin .. "/deps/capture-*")
     if is_file($exe) and access($exe, "x") then push($found, $exe) end
   end
   if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "; provision ci-capture-tests") end
+  require_test_harness($found[0], ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
   return sort($found)
 end
 
@@ -741,14 +765,14 @@ fn paths_test_exe()
 end
 
 fn stage_smoke($bin = nil)
-  if $bin != nil then
-    stage_prebuilt_smoke($bin)
-    return
-  end
   $dir = "target/stage-smoke"
-  $exe = paths_test_exe()
+  $exe = if $bin != nil and $engines != nil then
+    prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults")
+  else
+    paths_test_exe()
+  end
   try
-    $s = stage_install($dir)
+    $s = if $bin == nil then stage_install($dir) else stage_prebuilt_install($bin, $dir) end
     run_argv_must(["cp", "--", $exe, $s.prefix .. "/bin/paths-smoke"])
     $test = "env_tests::staged_install_resolves_installed_defaults"
     $r = run_argv([$s.prefix .. "/bin/paths-smoke", "--exact", $test], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $s.commit}, timeout: 300})
@@ -763,33 +787,26 @@ fn stage_smoke($bin = nil)
   end
 end
 
-fn stage_prebuilt_smoke($bin)
-  $exe = if $engines != nil then prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults") else paths_test_exe() end
-  $dir = "target/stage-smoke"
+fn stage_prebuilt_install($bin, $dir)
+  -- Reusing installed engines must not require an earlier Cargo invocation.
+  if not exists("target") then mkdir("target") end
   $prefix = stage_dir($dir)
   if exists($prefix) then raise("STAGE_SMOKE", "stage already exists: " .. $dir) end
   mkdir($prefix .. "/bin", {parents: true})
   write_file($prefix .. "/.mix-stage", "")
-  try
-    for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
-      run_argv_must(["cp", "--", $bin .. "/" .. $name, $prefix .. "/bin/" .. $name])
-    end
-    $commit = json_parse(run_argv_must([$prefix .. "/bin/mix", "--version", "--json"], {clear_env: true})).git_sha_full
-    require("env_mx.mix").write($prefix .. "/env.mx", "etc/env.conf.mix", $commit)
-    run_argv_must(["cp", "--", $exe, $prefix .. "/bin/paths-smoke"])
-    $r = run_argv([$prefix .. "/bin/paths-smoke", "--exact", "env_tests::staged_install_resolves_installed_defaults"], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $commit}, timeout: 30})
-    print($r.stdout .. $r.stderr)
-    if not $r.ok or not contains($r.stdout, "test result: ok. 1 passed") then raise("STAGE_SMOKE", "staged binary did not resolve installed defaults") end
-    print("stage-smoke: staged binary resolved its installed defaults")
-  finally
-    remove_dir($prefix)
+  for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
+    run_argv_must(["cp", "--", $bin .. "/" .. $name, $prefix .. "/bin/" .. $name])
   end
+  $commit = json_parse(run_argv_must([$prefix .. "/bin/mix", "--version", "--json"], {clear_env: true})).git_sha_full
+  if type($commit) != "string" or not re_match($commit, "^[0-9a-f]{40}$") then raise("STAGE_SMOKE", "staged mix has no full commit stamp") end
+  require("env_mx.mix").write($prefix .. "/env.mx", "etc/env.conf.mix", $commit)
+  return {prefix: $prefix, commit: $commit}
 end
 
 if $stage == "mix" then
   stage_mix($mix)
 elif $stage == "preflight" then
-  $argv = [$mix, "tools/ci/preflight.mix", $mix]
+  $argv = [$mix, dirname(realpath($0)) .. "/ci/preflight.mix", $mix]
   if $o.opts.base != nil then push($argv, $o.opts.base) end
   $r = run_argv($argv, {timeout: 55, stdout: "inherit", stderr: "inherit"})
   if $r.timed_out then print("preflight tools/ci/preflight.mix deadline: FAIL exceeded 55s") end
