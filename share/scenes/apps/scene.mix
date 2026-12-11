@@ -6,7 +6,7 @@ window: {"edge":"right","kind":"edge","title":"Apps"}
 model: {"chips":{"available":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"installed":{"background":"panel.selected","bold":true,"color":"panel.selected-foreground"}},"count":"","query":"","rows":[],"sel":{"hidden":true,"icon":"","libs":"","libs_hidden":true,"name":"","primary":"Open","primary_hidden":true,"remove_hidden":true,"sub":"","update":"Update","update_hidden":true},"status":"Loading…","view":"installed"}
 ---
 ```mix
-root: {"background":"panel.background","children":["head","search","views","status","details","list"],"fill":true,"gap":10,"padding":16,"widget":"column"}
+root: {"background":"panel.background","enter":"menu","exit":"menu","children":["head","search","views","status","details","list"],"fill":true,"gap":10,"padding":16,"widget":"column"}
 head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":8,"widget":"row"}
 head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Apps","widget":"text"}
 head_fill: {"widget":"spacer"}
