@@ -276,7 +276,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             continue;
         };
         let mut node = node.clone();
-        if item.parent.as_ref().is_some_and(|p| hover_surfaces.contains(p)) {
+        if item
+            .parent
+            .as_ref()
+            .is_some_and(|p| hover_surfaces.contains(p))
+        {
             hover_surfaces.insert(item.key.clone());
         }
         let motion_enabled = node.ports.get("motion") != Some(&serde_json::Value::Bool(false))

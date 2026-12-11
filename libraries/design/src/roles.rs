@@ -352,10 +352,10 @@ impl Roles {
             muted
         } else {
             fixed(
-            (0..=100)
-                .map(|step| gamma(muted.colour, ink.colour, step as f32 / 100.0))
-                .find(|colour| ratio(*colour, over) >= 4.5)
-                .ok_or("hover muted ink exhausted before meeting its floor")?,
+                (0..=100)
+                    .map(|step| gamma(muted.colour, ink.colour, step as f32 / 100.0))
+                    .find(|colour| ratio(*colour, over) >= 4.5)
+                    .ok_or("hover muted ink exhausted before meeting its floor")?,
             )
         };
         let faint = if projected {

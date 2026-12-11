@@ -317,18 +317,25 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                     let muted = roles.colour("ink.muted").unwrap();
                     let hover_ratio = ratio(hover_muted, c("hover"));
                     if hover_ratio < 4.5 || hover_ratio > ratio(c("ink"), c("hover")) {
-                        failures.push(format!("{context}: hover muted outside 4.5..ink: {hover_ratio:.9}"));
+                        failures.push(format!(
+                            "{context}: hover muted outside 4.5..ink: {hover_ratio:.9}"
+                        ));
                     }
                     if ratio(muted, c("hover")) >= 4.5 {
                         if hover_muted != muted {
-                            failures.push(format!("{context}: already legible hover muted changed"));
+                            failures
+                                .push(format!("{context}: already legible hover muted changed"));
                         }
                     } else {
                         let first = (0..=100)
-                            .map(|step| gamma(muted, roles.colour("ink").unwrap(), step as f32 / 100.0))
+                            .map(|step| {
+                                gamma(muted, roles.colour("ink").unwrap(), step as f32 / 100.0)
+                            })
                             .find(|colour| ratio(*colour, c("hover")) >= 4.5);
                         if first != Some(hover_muted) {
-                            failures.push(format!("{context}: hover muted skipped its first passing step"));
+                            failures.push(format!(
+                                "{context}: hover muted skipped its first passing step"
+                            ));
                         }
                     }
                     println!("HOUSE_FLOORS {context}: {ratios:?}");

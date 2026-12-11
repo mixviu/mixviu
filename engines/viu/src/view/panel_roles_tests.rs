@@ -197,18 +197,35 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
                     |ui| scene.show(ui, &mut Vec::new()),
                 );
                 for (label, role) in [
-                    ("Muted", if frame == 2 { "panel.hover.ink.muted" } else { "panel.muted" }),
+                    (
+                        "Muted",
+                        if frame == 2 {
+                            "panel.hover.ink.muted"
+                        } else {
+                            "panel.muted"
+                        },
+                    ),
                     ("Body", "panel.foreground"),
                     ("Outside", "panel.muted"),
                 ] {
                     assert_eq!(
-                        output.shapes.iter().find_map(|s| text_colour(&s.shape, label)),
+                        output
+                            .shapes
+                            .iter()
+                            .find_map(|s| text_colour(&s.shape, label)),
                         scene_colour(&theme, role),
                         "{scheme:?}/{mode:?} frame={frame} {label}"
                     );
                 }
                 pointer = if frame == 1 {
-                    scene.layout.placed.iter().find(|p| p.id == "row").unwrap().rect.center()
+                    scene
+                        .layout
+                        .placed
+                        .iter()
+                        .find(|p| p.id == "row")
+                        .unwrap()
+                        .rect
+                        .center()
                 } else {
                     away
                 };
@@ -484,9 +501,15 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                         failures.push(format!("{scheme:?}/{mode:?}: hover muted exceeds ink"));
                     }
                     if reference::contrast(bg, muted) >= 4.5 && hover_muted != muted {
-                        failures.push(format!("{scheme:?}/{mode:?}: legible muted changed on hover"));
+                        failures.push(format!(
+                            "{scheme:?}/{mode:?}: legible muted changed on hover"
+                        ));
                     }
-                    println!("HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}", muted.to_array(), hover_muted.to_array());
+                    println!(
+                        "HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}",
+                        muted.to_array(),
+                        hover_muted.to_array()
+                    );
                 }
             }
             assert_ne!(
