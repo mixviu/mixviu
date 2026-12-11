@@ -97,12 +97,25 @@ mod tests {
     fn pages_and_dialogs_use_the_resolved_surface_and_ink_in_every_context() {
         for scheme in design::Scheme::REVISION_ONE {
             for mode in design::Mode::ALL {
-                let theme = Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                let theme = Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
                 let roles = toolkit::style::roles(&theme);
                 for dialog in [false, true] {
                     let palette = page(&theme, dialog);
-                    for (actual, name) in [(palette.base.surface, "surface"), (palette.base.foreground, "ink"), (palette.border, "border"), (palette.ring, "focus")] {
-                        assert_eq!(crate::view::colour(actual).to_srgba_unmultiplied(), roles.colour(name).unwrap().to_srgba8(), "{scheme:?}/{mode:?}/{dialog}/{name}");
+                    for (actual, name) in [
+                        (palette.base.surface, "surface"),
+                        (palette.base.foreground, "ink"),
+                        (palette.border, "border"),
+                        (palette.ring, "focus"),
+                    ] {
+                        assert_eq!(
+                            crate::view::colour(actual).to_srgba_unmultiplied(),
+                            roles.colour(name).unwrap().to_srgba8(),
+                            "{scheme:?}/{mode:?}/{dialog}/{name}"
+                        );
                     }
                 }
             }

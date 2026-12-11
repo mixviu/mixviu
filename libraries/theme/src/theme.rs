@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_design_without_a_style_family_takes_the_embedded_style() {
+    fn a_design_without_a_style_family_keeps_its_metric_geometry() {
         let mut document = embedded_document();
         document.v1.families.style = None;
         let context = DesignContext {
@@ -1101,7 +1101,11 @@ mod tests {
         };
         let theme = Theme::compile(&document, context.clone()).unwrap();
         assert_eq!(theme.dictionary().style, None);
-        assert_eq!(theme.style(), Theme::for_context(context).style());
+        let style = theme.style();
+        assert_eq!(style.radius, 4, "the source's six-pixel radius metric");
+        assert_eq!(style.window_margin, 8.0, "the source's spacing scale");
+        assert_eq!(style.widgets, design::family::style::Widgets::Chrome);
+        assert_eq!(style.scroll_bars, Theme::for_context(context).style().scroll_bars);
     }
 
     #[test]
