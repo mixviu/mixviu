@@ -43,8 +43,9 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
 use taffy::prelude::{
-    AlignItems, AlignSelf, Dimension, Display, FlexDirection, JustifyContent, LengthPercentageAuto,
-    NodeId, Size, Style, TaffyTree, length, zero,
+    AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap, JustifyContent,
+    LengthPercentageAuto, NodeId, RepetitionCount, Size, Style, TaffyTree, fr, length, minmax, repeat,
+    zero,
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
@@ -452,6 +453,10 @@ impl<'a> Builder<'a> {
             Axis::Horizontal => FlexDirection::Row,
             Axis::Vertical => FlexDirection::Column,
         };
+        if main == Axis::Horizontal && flag(node, "wrap") {
+            style.flex_wrap = FlexWrap::Wrap;
+            style.align_content = AlignContent::FLEX_START;
+        }
         if main == Axis::Vertical && flag(node, "scroll") {
             style.overflow.y = Overflow::Scroll;
             // The bar overlays the content, without changing its layout.
@@ -465,7 +470,7 @@ impl<'a> Builder<'a> {
             },
             Axis::Horizontal => Size {
                 width: length(number(node, "column_gap").unwrap_or(gap)),
-                height: zero(),
+                height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
         let all = number(node, "padding").unwrap_or(0.0);
@@ -562,13 +567,34 @@ impl<'a> Builder<'a> {
             leaf,
         };
         let created = match node.family.as_str() {
-            "column" | "row" => {
+            "column" | "row" | "grid" => {
                 let main = if node.family == "row" {
                     Axis::Horizontal
                 } else {
                     Axis::Vertical
                 };
-                let style = self.container_style(nodes, node, style, main);
+                let mut style = self.container_style(nodes, node, style, main);
+                if node.family == "grid" {
+                    style.display = Display::Grid;
+                    let columns = if port_text(node, "columns") == "auto" {
+                        RepetitionCount::AutoFill
+                    } else {
+                        RepetitionCount::Count(number(node, "columns").unwrap_or(2.0).clamp(1.0, 16.0) as u16)
+                    };
+                    style.grid_template_columns = vec![repeat(columns, vec![minmax(
+                        length(number(node, "min_column_width").unwrap_or(0.0)),
+                        fr(1.0),
+                    )])];
+                    style.gap = Size {
+                        width: length(number(node, "column_gap").unwrap_or(12.0)),
+                        height: length(number(node, "row_gap").unwrap_or(3.0)),
+                    };
+                    style.align_content = AlignContent::START;
+                    style.align_items = AlignItems::START;
+                    // Track minima, rather than child min-content widths,
+                    // decide the responsive grid's width.
+                    style.min_size.width = lpa(number(node, "min_width").unwrap_or(0.0));
+                }
                 let inner = Parent { main };
                 let kids: Vec<NodeId> = children(node)
                     .filter_map(|child| {
