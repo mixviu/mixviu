@@ -933,31 +933,41 @@ mod tests {
         let mut failures = Vec::new();
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
+              for contrast in [design::Contrast::Normal, design::Contrast::High] {
                 let theme = Theme::for_context(DesignContext {
                     scheme,
                     mode,
+                    contrast,
                     style: Some(design::Style::Adwaita),
                     ..Default::default()
                 });
-                let v = crate::style::visuals(&theme);
-                let ink = v.selection.stroke.color;
-                let fill = v.panel_fill.blend(v.selection.bg_fill);
-                let ratio = design::roles::ratio(
-                    design::roles::from_bytes(ink.to_srgba_unmultiplied()),
-                    design::roles::from_bytes(fill.to_srgba_unmultiplied()),
-                );
+                let accent = theme.accent().unwrap().to_linear();
+                let roles = design::roles::Roles::resolve_with_override(theme.dictionary(), mode, contrast, design::scale::DEFAULT_STRENGTH, accent, Some(accent)).unwrap();
+                let today = theme.dictionary().chrome.as_ref().unwrap().get("accent_text").unwrap();
+                let anchor = roles.selection.ink.colour;
+                let fill = roles.colour("selected").unwrap();
+                let ink = roles.colour("selected.ink").unwrap();
+                let floor = if contrast == design::Contrast::High { 7.0 } else { 4.5 };
+                let ratio = design::roles::ratio(ink, fill);
+                let first = (0..=100).map(|step| design::roles::gamma(today, anchor, step as f32 / 100.0)).find(|c| design::roles::ratio(*c, fill) >= floor).unwrap_or(anchor);
+                assert_eq!(ink.to_srgba8(), first.to_srgba8());
+                if design::roles::ratio(today, fill) >= floor {
+                    assert_eq!(ink.to_srgba8(), today.to_srgba8());
+                } else {
+                    assert!(ratio <= design::roles::ratio(anchor, fill) + 0.005);
+                }
                 println!(
-                    "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?} ink={} drawn_selected={} ratio={ratio:.9}",
-                    hex(ink),
-                    hex(fill)
+                    "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={} ink={} anchor={} drawn_selected={} ratio={ratio:.9}",
+                    hex(colour(today)), hex(colour(ink)), hex(colour(anchor)), hex(colour(fill))
                 );
-                if ratio < 4.5 {
+                if ratio < floor {
                     failures.push(format!(
-                        "{scheme:?}/{mode:?} selected.ink={} drawn_selected={}: {ratio:.9} < 4.5",
-                        hex(ink),
-                        hex(fill)
+                        "{scheme:?}/{mode:?}/{contrast:?} selected.ink={} drawn_selected={}: {ratio:.9} < {floor}",
+                        hex(colour(ink)),
+                        hex(colour(fill))
                     ));
                 }
+              }
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
