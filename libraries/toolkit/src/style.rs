@@ -5,8 +5,8 @@
 use crate::theme::Theme;
 #[cfg(test)]
 use design::TypographyRole;
-use design::{LinearRgba, Mode};
-use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, Visuals};
+use design::LinearRgba;
+use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Style, TextStyle, Visuals};
 
 /// A design colour (linear-light sRGB) as the egui colour it renders as.
 pub fn colour(value: LinearRgba) -> Color32 {
@@ -305,7 +305,7 @@ fn apply_role_overlay(visuals: &mut Visuals, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use design::{DesignContext, Scheme};
+    use design::{DesignContext, Scheme, Mode};
 
     #[test]
     fn every_hue_context_maps_without_falling_back_on_the_core_pairs() {

@@ -135,7 +135,7 @@ fn compare_house_colours(scheme: design::Scheme, mode: design::Mode, before: &Co
             assert!(old.into_iter().zip(*new).all(|(a,b)| a.abs_diff(b) <= 16));
             let c = design::roles::from_bytes;
             let fill = c(before["palette.primary_bg"]);
-            let light = |ink| design::colour_model::relative_luminance(c(ink)) > design::colour_model::relative_luminance(fill);
+            let light = |ink| design::roles::ratio(c(ink), design::LinearRgba::BLACK) > design::roles::ratio(fill, design::LinearRgba::BLACK);
             assert_eq!(light(old), light(*new), "primary ink polarity");
             assert!(design::roles::ratio(c(*new), fill) >= design::roles::ratio(c(old), fill));
             continue;
