@@ -363,7 +363,6 @@ try
   end
 
   -- 2-3. Replay: the pool, then the serial list one at a time.
-  $pool = $budget.schedule($pool, $durations)
   $load_before = trim(read_file("/proc/loadavg"))
   print(fmt("test_pool: budget %d slots x %d libtest threads = %d (cores %d; per-binary caps may lower it)",
     $jobs, $limits.threads, $limits.budget, $limits.cores))
@@ -397,6 +396,9 @@ try
   -- Do not prove an aggregate against a partial target inventory: recovery
   -- may discover more quarantined binaries under the same component name.
   if not selected("@quarantine") or $record_failed then $pool_quarantined = []; $alone_quarantined = [] end
+  -- Keep the evidence inventory in Cargo order; scheduling history only
+  -- orders execution, including a selected recovery subset.
+  $pool = $budget.schedule($pool, $durations)
   $t_run = monotonic()
   $pool_rs = run_parallel(run_spec($pool), {max: $jobs})
   $quarantine_records = $quarantine.replay($pool_quarantined)
