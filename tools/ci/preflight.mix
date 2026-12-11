@@ -19,7 +19,7 @@ end
 -- No cwd fallback for the static require closure, including commented imports.
 fn require_closure()
   $root = realpath("tools") .. "/"
-  $queue = ["tools/ci.mix"]
+  $queue = ["tools/ci.mix", "tools/ci/preflight.mix"]
   $seen = []
   while len($queue) > 0
     $file = $queue[0]
@@ -144,4 +144,8 @@ fn check($mix, $base = nil)
   if not outcome("share/scenes/install.mix staged require", scene_smoke($mix)) then $ok = false end
   print("preflight: " .. ($ok ? "PASS" : "FAIL") .. " in " .. round(monotonic() - $started, 3) .. "s")
   return $ok
+end
+
+if ends_with(script_path() ?? "", "/preflight.mix") then
+  exit(check(args()[0], args()[1] ?? nil) ? 0 : 1)
 end

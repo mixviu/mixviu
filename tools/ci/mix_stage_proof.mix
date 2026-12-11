@@ -33,6 +33,7 @@ prepare_test(["-p", "lib-viu", "--test", "app_mix"], "app_mix", $bin .. "/ci-app
 prepare_test(["-p", "paths", "--lib"], "paths", $bin .. "/ci-paths-tests")
 if $capture then
   command(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
+  run_argv_must(["cp", "--", "target/release/viud", $bin .. "/ci-capture-viud"])
   prepare_test(["-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"], "capture", $bin .. "/ci-capture-tests")
 end
 $tmp = trim(run_argv_must(["mktemp", "-d"]))
@@ -49,24 +50,11 @@ exit($r.exit_code ?? 1)
 ')
   chmod($tmp .. "/cargo", 0o755)
   $env = {PATH: $tmp .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1"}
-  -- No changed paths provides the timing of the complete tier sans capture.
-  $r = run_argv([$mix, "tools/ci.mix", "mix", "--engines", $bin, "--base", "HEAD"], {env: $env, timeout: 7200, stdout: "inherit", stderr: "inherit"})
+  -- The lane reports its own total, capture and without-capture durations.
+  $base_args = if $capture then [] else ["--base", "HEAD"] end
+  $r = run_argv(concat([$mix, "tools/ci.mix", "mix", "--engines", $bin], $base_args), {env: $env, timeout: 7200, stdout: "inherit", stderr: "inherit"})
   if not $r.ok then raise("PROOF", "Mix lane failed: rc " .. $r.exit_code) end
-  print("MIX_PROOF_WITHOUT_CAPTURE_MS=" .. $r.duration_ms)
-  -- Capture is timed separately with the exact serial filters used by all.
-  if $capture then
-    $started = monotonic()
-    $env.MIX_TEST_VIUD_EXE = realpath("target/release/viud")
-    $env.MIX_TEST_VIU_EXE = $bin .. "/viu"
-    $env.MIX_TEST_NODED_EXE = $bin .. "/noded"
-    for $filter in ["", "review_", "placement_", "moved_window_clip"]
-      $argv = [$bin .. "/ci-capture-tests"]
-      if $filter != "" then $argv = concat($argv, [$filter, "--ignored"]) end
-      $r = run_argv(concat($argv, ["--test-threads=1"]), {env: $env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
-      if not $r.ok then raise("PROOF", "serial capture failed: " .. $filter) end
-    end
-    print("MIX_PROOF_CAPTURE_SECONDS=" .. round(monotonic() - $started, 3))
-  end
+  print("CI_PROOF_DURATION_MS=" .. $r.duration_ms)
 finally
   remove_dir($tmp)
 end

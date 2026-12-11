@@ -162,7 +162,8 @@ end
 
 fn stage_capture($mix, $test_env, $bin = nil)
   if $bin != nil then
-    $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: $bin .. "/viud", MIX_TEST_VIU_EXE: $bin .. "/viu"})
+    $viud = if is_file($bin .. "/ci-capture-viud") then $bin .. "/ci-capture-viud" else $bin .. "/viud" end
+    $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: $viud, MIX_TEST_VIU_EXE: $bin .. "/viu"})
     for $exe in prebuilt_captures($bin)
       run_step([$exe, "--test-threads=1"], $capture_env)
       for $filter in ["review_", "placement_", "moved_window_clip"]
@@ -788,7 +789,11 @@ end
 if $stage == "mix" then
   stage_mix($mix)
 elif $stage == "preflight" then
-  exit(require("ci/preflight.mix").check($mix, $o.opts.base) ? 0 : 1)
+  $argv = [$mix, "tools/ci/preflight.mix", $mix]
+  if $o.opts.base != nil then push($argv, $o.opts.base) end
+  $r = run_argv($argv, {timeout: 55, stdout: "inherit", stderr: "inherit"})
+  if $r.timed_out then print("preflight tools/ci/preflight.mix deadline: FAIL exceeded 55s") end
+  exit($r.ok ? 0 : 1)
 elif $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
 elif $stage == "stage-smoke" then
