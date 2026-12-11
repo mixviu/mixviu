@@ -102,15 +102,6 @@ fn primary_text_exception(
     Some((bytes(old), bytes(new)))
 }
 
-fn assert_palette_colours(
-    scheme: design::Scheme,
-    mode: design::Mode,
-    before: &Colours,
-    after: Colours,
-) {
-    compare_house_colours(scheme, mode, before, &after);
-}
-
 fn assert_house_colours(
     consumer: &str,
     scheme: design::Scheme,
@@ -175,7 +166,7 @@ fn compare_house_colours(
             // Eighth named look exception: the hub accepted Stone light's
             // larger blue-channel move after measuring the exact bytes.
             if scheme == design::Scheme::Stone && mode == design::Mode::Light {
-                assert_eq!(old.map(|v| v), [253, 239, 229, 255]);
+                assert_eq!(old, [253, 239, 229, 255]);
                 assert_eq!(*new, [255, 255, 255, 255]);
                 let deltas = std::array::from_fn::<_, 4, _>(|i| old[i].abs_diff(new[i]));
                 assert_eq!(deltas, [2, 16, 26, 0]);

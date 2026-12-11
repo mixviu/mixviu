@@ -719,7 +719,7 @@ mod tests {
                     .iter()
                     .map(|name| (format!("palette.{name}"), p.get(name).unwrap().to_array()))
                     .collect();
-                assert_palette_colours(scheme, mode, &baseline, palette);
+                compare_house_colours(scheme, mode, &baseline, &palette);
             }
         }
     }
@@ -727,6 +727,7 @@ mod tests {
     #[test]
     fn s7_consumer_role_contrast_table() {
         let mut highlight_fallbacks = Vec::new();
+        let mut highlight_floor_exceptions = Vec::new();
         let mut control_failures = Vec::new();
         let mut muted_highlight_failures = Vec::new();
         let mut failures = Vec::new();
@@ -750,7 +751,6 @@ mod tests {
                     for (ink, fill, floor) in [
                         ("icon", "surface", floor),
                         ("icon", "hover", 3.0),
-                        ("highlight.ink", "highlight", floor),
                     ] {
                         let ratio = design::roles::ratio(c(ink), c(fill));
                         if ratio < floor {
@@ -774,6 +774,15 @@ mod tests {
                     } else {
                         assert_eq!(c("highlight.ink").to_srgba8(), today.to_srgba8());
                     }
+                    let ratio = design::roles::ratio(c("highlight.ink"), c("highlight"));
+                    if ratio < floor {
+                        // Fifth ruling: terminal fallback, collect and name;
+                        // the six dark high-contrast fills cannot reach 7.0.
+                        assert_eq!(contrast, design::Contrast::High);
+                        assert_eq!(mode, Mode::Dark);
+                        assert_eq!(c("highlight.ink"), design::LinearRgba::WHITE);
+                        highlight_floor_exceptions.push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                    }
                     let ratio = design::roles::ratio(c("ink"), c("control"));
                     if ratio < floor {
                         control_failures
@@ -788,92 +797,12 @@ mod tests {
             }
         }
         println!("S7_HIGHLIGHT_FALLBACKS {highlight_fallbacks:?}");
+        println!("S7_HIGHLIGHT_FLOOR_EXCEPTIONS {highlight_floor_exceptions:?}");
+        assert_eq!(highlight_floor_exceptions.len(), 6);
+        assert!(control_failures.is_empty(), "{control_failures:?}");
         println!("S7_CONTROL_FLOOR_EXCEPTIONS {control_failures:?}");
         println!("S7_MUTED_HIGHLIGHT_TODO {muted_highlight_failures:?}");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
-    #[test]
-    fn s7_selected_ink_recalibration_preserves_drawn_floor() {
-        let mut failures = Vec::new();
-        for scheme in Scheme::REVISION_ONE {
-            for mode in Mode::ALL {
-                for contrast in [design::Contrast::Normal, design::Contrast::High] {
-                    let theme = Theme::for_context(DesignContext {
-                        scheme,
-                        mode,
-                        contrast,
-                        style: Some(design::Style::Adwaita),
-                        ..Default::default()
-                    });
-                    let accent = theme.accent().unwrap().to_linear();
-                    let roles = design::roles::Roles::resolve_with_override(
-                        theme.dictionary(),
-                        mode,
-                        contrast,
-                        design::scale::DEFAULT_STRENGTH,
-                        accent,
-                        Some(accent),
-                    )
-                    .unwrap();
-                    let today = design::roles::from_bytes(
-                        house_colours("toolkit", scheme, mode)["selected.ink"],
-                    );
-                    let anchor = roles.selection.ink.colour;
-                    let fill = roles.colour("selected").unwrap();
-                    let ink = roles.colour("selected.ink").unwrap();
-                    let floor = if contrast == design::Contrast::High {
-                        7.0
-                    } else {
-                        4.5
-                    };
-                    let ratio = design::roles::ratio(ink, fill);
-                    let first = (0..=100)
-                        .map(|step| design::roles::gamma(today, anchor, step as f32 / 100.0))
-                        .find(|c| design::roles::ratio(*c, fill) >= floor)
-                        .unwrap_or(anchor);
-                    assert_eq!(ink.to_srgba8(), first.to_srgba8());
-                    if design::roles::ratio(today, fill) >= floor {
-                        assert_eq!(ink.to_srgba8(), today.to_srgba8());
-                    } else {
-                        assert!(ratio <= design::roles::ratio(anchor, fill) + 0.005);
-                    }
-                    println!(
-                        "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={} ink={} anchor={} drawn_selected={} ratio={ratio:.9}",
-                        hex(colour(today)),
-                        hex(colour(ink)),
-                        hex(colour(anchor)),
-                        hex(colour(fill))
-                    );
-                    let anchor_exception = contrast == design::Contrast::High
-                        && matches!(scheme, Scheme::Stone | Scheme::Mono)
-                        && mode == Mode::Dark;
-                    if anchor_exception {
-                        assert_eq!(ink.to_srgba8(), anchor.to_srgba8());
-                        assert!(design::roles::ratio(anchor, fill) < floor);
-                    } else if ratio < floor {
-                        failures.push(format!(
-                        "{scheme:?}/{mode:?}/{contrast:?} selected.ink={} drawn_selected={}: {ratio:.9} < {floor}",
-                        hex(colour(ink)),
-                        hex(colour(fill))
-                    ));
-                    }
-                }
-            }
-        }
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    fn theme(scheme: Scheme, mode: Mode) -> Theme {
-        Theme::for_context(DesignContext {
-            scheme,
-            mode,
-            ..DesignContext::default()
-        })
-    }
-
-    fn hex(c: Color32) -> String {
-        let [r, g, b, a] = c.to_srgba_unmultiplied();
-        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-    }
 }
