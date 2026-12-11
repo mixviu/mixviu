@@ -68,9 +68,7 @@ pub fn toast_geometry_with_lengths(
     lengths: &viu::lengths::Lengths,
 ) -> (f32, f32, Option<String>, bool) {
     let mut config = mount_config(tree).unwrap_or(Value::Null);
-    lengths
-        .window(&mut config)
-        .expect("validated window lengths");
+    resolve_window_lengths(&mut config, lengths);
     (
         config["w"].as_f64().unwrap_or(360.0).clamp(240.0, 2048.0) as f32,
         config["h"].as_f64().unwrap_or(120.0).clamp(60.0, 2048.0) as f32,
@@ -81,23 +79,76 @@ pub fn toast_geometry_with_lengths(
 
 /// Authored dialog size (240..=2048, default 480), title, and chrome flag
 /// (default true).
-pub fn dialog_geometry(tree: &ResolvedScene) -> (f32, f32, Option<String>, bool) {
+pub fn dialog_geometry_with_lengths(
+    tree: &ResolvedScene,
+    lengths: &viu::lengths::Lengths,
+) -> (f32, f32, Option<String>, bool) {
     let mut config = mount_config(tree).unwrap_or(Value::Null);
-    viu::lengths::defaults()
-        .window(&mut config)
-        .expect("validated window lengths");
-    let size = |key: &str| config[key].as_f64().unwrap_or(480.0).clamp(240.0, 2048.0) as f32;
+    // Design metrics can intentionally be smaller than the literal-size minimum.
+    let token = |key: &str| config[key].as_str().is_some_and(|s| s.starts_with("design."));
+    let minimum = [if token("w") { 0.0 } else { 240.0 }, if token("h") { 0.0 } else { 240.0 }];
+    resolve_window_lengths(&mut config, lengths);
+    let size = |key: &str, min| config[key].as_f64().unwrap_or(480.0).clamp(min, 2048.0) as f32;
     (
-        size("w"),
-        size("h"),
+        size("w", minimum[0]),
+        size("h", minimum[1]),
         config["title"].as_str().map(str::to_owned),
         config["chrome"].as_bool() != Some(false),
     )
 }
 
+fn resolve_window_lengths(config: &mut Value, lengths: &viu::lengths::Lengths) {
+    for key in ["w", "h"] {
+        let mut dimension = json!({key: config[key].clone()});
+        if let Err(error) = lengths.window(&mut dimension) {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| tracing::warn!("{}; using default window size", error.message));
+            dimension[key] = Value::Null;
+        }
+        if let Some(value) = config.get_mut(key) {
+            *value = dimension[key].take();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialog_window_tokens_follow_the_live_density() {
+        let source = "---\nscene: 1\nname: dialog-probe\ncitizen: test\nwindow: {\"kind\":\"dialog\",\"h\":\"design.tool_bar\"}\n---\n```mix\nroot: {widget: column, children: []}\n```\n";
+        let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        let normal = toolkit::Theme::embedded();
+        let spacious = normal.clone().with_ui(settings::model::CommonUi {
+            density: 2.0,
+            ..Default::default()
+        });
+        let height = |theme: &toolkit::Theme| {
+            dialog_geometry_with_lengths(&tree, &viu::lengths::Lengths::new(&theme.style())).1
+        };
+        assert!(height(&spacious) > height(&normal));
+        assert_eq!(height(&spacious), spacious.style().tool_bar as f32);
+    }
+
+    #[test]
+    fn unresolved_window_tokens_use_defaults_without_losing_other_dimensions() {
+        let source = "---\nscene: 1\nname: fallback-probe\ncitizen: test\n---\n```mix\nroot: {widget: column, children: []}\n```\n";
+        let mut tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        for key in ["w", "h"] {
+            tree.window = Some(json!({"w": 600, "h": 700}));
+            tree.window.as_mut().unwrap()[key] = json!("design.unknown");
+            let dialog = dialog_geometry_with_lengths(&tree, viu::lengths::defaults());
+            let toast = toast_geometry(&tree);
+            if key == "w" {
+                assert_eq!((dialog.0, dialog.1), (480.0, 700.0));
+                assert_eq!((toast.0, toast.1), (360.0, 700.0));
+            } else {
+                assert_eq!((dialog.0, dialog.1), (600.0, 480.0));
+                assert_eq!((toast.0, toast.1), (600.0, 120.0));
+            }
+        }
+    }
 
     #[test]
     fn toast_window_tokens_follow_the_live_density() {

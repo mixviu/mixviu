@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::command::SceneCommand;
 use crate::mount::{
-    dialog_geometry, is_dialog, is_overlay, is_toast, page_id, scene_edge, toast_geometry,
+    dialog_geometry_with_lengths, is_dialog, is_overlay, is_toast, page_id, scene_edge, toast_geometry,
 };
 use crate::seat::{
     DialogError, DialogSeat, DialogSlot, Edge, PageRegistry, PageSeat, ToastSeat, ToastSlot,
@@ -161,6 +161,7 @@ pub struct Dispatched {
 
 #[derive(Clone, Default)]
 pub struct SceneStore {
+    pub(crate) lengths: Option<viu::lengths::Lengths>,
     pub(crate) scenes: BTreeMap<String, SceneEntry>,
     pub(crate) removed: Vec<Mounted>,
     revisions: BTreeMap<String, u64>,
@@ -180,6 +181,10 @@ pub fn changed_wire(body: &Value) -> String {
 }
 
 impl SceneStore {
+    fn lengths(&self) -> &viu::lengths::Lengths {
+        self.lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults())
+    }
+
     /// Coalescing, one-shot request. Authored citizen is the event destination;
     /// the loader owner is deliberately not the behaviour's identity.
     pub(crate) fn arm_frame(&mut self, name: &str, caller: &str) -> Result<(), Value> {
@@ -636,7 +641,8 @@ impl SceneStore {
                         || is_dialog(&result.tree) != is_dialog(&entry.tree)
                         || is_toast(&result.tree) != is_toast(&entry.tree)
                         || (is_dialog(&entry.tree)
-                            && dialog_geometry(&result.tree) != dialog_geometry(&entry.tree))
+                            && dialog_geometry_with_lengths(&result.tree, self.lengths())
+                                != dialog_geometry_with_lengths(&entry.tree, self.lengths()))
                         || (is_toast(&entry.tree)
                             && toast_geometry(&result.tree) != toast_geometry(&entry.tree))
                     {
@@ -974,7 +980,7 @@ impl SceneStore {
         output: &str,
         preempt: bool,
     ) -> Result<(), Value> {
-        let (w, h, title, chrome) = dialog_geometry(tree);
+        let (w, h, title, chrome) = dialog_geometry_with_lengths(tree, self.lengths());
         let seat = DialogSeat {
             scene: tree.name.clone(),
             owner: owner.citizen.clone(),

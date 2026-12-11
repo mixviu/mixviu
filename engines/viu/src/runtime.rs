@@ -997,6 +997,7 @@ fn adopt_look(
             .is_some_and(|old| same_look_inputs(old, snapshot))
     {
         let look = appearance::build(snapshot)?;
+        shared.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
         shared.look = Some(Arc::new(look));
         shared.look_revision += 1;
     }
