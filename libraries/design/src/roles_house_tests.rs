@@ -3,6 +3,33 @@
 use super::*;
 use crate::{DesignCompileResult, DesignContext, Scheme, SourceIdentity, Style};
 
+#[test]
+fn raw_source_adapter_floor_diagnostic() {
+    let doc = crate::parse_design_source(SourceIdentity::new("raw-source-floor"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    for scheme in Scheme::REVISION_ONE {
+        for mode in Mode::ALL {
+            for contrast in Contrast::ALL {
+                let DesignCompileResult::Success(compiled) = crate::compile_design_context(&doc, DesignContext { scheme, mode, contrast, ..Default::default() }) else { panic!("compile") };
+                let d = compiled.candidate.dictionary();
+                let accent = crate::resolved_accent_of(d).unwrap().to_linear();
+                let plain = Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent).map(|_| "ok");
+                let adapter = Roles::resolve_with_override(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent, Some(accent)).map(|_| "ok");
+                println!("RAW {scheme:?}/{mode:?}/{contrast:?}: authored={plain:?} adapter={adapter:?}");
+                if adapter.is_err() {
+                    let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
+                    let scale = Scale::authored(&d.colours).with_shared_surface(surface, ink).with_accent(accent).tinted(crate::scale::DEFAULT_STRENGTH);
+                    for index in (0..=2).rev() {
+                        let fill = scale.accent[index];
+                        let over = scale.accent[index+1];
+                        let bg = scale.neutral[0];
+                        println!("RAW_PAIR {scheme:?}/{mode:?}/{contrast:?}/{index}: surface={:?} fill={:?} hover={:?} separation={:.9} delta={:.9} expected 1.2/1.1; ink={:?}", bg.to_srgba8(), fill.to_srgba8(), over.to_srgba8(), ratio(bg, fill), ratio(fill, over), ink_walk(&scale, mode, contrast, &[fill, over]).map(|r| r.colour.to_srgba8()));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn status_change(scheme: Scheme, name: &str) -> (&'static str, &'static str) {
     let (warning, danger) = match scheme {
         Scheme::Ocean => ("#f4c0ab", "#f4bebc"),
