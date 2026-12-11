@@ -93,19 +93,34 @@ impl Palette {
         Self::from_roles(&dictionary_roles(design.dictionary()))
     }
 
-
     /// Renderer aliases of the resolved semantic roles.
     pub fn from_roles(roles: &design::roles::Roles) -> Palette {
         let c = |name| srgba(roles.colour(name).expect("complete design roles"));
         Palette {
             window_border: c("window.border"),
             window_border_inactive: c("window.border.inactive"),
-            base: Pair {surface: c("surface"), foreground: c("ink")},
-            secondary: Pair {surface: c("control"), foreground: c("ink")},
-            primary: Pair {surface: c("accent"), foreground: c("on.accent")},
-            destructive: Pair {surface: c("danger"), foreground: c("on.accent")},
-            muted: Pair {surface: c("surface"), foreground: c("ink.muted")},
-            border: c("border"), ring: c("focus"),
+            base: Pair {
+                surface: c("surface"),
+                foreground: c("ink"),
+            },
+            secondary: Pair {
+                surface: c("control"),
+                foreground: c("ink"),
+            },
+            primary: Pair {
+                surface: c("accent"),
+                foreground: c("on.accent"),
+            },
+            destructive: Pair {
+                surface: c("danger"),
+                foreground: c("on.accent"),
+            },
+            muted: Pair {
+                surface: c("surface"),
+                foreground: c("ink.muted"),
+            },
+            border: c("border"),
+            ring: c("focus"),
         }
     }
 }
@@ -113,9 +128,19 @@ impl Palette {
 /// The prepared theme carries the authoritative mode, contrast and accent.
 pub(crate) fn roles(theme: &theme::theme::Theme) -> design::roles::Roles {
     let accent = theme.accent().expect("compiled accent").to_linear();
-    design::roles::Roles::resolve_with_override(theme.dictionary(), theme.mode(), theme.contrast(),
-        design::scale::DEFAULT_STRENGTH, accent, theme.context().accent.resolve(theme.mode()).map(|c| c.to_linear()))
-        .expect("compiled decoration roles")
+    design::roles::Roles::resolve_with_override(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        design::scale::DEFAULT_STRENGTH,
+        accent,
+        theme
+            .context()
+            .accent
+            .resolve(theme.mode())
+            .map(|c| c.to_linear()),
+    )
+    .expect("compiled decoration roles")
 }
 
 fn dictionary_roles(d: &ResolvedDictionary) -> design::roles::Roles {
@@ -123,9 +148,16 @@ fn dictionary_roles(d: &ResolvedDictionary) -> design::roles::Roles {
         crate::layout::Mode::Light => design::Mode::Light,
         crate::layout::Mode::Dark => design::Mode::Dark,
     };
-    design::roles::Roles::resolve(d, mode, Contrast::Normal, design::scale::DEFAULT_STRENGTH,
-        design::resolved_accent_of(d).expect("compiled accent").to_linear())
-        .expect("compiled decoration roles")
+    design::roles::Roles::resolve(
+        d,
+        mode,
+        Contrast::Normal,
+        design::scale::DEFAULT_STRENGTH,
+        design::resolved_accent_of(d)
+            .expect("compiled accent")
+            .to_linear(),
+    )
+    .expect("compiled decoration roles")
 }
 
 impl ChromeTheme {
@@ -325,15 +357,22 @@ fn recolour_button(button: &mut ButtonColors, fill: Option<Srgba>, glyph: Option
 
 /// Semantic roles own every colour; design tokens own radius and title font.
 pub fn apply_tokens(theme: &mut DecoTheme, design: &UnstampedResolvedDesign) {
-    apply_dictionary(theme, design.dictionary(), &dictionary_roles(design.dictionary()));
+    apply_dictionary(
+        theme,
+        design.dictionary(),
+        &dictionary_roles(design.dictionary()),
+    );
     let title = design::active_typography(Some(design.typography()), TypographyRole::UiDisplay);
     theme.metrics.title_font_family = DecoFontFamily::Named(title.family.clone());
     theme.metrics.title_size_px = title.font_size as f32;
     theme.metrics.title_font_weight = DecoFontWeight(title.weight).resolved();
 }
 
-fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary, roles: &design::roles::Roles) {
-
+fn apply_dictionary(
+    theme: &mut DecoTheme,
+    dictionary: &ResolvedDictionary,
+    roles: &design::roles::Roles,
+) {
     let role = |name| roles.colour(name).map(srgba);
     let c = &mut theme.colors;
     recolour(&mut c.titlebar_focused, role("surface"));
@@ -619,14 +658,17 @@ mod tests {
             (theme.buttons.minimize.fill_hover.a - preset.buttons.minimize.fill_hover.a).abs()
                 < 1e-6
         );
-        let accent = srgba(dictionary_roles(embedded().dictionary()).colour("accent").unwrap());
+        let accent = srgba(
+            dictionary_roles(embedded().dictionary())
+                .colour("accent")
+                .unwrap(),
+        );
         let hover = theme.buttons.minimize.fill_hover;
         assert!(close(
             Srgba::new(hover.r, hover.g, hover.b, 1.0),
             accent.with_alpha(1.0)
         ));
     }
-
 
     #[test]
     fn the_scene_palette_uses_semantic_surface_pairs() {
