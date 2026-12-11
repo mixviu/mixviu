@@ -750,6 +750,10 @@ mod tests {
                     ("field_border", "border.strong"),
                     ("separator", "separator"),
                     ("row_selected", "selected"),
+                    ("danger", "danger"),
+                    ("warning", "warning"),
+                    ("shadow", "shadow"),
+                    ("scrim", "scrim"),
                 ] {
                     let mut before = palette.get(legacy).unwrap();
                     let after = colour(roles.colour(role).unwrap());
@@ -800,6 +804,10 @@ mod tests {
                     ),
                     ("override_text_color", v.override_text_color.unwrap(), "ink"),
                     ("window_stroke.color", v.window_stroke.color, "border"),
+                    ("warn_fg_color", v.warn_fg_color, "warning"),
+                    ("error_fg_color", v.error_fg_color, "danger"),
+                    ("window_shadow.color", v.window_shadow.color, "shadow"),
+                    ("popup_shadow.color", v.popup_shadow.color, "shadow"),
                     (
                         "widgets.noninteractive.bg_fill",
                         v.widgets.noninteractive.bg_fill,

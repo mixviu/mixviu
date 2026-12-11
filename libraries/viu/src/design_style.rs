@@ -60,6 +60,10 @@ mod s7_preflight {
                     ("text_dim", "ink.muted"),
                     ("text_faint", "ink.faint"),
                     ("row_selected", "selected"),
+                    ("danger", "danger"),
+                    ("warning", "warning"),
+                    ("shadow", "shadow"),
+                    ("scrim", "scrim"),
                 ] {
                     let mut before = current.colours[legacy];
                     let after = colour(roles.colour(role).unwrap());
