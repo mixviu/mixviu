@@ -15,17 +15,40 @@ fn document(body: &str) -> SceneDocument {
 
 #[test]
 fn grid_columns_accept_numbers_and_auto_in_literals_and_bindings() {
-    let columns = describe("grid").unwrap().into_iter().find(|p| p.path == "columns").unwrap();
+    let columns = describe("grid")
+        .unwrap()
+        .into_iter()
+        .find(|p| p.path == "columns")
+        .unwrap();
     assert_eq!(columns.ty, "number|string");
     assert_eq!(columns.enum_values, Some(vec!["auto".into()]));
     for value in [json!(1), json!(2), json!(16), json!("auto")] {
-        let doc = document(&format!(r#"root: {{widget: "grid", columns: {value}, children: []}}"#));
-        assert!(!lint(&doc).iter().any(|d| d.severity == Severity::Error), "{value}");
+        let doc = document(&format!(
+            r#"root: {{widget: "grid", columns: {value}, children: []}}"#
+        ));
+        assert!(
+            !lint(&doc).iter().any(|d| d.severity == Severity::Error),
+            "{value}"
+        );
         resolve(&doc).unwrap();
     }
-    for value in [json!(0), json!(17), json!(1.5), json!("AUTO"), json!("2"), json!("bogus"), json!(true), json!([])] {
-        let doc = document(&format!(r#"root: {{widget: "grid", columns: {value}, children: []}}"#));
-        assert!(lint(&doc).iter().any(|d| d.severity == Severity::Error), "{value}");
+    for value in [
+        json!(0),
+        json!(17),
+        json!(1.5),
+        json!("AUTO"),
+        json!("2"),
+        json!("bogus"),
+        json!(true),
+        json!([]),
+    ] {
+        let doc = document(&format!(
+            r#"root: {{widget: "grid", columns: {value}, children: []}}"#
+        ));
+        assert!(
+            lint(&doc).iter().any(|d| d.severity == Severity::Error),
+            "{value}"
+        );
         assert!(resolve(&doc).is_err(), "{value}");
     }
     let mut doc = document(r#"root: {widget: "grid", columns: "= $model.columns", children: []}"#);
@@ -39,9 +62,20 @@ fn grid_columns_accept_numbers_and_auto_in_literals_and_bindings() {
 #[test]
 fn row_wrap_is_an_optional_boolean_defaulting_to_false() {
     let doc = document(r#"root: {widget: "row", children: []}"#);
-    assert_eq!(resolve(&doc).unwrap().nodes["root"].ports["wrap"], json!(false));
-    resolve(&document(r#"root: {widget: "row", wrap: true, row_gap: 7, children: []}"#)).unwrap();
-    assert!(resolve(&document(r#"root: {widget: "row", wrap: "true", children: []}"#)).is_err());
+    assert_eq!(
+        resolve(&doc).unwrap().nodes["root"].ports["wrap"],
+        json!(false)
+    );
+    resolve(&document(
+        r#"root: {widget: "row", wrap: true, row_gap: 7, children: []}"#,
+    ))
+    .unwrap();
+    assert!(
+        resolve(&document(
+            r#"root: {widget: "row", wrap: "true", children: []}"#
+        ))
+        .is_err()
+    );
 }
 
 #[test]

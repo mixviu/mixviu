@@ -280,14 +280,23 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
 fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
     let mut nodes = serde_json::Map::new();
     let children: Vec<_> = (0..count).map(|i| format!("tile-{i}")).collect();
-    nodes.insert("root".into(), json!({"widget":"column","children":["tiles"]}));
+    nodes.insert(
+        "root".into(),
+        json!({"widget":"column","children":["tiles"]}),
+    );
     nodes.insert("tiles".into(), json!({"widget":"grid","columns":columns,"min_column_width":200,"column_gap":12,"row_gap":3,"shrink":0,"children":children}));
     for (i, id) in children.iter().enumerate() {
         // A taller second tile makes each following row start at the
         // tallest preceding cell, rather than at the first cell's height.
-        nodes.insert(id.clone(), json!({"widget":"column","height":if i == 1 {70} else {40},"shrink":0,"children":[]}));
+        nodes.insert(
+            id.clone(),
+            json!({"widget":"column","height":if i == 1 {70} else {40},"shrink":0,"children":[]}),
+        );
     }
-    format!("---\nscene: 1\nname: responsive-grid\ncitizen: test\n---\n```mix\n{}\n```\n", json!(nodes))
+    format!(
+        "---\nscene: 1\nname: responsive-grid\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!(nodes)
+    )
 }
 
 // Exercise the renderer used by scene apps as well as the engine's Taffy
@@ -297,31 +306,45 @@ fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, eg
     let mut library = viu::view::SceneView::new(source).unwrap();
     let ctx = egui::Context::default();
     for _ in 0..3 {
-        ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, 800.))),
-            ..Default::default()
-        }, |ui| {
-            assert!(library.show(ui).is_empty());
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width as f32, 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                assert!(library.show(ui).is_empty());
+            },
+        )
+        .drop_without_applying_deltas();
     }
-    vec![native.program.layout.nodes.clone(), library.geometry.clone()]
+    vec![
+        native.program.layout.nodes.clone(),
+        library.geometry.clone(),
+    ]
 }
 
 #[test]
 fn auto_grid_fills_each_row_and_narrowing_adds_rows() {
     let source = responsive_grid_source(json!("auto"), 7);
-    for (width, columns) in [(836,4), (624,3), (412,2), (200,1), (199,1)] {
+    for (width, columns) in [(836, 4), (624, 3), (412, 2), (200, 1), (199, 1)] {
         for rects in layout_in_both_renderers(&source, width) {
             let origin = rects["tile-0"].min;
-            let cell_width = ((width as f32 - 12. * (columns - 1) as f32) / columns as f32).max(200.);
+            let cell_width =
+                ((width as f32 - 12. * (columns - 1) as f32) / columns as f32).max(200.);
             let mut y = origin.y;
             for row in (0..7).collect::<Vec<_>>().chunks(columns) {
                 for (column, i) in row.iter().enumerate() {
                     let rect = rects[&format!("tile-{i}")];
-                    assert!((rect.left() - origin.x - column as f32 * (cell_width + 12.)).abs() <= 1., "width={width}: {rect:?}");
+                    assert!(
+                        (rect.left() - origin.x - column as f32 * (cell_width + 12.)).abs() <= 1.,
+                        "width={width}: {rect:?}"
+                    );
                     assert_eq!(rect.top(), y, "width={width}, tile={i}");
                 }
-                y += if row.contains(&1) {70.} else {40.} + 3.;
+                y += if row.contains(&1) { 70. } else { 40. } + 3.;
             }
             assert!((rects["tiles"].height() - (y - origin.y - 3.)).abs() <= 1.);
         }
@@ -342,12 +365,15 @@ fn auto_grid_fills_each_row_and_narrowing_adds_rows() {
 #[test]
 fn numeric_grid_keeps_two_columns_and_its_minimum_width() {
     let source = responsive_grid_source(json!(2), 7);
-    for width in [836,412,300] {
+    for width in [836, 412, 300] {
         for rects in layout_in_both_renderers(&source, width) {
             let first = rects["tile-0"];
             let second = rects["tile-1"];
             assert_eq!(first.top(), second.top());
-            assert!((second.left() - first.left() - ((width as f32 - 12.) / 2.).max(200.) - 12.).abs() <= 1.);
+            assert!(
+                (second.left() - first.left() - ((width as f32 - 12.) / 2.).max(200.) - 12.).abs()
+                    <= 1.
+            );
             assert_eq!(rects["tile-2"].top() - first.top(), 73.);
             assert_eq!(rects["tiles"].height(), 199.);
         }
@@ -370,13 +396,16 @@ c: {widget: "button", label: "C", width: 80, height: 20}
 ```
 "#;
     // Taffy owns engine rows; the library already has wrapped row layout.
-    for (width, rows) in [(250,2), (200,3)] {
+    for (width, rows) in [(250, 2), (200, 3)] {
         let rt = runtime(source, (width, 300));
         let rects = &rt.program.layout.nodes;
         assert_eq!(rects["a"].width(), 100.);
         assert_eq!(rects["b"].width(), 140.);
         assert_eq!(rects["c"].width(), 80.);
-        assert_eq!(rects["row"].height(), rows as f32 * 20. + (rows - 1) as f32 * 7.);
+        assert_eq!(
+            rects["row"].height(),
+            rows as f32 * 20. + (rows - 1) as f32 * 7.
+        );
         assert_eq!(rects["c"].top() - rects["a"].top(), (rows - 1) as f32 * 27.);
         if rows == 2 {
             assert_eq!(rects["b"].left() - rects["a"].left(), 110.);
@@ -384,35 +413,55 @@ c: {widget: "button", label: "C", width: 80, height: 20}
         }
     }
     let fallback = source.replace("row_gap: 7, ", "");
-    let rt = runtime(&fallback, (250,300));
-    assert_eq!(rt.program.layout.nodes["c"].top() - rt.program.layout.nodes["a"].top(), 30.);
+    let rt = runtime(&fallback, (250, 300));
+    assert_eq!(
+        rt.program.layout.nodes["c"].top() - rt.program.layout.nodes["a"].top(),
+        30.
+    );
     let no_wrap = source.replace("wrap: true", "wrap: false");
-    let rt = runtime(&no_wrap, (250,300));
-    assert_eq!(rt.program.layout.nodes["c"].top(), rt.program.layout.nodes["a"].top());
+    let rt = runtime(&no_wrap, (250, 300));
+    assert_eq!(
+        rt.program.layout.nodes["c"].top(),
+        rt.program.layout.nodes["a"].top()
+    );
 }
 
 #[test]
 fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
     let source = responsive_grid_source(json!("auto"), 7).replace(
-        "\"root\":{", "\"root\":{\"scroll\":true,\"min_height\":140,\"max_height\":140,\"shrink\":0,"
+        "\"root\":{",
+        "\"root\":{\"scroll\":true,\"min_height\":140,\"max_height\":140,\"shrink\":0,",
     );
     let mut scene = SceneUi::new(content(&source, None, false));
     let ctx = egui::Context::default();
     scene.setup(&ctx);
     let colour = paint::scene_colour(&scene.theme(), "panel.muted").unwrap();
-    for (width, overflowing) in [(836.,false), (412.,true), (836.,false)] {
+    for (width, overflowing) in [(836., false), (412., true), (836., false)] {
         let mut messages = Vec::new();
-        let output = ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width,300.))),
-            ..Default::default()
-        }, |ui| scene.show(ui, &mut messages));
-        assert!(messages.is_empty(), "resize and wrapping send no state changes");
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| scene.show(ui, &mut messages),
+        );
+        assert!(
+            messages.is_empty(),
+            "resize and wrapping send no state changes"
+        );
         let bars = output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == 6.)).count();
         assert_eq!(bars, usize::from(overflowing));
         let pane = &scene.layout.lists["root"];
         assert_eq!(pane.rect.width(), width);
         assert_eq!(pane.content_height > pane.rect.height(), overflowing);
-        assert_eq!(scene.layout.nodes["tiles"].width(), width, "the overlay bar reserves no width");
+        assert_eq!(
+            scene.layout.nodes["tiles"].width(),
+            width,
+            "the overlay bar reserves no width"
+        );
         output.drop_without_applying_deltas();
     }
 }

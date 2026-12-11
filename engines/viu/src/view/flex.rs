@@ -43,9 +43,9 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 // taffy's prelude also names a Rect; ours is egui's.
 use scene::Node;
 use taffy::prelude::{
-    AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap, JustifyContent,
-    LengthPercentageAuto, NodeId, RepetitionCount, Size, Style, TaffyTree, fr, length, minmax, repeat,
-    zero,
+    AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap,
+    JustifyContent, LengthPercentageAuto, NodeId, RepetitionCount, Size, Style, TaffyTree, fr,
+    length, minmax, repeat, zero,
 };
 use taffy::{AvailableSpace, LayoutInput, LayoutOutput, Overflow};
 
@@ -579,12 +579,17 @@ impl<'a> Builder<'a> {
                     let columns = if port_text(node, "columns") == "auto" {
                         RepetitionCount::AutoFill
                     } else {
-                        RepetitionCount::Count(number(node, "columns").unwrap_or(2.0).clamp(1.0, 16.0) as u16)
+                        RepetitionCount::Count(
+                            number(node, "columns").unwrap_or(2.0).clamp(1.0, 16.0) as u16,
+                        )
                     };
-                    style.grid_template_columns = vec![repeat(columns, vec![minmax(
-                        length(number(node, "min_column_width").unwrap_or(0.0)),
-                        fr(1.0),
-                    )])];
+                    style.grid_template_columns = vec![repeat(
+                        columns,
+                        vec![minmax(
+                            length(number(node, "min_column_width").unwrap_or(0.0)),
+                            fr(1.0),
+                        )],
+                    )];
                     style.gap = Size {
                         width: length(number(node, "column_gap").unwrap_or(12.0)),
                         height: length(number(node, "row_gap").unwrap_or(3.0)),
