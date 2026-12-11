@@ -13,7 +13,10 @@ fn colour(c: design::LinearRgba) -> Color32 {
 #[cfg(test)]
 mod s7_preflight {
     use super::*;
-    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../toolkit/src/s7_visual_tests.rs"));
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../toolkit/src/s7_visual_tests.rs"
+    ));
 
     #[test]
     fn s7_role_look_equality_preflight() {
@@ -21,7 +24,8 @@ mod s7_preflight {
             for mode in Mode::ALL {
                 let current = resolve(&serde_json::json!({
                     "scheme": scheme.name(), "mode": mode.name(), "style": "adwaita",
-                })).unwrap();
+                }))
+                .unwrap();
                 let mut snapshot = visual_colours(&current.style.visuals);
                 for (key, value) in &current.colours {
                     snapshot.insert(format!("palette.{key}"), value.to_array());
@@ -91,11 +95,17 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             design::geometry::legacy_lengths(design::geometry::spacing(tokens, density), density);
     }
     let accent = design::resolved_accent(&compiled.candidate)
-        .ok_or("compiled design omitted accent")?.to_linear();
+        .ok_or("compiled design omitted accent")?
+        .to_linear();
     let roles = design::roles::Roles::resolve_with_override(
-        dictionary, context.mode, context.contrast, design::scale::DEFAULT_STRENGTH,
-        accent, Some(accent),
-    ).map_err(str::to_owned)?;
+        dictionary,
+        context.mode,
+        context.contrast,
+        design::scale::DEFAULT_STRENGTH,
+        accent,
+        Some(accent),
+    )
+    .map_err(str::to_owned)?;
     let mut style = egui::Style {
         visuals: role_visuals(&roles, &tokens, context.mode),
         ..Default::default()
@@ -182,8 +192,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         colours.insert((*name).to_owned(), palette.get(name).unwrap());
     }
     for (name, role) in [
-        ("control.border", "border.strong"), ("surface.background", "surface"),
-        ("surface.foreground", "ink"), ("editor.background", "surface"),
+        ("control.border", "border.strong"),
+        ("surface.background", "surface"),
+        ("surface.foreground", "ink"),
+        ("editor.background", "surface"),
     ] {
         colours.insert(name.to_owned(), colour(roles.colour(role).unwrap()));
     }
@@ -251,8 +263,14 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
     let rgba = egui::Rgba::from(surface);
     let dark = if t.widgets == Widgets::Chrome {
         0.2126 * rgba.r() + 0.7152 * rgba.g() + 0.0722 * rgba.b() <= t.dark_luminance as f32
-    } else { mode == Mode::Dark };
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
+    } else {
+        mode == Mode::Dark
+    };
+    let mut v = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.panel_fill = surface;
     v.window_fill = surface;
     v.window_stroke = Stroke::new(t.hairline_width as f32, get("border"));
@@ -269,7 +287,9 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
     v.disabled_alpha = t.disabled_alpha as f32;
     v.selection.bg_fill = get(if t.selection == design::family::style::Selection::Accent {
         "accent"
-    } else { "selected" });
+    } else {
+        "selected"
+    });
     v.selection.stroke = Stroke::new(t.hairline_width as f32, get("selected.ink"));
     for (state, fill, border, text) in [
         (&mut v.widgets.noninteractive, "surface", "separator", "ink"),
@@ -280,8 +300,14 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
     ] {
         state.bg_fill = get(fill);
         state.weak_bg_fill = get(fill);
-        state.bg_stroke = Stroke::new(t.hairline_width as f32,
-            get(if t.widget_stroke == WidgetStroke::Bevel { "ink.muted" } else { border }));
+        state.bg_stroke = Stroke::new(
+            t.hairline_width as f32,
+            get(if t.widget_stroke == WidgetStroke::Bevel {
+                "ink.muted"
+            } else {
+                border
+            }),
+        );
         state.fg_stroke.color = get(text);
         state.corner_radius = CornerRadius::same(t.radius_sm);
         state.expansion = 0.0;
@@ -289,13 +315,18 @@ fn role_visuals(roles: &design::roles::Roles, t: &ResolvedStyle, mode: Mode) -> 
     v.window_corner_radius = CornerRadius::same(t.radius_lg);
     v.menu_corner_radius = CornerRadius::same(t.radius);
     v.window_shadow = egui::Shadow {
-        offset: [t.window_shadow_offset_x as i8, t.window_shadow_offset_y as i8],
-        blur: t.window_shadow_blur as u8, spread: t.window_shadow_spread as u8,
+        offset: [
+            t.window_shadow_offset_x as i8,
+            t.window_shadow_offset_y as i8,
+        ],
+        blur: t.window_shadow_blur as u8,
+        spread: t.window_shadow_spread as u8,
         color: get("shadow"),
     };
     v.popup_shadow = egui::Shadow {
         offset: [t.popup_shadow_offset_x as i8, t.popup_shadow_offset_y as i8],
-        blur: t.popup_shadow_blur as u8, spread: t.popup_shadow_spread as u8,
+        blur: t.popup_shadow_blur as u8,
+        spread: t.popup_shadow_spread as u8,
         color: get("shadow"),
     };
     v.slider_trailing_fill = true;

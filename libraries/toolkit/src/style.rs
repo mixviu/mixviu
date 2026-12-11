@@ -60,19 +60,6 @@ pub fn style(theme: &Theme) -> Style {
     style
 }
 
-/// Preserve secondary ink where readable, otherwise pull it towards the
-/// shared foreground. This also covers chrome families that stay dark in
-/// light mode: their old pale labels cannot be used on a light page.
-pub fn legible_on(background: Color32, foreground: Color32, candidate: Color32) -> Color32 {
-    for step in 0..=10 {
-        let ink = candidate.lerp_to_gamma(foreground, step as f32 / 10.0);
-        if editor::palette::contrast(background, ink) >= 4.5 {
-            return ink;
-        }
-    }
-    foreground
-}
-
 pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
     let linear = |c: Color32| {
         let c = egui::Rgba::from(c);
@@ -306,6 +293,51 @@ fn apply_role_overlay(visuals: &mut Visuals, theme: &Theme) {
 mod tests {
     use super::*;
     use design::{DesignContext, Scheme, Mode};
+
+    #[test]
+    fn native_region_roles_match_the_existing_visuals_in_every_shipped_context() {
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                for style in [design::Style::Adwaita] {
+                    let theme = Theme::for_context(DesignContext {
+                        scheme,
+                        mode,
+                        style: Some(style),
+                        ..Default::default()
+                    });
+                    let visuals = visuals(&theme);
+                    let native = theme::region::colours(&theme);
+                    let ring = theme
+                        .dictionary()
+                        .colours
+                        .non_text
+                        .get("ring")
+                        .map(|ring| colour(ring.value))
+                        .unwrap_or(visuals.selection.bg_fill);
+                    assert_eq!(
+                        native.outline,
+                        ring.to_srgba_unmultiplied(),
+                        "{scheme:?} {mode:?} {style:?}: outline"
+                    );
+                    assert_eq!(
+                        native.back,
+                        visuals.window_fill.to_srgba_unmultiplied(),
+                        "{scheme:?} {mode:?} {style:?}: background"
+                    );
+                    assert_eq!(
+                        native.edge,
+                        visuals.window_stroke.color.to_srgba_unmultiplied(),
+                        "{scheme:?} {mode:?} {style:?}: edge"
+                    );
+                    assert_eq!(
+                        native.text,
+                        visuals.strong_text_color().to_srgba_unmultiplied(),
+                        "{scheme:?} {mode:?} {style:?}: text"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_hue_context_maps_without_falling_back_on_the_core_pairs() {

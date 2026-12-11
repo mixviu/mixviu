@@ -491,17 +491,19 @@ impl Roles {
         } else {
             ink
         };
-        let highlight_ink = if ratio(highlight_ink.colour, highlight.colour)
-            >= if high { 7.0 } else { 4.5 }
-        {
-            highlight_ink
-        } else {
-            terminal(mode)
-        };
+        let highlight_ink =
+            if ratio(highlight_ink.colour, highlight.colour) >= if high { 7.0 } else { 4.5 } {
+                highlight_ink
+            } else {
+                terminal(mode)
+            };
         let control = fixed(if projected {
             chrome_colour("field")?
         } else {
-            d.colours.pairs.get("secondary").map_or(surface, |p| p.rendered_surface)
+            d.colours
+                .pairs
+                .get("secondary")
+                .map_or(surface, |p| p.rendered_surface)
         });
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),

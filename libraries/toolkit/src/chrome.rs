@@ -98,17 +98,36 @@ impl Palette {
     pub fn from_roles(roles: &design::roles::Roles) -> Self {
         let c = |name| colour(roles.colour(name).expect("complete design roles"));
         Self {
-            chrome: c("surface"), canvas: c("surface"), canvas_dot: c("separator"),
-            dock: c("surface"), card: c("surface"), card_border: c("border"),
-            tab_strip: c("surface"), field: c("surface"), field_border: c("border.strong"),
-            hover: c("hover"), pressed: c("pressed"), row_selected: c("selected"),
-            text: c("ink"), text_dim: c("ink.muted"), text_faint: c("ink.faint"),
-            icon: c("icon"), accent: c("accent"), accent_soft: c("selected"),
-            accent_border: c("accent"), accent_text: c("selected.ink"),
-            menu_highlight: c("highlight"), menu_highlight_text: c("highlight.ink"),
-            separator: c("separator"), shadow: c("shadow"), scrim: c("scrim"),
-            primary_bg: c("accent"), primary_text: c("on.accent"),
-            danger: c("danger"), warning: c("warning"), caption_close: c("danger"),
+            chrome: c("surface"),
+            canvas: c("surface"),
+            canvas_dot: c("separator"),
+            dock: c("surface"),
+            card: c("surface"),
+            card_border: c("border"),
+            tab_strip: c("surface"),
+            field: c("surface"),
+            field_border: c("border.strong"),
+            hover: c("hover"),
+            pressed: c("pressed"),
+            row_selected: c("selected"),
+            text: c("ink"),
+            text_dim: c("ink.muted"),
+            text_faint: c("ink.faint"),
+            icon: c("icon"),
+            accent: c("accent"),
+            accent_soft: c("selected"),
+            accent_border: c("accent"),
+            accent_text: c("selected.ink"),
+            menu_highlight: c("highlight"),
+            menu_highlight_text: c("highlight.ink"),
+            separator: c("separator"),
+            shadow: c("shadow"),
+            scrim: c("scrim"),
+            primary_bg: c("accent"),
+            primary_text: c("on.accent"),
+            danger: c("danger"),
+            warning: c("warning"),
+            caption_close: c("danger"),
             caption_close_text: c("on.accent"),
         }
     }
@@ -481,8 +500,8 @@ impl Chrome {
     /// Whether this chrome draws on egui's dark base ([`dark_base`]).
     pub fn is_dark(&self, mode: Mode) -> bool {
         if self.style.widgets == Widgets::Chrome {
-                let c = egui::Rgba::from(self.palette.chrome);
-                0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() <= self.style.dark_luminance as f32
+            let c = egui::Rgba::from(self.palette.chrome);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() <= self.style.dark_luminance as f32
         } else {
             mode == Mode::Dark
         }
@@ -683,14 +702,23 @@ mod tests {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
                 let theme = Theme::for_context(DesignContext {
-                    scheme, mode, style: Some(design::Style::Adwaita), ..Default::default()
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Adwaita),
+                    ..Default::default()
                 });
-                assert_house_colours("toolkit", scheme, mode, visual_colours(&crate::style::visuals(&theme)));
+                assert_house_colours(
+                    "toolkit",
+                    scheme,
+                    mode,
+                    visual_colours(&crate::style::visuals(&theme)),
+                );
                 let p = Chrome::for_theme(&theme).palette;
                 let baseline = house_colours("viu", scheme, mode);
-                let palette = Palette::ROLES.iter().map(|name| {
-                    (format!("palette.{name}"), p.get(name).unwrap().to_array())
-                }).collect();
+                let palette = Palette::ROLES
+                    .iter()
+                    .map(|name| (format!("palette.{name}"), p.get(name).unwrap().to_array()))
+                    .collect();
                 assert_palette_colours(scheme, mode, &baseline, palette);
             }
         }
@@ -706,13 +734,22 @@ mod tests {
             for mode in Mode::ALL {
                 for contrast in [design::Contrast::Normal, design::Contrast::High] {
                     let theme = Theme::for_context(DesignContext {
-                        scheme, mode, contrast, style: Some(design::Style::Adwaita), ..Default::default()
+                        scheme,
+                        mode,
+                        contrast,
+                        style: Some(design::Style::Adwaita),
+                        ..Default::default()
                     });
                     let roles = crate::style::roles(&theme);
                     let c = |name| roles.colour(name).unwrap();
-                    let floor = if contrast == design::Contrast::High { 7.0 } else { 4.5 };
+                    let floor = if contrast == design::Contrast::High {
+                        7.0
+                    } else {
+                        4.5
+                    };
                     for (ink, fill, floor) in [
-                        ("icon", "surface", floor), ("icon", "hover", 3.0),
+                        ("icon", "surface", floor),
+                        ("icon", "hover", 3.0),
                         ("highlight.ink", "highlight", floor),
                     ] {
                         let ratio = design::roles::ratio(c(ink), c(fill));
@@ -720,23 +757,32 @@ mod tests {
                             failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} {ink} on {fill}: {ratio:.9} < {floor}"));
                         }
                     }
-                    assert_eq!(roles.panel("highlight-foreground"), roles.colour("highlight.ink"));
+                    assert_eq!(
+                        roles.panel("highlight-foreground"),
+                        roles.colour("highlight.ink")
+                    );
                     let baseline = house_colours("viu", scheme, mode);
                     let today = design::roles::from_bytes(baseline["palette.menu_highlight_text"]);
                     if design::roles::ratio(today, c("highlight")) < floor {
                         highlight_fallbacks.push(format!("{scheme:?}/{mode:?}/{contrast:?}"));
-                        let terminal = if mode == Mode::Dark { design::LinearRgba::WHITE } else { design::LinearRgba::BLACK };
+                        let terminal = if mode == Mode::Dark {
+                            design::LinearRgba::WHITE
+                        } else {
+                            design::LinearRgba::BLACK
+                        };
                         assert_eq!(c("highlight.ink"), terminal);
                     } else {
                         assert_eq!(c("highlight.ink").to_srgba8(), today.to_srgba8());
                     }
                     let ratio = design::roles::ratio(c("ink"), c("control"));
                     if ratio < floor {
-                        control_failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                        control_failures
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
                     let ratio = design::roles::ratio(c("ink.muted"), c("highlight"));
                     if ratio < 4.5 {
-                        muted_highlight_failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                        muted_highlight_failures
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
                 }
             }
@@ -770,7 +816,9 @@ mod tests {
                         Some(accent),
                     )
                     .unwrap();
-                    let today = design::roles::from_bytes(house_colours("toolkit", scheme, mode)["selected.ink"]);
+                    let today = design::roles::from_bytes(
+                        house_colours("toolkit", scheme, mode)["selected.ink"],
+                    );
                     let anchor = roles.selection.ink.colour;
                     let fill = roles.colour("selected").unwrap();
                     let ink = roles.colour("selected.ink").unwrap();
@@ -828,5 +876,4 @@ mod tests {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
     }
-
 }
