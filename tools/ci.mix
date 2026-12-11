@@ -2,7 +2,9 @@
 -- version: 0.1.0
 -- Capture owns its CLI, independently of the preflight/Mix stage parser.
 if len(args()) > 0 and args()[0] == "capture" then
-  exec_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)))
+  $capture_run = run_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)), {timeout: 14400, stdout: "inherit", stderr: "inherit"})
+  if not $capture_run.ok then eprint("::error::capture lane failed: " .. ($capture_run.error ?? "fixture/build failure")) end
+  exit($capture_run.exit_code ?? 1)
 end
 
 -- tools/ci.mix: the one gate recipe. Run it locally from the repository root
