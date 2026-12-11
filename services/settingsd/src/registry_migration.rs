@@ -330,7 +330,7 @@ mod tests {
                     "appearance.source".into(),
                     json!(format!(
                         "# pinned source stays byte-identical\n{}\n",
-                        settings::EMBEDDED_DEFAULT_SOURCE
+                        include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix")
                     )),
                 ),
             ]);
@@ -482,6 +482,8 @@ mod tests {
         record.format = 5;
         record.registry_version = 2;
         record.interpretation_revision = 0;
+        // A pre-S6 record is authored against its pre-S8 dictionaries.
+        record.embedded_source = include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix").into();
         record.effective_map.clear();
         record.values = values;
         record.effective_digest = settings::digest(&record.resolve().unwrap().0).unwrap();

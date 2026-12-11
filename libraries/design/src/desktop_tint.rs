@@ -449,14 +449,15 @@ mod tests {
                         }
                         for role in ["danger", "warning", "success"] {
                             if role != "success" {
-                                assert!(
-                                    ratio(role, "surface") >= 4.5,
-                                    "{scheme:?} {mode:?} {contrast:?} {role}/surface"
-                                );
-                                assert_eq!(
-                                    roles.colour(role).unwrap().to_srgba8(),
-                                    d.chrome.as_ref().unwrap().get(role).unwrap().to_srgba8()
-                                );
+                                let floor = if high { 7.0 } else { 4.5 };
+                                for surface in ["surface", "hover"] {
+                                    assert!(ratio(role, surface) >= floor,
+                                        "{scheme:?} {mode:?} {contrast:?} {role}/{surface}");
+                                }
+                                let today = d.chrome.as_ref().unwrap().get(role).unwrap();
+                                if ["surface", "hover"].iter().all(|bg| crate::roles::ratio(today, c(bg)) >= floor) {
+                                    assert_eq!(c(role).to_srgba8(), today.to_srgba8());
+                                }
                                 continue;
                             }
                             for surface in [

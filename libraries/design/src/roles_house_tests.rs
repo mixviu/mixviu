@@ -3,6 +3,19 @@
 use super::*;
 use crate::{DesignCompileResult, DesignContext, Scheme, SourceIdentity, Style};
 
+fn status_change(scheme: Scheme, name: &str) -> (&'static str, &'static str) {
+    let (warning, danger) = match scheme {
+        Scheme::Ocean => ("#f4c0ab", "#f4bebc"),
+        Scheme::Crimson => ("#feb79b", "#feb5b1"),
+        Scheme::Stone => ("#fbbb9f", "#fbb9b4"),
+        Scheme::Forest => ("#f6c0a4", "#f6bfb7"),
+        Scheme::Sunset => ("#ffb799", "#ffb5ae"),
+        Scheme::Mono => ("#f9bea6", "#f9bcb8"),
+        _ => unreachable!(),
+    };
+    if name == "warning" { ("#ffa37d", warning) } else { ("#ffa09a", danger) }
+}
+
 #[test]
 fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
     let doc = crate::parse_design_source(SourceIdentity::new("s7-status-floor"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
@@ -24,16 +37,7 @@ fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
                     if passes(today) { assert_eq!(actual.to_srgba8(), today.to_srgba8()); }
                     if contrast == Contrast::Normal && actual.to_srgba8() != today.to_srgba8() {
                         assert_eq!(mode, Mode::Dark);
-                        let (warning, danger) = match scheme {
-                            Scheme::Ocean => ("#f4c0ab", "#f4bebc"),
-                            Scheme::Crimson => ("#feb79b", "#feb5b1"),
-                            Scheme::Stone => ("#fbbb9f", "#fbb9b4"),
-                            Scheme::Forest => ("#f6c0a4", "#f6bfb7"),
-                            Scheme::Sunset => ("#ffb799", "#ffb5ae"),
-                            Scheme::Mono => ("#f9bea6", "#f9bcb8"),
-                            _ => unreachable!(),
-                        };
-                        let (old, new) = if name == "warning" { ("#ffa37d", warning) } else { ("#ffa09a", danger) };
+                        let (old, new) = status_change(scheme, name);
                         assert_eq!(today.to_srgba8(), crate::Colour8::from_hex(old).unwrap().0, "{scheme:?}/{mode:?}/{name} before");
                         assert_eq!(actual.to_srgba8(), crate::Colour8::from_hex(new).unwrap().0, "{scheme:?}/{mode:?}/{name} after");
                     }
@@ -366,7 +370,12 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
             ));
             for (legacy, role, expected) in samples {
                 let actual = roles.colour(role).unwrap().to_srgba8();
-                let expected = expected.to_srgba8();
+                let mut expected = expected.to_srgba8();
+                if mode == Mode::Dark && matches!(role, "warning" | "danger") {
+                    let (old, new) = status_change(scheme, role);
+                    assert_eq!(expected, crate::Colour8::from_hex(old).unwrap().0);
+                    expected = crate::Colour8::from_hex(new).unwrap().0;
+                }
                 let tolerance = u8::from(role == "selected");
                 if actual
                     .iter()
