@@ -85,8 +85,15 @@ pub fn dialog_geometry_with_lengths(
 ) -> (f32, f32, Option<String>, bool) {
     let mut config = mount_config(tree).unwrap_or(Value::Null);
     // Design metrics can intentionally be smaller than the literal-size minimum.
-    let token = |key: &str| config[key].as_str().is_some_and(|s| s.starts_with("design."));
-    let minimum = [if token("w") { 0.0 } else { 240.0 }, if token("h") { 0.0 } else { 240.0 }];
+    let token = |key: &str| {
+        config[key]
+            .as_str()
+            .is_some_and(|s| s.starts_with("design."))
+    };
+    let minimum = [
+        if token("w") { 0.0 } else { 240.0 },
+        if token("h") { 0.0 } else { 240.0 },
+    ];
     resolve_window_lengths(&mut config, lengths);
     let size = |key: &str, min| config[key].as_f64().unwrap_or(480.0).clamp(min, 2048.0) as f32;
     (

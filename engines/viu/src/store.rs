@@ -19,7 +19,8 @@ use sha2::{Digest, Sha256};
 
 use crate::command::SceneCommand;
 use crate::mount::{
-    dialog_geometry_with_lengths, is_dialog, is_overlay, is_toast, page_id, scene_edge, toast_geometry,
+    dialog_geometry_with_lengths, is_dialog, is_overlay, is_toast, page_id, scene_edge,
+    toast_geometry,
 };
 use crate::seat::{
     DialogError, DialogSeat, DialogSlot, Edge, PageRegistry, PageSeat, ToastSeat, ToastSlot,
@@ -182,7 +183,9 @@ pub fn changed_wire(body: &Value) -> String {
 
 impl SceneStore {
     fn lengths(&self) -> &viu::lengths::Lengths {
-        self.lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults())
+        self.lengths
+            .as_ref()
+            .unwrap_or_else(|| viu::lengths::defaults())
     }
 
     /// Coalescing, one-shot request. Authored citizen is the event destination;
