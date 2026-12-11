@@ -1769,9 +1769,10 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
                     .shapes
                     .iter()
                     .any(|s| matches!(&s.shape, egui::Shape::Rect(r)
-                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width as f32
-                    && r.corner_radius == egui::CornerRadius::ZERO)),
-                "{mode}: quiet square bar at rest, alpha={alpha}"
+                // Rounded like egui's own (floating) app bars, so panels and
+                // apps match.
+                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width as f32)),
+                "{mode}: quiet bar at rest, alpha={alpha}"
             );
         }
         let old_handle = ink.gamma_multiply(0.6);
