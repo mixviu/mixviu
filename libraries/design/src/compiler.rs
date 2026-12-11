@@ -185,7 +185,7 @@ mod context_validation_tests {
             .find(|m| {
                 m.when
                     .get(&ModifierAxis::Scheme)
-                    .is_some_and(|v| v == "studio")
+                    .is_some_and(|v| v == "crimson")
                     && m.when
                         .get(&ModifierAxis::Mode)
                         .is_some_and(|v| v == "light")
@@ -213,7 +213,7 @@ mod context_validation_tests {
                 compile_design_context(
                     &document,
                     DesignContext {
-                        scheme: crate::Scheme::Studio,
+                        scheme: crate::Scheme::Crimson,
                         mode: Mode::Light,
                         ..Default::default()
                     }

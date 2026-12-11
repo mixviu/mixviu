@@ -54,7 +54,7 @@ fn derived_palette_is_the_derivation_itself() {
 #[test]
 fn authored_palette_is_closest_and_reports_the_axis_accent() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Studio,
+        scheme: Scheme::Ocean,
         accent: AccentChoice::Swatch(Swatch::Green),
         ..DesignContext::default()
     });

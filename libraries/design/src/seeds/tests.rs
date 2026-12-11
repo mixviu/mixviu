@@ -117,12 +117,12 @@ fn tints_compile_under_mixos_and_are_ignored_by_authored_schemes() {
     };
     for mode in Mode::ALL {
         let plain = compile(DesignContext {
-            scheme: Scheme::Studio,
+            scheme: Scheme::Ocean,
             mode,
             ..DesignContext::default()
         });
         let tinted = compile(DesignContext {
-            scheme: Scheme::Studio,
+            scheme: Scheme::Ocean,
             mode,
             tints,
             ..DesignContext::default()
@@ -188,7 +188,7 @@ fn a_grey_accent_takes_the_lifted_accent_text() {
     assert_eq!(mixos["accent_text"], [0xb6, 0xb6, 0xb6, 255]);
     // The same rule under an authored scheme, against its own card.
     let studio = roles8(&compile(DesignContext {
-        scheme: Scheme::Studio,
+        scheme: Scheme::Ocean,
         mode: Mode::Dark,
         accent: grey,
         ..DesignContext::default()

@@ -930,7 +930,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (light.scheme(), light.mode(), light.contrast()),
-            (Scheme::Pro, Mode::Light, Contrast::High)
+            (Scheme::Mono, Mode::Light, Contrast::High)
         );
     }
 
@@ -1047,7 +1047,7 @@ mod tests {
             "the document's own selection"
         );
         assert_eq!(theme.style_axis(), Some(design::Style::Classic));
-        assert!(theme.style().bevels, "Classic's forms");
+        assert_eq!(theme.style(), Theme::default().style(), "retired style names use the house form");
         assert_eq!(
             (theme.decorations(), theme.captions()),
             (Decorations::Server, CaptionSide::Left)
@@ -1093,7 +1093,7 @@ mod tests {
         let mut document = embedded_document();
         document.v1.families.style = None;
         let context = DesignContext {
-            scheme: Scheme::Classic,
+            scheme: Scheme::Ocean,
             ..DesignContext::default()
         };
         let theme = Theme::compile(&document, context.clone()).unwrap();
