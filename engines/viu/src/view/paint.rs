@@ -840,7 +840,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .unwrap_or(*offset);
             let travel = rect.height() - bar.thumb.height();
             if travel > 0.0 {
-                *offset = (from + response.total_drag_delta().unwrap_or_default().y * area.max_scroll() / travel)
+                *offset = (from
+                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
+                        / travel)
                     .clamp(0.0, area.max_scroll());
             }
         } else if response.clicked()

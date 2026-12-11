@@ -1988,9 +1988,16 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
     scene.setup(&ctx);
     let draw = |scene: &mut SceneUi, events| {
         let mut messages = Vec::new();
-        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            scene.show(ui, &mut messages);
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                scene.show(ui, &mut messages);
+            },
+        )
+        .drop_without_applying_deltas();
         messages
     };
     let button = |pos, pressed| egui::Event::PointerButton {
@@ -2002,7 +2009,14 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
     draw(&mut scene, vec![]);
     let area = scene.layout.lists["pane"].clone();
     let style = toolkit::style::scroll_style(&scene.theme().style());
-    let bar = super::paint::scroll_bar(area.rect, area.content_height, 0.0, &style, (true, false), egui::Color32::WHITE);
+    let bar = super::paint::scroll_bar(
+        area.rect,
+        area.content_height,
+        0.0,
+        &style,
+        (true, false),
+        egui::Color32::WHITE,
+    );
     let start = bar.thumb.center();
     draw(&mut scene, vec![egui::Event::PointerMoved(start)]);
     assert!(draw(&mut scene, vec![button(start, true)]).is_empty());
@@ -2014,7 +2028,13 @@ fn scene_scroll_bar_drag_tracks_total_travel_and_owns_row_presses() {
     }
     assert!(draw(&mut scene, vec![]).is_empty());
     assert!((scene.scrolled("pane") - 18.0 * scale).abs() < 0.01);
-    assert!(draw(&mut scene, vec![button(start + egui::vec2(0.0, 18.0), false)]).is_empty());
+    assert!(
+        draw(
+            &mut scene,
+            vec![button(start + egui::vec2(0.0, 18.0), false)]
+        )
+        .is_empty()
+    );
 
     // A track click over the second row jumps without selecting that row.
     scene.scroll.insert("pane".into(), 0.0);
