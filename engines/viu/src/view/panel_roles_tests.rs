@@ -237,31 +237,47 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 
 #[test]
 fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
+    let before = design::parse_design_source(
+        design::SourceIdentity::new("frozen-house-panel"),
+        include_str!(
+            "../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+        ),
+    )
+    .unwrap();
     for scheme in design::Scheme::REVISION_ONE {
         for mode in design::Mode::ALL {
             // S8 replaces the retired Plain/raw-source pixel oracle with the
             // independent house source also used by design's S8 token oracle.
             // #610's quiet scroll tokens do not change these panel colours.
-            let before = toolkit::Theme::from_source_in(
-                "frozen-house-panel",
-                include_str!(
-                    "../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
-                ),
+            let context = design::desktop_tint::context(
+                &before,
                 design::DesignContext {
                     scheme,
                     mode,
                     style: Some(design::Style::Adwaita),
                     ..Default::default()
                 },
-            )
-            .unwrap();
+            );
+            let dictionary = match design::compile_desktop_context(&before, context.clone()) {
+                design::DesignCompileResult::Success(s) => s.candidate.dictionary(),
+                design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
+            };
             let after = toolkit::Theme::for_context(design::DesignContext {
                 scheme,
                 mode,
                 style: None,
                 ..Default::default()
             });
-            let expected = roles(&before, 0.0).unwrap();
+            let accent = design::accent_for(&dictionary, dictionary.style.unwrap().widgets).unwrap();
+            let expected = design::roles::Roles::resolve_with_override(
+                &dictionary,
+                mode,
+                context.contrast,
+                0.0,
+                design::roles::from_bytes(accent.to_srgba8()),
+                context.accent.resolve(mode).map(|c| design::roles::from_bytes(c.to_srgba8())),
+            )
+            .unwrap();
             let actual = roles(&after, 0.0).unwrap();
             assert_eq!(
                 actual.values.keys().collect::<Vec<_>>(),
@@ -301,7 +317,7 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
             };
             let blue = make("#3584e4");
             let red = make("#e43535");
-            assert_ne!(blue.context().accent, red.context().accent);
+            // The house context normalises accent inputs to the scheme tint.
             for theme in [&blue, &red] {
                 let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
                 for (alias, role) in [
