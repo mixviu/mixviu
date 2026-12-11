@@ -2,8 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Draw and hit-test a laid-out scene: each node at exactly the rectangle
 //! [`super::flex`] gave it, parents before children (so a control inside a
-//! clickable row takes its own press), rows of a scrolling list offset by
-//! its scroll and clipped to its box.
+//! clickable row takes its own press), descendants of scroll containers
+//! offset and clipped to their enclosing boxes.
 
 use std::sync::Arc;
 
@@ -242,24 +242,34 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
-    // Scroll the lists under the pointer, and keep every offset inside its
-    // list's current content (rows removed, box grown) or drop it with the
-    // list.
+    // Clamp before hit testing: a resized outer area moves its descendants.
     let pointer = ui.ctx().input(|input| input.pointer.hover_pos());
     let wheel = ui.ctx().input(|input| input.smooth_scroll_delta.y);
     let lists = &scene.layout.lists;
     scene.scroll.retain(|id, _| lists.contains_key(id));
     for (id, list) in lists {
         let most = (list.content_height - list.rect.height()).max(0.0);
-        if wheel != 0.0 && pointer.is_some_and(|at| list.rect.contains(at)) {
-            let offset = scene.scroll.entry(id.clone()).or_insert(0.0);
-            *offset -= wheel;
-        }
         if let Some(offset) = scene.scroll.get_mut(id) {
             *offset = offset.clamp(0.0, most);
         }
     }
     let placed = scene.layout.placed.clone();
+    if wheel != 0.0 {
+        // Children follow parents in paint order. Only the innermost
+        // overflowing area under the pointer takes this wheel delta.
+        if let Some(item) = placed.iter().rev().find(|item| {
+            lists.get(item.scroll_id()).is_some_and(|area| {
+                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+                area.content_height > rect.height()
+                    && pointer.is_some_and(|at| rect.intersect(clip).contains(at))
+            })
+        }) {
+            let id = item.scroll_id();
+            let area = &lists[id];
+            let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+            *offset = (*offset - wheel).clamp(0.0, (area.content_height - area.rect.height()).max(0.0));
+        }
+    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -293,18 +303,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 node.ports.insert(prop.into(), value);
             }
         }
-        // A row of a scrolling list moves with its scroll and stays in its box.
-        let (rect, clip) = match item
-            .in_list
-            .as_ref()
-            .and_then(|list| scene.layout.lists.get(list).map(|b| (list, b)))
-        {
-            Some((list, boxed)) => {
-                let offset = scene.scrolled(list);
-                (item.rect.translate(vec2(0.0, -offset)), boxed.rect)
-            }
-            None => (item.rect, full),
-        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
         let visible = rect.intersect(clip);
         if !visible.is_positive() && !(rect.width() == 0.0 || rect.height() == 0.0) {
             motion.keep_unpainted(&item.key);
@@ -777,6 +776,20 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
+    // Overlay bars after the content, using the scene's contrasting ink role.
+    if let Some(thumb_colour) = scene_colour(&scene.theme(), "panel.muted") {
+        for item in &placed {
+            if let Some(area) = scene.layout.lists.get(item.scroll_id()) {
+                let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+                if let Some(thumb) = scroll_thumb(rect, area.content_height, scene.scrolled(item.scroll_id())) {
+                    let painter = ui.ctx().layer_painter(
+                        layers.get(&item.key).copied().unwrap_or(ui.layer_id()),
+                    ).with_clip_rect(clip.intersect(ui.clip_rect()));
+                    painter.rect_filled(thumb, 3.0, thumb_colour);
+                }
+            }
+        }
+    }
     motion.end(ui);
     scene.motion = motion;
     scene.textures.retain(|key, _| drawn.contains(key));
@@ -789,6 +802,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             StrokeKind::Inside,
         );
     }
+}
+
+/// An instant, six-point overlay; the canvas owns proportional thumb sizing.
+fn scroll_thumb(rect: Rect, content_height: f32, offset: f32) -> Option<Rect> {
+    if !rect.is_positive() || content_height <= rect.height() {
+        return None;
+    }
+    let thumb = toolkit::canvas::thumb(rect.height(), rect.height(), content_height, offset);
+    Some(Rect::from_min_size(
+        pos2((rect.right() - 6.0).max(rect.left()), rect.top() + thumb.start),
+        vec2(rect.width().min(6.0), thumb.length),
+    ))
 }
 
 /// Advance the hover tip: show, move, hide, or ask to be woken when the

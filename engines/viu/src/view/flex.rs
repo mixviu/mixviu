@@ -103,11 +103,35 @@ pub(crate) struct Placed {
     pub rect: Rect,
     /// Set for the cell wrapping one list row (the row's click target).
     pub cell: bool,
-    /// The list this node is drawn inside, for its scroll offset.
-    pub in_list: Option<String>,
+    /// Scroll containers enclosing this node, outermost first.
+    pub scroll_ancestors: Vec<String>,
 }
 
-/// A scrolling vertical list: its box and the height of what it holds.
+impl Placed {
+    /// Document ids retain the list scroll keys; instances need a unique key.
+    pub fn scroll_id(&self) -> &str {
+        if self.source == Source::Tree { &self.id } else { &self.key }
+    }
+
+    /// Apply every enclosing offset and intersect their viewport clips.
+    pub fn scrolled(
+        &self,
+        layout: &SceneLayout,
+        offsets: &BTreeMap<String, f32>,
+        mut clip: Rect,
+    ) -> (Rect, Rect) {
+        let mut shift = Vec2::ZERO;
+        for id in &self.scroll_ancestors {
+            if let Some(area) = layout.lists.get(id) {
+                clip = clip.intersect(area.rect.translate(shift));
+                shift.y -= offsets.get(id).copied().unwrap_or(0.0);
+            }
+        }
+        (self.rect.translate(shift), clip)
+    }
+}
+
+/// A vertical scroll container: its box and the height of what it holds.
 #[derive(Clone, Debug)]
 pub(crate) struct ListBox {
     pub rect: Rect,
@@ -123,7 +147,7 @@ pub(crate) struct SceneLayout {
     pub nodes: BTreeMap<String, Rect>,
     /// List row cells: list id -> item id -> cell.
     pub instances: BTreeMap<String, BTreeMap<String, Rect>>,
-    /// Vertical lists that scroll.
+    /// Vertical scroll areas (lists and explicitly scrolling columns).
     pub lists: BTreeMap<String, ListBox>,
     /// The dialog frame's close button, when framed.
     pub close: Option<Rect>,
@@ -169,14 +193,12 @@ struct Meta {
     id: String,
     source: Source,
     cell: bool,
-    list_inner: Option<String>,
     leaf: Option<Leaf>,
 }
 
 struct Origin<'a> {
     source: &'a Source,
     key: &'a str,
-    list: Option<&'a str>,
 }
 
 struct Builder<'a> {
@@ -426,6 +448,11 @@ impl<'a> Builder<'a> {
             Axis::Horizontal => FlexDirection::Row,
             Axis::Vertical => FlexDirection::Column,
         };
+        if main == Axis::Vertical && flag(node, "scroll") {
+            style.overflow.y = Overflow::Scroll;
+            // The bar overlays the content, without changing its layout.
+            style.scrollbar_width = 0.0;
+        }
         let gap = number(node, "gap").unwrap_or(0.0);
         style.gap = match main {
             Axis::Vertical => Size {
@@ -504,7 +531,7 @@ impl<'a> Builder<'a> {
         origin: Origin<'_>,
         depth: usize,
     ) -> Option<NodeId> {
-        let Origin { source, key, list } = origin;
+        let Origin { source, key } = origin;
         if depth > 64 {
             return None;
         }
@@ -528,7 +555,6 @@ impl<'a> Builder<'a> {
             id: id.to_owned(),
             source: source.clone(),
             cell: false,
-            list_inner: list.map(str::to_owned),
             leaf,
         };
         let created = match node.family.as_str() {
@@ -549,7 +575,6 @@ impl<'a> Builder<'a> {
                             Origin {
                                 source,
                                 key: &key,
-                                list,
                             },
                             depth + 1,
                         )
@@ -559,7 +584,7 @@ impl<'a> Builder<'a> {
                 self.tree.set_node_context(created, Some(meta(None))).ok()?;
                 created
             }
-            "list" => return self.list(id, node, style, &key, list, depth),
+            "list" => return self.list(id, node, style, &key, depth),
             "text" => {
                 let mono = flag(node, "mono");
                 let size = self.text_style(mono).size(number(node, "size"));
@@ -613,7 +638,6 @@ impl<'a> Builder<'a> {
         node: &Node,
         mut style: Style,
         key: &str,
-        _outer: Option<&str>,
         depth: usize,
     ) -> Option<NodeId> {
         let items = rows(node);
@@ -652,7 +676,6 @@ impl<'a> Builder<'a> {
                 Origin {
                     source: &source,
                     key: &row_key,
-                    list: Some(id),
                 },
                 depth + 1,
             ) else {
@@ -696,7 +719,6 @@ impl<'a> Builder<'a> {
                         id: id.to_owned(),
                         source,
                         cell: true,
-                        list_inner: Some(id.to_owned()),
                         leaf: None,
                     }),
                 )
@@ -750,7 +772,6 @@ impl<'a> Builder<'a> {
                     id: id.to_owned(),
                     source: Source::Tree,
                     cell: false,
-                    list_inner: None,
                     leaf: None,
                 }),
             )
@@ -964,7 +985,6 @@ pub(crate) fn layout(
             Origin {
                 source: &Source::Tree,
                 key: "",
-                list: None,
             },
             0,
         )
@@ -1011,7 +1031,7 @@ pub(crate) fn layout(
         close,
         ..SceneLayout::default()
     };
-    collect(&tree, page, body.min, None, &mut out);
+    collect(&tree, page, body.min, None, &[], &mut out);
     out
 }
 
@@ -1021,6 +1041,7 @@ fn collect(
     node: NodeId,
     origin: Pos2,
     parent: Option<&str>,
+    ancestors: &[String],
     out: &mut SceneLayout,
 ) {
     let Ok(layout) = tree.layout(node) else {
@@ -1030,6 +1051,7 @@ fn collect(
         origin + vec2(layout.location.x, layout.location.y),
         vec2(layout.size.width, layout.size.height),
     );
+    let mut descendants = ancestors.to_vec();
     if let Some(meta) = tree.get_node_context(node) {
         if meta.cell {
             if let Source::Row { list, item } = &meta.source {
@@ -1048,12 +1070,11 @@ fn collect(
             source: meta.source.clone(),
             rect,
             cell: meta.cell,
-            in_list: meta.list_inner.clone(),
+            scroll_ancestors: ancestors.to_vec(),
         });
-        // A scrolling list: its children overflow; remember how far.
+        // Scroll areas contain their own overflow, including nested lists.
         if meta.leaf.is_none()
             && !meta.cell
-            && meta.source == Source::Tree
             && tree
                 .style(node)
                 .is_ok_and(|style| style.overflow.y == Overflow::Scroll)
@@ -1062,8 +1083,10 @@ fn collect(
                 .scrollable_overflow_rect
                 .bottom
                 .max(layout.size.height);
+            let id = out.placed.last().expect("just placed").scroll_id().to_owned();
+            descendants.push(id.clone());
             out.lists.insert(
-                meta.id.clone(),
+                id,
                 ListBox {
                     rect,
                     content_height,
@@ -1077,7 +1100,7 @@ fn collect(
                 .get_node_context(node)
                 .map(|m| m.key.as_str())
                 .or(parent);
-            collect(tree, child, rect.min, parent, out);
+            collect(tree, child, rect.min, parent, &descendants, out);
         }
     }
 }

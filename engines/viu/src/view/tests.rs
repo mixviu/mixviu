@@ -1446,6 +1446,140 @@ fn a_shrunk_list_pulls_its_scroll_back_into_its_content() {
     );
 }
 
+fn scroll_column_source(height: f32) -> String {
+    format!(
+        r##"---
+scene: 1
+name: scroll-column
+citizen: c
+---
+```mix
+root: {{widget: "column", children: ["pane"]}}
+pane: {{widget: "column", scroll: true, width: 120, height: {height}, shrink: 0, children: ["first", "last"]}}
+first: {{widget: "row", height: 80, width: 120, shrink: 0, background: "#123456", on_click: "first", children: ["label"]}}
+label: {{widget: "text", text: "First"}}
+last: {{widget: "row", height: 80, width: 120, shrink: 0, background: "#654321", on_click: "last", children: []}}
+```
+"##
+    )
+}
+
+#[test]
+fn a_scrolling_column_clamps_and_clips_its_descendants() {
+    let mut scene = SceneUi::new(content(&scroll_column_source(100.0), None, false));
+    let ctx = egui::Context::default();
+    scene.setup(&ctx);
+    scene.scroll.insert("pane".into(), 1000.0);
+    let raw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 300.))),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new()));
+    let pane = scene.layout.lists["pane"].rect;
+    assert_eq!(pane.height(), 100.0, "the parent fixes the viewport");
+    assert_eq!(scene.layout.lists["pane"].content_height, 160.0);
+    assert_eq!(scene.scrolled("pane"), 60.0);
+    let first = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.fill == egui::Color32::from_rgb(0x12, 0x34, 0x56) => Some((r.rect, s.clip_rect)),
+        _ => None,
+    }).expect("partly visible first section paints");
+    assert_eq!(first.0.top(), pane.top() - 60.0);
+    assert_eq!(first.1, pane, "descendants clip at the fixed viewport");
+    let label = output.shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Text(t) if t.galley.job.text == "First" => Some((t.pos, s.clip_rect)),
+        _ => None,
+    }).expect("nested text paints with its section");
+    assert!(label.0.y < pane.top());
+    assert_eq!(label.1, pane);
+
+    // The last section extends below the viewport but cannot take a click there.
+    let pos = egui::pos2(pane.center().x, pane.bottom() + 10.0);
+    for pressed in [true, false] {
+        let mut input = raw();
+        input.events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        }];
+        let mut messages = Vec::new();
+        ctx.run_ui(input, |ui| scene.show(ui, &mut messages)).drop_without_applying_deltas();
+        assert!(messages.iter().all(|m| !matches!(m, SceneMessage::Click(_))));
+    }
+    scene.scroll.insert("pane".into(), -100.0);
+    ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+    assert_eq!(scene.scrolled("pane"), 0.0);
+    scene.scroll.insert("pane".into(), 60.0);
+    scene.content = content(&scroll_column_source(200.0), None, false);
+    ctx.run_ui(raw(), |ui| scene.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+    assert_eq!(scene.scrolled("pane"), 0.0, "a grown viewport clamps without a wheel");
+}
+
+#[test]
+fn a_short_column_shows_no_bar_and_an_overflowing_column_does() {
+    for height in [100.0, 200.0] {
+        let mut scene = SceneUi::new(content(&scroll_column_source(height), None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let colour = paint::scene_colour(&scene.theme(), "panel.muted").unwrap();
+        for offset in [0.0, 60.0] {
+            scene.scroll.insert("pane".into(), offset);
+            let output = ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new()));
+            let bars: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == colour && r.rect.width() == 6.0 => Some(r),
+                _ => None,
+            }).collect();
+            assert_eq!(bars.len(), usize::from(height < 160.0));
+            if let Some(bar) = bars.first() {
+                let pane = scene.layout.lists["pane"].rect;
+                assert_eq!(bar.rect.right(), pane.right());
+                assert_eq!(bar.rect.height(), 62.5, "visible fraction of 100/160");
+                assert_eq!(bar.rect.top(), pane.top() + if offset == 0.0 { 0.0 } else { 37.5 });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nested_list_takes_the_wheel_only_when_it_overflows_its_own_box() {
+    for count in [1, 8] {
+        let rows = (0..count).map(|i| format!("{{id: \"r{i}\", cells: [\"row\"]}}")).collect::<Vec<_>>().join(", ");
+        let source = format!(r#"---
+scene: 1
+name: nested-scroll
+citizen: c
+---
+```mix
+root: {{widget: "column", scroll: true, height: 100, width: 120, shrink: 0, children: ["head", "list", "tail"]}}
+head: {{widget: "row", height: 60, shrink: 0, children: []}}
+list: {{widget: "list", height: 40, width: 120, shrink: 0, row_height: 20, row: "item", rows: [{rows}]}}
+item: {{widget: "row", children: ["label"]}}
+label: {{widget: "text", text: "row"}}
+tail: {{widget: "row", height: 120, shrink: 0, children: []}}
+```
+"#);
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        scene.scroll.insert("root".into(), 20.0);
+        ctx.run_ui(Default::default(), |ui| scene.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+        assert_eq!(scene.layout.lists["root"].content_height, 220.0, "nested overflow stays inside its list");
+        let pos = scene.layout.lists["list"].rect.center() - egui::vec2(0.0, 20.0);
+        let input = egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pos), egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -20.0),
+                modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| scene.show(ui, &mut Vec::new())).drop_without_applying_deltas();
+        if count == 1 {
+            assert_eq!(scene.scrolled("list"), 0.0);
+            assert!(scene.scrolled("root") > 20.0, "short list leaves wheel to its column");
+        } else {
+            assert!(scene.scrolled("list") > 0.0);
+            assert_eq!(scene.scrolled("root"), 20.0, "one wheel scrolls only the inner area");
+        }
+    }
+}
+
 #[test]
 fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar() {
     let rt = {
