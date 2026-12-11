@@ -90,8 +90,36 @@ fn wrap_lines($text, $limit, $count)
   return $lines
 end
 
+-- Notification bodies may carry freedesktop body markup (<b>, <i>, <a>)
+-- and entities; mail clients also send one line per message. Strip the tags,
+-- decode the common entities, and keep newlines as hard breaks.
+fn plain($text)
+  $t = replace(replace(replace(to_string($text), "\r\n", "\n"), "\r", "\n"), "\t", " ")
+  $t = re_replace($t, "<[^>]*>", "")
+  $t = replace(replace(replace(replace(replace($t, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'"), "&#39;", "'")
+  return replace($t, "&amp;", "&")
+end
+
+-- Wrap each paragraph on its own so a newline never lands inside a line.
+fn wrap_paragraphs($text, $limit, $count)
+  $out = []
+  for each $para in split($text, "\n")
+    if trim($para) == "" then continue end
+    for each $l in wrap_lines($para, $limit, $count + 1)
+      push($out, $l)
+    end
+    if len($out) > $count then break end
+  end
+  if len($out) > $count then
+    $kept = slice($out, 0, $count)
+    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
+    return $kept
+  end
+  return $out
+end
+
 fn wrap($text)
-  return wrap_lines($text, $LINE_CHARS, $LINES)
+  return wrap_paragraphs($text, $LINE_CHARS, $LINES)
 end
 
 fn model_of($note, $more)
@@ -105,9 +133,9 @@ fn model_of($note, $more)
     end
     $i = $i + 1
   end
-  $body = $note.body ?? ""
-  $summary = $note.summary ?? ""
-  $summary_wrapped = wrap_lines($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
+  $body = plain($note.body ?? "")
+  $summary = plain($note.summary ?? "")
+  $summary_wrapped = wrap_paragraphs($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
   $summary_lines = ["", "", ""]
   $summary_shown = [false, false, false]
   $k = 0
