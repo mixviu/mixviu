@@ -1,0 +1,16 @@
+[
+  [
+    "Todo/copy",
+    {
+      "accountId": "y",
+      "create": {
+        "k5122": {
+          "id": "a"
+        }
+      },
+      "fromAccountId": "x",
+      "onSuccessDestroyOriginal": true
+    },
+    "0"
+  ]
+]

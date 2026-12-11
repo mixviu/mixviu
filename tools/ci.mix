@@ -1,5 +1,12 @@
 #!/usr/bin/env mix
 -- version: 0.1.0
+-- Capture owns its CLI, independently of the preflight/Mix stage parser.
+if len(args()) > 0 and args()[0] == "capture" then
+  $capture_run = run_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)), {timeout: 14400, stdout: "inherit", stderr: "inherit"})
+  if not $capture_run.ok then eprint("::error::capture lane failed: " .. ($capture_run.error ?? "fixture/build failure")) end
+  exit($capture_run.exit_code ?? 1)
+end
+
 -- tools/ci.mix: the one gate recipe. Run it locally from the repository root
 -- with any installed mix, for example `mix tools/ci.mix fmt` or
 -- `mix tools/ci.mix all` (the full gate; it builds target/debug/mix when it
@@ -20,6 +27,9 @@
 --   layout.mx), and print DIR. The caller removes DIR.
 --   stage-smoke (in all, after test): stage into target/stage-smoke, check a
 --   staged binary resolves an installed default, and remove the stage.
+--   capture [--shard I/N] [--engines DIR] (not in all): the same capture
+--   selection as test/all, independently runnable on another worker.
+--   --list prints the sorted selection; --prepare-only builds without running.
 --
 -- MixViu has four engines: mix, mixd, viu, viud. The `mix` package is built and tested apart from the
 -- rest of the workspace: the workspace build would unify features and ship
@@ -151,7 +161,7 @@ fn stage_test($mix)
   end
   -- Standalone Mix tests, listed before the PR that adds them lands
   -- (provision before you require): a missing path is skipped.
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix"]
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix", "services/webd/vhosts/apps/h_pim_mail-test.mix", "docs/_build/hook-marker-test.mix", "tools/colour_inventory_test.mix", "share/scenes/catalogue-test.mix"]
     if exists($case) then
       run_step([$mix, $case])
     end
