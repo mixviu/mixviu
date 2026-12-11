@@ -346,6 +346,18 @@ impl Roles {
                 high.then(|| terminal(mode)),
             )?
         };
+        // Muted row text keeps its resting colour until the hover surface
+        // needs more contrast. Use the same quantised gamma walk as status.
+        let hover_muted = if ratio(muted.colour, over) >= 4.5 {
+            muted
+        } else {
+            fixed(
+            (0..=100)
+                .map(|step| gamma(muted.colour, ink.colour, step as f32 / 100.0))
+                .find(|colour| ratio(*colour, over) >= 4.5)
+                .ok_or("hover muted ink exhausted before meeting its floor")?,
+            )
+        };
         let faint = if projected {
             // Match toolkit::style::legible_on's drawn sRGB8 colour: ten
             // gamma-space steps towards the shared body ink, with a 4.5 floor.
@@ -444,6 +456,7 @@ impl Roles {
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
             ("ink.muted", muted),
+            ("hover.ink.muted", hover_muted),
             ("ink.faint", faint),
             ("hover", fixed(over)),
             ("pressed", fixed(pressed)),

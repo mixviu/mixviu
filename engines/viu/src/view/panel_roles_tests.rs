@@ -147,6 +147,78 @@ fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
 }
 
 #[test]
+fn hovered_rows_paint_muted_descendants_with_hover_ink() {
+    fn text_colour(shape: &egui::Shape, label: &str) -> Option<Color32> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.galley.job.sections[0].format.color)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_colour(s, label)),
+            _ => None,
+        }
+    }
+    let source = r#"---
+scene: 1
+name: hover-muted
+citizen: test
+---
+```mix
+root:{widget:"column",children:["row","outside"]}
+row:{widget:"row",height:60,min_width:160,max_width:160,background:"panel.background",hover:"panel.hover",children:["nested"]}
+nested:{widget:"column",children:["muted","body"]}
+muted:{widget:"text",text:"Muted",color:"panel.muted"}
+body:{widget:"text",text:"Body",color:"panel.foreground"}
+outside:{widget:"text",text:"Outside",color:"panel.muted"}
+```
+"#;
+    for scheme in design::Scheme::REVISION_ONE {
+        for mode in design::Mode::ALL {
+            let theme = Arc::new(toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            }));
+            let mut scene = super::super::SceneUi::with_theme(
+                super::super::tests::content(source, None, false),
+                theme.clone(),
+            );
+            let ctx = egui::Context::default();
+            scene.setup(&ctx);
+            let away = pos2(300.0, 200.0);
+            let mut pointer = away;
+            for frame in 0..4 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(frame as f64),
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                        events: vec![egui::Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    },
+                    |ui| scene.show(ui, &mut Vec::new()),
+                );
+                for (label, role) in [
+                    ("Muted", if frame == 2 { "panel.hover.ink.muted" } else { "panel.muted" }),
+                    ("Body", "panel.foreground"),
+                    ("Outside", "panel.muted"),
+                ] {
+                    assert_eq!(
+                        output.shapes.iter().find_map(|s| text_colour(&s.shape, label)),
+                        scene_colour(&theme, role),
+                        "{scheme:?}/{mode:?} frame={frame} {label}"
+                    );
+                }
+                pointer = if frame == 1 {
+                    scene.layout.placed.iter().find(|p| p.id == "row").unwrap().rect.center()
+                } else {
+                    away
+                };
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+}
+
+#[test]
 fn strength_none_preserves_every_unexempted_panel_pixel() {
     for scheme in [
         design::Scheme::Ocean,
@@ -389,6 +461,11 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     "panel.danger",
                     "panel.success",
                 ] {
+                    let ink = if surface == "panel.hover" && ink == "panel.muted" {
+                        "panel.hover.ink.muted"
+                    } else {
+                        ink
+                    };
                     let fg = scene_colour(&theme, ink).unwrap();
                     let ratio = reference::contrast(bg, fg);
                     if ratio < 4.5 {
@@ -398,6 +475,18 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                             fg.to_array()
                         ));
                     }
+                }
+                if surface == "panel.hover" {
+                    let muted = scene_colour(&theme, "panel.muted").unwrap();
+                    let hover_muted = scene_colour(&theme, "panel.hover.ink.muted").unwrap();
+                    let ink = scene_colour(&theme, "panel.foreground").unwrap();
+                    if reference::contrast(bg, hover_muted) > reference::contrast(bg, ink) {
+                        failures.push(format!("{scheme:?}/{mode:?}: hover muted exceeds ink"));
+                    }
+                    if reference::contrast(bg, muted) >= 4.5 && hover_muted != muted {
+                        failures.push(format!("{scheme:?}/{mode:?}: legible muted changed on hover"));
+                    }
+                    println!("HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}", muted.to_array(), hover_muted.to_array());
                 }
             }
             assert_ne!(
