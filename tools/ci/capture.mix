@@ -84,7 +84,7 @@ try
   $run_started = monotonic()
   for $name in $selected
     print("CAPTURE_START " .. $name)
-    $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1", "--nocapture"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+    $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
     print("CAPTURE_FIXTURE " .. json_encode({name: $name, shard: $o.opts.shard ?? "1/1", duration_ms: $r.duration_ms, ok: $r.ok, rc: $r.exit_code, signal: $r.signal, timed_out: $r.timed_out, error: $r.error}))
     if not $r.ok then
       push($failed, $name)
