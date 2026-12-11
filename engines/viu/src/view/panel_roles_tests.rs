@@ -263,7 +263,10 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
             });
             let expected = roles(&before, 0.0).unwrap();
             let actual = roles(&after, 0.0).unwrap();
-            assert_eq!(actual.values.keys().collect::<Vec<_>>(), expected.values.keys().collect::<Vec<_>>());
+            assert_eq!(
+                actual.values.keys().collect::<Vec<_>>(),
+                expected.values.keys().collect::<Vec<_>>()
+            );
             for (name, value) in &expected.values {
                 assert_eq!(
                     scene_colour(&after, &format!("panel.{name}")),
@@ -280,36 +283,36 @@ fn s8_selection_follows_selected_roles_with_explicit_accent() {
     // S6/S8 ruling: selected fill and ink come from their resolved roles.
     // An accent override is not an instruction to recolour every selection.
     for scheme in design::Scheme::REVISION_ONE {
-      for mode in design::Mode::ALL {
-        let make = |name| {
-            toolkit::Theme::for_context(design::DesignContext {
-                scheme,
-                mode,
-                accent: design::AccentChoice::from_name(name).unwrap(),
-                ..Default::default()
-            })
-        };
-        let blue = make("#3584e4");
-        let red = make("#e43535");
-        assert_ne!(blue.accent(), red.accent());
-        for theme in [&blue, &red] {
-            let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
-            for (alias, role) in [
-                ("selected", "selected"),
-                ("selected-hover", "selected.hover"),
-                ("selected-foreground", "selected.ink"),
-                ("selected-border", "selected.border"),
-                ("selected-hover-border", "selected.hover.border"),
-            ] {
-                assert_eq!(
-                    scene_colour(theme, &format!("panel.{alias}")),
-                    Some(linear(expected.values[role].colour)),
-                    "{scheme:?}/{mode:?} {alias} accent={:?}",
-                    theme.context().accent
-                );
+        for mode in design::Mode::ALL {
+            let make = |name| {
+                toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    accent: design::AccentChoice::from_name(name).unwrap(),
+                    ..Default::default()
+                })
+            };
+            let blue = make("#3584e4");
+            let red = make("#e43535");
+            assert_ne!(blue.accent(), red.accent());
+            for theme in [&blue, &red] {
+                let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
+                for (alias, role) in [
+                    ("selected", "selected"),
+                    ("selected-hover", "selected.hover"),
+                    ("selected-foreground", "selected.ink"),
+                    ("selected-border", "selected.border"),
+                    ("selected-hover-border", "selected.hover.border"),
+                ] {
+                    assert_eq!(
+                        scene_colour(theme, &format!("panel.{alias}")),
+                        Some(linear(expected.values[role].colour)),
+                        "{scheme:?}/{mode:?} {alias} accent={:?}",
+                        theme.context().accent
+                    );
+                }
             }
         }
-      }
     }
 }
 
