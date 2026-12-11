@@ -3,7 +3,7 @@ use decor::layout::{ChromeStyle, DecoFontFamily, DecoFontWeight, Srgba};
 fn main() {
     for scheme in design::Scheme::REVISION_ONE {
         for mode in design::Mode::ALL {
-            let theme = theme::Theme::for_context(design::DesignContext {scheme, mode, style: Some(design::Style::Adwaita), ..Default::default()});
+            let theme = theme::theme::Theme::for_context(design::DesignContext {scheme, mode, style: Some(design::Style::Adwaita), ..Default::default()});
             for style in ChromeStyle::ALL {
                 let chrome = ChromeTheme::from_read(style, theme.dictionary(), DecoFontFamily::SystemUi, DecoFontWeight(400), 14.0);
                 for (name, colour) in inventory(&chrome) {
