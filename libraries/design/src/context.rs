@@ -24,6 +24,14 @@ pub enum Scheme {
 }
 
 impl Scheme {
+    /// Retired built-in dictionaries are compatibility names for Mono.
+    pub const fn current(self) -> Self {
+        match self {
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita => Self::Mono,
+            _ => self,
+        }
+    }
+
     pub const ALL: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,

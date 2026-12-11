@@ -103,11 +103,16 @@ fn compile_selected(
     }
 
     let axes = claimed_axes(&document.v1.resolution_order);
-    let reachable = if all_contexts {
+    let mut reachable = if all_contexts {
         reachable_contexts(context.clone(), &axes, &document.v1)
     } else {
         vec![context.clone()]
     };
+    // Internal derivation contexts remain callable without being offered as
+    // a current colour family. A requested context must produce an artifact.
+    if !reachable.iter().any(|point| same_claimed_context(point, &context, &axes)) {
+        reachable.push(context.clone());
+    }
     let reachable_count = reachable.len();
     let mut requested_candidate = None;
     let mut contextual_diagnostics = Vec::new();

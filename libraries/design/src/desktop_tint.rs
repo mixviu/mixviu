@@ -25,6 +25,7 @@ pub fn context(
     document: &crate::DesignSourceDocument,
     mut context: DesignContext,
 ) -> DesignContext {
+    context.scheme = context.scheme.current();
     if is_family(context.scheme) {
         let baseline = crate::compile_design_context(document, context.clone());
         if let crate::DesignCompileResult::Success(compiled) = baseline {
