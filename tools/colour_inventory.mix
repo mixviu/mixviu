@@ -1,0 +1,346 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Static colour map. Only rg is spawned, with argv (never a shell).
+-- Run from the repository root. See --help for output and ratchet options.
+
+fn rg_matches($pattern, $roots)
+  $argv = ["rg", "--json", "--multiline", "--only-matching", "--sort", "path", "--color", "never", "--", $pattern]
+  for $root in $roots
+    push($argv, $root)
+  end
+  $r = run_argv($argv, {timeout: 25, max_output: 64000000})
+  if $r.exit_code != 0 and $r.exit_code != 1 then die("rg failed: " .. $r.stderr) end
+  if $r.stdout_truncated or $r.stderr_truncated then die("rg output truncated") end
+  $found = []
+  for $line in lines($r.stdout)
+    $event = json_parse($line)
+    if $event.type == "match" then push($found, $event.data) end
+  end
+  return $found
+end
+
+fn family_tags($path, $source)
+  $tags = []
+  $s = lower($path .. " " .. $source)
+  $patterns = {
+    "top bar/menus": "top.?bar|menubar|menu|gold-frame|header_controls",
+    "scroll bars": "scroll.?bar|scroll_thumb|scroll_track|scrollbar|vbar|hbar|/canvas\\.rs",
+    "rows/lists": "row|list|tree_table|file_tiles|table",
+    "fields": "field|text_edit|textedit|input|combo|spinbox",
+    "buttons": "button|toggle|checkbox|radio|switch",
+    "text areas": "editor|text.?area|text.?pane|/ced/|documents\\.rs",
+    "panels": "panel|card|container|composition|dashboard",
+    "title bars": "title.?bar|caption|/decor/|/decoration|window_border",
+    "terminal": "terminal|/term/|ansi"
+  }
+  for $name in keys($patterns)
+    if re_match($s, $patterns[$name]) then push($tags, $name) end
+  end
+  -- Shared Visuals state tables feed all these widgets, regardless of filename.
+  if re_match($path, "/(chrome|style|design_style)\\.rs$") and re_match($source, "widgets|visuals|\\bv\\.") then
+    for $name in ["buttons", "fields", "rows/lists", "panels", "top bar/menus", "scroll bars", "text areas"]
+      if not contains($tags, $name) then push($tags, $name) end
+    end
+  end
+  if length($tags) == 0 then push($tags, "unclassified/shared") end
+  return sort($tags)
+end
+
+fn scope_of($path, $line, $test_line)
+  if re_match($path, "(^|/)(tests?|fixtures|examples|benches)(/|\\.)|_tests?\\.rs$|/check\\.mix$") then return "test/example" end
+  if ends_with($path, ".md") then return "documentation" end
+  if $test_line > 0 and $line > $test_line then return "test/example" end
+  if starts_with($path, "libraries/design/") then return "design" end
+  return "production"
+end
+
+fn cell($s)
+  return replace(replace(replace($s, "|", "&#124;"), "\n", " "), "`", "&#96;")
+end
+
+fn source_part($line, $column)
+  -- Minified scenes and embedded snapshots can put an entire document on one
+  -- line. Keep the containing flat object for attribution, not every neighbour.
+  $before = substr($line, 0, $column - 1)
+  $start = last_index_of($before, "{")
+  $tail = substr($line, $column - 1)
+  $finish = index_of($tail, "}")
+  if $start >= 0 and $finish >= 0 then
+    $line = substr($line, $start, $column - 1 - $start + $finish + 1)
+  elif length($line) > 300 then
+    $line = substr($line, max(0, $column - 100), 300)
+  end
+  if length($line) > 400 then $line = substr($line, 0, 400) .. " ..." end
+  return trim($line)
+end
+
+fn literal_counts($records)
+  $counts = {}
+  for $r in $records
+    if $r.kind == "literal" then
+      -- A multiset: line shifts are harmless; a duplicate at a new site is not.
+      $key = json_encode([$r.path, $r.form, re_replace($r.value, "\\s+", "")])
+      $counts[$key] = ($counts[$key] ?? 0) + 1
+    end
+  end
+  return $counts
+end
+
+$output = nil
+$json = false
+$baseline = nil
+$write_baseline = nil
+$argv = args()
+$i = 0
+while $i < length($argv)
+  $arg = $argv[$i]
+  if $arg == "--help" then
+    print("Usage: mix tools/colour_inventory.mix [--json] [OUTPUT]\n       mix tools/colour_inventory.mix --check BASELINE\n       mix tools/colour_inventory.mix --write-baseline BASELINE [OUTPUT]\nRun at the repository root. Markdown defaults to stdout; --json selects JSON.\n--check rejects additions AND stale baseline allowances; remove resolved entries.\n--write-baseline bootstraps a NEW file only; never refresh an existing baseline.")
+    exit(0)
+  elif $arg == "--json" then
+    $json = true
+  elif $arg == "--check" or $arg == "--write-baseline" then
+    $i = $i + 1
+    if $i >= length($argv) then die($arg .. " needs a path") end
+    if $arg == "--check" then $baseline = $argv[$i] else $write_baseline = $argv[$i] end
+  elif starts_with($arg, "--") then
+    die("Unknown option: " .. $arg)
+  elif $output != nil then
+    die("Only one output path is accepted")
+  else
+    $output = $arg
+  end
+  $i = $i + 1
+end
+if $baseline != nil and $write_baseline != nil then die("Choose --check or --write-baseline") end
+
+$roots = ["libraries", "engines", "apps", "services"]
+for $root in $roots
+  if not is_dir($root) then die("Run from the repository root; missing " .. $root) end
+end
+
+-- Read the actual role table and macro, rather than maintaining copied names.
+$roles_source = read_file("libraries/design/src/roles.rs")
+$resolve = between($roles_source, "pub fn resolve_with_override(", "pub fn colour(")
+if $resolve == nil then die("Roles table shape changed; update catalogue extraction") end
+$canonical = {}
+for $m in re_find($resolve, '\(\s*"([a-z][a-z_.-]+)"\s*,')
+  $canonical[$m.groups[0]] = true
+end
+$chrome_source = read_file("libraries/toolkit/src/chrome.rs")
+$chrome = {}
+for $name in split(between($chrome_source, "palette!(", ");"), ",")
+  $name = trim($name)
+  if $name != "" then $chrome[$name] = true end
+end
+if length($canonical) < 20 or length($chrome) < 20 then die("Incomplete role catalogue") end
+$aliases = {}
+$alias_source = between($roles_source, "self.colour(match name {", "other => other")
+for $m in re_find($alias_source, '"([^"]+)"\s*=>\s*"([^"]+)"')
+  $aliases["panel." .. $m.groups[0]] = $m.groups[1]
+end
+for $name in keys($canonical)
+  if $aliases["panel." .. $name] == nil then $aliases["panel." .. $name] = $name end
+end
+
+$number = '(?:0[xX][0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9_]+)?(?:[eE][+-]?[0-9]+)?(?:_?(?:u8|f32|f64))?)'
+$array = '\[\s*' .. $number .. '(?:(?:\s*,\s*' .. $number .. '){2,3}\s*,?|\s*;\s*[34])\s*\]'
+$rules = [
+  {kind: "lookup", pattern: '\b(?:colour|color|panel|editor_colour|scene_colour|legacy_colour|get|c|pair|non_text|surface|foreground)\s*\(\s*(?:[^()"\n]*,\s*)?"([a-z][a-z0-9_.-]*)"'},
+  {kind: "member", pattern: '\b(?:p|palette|chrome\.palette|roles)\s*\.\s*[a-z][a-z0-9_]*'},
+  {kind: "indexed", pattern: '\b(?:values|primitives|pairs|non_text|chrome)\s*\[\s*"[^"\n]+"\s*\]'},
+  {kind: "scene", pattern: '"?(?:background|foreground|color|colour|hover|outline|fill|stroke|tint|text_color|selected_color)"?\s*:\s*"([a-z][a-z0-9_.-]*)"'},
+  {kind: "scene-path", pattern: '\b(?:panel|design)(?:\.[a-z][a-z0-9_.-]*|\[\s*["\x27][a-z][a-z0-9_.-]*["\x27]\s*\])|\$[a-zA-Z_][a-zA-Z0-9_.]*\.colou?r(?:\.[a-z][a-z0-9_]*|\[\s*"[^"]+"\s*\])'},
+  {kind: "role-function", pattern: 'design::roles::[a-z_]+\s*\('},
+  {kind: "dynamic", pattern: '\b(?:colour|panel|editor_colour|scene_colour)\s*\(\s*(?:name|role|\$[a-z_]+)\b|\.colou?r\[\s*\$[a-z_]+\s*\]'},
+  {kind: "constructor", pattern: '\b(?:Color32|Srgba|Rgba|SrgbColour|LinearRgba)::(?:from_rgb[a-z_]*|from_gray|from_black_alpha|from_white_alpha|hex|new)\s*\([^;{}]*?\)|\b(?:Srgba|SrgbColour|LinearRgba)\s*\{[^{}]*\}'},
+  {kind: "hex", pattern: '["\x27]#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})[\x5c]*["\x27]'},
+  {kind: "array", pattern: $array},
+  {kind: "constant", pattern: '\bColor32::[A-Z][A-Z0-9_]+\b'},
+  {kind: "multiplier", pattern: '\b(?:gamma_multiply|linear_multiply|with_alpha)\s*\([^;{}]*?\)|\.a\s*\([^)]*\)'},
+  {kind: "visuals", pattern: '\b(?:v|visuals|style\.visuals|w|widget|state|shadow|selection)\.[a-z_][a-z0-9_.]*\s*=(?:[^=;]|\n)*;'},
+  {kind: "alpha-token", pattern: '\b[a-z_]+_(?:alpha|opacity)(?:_[a-z_]+)?\s*(?::|=|as\b)'},
+  {kind: "visuals-read", pattern: '\b(?:v|visuals|style\.visuals|w)\.[a-z_][a-z0-9_.]*(?:\(\))?'}
+]
+$records = []
+$cache = {}
+$seen = {}
+for $rule in $rules
+  for $hit in rg_matches($rule.pattern, $roots)
+    $path = $hit.path.text
+    if $cache[$path] == nil then
+      $source = read_file($path)
+      $test_modules = re_find($source, '#\[cfg\(test\)\]\s*(?:#\[[^\]]+\]\s*)*mod\s+[a-zA-Z_]+\s*\{')
+      $test_pos = if length($test_modules) > 0 then $test_modules[0].start else -1 end
+      $test_line = if $test_pos >= 0 then count_of(substr($source, 0, $test_pos), "\n") + 1 else 0 end
+      $cache[$path] = {source_lines: lines($source), test_line: $test_line}
+    end
+    $source_lines = $cache[$path].source_lines
+    $test_line = $cache[$path].test_line
+    for $match in $hit.submatches
+      $value = $match.match.text
+      -- rg offsets are bytes. Decode a UTF-8 prefix through its actual text,
+      -- avoiding byte/codepoint confusion for lines containing non-ASCII.
+      $prefix = bytes_to_string(slice(string_to_bytes($hit.lines.text), 0, $match.start))
+      $line = $hit.line_number + count_of($prefix, "\n")
+      $column = length(after_last($prefix, "\n") ?? $prefix) + 1
+      $snippet = $source_lines[$line - 1] ?? ""
+      $lead = substr($snippet, 0, $column - 1)
+      if re_match(trim($snippet), '^(//|/\*|\*|--|#\s)') or re_match($lead, '(^|\s)//') then continue end
+      $snippet = source_part($snippet, $column)
+      $kind = $rule.kind
+      $role = nil
+      $resolved = nil
+      if $kind == "lookup" or $kind == "indexed" then
+        $quoted = re_find($value, '"([^"]+)"')
+        $role = $quoted[0].groups[0]
+        if re_match($value, '^panel\s*\(') then
+          $role = "panel." .. $role
+          if $aliases[$role] == nil then continue end
+        end
+        if $aliases[$role] != nil then $resolved = $aliases[$role]
+        elif re_match($value, '^(pair|surface|foreground)\s*\(') then $role = "pair." .. $role
+        elif re_match($value, '^non_text\s*\(') then $role = "non-text." .. $role
+        elif $canonical[$role] != nil and not (re_match($value, '^get\s*\(') and $chrome[$role] != nil) then $resolved = $role
+        elif $chrome[$role] != nil then $role = "chrome." .. $role
+        elif not re_match($role, '^(palette|chrome|panel|status)\.') and not re_match($value, '^(colour|editor_colour|scene_colour|legacy_colour)\s*\(') then continue end
+        $kind = "role"
+      elif $kind == "member" then
+        if not ends_with($path, ".rs") then continue end
+        $name = after_last(re_replace($value, '\s+', ''), ".")
+        if $chrome[$name] == nil then continue end
+        $role = "chrome." .. $name
+        $kind = "role"
+      elif $kind == "scene" or $kind == "scene-path" then
+        if not ends_with($path, ".mix") then continue end
+        if starts_with($path, "libraries/design/") then continue end
+        $quoted = re_find($value, ':\s*"([^"]+)"')
+        $role = if length($quoted) > 0 then $quoted[0].groups[0] else $value end
+        $original_role = $role
+        $role = re_replace($role, '\[\s*["\x27]([a-z0-9_.-]+)["\x27]\s*\]', '.$1')
+        $resolved = $aliases[$role]
+        if starts_with($role, "design.") then
+          $name = substr($role, 7)
+          if $chrome[$name] == nil then continue end
+          $role = "chrome." .. $name
+        elif starts_with($role, "panel.") then
+          if $resolved == nil and not re_match($role, '^panel\.accent(?:-ink)?\.') then continue end
+        elif $kind == "scene" and $canonical[$role] == nil and $chrome[$role] == nil then
+          continue
+        elif $kind == "scene-path" and not starts_with($role, "$") then
+          continue
+        end
+        -- A property match and its contained path are one read, not two.
+        if $kind == "scene" then $column = $column + index_of($value, $original_role) end
+        $kind = "role"
+      elif $kind == "role-function" then
+        $name = between($value, "design::roles::", "(")
+        $role = replace(trim($name), "_", ".")
+        if $canonical[$role] != nil then $resolved = $role else $role = "design-fn." .. trim($name) end
+        $kind = "role"
+      elif $kind == "constructor" then
+        -- Pure adapters taking r/g/b/a variables are not raw colour literals.
+        if not re_match($value, '(?:\(|,|:)\s*' .. $number .. '\b') then $kind = "constructed-colour" else $kind = "literal" end
+      elif contains(["hex", "array", "constant"], $kind) then
+        $kind = "literal"
+      elif $kind == "visuals" then
+        if not re_match($path, '^(libraries/(toolkit|viu)|engines/viu)/') then continue end
+        if not re_match($value, 'color|colour|fill|stroke|alpha|shadow|selection|widgets') then continue end
+      elif $kind == "visuals-read" then
+        if not re_match($path, '^(libraries/(toolkit|viu)|engines/viu)/') then continue end
+        if not re_match($value, 'color|colour|fill|stroke|alpha|shadow|selection') then continue end
+        if re_match(substr($source_lines[$line - 1], $column - 1 + length($value)), '^\s*=') then continue end
+        $role = "visuals." .. re_replace($value, '^(style\.visuals|visuals|v|w)\.', '')
+        $kind = "role"
+      end
+      if $kind == "literal" and starts_with($path, "libraries/design/") then continue end
+      if contains($lead, "fn ") and $kind == "multiplier" then continue end
+      $scope = scope_of($path, $line, $test_line)
+      $key = json_encode([$kind, $path, $line, $column, $role ?? $value])
+      if $seen[$key] != nil then continue end
+      $seen[$key] = true
+      push($records, {kind: $kind, form: $rule.kind, role: $role, canonical: $resolved, path: $path, line: $line, column: $column, value: $value, source: trim($snippet), scope: $scope, families: family_tags($path, $snippet)})
+    end
+  end
+end
+$records = sort_by($records, fn($r) = $r.path .. ":" .. lpad(to_string($r.line), 8, "0") .. ":" .. lpad(to_string($r.column), 5, "0") .. $r.kind)
+$counts = literal_counts($records)
+if $write_baseline != nil then
+  if exists($write_baseline) then die("Baseline exists; edit it down, never regenerate it") end
+  write_file($write_baseline, json_encode({schema: 1, literals: $counts}, true) .. "\n")
+end
+if $baseline != nil then
+  $base = json_parse(read_file($baseline))
+  if $base.schema != 1 or type($base.literals) != "map" then die("Invalid baseline schema") end
+  $failures = []
+  for $key in sort(keys($counts))
+    if $counts[$key] > ($base.literals[$key] ?? 0) then push($failures, "NEW " .. $key .. " count=" .. $counts[$key]) end
+  end
+  for $key in sort(keys($base.literals))
+    if ($counts[$key] ?? 0) < $base.literals[$key] then push($failures, "REMOVE stale allowance " .. $key .. " -> " .. ($counts[$key] ?? 0)) end
+  end
+  if length($failures) > 0 then
+    print(join($failures, "\n"))
+    exit(1)
+  end
+  print("Colour literal ratchet clean: " .. length(filter($records, fn($r) = $r.kind == "literal")) .. " occurrences")
+  exit(0)
+end
+
+$unread = []
+for $name in sort(keys($canonical))
+  if length(filter($records, fn($r) = $r.kind == "role" and $r.scope == "production" and $r.canonical == $name)) == 0 then push($unread, $name) end
+end
+$families = {}
+for $name in ["top bar/menus", "scroll bars", "rows/lists", "fields", "buttons", "text areas", "panels", "title bars", "terminal", "unclassified/shared"]
+  $items = filter($records, fn($r) = contains($r.families, $name))
+  $names = {}
+  for $r in $items
+    if $r.kind == "role" then $names[$r.role] = true end
+  end
+  $families[$name] = {roles: sort(keys($names)), reads: length(filter($items, fn($r) = $r.kind == "role")), literals: length(filter($items, fn($r) = $r.kind == "literal")), multipliers: length(filter($items, fn($r) = $r.kind == "multiplier"))}
+end
+$summary = {canonical_roles: length($canonical), chrome_keys: length($chrome), reads: length(filter($records, fn($r) = $r.kind == "role")), literals: length(filter($records, fn($r) = $r.kind == "literal")), multipliers: length(filter($records, fn($r) = $r.kind == "multiplier")), visuals_writes: length(filter($records, fn($r) = $r.kind == "visuals")), dynamic: length(filter($records, fn($r) = $r.kind == "dynamic")), alpha_tokens: length(filter($records, fn($r) = $r.kind == "alpha-token"))}
+$todos = ["Day 1b: evaluate equality of quantised resolved roles across all six schemes x two modes (and both contrasts), using the existing design::roles test contexts. No existing cargo-run-free role dump found; settings.palette currently exposes legacy palettes, not Roles::values. No Rust changes or builds in this inventory.", "Static candidates are not runtime tracing: follow dynamic lookups, macro expansions and indirect palette flow before deleting an apparently unread role."]
+$report = {schema: 1, roots: $roots, canonical_roles: sort(keys($canonical)), chrome_keys: sort(keys($chrome)), aliases: $aliases, summary: $summary, families: $families, no_static_production_read: $unread, todos: $todos, records: $records}
+if $json then
+  $text = json_encode($report, true) .. "\n"
+else
+  $out = ["# Colour inventory", "", "Generated by `mix tools/colour_inventory.mix docs/colour-inventory.md` from the repository root. JSON: `mix tools/colour_inventory.mix --json PATH`. Ratchet: `mix tools/colour_inventory.mix --check tools/colour-inventory-baseline.json`.", "", "Static source map over libraries, engines, apps and services; no application behaviour changes. Locations are relative to the repository root. Definitions, tests/examples and documentation remain visible with a scope label; only production reads count for the unread-role list. An inline cfg(test) module marks the rest of that file as test/example; external test-module declarations do not (conservative, not a Rust parser).", "", "Numeric RGB/RGBA arrays are conservative candidates, including untyped triples/quads that may be geometry or test data. Constructors with numeric arguments, Srgba/LinearRgba numeric structs, Color32 constants and quoted hex strings (including escaped strings) are counted; variable-only adapters are listed separately. Alpha operations include the requested .a() getters; named alpha/opacity policy reads are listed separately. Comments on their own lines are skipped. Hex-looking tokens in content, fixtures and examples remain in the ratchet. No content-colour exemptions are silently assumed.", "", "Family attribution uses the source path and matching line (including widget/state names); shared Visuals tables are assigned to their consuming families, including inherited scroll-bar and text-area colours. Families overlap. Unclassified/shared keeps the remainder visible; this is a call-site map, not proof of runtime widget ownership.", "", "| Measure | Count |", "|---|---:|"]
+  for $key in sort(keys($summary))
+    push($out, "| " .. $key .. " | " .. $summary[$key] .. " |")
+  end
+  push($out, "\n## Widget families\n\nCounts include all scopes. Each occurrence below carries its family tags and source part/state.\n\n| Family | Role reads | Literals | Alpha operations | Roles/aliases |\n|---|---:|---:|---:|---|")
+  for $name in sort(keys($families))
+    $f = $families[$name]
+    push($out, "| " .. $name .. " | " .. $f.reads .. " | " .. $f.literals .. " | " .. $f.multipliers .. " | " .. join($f.roles, ", ") .. " |")
+  end
+  push($out, "\n## Canonical role reads\n\nPanel aliases resolve through the actual table in roles.rs. Legacy chrome names retain their own namespace; no equivalence to a canonical role is assumed.\n\n| Role | Production reads | Other reads | Locations |\n|---|---:|---:|---|")
+  for $name in sort(keys($canonical))
+    $items = filter($records, fn($r) = $r.kind == "role" and $r.canonical == $name)
+    $locations = map($items, fn($r) = $r.path .. ":" .. $r.line .. " (" .. $r.scope .. ")")
+    $prod = length(filter($items, fn($r) = $r.scope == "production"))
+    push($out, "| " .. $name .. " | " .. $prod .. " | " .. (length($items) - $prod) .. " | " .. join($locations, "<br>") .. " |")
+  end
+  push($out, "\n## Legacy chrome key reads\n\nThe catalogue comes from toolkit's palette macro. Zero reads here still need a dynamic/macro audit.\n\n| Key | Production reads | Other reads | Locations |\n|---|---:|---:|---|")
+  for $name in sort(keys($chrome))
+    $items = filter($records, fn($r) = $r.kind == "role" and $r.role == "chrome." .. $name)
+    $locations = map($items, fn($r) = $r.path .. ":" .. $r.line .. " (" .. $r.scope .. ")")
+    $prod = length(filter($items, fn($r) = $r.scope == "production"))
+    push($out, "| chrome." .. $name .. " | " .. $prod .. " | " .. (length($items) - $prod) .. " | " .. join($locations, "<br>") .. " |")
+  end
+  push($out, "\nNo static production read: " .. join($unread, ", ") .. ". This is a follow-up list, not a dead-code verdict.\n\n## Resolved equality\n")
+  for $todo in $todos
+    push($out, "- " .. $todo)
+  end
+  for $section in ["role", "literal", "multiplier", "visuals", "dynamic", "constructed-colour", "alpha-token"]
+    push($out, "\n## " .. $section .. " occurrences\n\n| Role/value | File:line:column | Scope | Widget families | Source part/state |\n|---|---|---|---|---|")
+    $items = filter($records, fn($r) = $r.kind == $section)
+    if $section == "role" then $items = sort_by($items, fn($r) = $r.role .. $r.path .. lpad(to_string($r.line), 8, "0")) end
+    for $r in $items
+      $label = if $r.role != nil then $r.role else $r.value end
+      push($out, "| " .. cell($label) .. " | " .. $r.path .. ":" .. $r.line .. ":" .. $r.column .. " | " .. $r.scope .. " | " .. join($r.families, ", ") .. " | " .. cell($r.source) .. " |")
+    end
+  end
+  $text = join($out, "\n") .. "\n"
+end
+if $output == nil then write_stdout($text) else write_file($output, $text) end
