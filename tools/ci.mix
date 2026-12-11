@@ -49,10 +49,11 @@ if $stage == "preflight" then $mix = $o.opts.mix ?? which("mix") end
 if $engines != nil and $stage != "mix" then raise("USAGE", "--engines is only valid with the mix stage") end
 if $o.opts.base != nil and not contains(["preflight", "mix"], $stage) then raise("USAGE", "--base is only valid with preflight or mix") end
 $baseline_path = "tools/ci/mix-lint-baseline.json"
+$engine_env = {}
 
 fn run_step($argv, $env = {})
   print("::group::" + join($argv, " "))
-  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: $env})
+  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: merge($engine_env, $env)})
   print("::endgroup::")
   if $r.exit_code != 0 then
     print("::error::step failed (rc " + to_string($r.exit_code ?? 124) + "): " + join($argv, " "))
@@ -230,6 +231,7 @@ end
 -- The Mix lane uses the same standalone functions as all. Native Rust
 -- hygiene/profile tests remain in all; host_roots is the Mix-side member.
 fn stage_mix($mix)
+  global $engine_env
   $started = monotonic()
   if $engines == nil then
     ensure_mix($mix)
@@ -256,6 +258,7 @@ fn stage_mix($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs,
     MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd",
     MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/viud"}
+  $engine_env = $test_env
   run_step([$mix, "tools/host_roots_test.mix"], $test_env)
   stage_mix_initial($mix, $abs)
   stage_env()
