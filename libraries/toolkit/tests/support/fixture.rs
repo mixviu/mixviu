@@ -189,11 +189,18 @@ pub fn harness(builder: HarnessBuilder<Fixture>, theme: &Theme) -> Harness<'stat
     harness_with_theme_menu(builder, theme, false)
 }
 
-pub fn harness_legacy_theme_menu(builder: HarnessBuilder<Fixture>, theme: &Theme) -> Harness<'static, Fixture> {
+pub fn harness_legacy_theme_menu(
+    builder: HarnessBuilder<Fixture>,
+    theme: &Theme,
+) -> Harness<'static, Fixture> {
     harness_with_theme_menu(builder, theme, true)
 }
 
-fn harness_with_theme_menu(builder: HarnessBuilder<Fixture>, theme: &Theme, legacy: bool) -> Harness<'static, Fixture> {
+fn harness_with_theme_menu(
+    builder: HarnessBuilder<Fixture>,
+    theme: &Theme,
+    legacy: bool,
+) -> Harness<'static, Fixture> {
     let builder = crate::test_harness::configure(builder);
     let registry = registry_with_theme_menu(legacy);
     let strings = Strings::new(&if legacy {

@@ -53,11 +53,25 @@ pub fn register(r: &mut Registry<Fixture>) {
         ("view.captions.center", "toolkit-captions-center", 5),
         ("view.captions.right", "toolkit-captions-right", 5),
     ] {
-        r.add_choice(Place {
-            id, label, group, menu: Some("menu-view"), submenu: Some("toolkit-theme"),
-        }, |_| {}, move |_| matches!(id,
-            "view.theme.forest" | "view.mode.session" | "view.style.session"
-                | "view.decorations.csd" | "view.captions.auto"
-        ));
+        r.add_choice(
+            Place {
+                id,
+                label,
+                group,
+                menu: Some("menu-view"),
+                submenu: Some("toolkit-theme"),
+            },
+            |_| {},
+            move |_| {
+                matches!(
+                    id,
+                    "view.theme.forest"
+                        | "view.mode.session"
+                        | "view.style.session"
+                        | "view.decorations.csd"
+                        | "view.captions.auto"
+                )
+            },
+        );
     }
 }

@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn same_batch_gate_keeps_existing_layout_and_surface() {
+    fn same_batch_gate_keeps_existing_layout_and_surface_except_610_scroll_tokens() {
         use settings::view::{Look, View};
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
@@ -407,10 +407,21 @@ mod tests {
                     .and_then(design::Style::from_name),
                 mode,
             );
-            assert_eq!(
-                new.style, old.style,
-                "S4 and S6 must ship the same house token set"
-            );
+            let mut old_tokens = old.style.unwrap().values();
+            let mut new_tokens = new.style.unwrap().values();
+            for token in [
+                "scroll_bars",
+                "scroll_handle_alpha_rest",
+                "scroll_handle_alpha_hot",
+                "scroll_handle_alpha_active",
+                "scroll_track_alpha_rest",
+                "scroll_track_alpha_hot",
+                "scroll_track_alpha_active",
+            ] {
+                old_tokens.remove(token);
+                new_tokens.remove(token);
+            }
+            assert_eq!(new_tokens, old_tokens, "only #610's scroll tokens may change");
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).
             assert_eq!(
