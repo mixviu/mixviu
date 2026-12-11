@@ -7,21 +7,48 @@ fn recalibrated_house_panel_colours() {
     // Columns: muted, faint, hover, pressed, border, strong border, separator,
     // selected (opaque, after the renderer's quantised wash composition).
     let expected = [
-        ["#032935", "#50717b", "#cce2ea", "#d2e6ec", "#a7bfc7", "#799098", "#b2ced7", "#b2dce7"],
-        ["#b3c4c9", "#879ba1", "#425a62", "#576d73", "#51666d", "#657b82", "#364f57", "#1e4e5b"],
-        ["#321a18", "#75585d", "#d1adbd", "#edcddb", "#c7a2b0", "#997785", "#d5afbd", "#ecadcf"],
-        ["#cdbcba", "#a69093", "#6a4b5a", "#7a5f6c", "#745966", "#896d7a", "#5e414d", "#632547"],
-        ["#2c221b", "#766a61", "#eadbd0", "#ecdfd5", "#c6b7ac", "#97887e", "#d5c5ba", "#e1cec0"],
-        ["#c6bfba", "#9e958c", "#635244", "#746659", "#6d5f53", "#827467", "#57483b", "#584738"],
-        ["#0a2c14", "#55745d", "#d0e4d3", "#d5e7d8", "#aac1ae", "#7c9280", "#b7d0bb", "#bbdec2"],
-        ["#b8c4ba", "#8d9b8f", "#495b4d", "#5e6d61", "#57675b", "#6b7b6e", "#3e5042", "#2e4d35"],
-        ["#4d1e04", "#775548", "#cfada4", "#ebcdc5", "#c3a29a", "#997971", "#d5b0a6", "#efbbad"],
-        ["#cfbcb3", "#a89088", "#6d4c44", "#7d6059", "#765a52", "#8c6e66", "#614239", "#673629"],
-        ["#252525", "#6c6c6c", "#dedede", "#e2e2e2", "#bababa", "#8c8c8c", "#c9c9c9", "#c9c9c9"],
-        ["#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#4e4e4e"],
+        [
+            "#032935", "#50717b", "#cce2ea", "#d2e6ec", "#a7bfc7", "#799098", "#b2ced7", "#b2dce7",
+        ],
+        [
+            "#b3c4c9", "#879ba1", "#425a62", "#576d73", "#51666d", "#657b82", "#364f57", "#1e4e5b",
+        ],
+        [
+            "#321a18", "#75585d", "#d1adbd", "#edcddb", "#c7a2b0", "#997785", "#d5afbd", "#ecadcf",
+        ],
+        [
+            "#cdbcba", "#a69093", "#6a4b5a", "#7a5f6c", "#745966", "#896d7a", "#5e414d", "#632547",
+        ],
+        [
+            "#2c221b", "#766a61", "#eadbd0", "#ecdfd5", "#c6b7ac", "#97887e", "#d5c5ba", "#e1cec0",
+        ],
+        [
+            "#c6bfba", "#9e958c", "#635244", "#746659", "#6d5f53", "#827467", "#57483b", "#584738",
+        ],
+        [
+            "#0a2c14", "#55745d", "#d0e4d3", "#d5e7d8", "#aac1ae", "#7c9280", "#b7d0bb", "#bbdec2",
+        ],
+        [
+            "#b8c4ba", "#8d9b8f", "#495b4d", "#5e6d61", "#57675b", "#6b7b6e", "#3e5042", "#2e4d35",
+        ],
+        [
+            "#4d1e04", "#775548", "#cfada4", "#ebcdc5", "#c3a29a", "#997971", "#d5b0a6", "#efbbad",
+        ],
+        [
+            "#cfbcb3", "#a89088", "#6d4c44", "#7d6059", "#765a52", "#8c6e66", "#614239", "#673629",
+        ],
+        [
+            "#252525", "#6c6c6c", "#dedede", "#e2e2e2", "#bababa", "#8c8c8c", "#c9c9c9", "#c9c9c9",
+        ],
+        [
+            "#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#4e4e4e",
+        ],
     ];
     for (scheme_index, scheme) in design::Scheme::REVISION_ONE.into_iter().enumerate() {
-        for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark].into_iter().enumerate() {
+        for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark]
+            .into_iter()
+            .enumerate()
+        {
             let theme = toolkit::Theme::for_context(design::DesignContext {
                 scheme,
                 mode,
@@ -29,11 +56,27 @@ fn recalibrated_house_panel_colours() {
                 ..Default::default()
             });
             for (index, name) in [
-                "muted", "faint", "hover", "pressed", "border", "border.strong", "separator", "selected",
-            ].into_iter().enumerate() {
+                "muted",
+                "faint",
+                "hover",
+                "pressed",
+                "border",
+                "border.strong",
+                "separator",
+                "selected",
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let actual = scene_colour(&theme, &format!("panel.{name}")).unwrap();
-                let expected = design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index]).unwrap();
-                assert_eq!(actual.to_array(), expected.to_srgba8(), "{scheme:?}/{mode:?} panel.{name}");
+                let expected =
+                    design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
+                        .unwrap();
+                assert_eq!(
+                    actual.to_array(),
+                    expected.to_srgba8(),
+                    "{scheme:?}/{mode:?} panel.{name}"
+                );
             }
         }
     }
