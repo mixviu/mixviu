@@ -285,7 +285,10 @@ end
 -- supplied engine directory must carry these helpers (or its warm deps/).
 -- Never invoke cargo to repair an explicit --engines directory.
 fn prebuilt_test($bin, $name, $pattern, $test)
-  if is_file($bin .. "/" .. $name) then return $bin .. "/" .. $name end
+  if is_file($bin .. "/" .. $name) then
+    require_test_harness($bin .. "/" .. $name, [$test .. ": test"])
+    return $bin .. "/" .. $name
+  end
   $found = []
   for $exe in glob($bin .. "/deps/" .. $pattern)
     if not is_file($exe) or not access($exe, "x") then continue end
@@ -296,13 +299,27 @@ fn prebuilt_test($bin, $name, $pattern, $test)
   raise("ENGINES", "need one prebuilt " .. $name .. " in " .. $bin .. " (found " .. len($found) .. " matching harnesses in deps/); provision it before --engines")
 end
 
+fn require_test_harness($exe, $markers)
+  if not access($exe, "x") then raise("ENGINES", "test helper is not executable: " .. $exe) end
+  $r = run_argv([$exe, "--list"], {timeout: 5})
+  for $marker in $markers
+    if not $r.ok or not contains($r.stdout, $marker) then
+      raise("ENGINES", $exe .. ": missing test contract " .. $marker)
+    end
+  end
+end
+
 fn prebuilt_captures($bin)
-  if is_file($bin .. "/ci-capture-tests") then return [$bin .. "/ci-capture-tests"] end
+  if is_file($bin .. "/ci-capture-tests") then
+    require_test_harness($bin .. "/ci-capture-tests", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
+    return [$bin .. "/ci-capture-tests"]
+  end
   $found = []
   for $exe in glob($bin .. "/deps/capture-*")
     if is_file($exe) and access($exe, "x") then push($found, $exe) end
   end
   if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "; provision ci-capture-tests") end
+  require_test_harness($found[0], ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
   return sort($found)
 end
 
