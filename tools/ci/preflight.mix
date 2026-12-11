@@ -6,8 +6,9 @@ fn changed_paths($base = nil)
 end
 
 fn plain_file($file)
-  $probe = realpath(".")
+  $probe = if starts_with($file, "/") then "" else realpath(".") end
   for $part in split($file, "/")
+    if $part == "" then continue end
     $probe = $probe .. "/" .. $part
     if exists($probe, {follow_symlinks: false}) and stat($probe, {follow_symlinks: false}).is_symlink then
       raise("PREFLIGHT_SYMLINK", $file .. ": symlink at " .. replace($probe, realpath(".") .. "/", ""))
@@ -17,9 +18,9 @@ fn plain_file($file)
 end
 
 -- No cwd fallback for the static require closure, including commented imports.
-fn require_closure()
-  $root = realpath("tools") .. "/"
-  $queue = ["tools/ci.mix", "tools/ci/preflight.mix"]
+fn require_closure($tools = "tools")
+  $root = realpath($tools) .. "/"
+  $queue = [$root .. "ci.mix", $root .. "ci/preflight.mix"]
   $seen = []
   while len($queue) > 0
     $file = $queue[0]
@@ -31,7 +32,7 @@ fn require_closure()
       $target = dirname($file) .. "/" .. $m.groups[0]
       plain_file($target)
       if not starts_with(realpath($target), $root) then raise("PREFLIGHT_REQUIRE", $file .. ": require outside tools: " .. $m.groups[0]) end
-      push($queue, replace(realpath($target), realpath(".") .. "/", ""))
+      push($queue, realpath($target))
     end
   end
 end
@@ -120,8 +121,11 @@ fn outcome($rule, $r)
   return $r.ok
 end
 
-fn check($mix, $base = nil)
+fn check($mix, $base = nil, $driver = nil)
   $started = monotonic()
+  -- A trusted copy may check another worktree. Keep its registry driver and
+  -- static imports beside this entry point, never dispatch to the input tree.
+  $driver = $driver ?? dirname(dirname(realpath($0))) .. "/ci.mix"
   $ref = $base ?? trim(run_argv_must(["git", "merge-base", "origin/main", "HEAD"]))
   $files = []
   $ok = true
@@ -136,13 +140,13 @@ fn check($mix, $base = nil)
     for $file in ["etc/env.conf.mix", "libraries/paths/src/env_names.rs", "share/layout/templates.mx", "libraries/viu/src/runtime.rs", "libraries/mix/src/builtins.rs", "libraries/mix/src/builtins_hof.rs"]
       plain_file($file)
     end
-    require_closure()
+    require_closure(dirname($driver))
     print("preflight symlinks + require closure: PASS")
   catch $message
     print("preflight symlinks + require closure: FAIL " .. $message)
     return false
   end
-  $r = run_argv([$mix, "tools/ci.mix", "env-registry"], {timeout: 30, max_output: 1000000})
+  $r = run_argv([$mix, $driver, "env-registry"], {timeout: 30, max_output: 1000000})
   if not outcome("etc/env.conf.mix env-registry", $r) then $ok = false end
   try
     if not changed_lint($mix, $ref, $files) then $ok = false end
