@@ -2,6 +2,87 @@
 use super::*;
 
 #[test]
+fn recalibrated_house_panel_colours() {
+    // S7 PR1 pins the intended panel change to the retained house colours.
+    // Columns: muted, faint, hover, pressed, border, strong border, separator,
+    // selected (opaque, after the renderer's quantised wash composition).
+    let expected = [
+        [
+            "#032935", "#50717b", "#cce2ea", "#d2e6ec", "#a7bfc7", "#799098", "#b2ced7", "#b2dce7",
+        ],
+        [
+            "#b3c4c9", "#879ba1", "#425a62", "#576d73", "#51666d", "#657b82", "#364f57", "#1e4e5b",
+        ],
+        [
+            "#321a18", "#75585d", "#d1adbd", "#edcddb", "#c7a2b0", "#997785", "#d5afbd", "#ecadcf",
+        ],
+        [
+            "#cdbcba", "#a69093", "#6a4b5a", "#7a5f6c", "#745966", "#896d7a", "#5e414d", "#632547",
+        ],
+        [
+            "#2c221b", "#766a61", "#eadbd0", "#ecdfd5", "#c6b7ac", "#97887e", "#d5c5ba", "#e1cec0",
+        ],
+        [
+            "#c6bfba", "#9e958c", "#635244", "#746659", "#6d5f53", "#827467", "#57483b", "#584738",
+        ],
+        [
+            "#0a2c14", "#55745d", "#d0e4d3", "#d5e7d8", "#aac1ae", "#7c9280", "#b7d0bb", "#bbdec2",
+        ],
+        [
+            "#b8c4ba", "#8d9b8f", "#495b4d", "#5e6d61", "#57675b", "#6b7b6e", "#3e5042", "#2e4d35",
+        ],
+        [
+            "#4d1e04", "#775548", "#cfada4", "#ebcdc5", "#c3a29a", "#997971", "#d5b0a6", "#efbbad",
+        ],
+        [
+            "#cfbcb3", "#a89088", "#6d4c44", "#7d6059", "#765a52", "#8c6e66", "#614239", "#673629",
+        ],
+        [
+            "#252525", "#6c6c6c", "#dedede", "#e2e2e2", "#bababa", "#8c8c8c", "#c9c9c9", "#c9c9c9",
+        ],
+        [
+            "#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#4e4e4e",
+        ],
+    ];
+    for (scheme_index, scheme) in design::Scheme::REVISION_ONE.into_iter().enumerate() {
+        for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark]
+            .into_iter()
+            .enumerate()
+        {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                style: Some(design::Style::Adwaita),
+                ..Default::default()
+            });
+            for (index, name) in [
+                "muted",
+                "faint",
+                "hover",
+                "pressed",
+                "border",
+                "border.strong",
+                "separator",
+                "selected",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let actual = scene_colour(&theme, &format!("panel.{name}")).unwrap();
+                let expected =
+                    design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
+                        .unwrap();
+                assert_eq!(
+                    actual.to_array(),
+                    expected.to_srgba8(),
+                    "{scheme:?}/{mode:?} panel.{name}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
     fn has_border(shape: &egui::Shape, colour: Color32) -> bool {
         match shape {
@@ -61,6 +142,95 @@ fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
                     .center();
             }
             output.drop_without_applying_deltas();
+        }
+    }
+}
+
+#[test]
+fn hovered_rows_paint_muted_descendants_with_hover_ink() {
+    fn text_colour(shape: &egui::Shape, label: &str) -> Option<Color32> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == label => {
+                Some(text.galley.job.sections[0].format.color)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_colour(s, label)),
+            _ => None,
+        }
+    }
+    let source = r#"---
+scene: 1
+name: hover-muted
+citizen: test
+---
+```mix
+root:{widget:"column",children:["row","outside"]}
+row:{widget:"row",height:60,min_width:160,max_width:160,background:"panel.background",hover:"panel.hover",children:["nested"]}
+nested:{widget:"column",children:["muted","body"]}
+muted:{widget:"text",text:"Muted",color:"panel.muted"}
+body:{widget:"text",text:"Body",color:"panel.foreground"}
+outside:{widget:"text",text:"Outside",color:"panel.muted"}
+```
+"#;
+    for scheme in design::Scheme::REVISION_ONE {
+        for mode in design::Mode::ALL {
+            let theme = Arc::new(toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            }));
+            let mut scene = super::super::SceneUi::with_theme(
+                super::super::tests::content(source, None, false),
+                theme.clone(),
+            );
+            let ctx = egui::Context::default();
+            scene.setup(&ctx);
+            let away = pos2(300.0, 200.0);
+            let mut pointer = away;
+            for frame in 0..4 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        time: Some(frame as f64),
+                        screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                        events: vec![egui::Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    },
+                    |ui| scene.show(ui, &mut Vec::new()),
+                );
+                for (label, role) in [
+                    (
+                        "Muted",
+                        if frame == 2 {
+                            "panel.hover.ink.muted"
+                        } else {
+                            "panel.muted"
+                        },
+                    ),
+                    ("Body", "panel.foreground"),
+                    ("Outside", "panel.muted"),
+                ] {
+                    assert_eq!(
+                        output
+                            .shapes
+                            .iter()
+                            .find_map(|s| text_colour(&s.shape, label)),
+                        scene_colour(&theme, role),
+                        "{scheme:?}/{mode:?} frame={frame} {label}"
+                    );
+                }
+                pointer = if frame == 1 {
+                    scene
+                        .layout
+                        .placed
+                        .iter()
+                        .find(|p| p.id == "row")
+                        .unwrap()
+                        .rect
+                        .center()
+                } else {
+                    away
+                };
+                output.drop_without_applying_deltas();
+            }
         }
     }
 }
@@ -258,6 +428,7 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
 
 #[test]
 fn furniture_ink_is_readable_on_every_shared_surface() {
+    let mut failures = Vec::new();
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -307,9 +478,37 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     "panel.danger",
                     "panel.success",
                 ] {
-                    assert!(
-                        reference::contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
-                        "{scheme:?} {mode:?} {surface} {ink}"
+                    let ink = if surface == "panel.hover" && ink == "panel.muted" {
+                        "panel.hover.ink.muted"
+                    } else {
+                        ink
+                    };
+                    let fg = scene_colour(&theme, ink).unwrap();
+                    let ratio = reference::contrast(bg, fg);
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{scheme:?}/{mode:?} {surface} {:?} {ink} {:?}: {ratio:.9} < 4.5",
+                            bg.to_array(),
+                            fg.to_array()
+                        ));
+                    }
+                }
+                if surface == "panel.hover" {
+                    let muted = scene_colour(&theme, "panel.muted").unwrap();
+                    let hover_muted = scene_colour(&theme, "panel.hover.ink.muted").unwrap();
+                    let ink = scene_colour(&theme, "panel.foreground").unwrap();
+                    if reference::contrast(bg, hover_muted) > reference::contrast(bg, ink) {
+                        failures.push(format!("{scheme:?}/{mode:?}: hover muted exceeds ink"));
+                    }
+                    if reference::contrast(bg, muted) >= 4.5 && hover_muted != muted {
+                        failures.push(format!(
+                            "{scheme:?}/{mode:?}: legible muted changed on hover"
+                        ));
+                    }
+                    println!(
+                        "HOVER_MUTED {scheme:?}/{mode:?}: {:?} -> {:?}",
+                        muted.to_array(),
+                        hover_muted.to_array()
                     );
                 }
             }
@@ -322,6 +521,7 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
             assert!(design::roles::ratio(bytes("panel.background"), bytes("panel.border")) >= 1.3);
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

@@ -270,11 +270,19 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let mut layers = std::collections::BTreeMap::new();
     let mut opacities = std::collections::BTreeMap::<String, f64>::new();
     let mut disabled = std::collections::BTreeSet::new();
+    let mut hover_surfaces = std::collections::BTreeSet::new();
     for item in &placed {
         let Some(node) = node_of(scene, item) else {
             continue;
         };
         let mut node = node.clone();
+        if item
+            .parent
+            .as_ref()
+            .is_some_and(|p| hover_surfaces.contains(p))
+        {
+            hover_surfaces.insert(item.key.clone());
+        }
         let motion_enabled = node.ports.get("motion") != Some(&serde_json::Value::Bool(false))
             && !item.parent.as_ref().is_some_and(|p| disabled.contains(p));
         if !motion_enabled {
@@ -482,6 +490,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         });
                     }
                     if let Some(fill) = if hovered { hover } else { normal } {
+                        if Some(fill) == scene_colour(&scene.theme(), "panel.hover") {
+                            hover_surfaces.insert(item.key.clone());
+                        } else {
+                            hover_surfaces.remove(&item.key);
+                        }
                         let mut background_rect = rect;
                         if let Some(a) = node
                             .ports
@@ -525,8 +538,13 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let style = if mono { styles.mono } else { styles.ui };
                     let size = style.size(number(&node, "size"));
                     let font = font(size, mono, flag(&node, "bold"));
-                    let colour =
-                        scene_colour(&scene.theme(), port_text(&node, "color")).unwrap_or(ink);
+                    let role = port_text(&node, "color");
+                    let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
+                        "panel.hover.ink.muted"
+                    } else {
+                        role
+                    };
+                    let colour = scene_colour(&scene.theme(), role).unwrap_or(ink);
                     let mut text = port_text(&node, "text").to_owned();
                     if flag(&node, "wrap") {
                         let lines = super::flex::wrap_text(
