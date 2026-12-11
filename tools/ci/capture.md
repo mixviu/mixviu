@@ -37,9 +37,12 @@ worker-local timings never change membership.
 
 The original serialisation is a process-wide mutex in `capture.rs`: recorder
 queue and render-node measurements require bounded contention. Each shard
-has a private 0700 temporary root, runtime directory and display environment.
+has its own temporary root, runtime directory and display environment.
 Each fixture compositor uses a PID/label root beneath that shard's TMPDIR,
 so its fixed socket basename is private. Bus owners use fresh temporary
 roots, private Unix sockets and TCP port 0. Shards share engine files and the
-render device, never a compositor or Bus. `all` stays serial until concurrent
+render device, never a compositor or Bus. Socket ancestors are 0711, as the
+native broker requires traversal; HOME, XDG state, compositor roots and Bus
+configuration/state remain 0700. The fixture helper also follows that existing
+ingress contract in `all`. `all` stays serial until concurrent
 measurement evidence justifies a separate change.

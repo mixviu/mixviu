@@ -69,11 +69,14 @@ if $o.opts.list or $o.opts["prepare-only"] then exit(0) end
 -- Each invocation owns TMPDIR, runtime, HOME, XDG and Mix roots. Helpers add
 -- per-process/per-label compositor roots and private Bus owners (TCP port 0).
 $root = trim(run_argv_must(["mktemp", "-d", "/tmp/cap.XXXXXXXX"]))
+-- BUS-013 requires every socket ancestor to be traversable. State directories
+-- remain private; execute-only ancestors reveal no directory listings.
+chmod($root, 0o711)
 $failed = []
 try
   for $dir in ["tmp", "run", "home", "config", "state", "data", "cache", "etc", "var"]
     mkdir($root .. "/" .. $dir)
-    chmod($root .. "/" .. $dir, 0o700)
+    chmod($root .. "/" .. $dir, if $dir == "tmp" then 0o711 else 0o700 end)
   end
   $test_env = merge($test_env, {TMPDIR: $root .. "/tmp", XDG_RUNTIME_DIR: $root .. "/run", HOME: $root .. "/home", XDG_CONFIG_HOME: $root .. "/config", XDG_STATE_HOME: $root .. "/state", XDG_DATA_HOME: $root .. "/data", XDG_CACHE_HOME: $root .. "/cache", MIX_RUN: $root .. "/run", MIX_ETC: $root .. "/etc", MIX_VAR: $root .. "/var", WAYLAND_DISPLAY: "capture-" .. $shard.index, MIX_BUS_SOCKET: $root .. "/run/absent.sock", MIX_NODED_URL: "ws://127.0.0.1:1", MIX_NODE_CONFIG: $root .. "/etc/absent.conf.mix"})
   print("CAPTURE_RUNTIME " .. $root)

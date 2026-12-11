@@ -10,7 +10,7 @@ pub use handshake::read_ready;
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::PathBuf,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -76,6 +76,8 @@ impl OwnedBus {
     fn spawn_broker(&mut self, death_signal: bool) {
         let bin = test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR"));
         let log = fs::File::create(self.root.join("noded.log")).unwrap();
+        log.set_permissions(fs::Permissions::from_mode(0o600))
+            .unwrap();
         let mut command = Command::new(bin);
         command
             .args([
@@ -125,7 +127,13 @@ impl OwnedBus {
                 "noded exited: {}",
                 fs::read_to_string(self.root.join("noded.log")).unwrap()
             );
-            assert!(Instant::now() < deadline, "noded readiness timeout");
+            assert!(
+                Instant::now() < deadline,
+                "noded readiness timeout: pid={} endpoint={} log={}",
+                broker.0.id(),
+                self.root.join("run/noded/bus.sock").display(),
+                fs::read_to_string(self.root.join("noded.log")).unwrap()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         // Noded owns the ephemeral TCP bind from the outset. Its existing
@@ -222,8 +230,18 @@ fn owner_process() {
         .prefix("headless-bus-")
         .tempdir()
         .unwrap();
-    for dir in ["etc", "var", "run/noded", "home"] {
+    // Native ingress requires traversable, broker-owned socket ancestors.
+    // Keep the enclosing names unlistable and the fixture state private;
+    // do not weaken the production broker's shared-ingress policy.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711)).unwrap();
+    for dir in ["etc", "var", "run", "run/noded", "home"] {
         fs::create_dir_all(root.path().join(dir)).unwrap();
+        let mode = if dir == "run" || dir == "run/noded" {
+            0o711
+        } else {
+            0o700
+        };
+        fs::set_permissions(root.path().join(dir), fs::Permissions::from_mode(mode)).unwrap();
     }
     let conf = root.path().join("etc/node.conf.mix");
     fs::write(&conf, serde_json::json!({
