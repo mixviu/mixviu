@@ -34,13 +34,19 @@ pub fn token_colour(value: design::family::style::StyleColour) -> Color32 {
 /// Resolve semantic colours before any toolkit rendering or tuning.
 pub fn roles(theme: &Theme) -> design::roles::Roles {
     let accent = theme.accent().expect("compiled design accent").to_linear();
+    // A styled authored source already owns its accent ramp. Its resolved
+    // automatic accent is a selection fill, not a replacement ramp seed.
+    let override_accent = (theme.dictionary().style.is_none()
+        || design::desktop_tint::is_projected(theme.dictionary())
+        || theme.context().accent != design::AccentChoice::Auto)
+        .then_some(accent);
     design::roles::Roles::resolve_with_override(
         theme.dictionary(),
         theme.mode(),
         theme.contrast(),
         design::scale::DEFAULT_STRENGTH,
         accent,
-        Some(accent),
+        override_accent,
     )
     .expect("compiled design roles")
 }
