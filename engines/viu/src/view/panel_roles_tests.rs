@@ -577,7 +577,7 @@ fn unknown_scheme_preview_uses_snapshot_accent() {
 }
 
 #[test]
-fn panel_and_editor_share_the_declared_live_or_historical_extreme_surface() {
+fn panel_keeps_its_surface_while_editor_has_the_intended_hue_only_extreme() {
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -589,7 +589,7 @@ fn panel_and_editor_share_the_declared_live_or_historical_extreme_surface() {
             let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
             assert_eq!(
                 roles(&theme, 0.0).unwrap().panel("background").map(linear),
-                Some(palette.background),
+                Some(linear(bg)),
                 "{scheme:?} {mode:?} background"
             );
             assert_eq!(
@@ -597,7 +597,13 @@ fn panel_and_editor_share_the_declared_live_or_historical_extreme_surface() {
                 Some(palette.text),
                 "{scheme:?} {mode:?} foreground"
             );
-            assert_eq!(palette.background.to_array(), bg.to_srgba8());
+            assert_eq!(
+                palette.background,
+                editor::palette::text_area_background(
+                    linear(bg),
+                    editor::palette::Theme::editor_colour(&theme, "accent"),
+                )
+            );
             assert!(reference::contrast(palette.background, palette.text) >= 4.5);
             assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
             let luminance =
