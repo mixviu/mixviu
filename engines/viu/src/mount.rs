@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn dialog_window_tokens_follow_the_live_density() {
-        let source = "---\nscene: 1\nname: dialog-probe\ncitizen: test\nwindow: {\"kind\":\"dialog\",\"h\":\"design.tool_bar\"}\n---\n```mix\nroot: {widget: column, children: []}\n```\n";
+        let source = "---\nscene: 1\nname: dialog-probe\ncitizen: test\nwindow: {\"kind\":\"dialog\",\"w\":480,\"h\":\"design.tool_bar\"}\n---\n```mix\nroot: {widget: column, children: []}\n```\n";
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let normal = toolkit::Theme::embedded();
         let spacious = normal.clone().with_ui(settings::model::CommonUi {
