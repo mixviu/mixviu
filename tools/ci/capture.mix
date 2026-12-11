@@ -77,6 +77,11 @@ $root = trim(run_argv_must(["mktemp", "-d", "/tmp/cap.XXXXXXXX"]))
 chmod($root, 0o711)
 $failed = []
 $executed = 0
+-- This host-wide lock coordinates processes from the same tested checkout.
+-- Independent shards keep private state; only bounded resource measurements
+-- are serialised. Mix supplies flock on existing CBC installations.
+$fixture_lock = "/tmp/mixviu-capture-" .. hash_sha256(realpath(".")) .. ".lock"
+$serial_group = {"panel_snapshot::panel_modes_persist_through_settings_and_host_restart": "panel-settings-deadlines"}
 try
   for $dir in ["tmp", "run", "home", "config", "state", "data", "cache", "etc", "var"]
     mkdir($root .. "/" .. $dir)
@@ -89,7 +94,14 @@ try
   for $name in $selected
     print("CAPTURE_START " .. $name)
     $executed = $executed + 1
-    $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+    $group = $serial_group[$name]
+    if $group != nil then print("CAPTURE_SERIAL_GROUP " .. $group .. " " .. $name) end
+    if not flock($fixture_lock, {shared: $group == nil, wait: 3600}) then raise("CAPTURE_LOCK", "fixture coordination deadline: " .. $name) end
+    try
+      $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+    finally
+      funlock($fixture_lock)
+    end
     print("CAPTURE_FIXTURE " .. json_encode({name: $name, shard: $o.opts.shard ?? "1/1", duration_ms: $r.duration_ms, ok: $r.ok, rc: $r.exit_code, signal: $r.signal, timed_out: $r.timed_out, error: $r.error}))
     if not $r.ok then
       push($failed, $name)
