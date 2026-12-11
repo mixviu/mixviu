@@ -161,13 +161,30 @@ impl Token for StyleColour {
     }
 }
 
-choice! {
-    /// Where widget colours and spacing come from.
-    Widgets {
-        /// The semantic pairs and the design's own metrics (the hue schemes).
-        Pairs = "pairs",
-        /// The chrome family's roles and the style's own geometry.
-        Chrome = "chrome",
+/// Semantic roles supply colours; the form and custom source supply geometry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Widgets {
+    #[default]
+    Chrome,
+}
+
+impl Widgets {
+    pub const ALL: &[Self] = &[Self::Chrome];
+    pub const fn name(self) -> &'static str { "chrome" }
+    /// Old source documents retain their bytes and compile through this alias.
+    pub fn from_name(name: &str) -> Option<Self> {
+        matches!(name, "chrome" | "pairs").then_some(Self::Chrome)
+    }
+}
+
+impl Token for Widgets {
+    fn write(&self) -> StyleValueSource { StyleValueSource::Name(self.name().into()) }
+    fn variants() -> Option<Vec<String>> { Some(vec!["chrome".into()]) }
+    fn read(value: &StyleValueSource, _: Range) -> Result<Self, String> {
+        match value {
+            StyleValueSource::Name(name) => Self::from_name(name).ok_or_else(|| format!("unknown widget grammar `{name}`")),
+            _ => Err("expected chrome widget grammar".into()),
+        }
     }
 }
 
@@ -782,6 +799,18 @@ fn complete_family(
     table: &crate::compat::Table,
 ) -> (StyleFamilySource, BTreeMap<String, String>) {
     let mut family = family.clone();
+    // Retired built-in names are aliases, never authored token sets. Preserve
+    // explicit custom-source styles while supplying the one complete form.
+    family.styles.entry(crate::form::Form::Mixviu.name().into())
+        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone());
+    for style in Style::ALL {
+        family.styles.entry(style.name().into())
+            .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone());
+    }
+    for scheme in Scheme::ALL {
+        family.schemes.entry(scheme.name().into())
+            .or_insert_with(|| crate::form::Form::Mixviu.name().into());
+    }
     for form in crate::form::Form::ALL {
         if family.schemes.values().any(|name| name == form.name()) {
             family
@@ -1408,7 +1437,7 @@ mod tests {
             popup_shadow_offset_y: 2.0,
             popup_shadow_blur: 10.0,
             popup_shadow_alpha: 0.45,
-            widgets: Widgets::Pairs,
+            widgets: Widgets::Chrome,
             faces: Faces::Typography,
             selection: Selection::Accent,
             title_bar_height: 30.0,
