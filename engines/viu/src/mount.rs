@@ -60,8 +60,15 @@ pub fn is_overlay(tree: &ResolvedScene) -> bool {
 
 /// Toast size, title and optional frame. Toasts have no chrome by default.
 pub fn toast_geometry(tree: &ResolvedScene) -> (f32, f32, Option<String>, bool) {
+    toast_geometry_with_lengths(tree, viu::lengths::defaults())
+}
+
+pub fn toast_geometry_with_lengths(
+    tree: &ResolvedScene,
+    lengths: &viu::lengths::Lengths,
+) -> (f32, f32, Option<String>, bool) {
     let mut config = mount_config(tree).unwrap_or(Value::Null);
-    viu::lengths::defaults()
+    lengths
         .window(&mut config)
         .expect("validated window lengths");
     (
@@ -91,6 +98,22 @@ pub fn dialog_geometry(tree: &ResolvedScene) -> (f32, f32, Option<String>, bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toast_window_tokens_follow_the_live_density() {
+        let source = "---\nscene: 1\nname: toast-probe\ncitizen: test\nwindow: {\"kind\":\"toast\",\"h\":\"design.tool_bar\"}\n---\n```mix\nroot: {widget: column, children: []}\n```\n";
+        let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        let normal = toolkit::Theme::embedded();
+        let spacious = normal.clone().with_ui(settings::model::CommonUi {
+            density: 2.0,
+            ..Default::default()
+        });
+        let height = |theme: &toolkit::Theme| {
+            toast_geometry_with_lengths(&tree, &viu::lengths::Lengths::new(&theme.style())).1
+        };
+        assert!(height(&spacious) > height(&normal));
+        assert_eq!(height(&spacious), spacious.style().tool_bar as f32);
+    }
 
     #[test]
     fn toast_header_and_window_node_mount_without_default_chrome() {
