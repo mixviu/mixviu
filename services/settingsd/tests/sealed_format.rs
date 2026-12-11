@@ -269,8 +269,12 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
     let after = document(BEFORE_610_SOURCE);
     let mut changed = 0;
     for scheme in design::Scheme::ALL.into_iter().chain([
-        design::Scheme::Pro, design::Scheme::Studio, design::Scheme::Classic,
-        design::Scheme::Breeze, design::Scheme::Adwaita, design::Scheme::Mixos,
+        design::Scheme::Pro,
+        design::Scheme::Studio,
+        design::Scheme::Classic,
+        design::Scheme::Breeze,
+        design::Scheme::Adwaita,
+        design::Scheme::Mixos,
     ]) {
         for mode in design::Mode::ALL {
             let context = design::DesignContext {

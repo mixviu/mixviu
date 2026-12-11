@@ -145,9 +145,16 @@ mod tests {
         for scheme in design::Scheme::ALL {
             for mode in design::Mode::ALL {
                 for contrast in [design::Contrast::Normal, design::Contrast::High] {
-                    let theme = Theme::compile(&document, DesignContext {
-                        scheme, mode, contrast, ..Default::default()
-                    }).unwrap();
+                    let theme = Theme::compile(
+                        &document,
+                        DesignContext {
+                            scheme,
+                            mode,
+                            contrast,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
                     let roles = crate::style::roles(&theme);
                     let selected = roles.selection;
                     assert!(selected.fallback, "{scheme:?}/{mode:?}/{contrast:?}");
@@ -156,16 +163,39 @@ mod tests {
                     assert_eq!((diagnostic.mode, diagnostic.contrast), (mode, contrast));
                     assert!(diagnostic.surface_fill_ratio < 1.2);
                     assert!(diagnostic.hover_step_ratio < 1.1);
-                    assert!(diagnostic.ink_ratio >= if contrast == design::Contrast::High { 7.0 } else { 4.5 });
-                    assert_eq!(selected.ink.colour, if mode == design::Mode::Dark {
-                        design::LinearRgba::WHITE
-                    } else { design::LinearRgba::BLACK });
+                    assert!(
+                        diagnostic.ink_ratio
+                            >= if contrast == design::Contrast::High {
+                                7.0
+                            } else {
+                                4.5
+                            }
+                    );
+                    assert_eq!(
+                        selected.ink.colour,
+                        if mode == design::Mode::Dark {
+                            design::LinearRgba::WHITE
+                        } else {
+                            design::LinearRgba::BLACK
+                        }
+                    );
                     assert_eq!(roles.colour("selected.ink"), Some(selected.ink.colour));
-                    let best = (0..=2).map(|i| design::roles::ratio(roles.scale.neutral[0], roles.scale.accent[i]))
+                    let best = (0..=2)
+                        .map(|i| {
+                            design::roles::ratio(roles.scale.neutral[0], roles.scale.accent[i])
+                        })
                         .fold(0.0, f64::max);
                     assert_eq!(diagnostic.surface_fill_ratio, best);
                     // The strict search must still reject these same ramps.
-                    assert!(design::roles::selection(&roles.scale, mode, contrast, roles.colour("hover").unwrap()).is_err());
+                    assert!(
+                        design::roles::selection(
+                            &roles.scale,
+                            mode,
+                            contrast,
+                            roles.colour("hover").unwrap()
+                        )
+                        .is_err()
+                    );
                     diagnostics.push(format!("{scheme:?}/{mode:?}/{contrast:?}: {diagnostic:?}"));
                 }
             }
