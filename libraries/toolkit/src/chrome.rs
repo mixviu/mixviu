@@ -946,12 +946,14 @@ mod tests {
                 );
                 println!(
                     "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?} ink={} drawn_selected={} ratio={ratio:.9}",
-                    hex(ink), hex(fill)
+                    hex(ink),
+                    hex(fill)
                 );
                 if ratio < 4.5 {
                     failures.push(format!(
                         "{scheme:?}/{mode:?} selected.ink={} drawn_selected={}: {ratio:.9} < 4.5",
-                        hex(ink), hex(fill)
+                        hex(ink),
+                        hex(fill)
                     ));
                 }
             }
