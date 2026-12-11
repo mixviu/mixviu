@@ -1,5 +1,10 @@
 #!/usr/bin/env mix
 -- version: 0.1.0
+-- Capture owns its CLI, independently of the preflight/Mix stage parser.
+if len(args()) > 0 and args()[0] == "capture" then
+  exec_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)))
+end
+
 -- tools/ci.mix: the one gate recipe. Run it locally from the repository root
 -- with any installed mix, for example `mix tools/ci.mix fmt` or
 -- `mix tools/ci.mix all` (the full gate; it builds target/debug/mix when it
@@ -32,12 +37,6 @@
 -- tools/ci/mix-lint-baseline.json. Regenerate it only in a PR that fixes lint.
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
-
--- Dispatch before the shared stage parser, so the preflight/Mix lane can
--- extend its own options independently. Capture owns its complete CLI.
-if len(args()) > 0 and args()[0] == "capture" then
-  exec_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)))
-end
 
 $o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then

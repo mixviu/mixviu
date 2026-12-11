@@ -16,6 +16,7 @@ fn checked($argv)
 end
 
 $started = monotonic()
+print(run_argv_must([which("mix"), dirname(script_path()) .. "/capture_plan_test.mix"], {timeout: 60, stderr: "inherit"}))
 $external = $o.opts.engines != nil
 if not $external then
   print(checked(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"]))
@@ -39,12 +40,12 @@ if $bin == nil then raise("CAPTURE_ENGINES", "--engines directory does not exist
 $test_env = {}
 for $name in ["mix", "mixd", "noded", "settingsd", "viu"]
   $path = $bin .. "/" .. $name
-  if not is_file($path) then raise("CAPTURE_ENGINES", "missing engine: " .. $path) end
+  if not is_file($path) or not access($path, "x") then raise("CAPTURE_ENGINES", "missing executable engine: " .. $path) end
   $test_env["MIX_TEST_" .. upper($name) .. "_EXE"] = $path
 end
 $test_env.MIX_TEST_E2E_EXE = $bin .. "/mix"
 $test_env.MIX_TEST_VIUD_EXE = if $external then $bin .. "/viud" else realpath(dirname($bin) .. "/release/viud") end
-if not is_file($test_env.MIX_TEST_VIUD_EXE) then raise("CAPTURE_ENGINES", "missing test-support viud") end
+if not is_file($test_env.MIX_TEST_VIUD_EXE) or not access($test_env.MIX_TEST_VIUD_EXE, "x") then raise("CAPTURE_ENGINES", "missing executable test-support viud") end
 -- These fixtures used to return success when no render node was available.
 -- A dedicated capture lane must prove capture, rather than silently skip it.
 $test_env.MIX_TEST_REQUIRE_RECORD = "1"
