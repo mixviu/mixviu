@@ -300,14 +300,15 @@ impl Contrast {
     }
 }
 
-/// The chrome style axis: how the chrome is shaped, independent of the
-/// scheme's colours. Each names a style the design authors in its style
-/// family; [`DesignContext::style`] `None` takes the scheme's own.
+/// The compiler's token-bundle selection, independent of the scheme's colours.
+/// Current sessions select a built-in [`crate::form::Form`]. Historical
+/// variants remain for saved sources and legacy fixtures until S8b.
+/// [`DesignContext::style`] `None` takes the source's scheme binding.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Style {
     /// The built-in house form. Legacy variants remain for saved sources.
     Mixviu,
-    /// The hue schemes' own style: pair-based widgets.
+    /// Historical pair-based widgets.
     Plain,
     Pro,
     Studio,
@@ -657,8 +658,9 @@ fn valid_appearance_name(name: &str) -> bool {
 ///
 /// Per-app overlays are compile-time selections, never runtime fallbacks.
 /// The default is mono, dark, normal contrast, the scheme's own form, no
-/// app. The scheme chooses the colours and the style the chrome's forms, so
-/// any scheme can take any style.
+/// app. The scheme chooses the colours; current sessions take their geometry
+/// and widget grammar from the form. Historical source contexts retain their
+/// independent style selection for compatibility.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DesignContext {
     pub scheme: Scheme,
