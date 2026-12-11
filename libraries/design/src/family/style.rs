@@ -11,8 +11,8 @@
 //!
 //! ```text
 //! style: {
-//!   schemes: { ocean: "mixviu", ..., pro: "pro" },
-//!   styles: { plain: { toggle: "switch", title_bar_height: 30.0, ... }, pro: { ... } }
+//!   schemes: { ocean: "mixviu", ... },
+//!   styles: {} // built-in forms supply their complete token sets
 //! }
 //! ```
 //!
@@ -30,6 +30,7 @@
 use crate::source::{DesignV1Source, StyleFamilySource, StyleValueSource};
 use crate::{DesignDiagnostic, Scheme, Style};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 const PATH: &str = "design.v1.families.style";
 
@@ -782,13 +783,29 @@ fn complete_family(
     table: &crate::compat::Table,
 ) -> (StyleFamilySource, BTreeMap<String, String>) {
     let mut family = family.clone();
-    for form in crate::form::Form::ALL {
-        if family.schemes.values().any(|name| name == form.name()) {
-            family
-                .styles
-                .entry(form.name().into())
-                .or_insert_with(|| form.tokens().clone());
+    // Current sources expose only the house form. Keep the retired bundles
+    // behind this compatibility boundary until their palette consumers leave.
+    // Historical sources keep their authored tokens and append-only defaults.
+    if Scheme::REVISION_ONE.iter().all(|scheme| {
+            family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu")
+        })
+    {
+        static LEGACY: LazyLock<StyleFamilySource> = LazyLock::new(|| {
+            strict::from_str(include_str!("../defaults/legacy-styles.conf.mix"))
+                .expect("retained style compatibility data parses")
+        });
+        for (name, tokens) in &LEGACY.styles {
+            family.styles.entry(name.clone()).or_insert_with(|| tokens.clone());
         }
+        for (scheme, style) in &LEGACY.schemes {
+            family.schemes.entry(scheme.clone()).or_insert_with(|| style.clone());
+        }
+    }
+    for form in crate::form::Form::ALL {
+        family
+            .styles
+            .entry(form.name().into())
+            .or_insert_with(|| form.tokens().clone());
     }
     let mut provenance = BTreeMap::new();
     for (version, entries) in &table.versions {
@@ -1209,11 +1226,12 @@ mod tests {
     }
 
     fn family() -> StyleFamilySource {
-        embedded()
+        let family = embedded()
             .v1
             .families
             .style
-            .expect("the embedded design authors the style family")
+            .expect("the embedded design authors the style family");
+        complete_family(&family, crate::compat::table()).0
     }
 
     fn codes(result: Result<ResolvedStyle, Vec<DesignDiagnostic>>) -> Vec<&'static str> {
@@ -1469,7 +1487,7 @@ mod tests {
                 };
                 result.candidate.dictionary().clone()
             };
-            let reference = resolve(Scheme::Adwaita);
+            let reference = resolve(Scheme::Mono);
             let mut colours = Vec::new();
             for scheme in [
                 Scheme::Ocean,
@@ -1542,6 +1560,7 @@ mod tests {
 
         // The whole document refuses to compile with the stable code.
         let mut document = embedded();
+        document.v1.families.style = Some(family());
         document
             .v1
             .families
@@ -1712,6 +1731,7 @@ mod tests {
         }
         let mut missing = family();
         missing.schemes.insert("classic".into(), "studio".into());
+        missing.schemes.insert("forest".into(), "studio".into());
         missing.styles.remove("classic");
         let codes: Vec<_> = select(&missing, Scheme::Forest, Some(Style::Classic))
             .unwrap_err()

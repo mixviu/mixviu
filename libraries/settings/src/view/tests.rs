@@ -13,7 +13,7 @@ fn an_old_profile_with_every_removed_key_still_decodes_the_fixed_form() {
     values.insert("appearance.scheme".into(), "adwaita".into());
     let appearance = Appearance::of(&values);
     assert_eq!(appearance.scheme, "mono");
-    assert_eq!(appearance.style.as_deref(), Some("adwaita"));
+    assert_eq!(appearance.style.as_deref(), Some("mixviu"));
     assert_eq!(appearance.accent, Accent::Auto);
     assert_eq!(appearance.window_bg, None);
     assert_eq!(appearance.container_bg, None);

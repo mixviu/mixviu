@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-/// The MixViu colour schemes: six hues, five chrome schemes whose
-/// light and dark modes step the brightness (`pro`: Pro and Pro Medium Gray;
-/// `studio`: Studio and Studio Light; `classic`: Classic in both; Breeze and
-/// Adwaita each have light and dark palettes), and `mixos`, the one derived
-/// scheme: authored as seeds, its roles computed by [`crate::derive`]
-/// ([`crate::seeds`]). The default is `mono`.
+/// The six current MixViu colour families default to `mono`. Historical
+/// chrome variants remain for saved sources and fixtures until S8b; settings
+/// migrate their names to `mono`. The internal `mixos` derivation and its
+/// scheme-driven tint plumbing remain in use ([`crate::desktop_tint`]).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Scheme {
     Ocean,
@@ -307,6 +305,8 @@ impl Contrast {
 /// family; [`DesignContext::style`] `None` takes the scheme's own.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Style {
+    /// The built-in house form. Legacy variants remain for saved sources.
+    Mixviu,
     /// The hue schemes' own style: pair-based widgets.
     Plain,
     Pro,
@@ -317,6 +317,8 @@ pub enum Style {
 }
 
 impl Style {
+    /// Historical styles for compatibility tests and saved source resolution.
+    /// Current settings select [`crate::form::Form`] instead.
     pub const ALL: [Self; 6] = [
         Self::Plain,
         Self::Pro,
@@ -328,6 +330,7 @@ impl Style {
 
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Mixviu => "mixviu",
             Self::Plain => "plain",
             Self::Pro => "pro",
             Self::Studio => "studio",
@@ -338,6 +341,9 @@ impl Style {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        if name == "mixviu" {
+            return Some(Self::Mixviu);
+        }
         Self::ALL.into_iter().find(|style| style.name() == name)
     }
 }
@@ -650,7 +656,7 @@ fn valid_appearance_name(name: &str) -> bool {
 /// The compile-time selection used to flatten a design source.
 ///
 /// Per-app overlays are compile-time selections, never runtime fallbacks.
-/// The default is studio, dark, normal contrast, the scheme's own style, no
+/// The default is mono, dark, normal contrast, the scheme's own form, no
 /// app. The scheme chooses the colours and the style the chrome's forms, so
 /// any scheme can take any style.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]

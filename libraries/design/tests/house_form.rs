@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use design::{Contrast, DesignCompileResult, DesignContext, Mode, Scheme, SourceIdentity, Style};
+
+/// Dump every resolved colour and metric, including style tokens, pairs,
+/// scales and terminal colours. The retained source is the pre-S8 oracle;
+/// only #610's explicitly named scroll tokens may change.
+#[test]
+fn house_form_dump_is_byte_equal_except_610_scroll_tokens() {
+    let after = design::parse_design_source(
+        SourceIdentity::new("house-form"), design::EMBEDDED_DEFAULT_SOURCE,
+    ).unwrap();
+    let mut before = after.clone();
+    before.v1.families.style = Some(strict::from_str(
+        include_str!("../src/defaults/legacy-styles.conf.mix"),
+    ).unwrap());
+    for scheme in Scheme::REVISION_ONE {
+        for mode in Mode::ALL {
+            for contrast in [Contrast::Normal, Contrast::High] {
+                let resolve = |document: &design::DesignSourceDocument, style| {
+                    let context = design::desktop_tint::context(document, DesignContext {
+                        scheme, mode, contrast, style: Some(style), ..Default::default()
+                    });
+                    let DesignCompileResult::Success(result) = design::compile_design(document, context) else {
+                        panic!("{scheme:?}/{mode:?}/{contrast:?} must compile");
+                    };
+                    result.candidate.dictionary().clone()
+                };
+                let mut old = resolve(&before, Style::Adwaita);
+                let new = resolve(&after, design::form::Form::Mixviu.style());
+                let (old_style, new_style) = (old.style.as_mut().unwrap(), new.style.unwrap());
+                let changes: Vec<_> = old_style.values().into_iter()
+                    .filter(|(key, value)| new_style.values().get(key) != Some(value))
+                    .map(|(key, _)| key).collect();
+                assert_eq!(changes, [
+                    "scroll_bars", "scroll_handle_alpha_active", "scroll_handle_alpha_hot",
+                    "scroll_handle_alpha_rest", "scroll_track_alpha_active",
+                    "scroll_track_alpha_hot", "scroll_track_alpha_rest",
+                ]);
+                assert_eq!([
+                    new_style.scroll_handle_alpha_rest, new_style.scroll_handle_alpha_hot,
+                    new_style.scroll_handle_alpha_active, new_style.scroll_track_alpha_rest,
+                    new_style.scroll_track_alpha_hot, new_style.scroll_track_alpha_active,
+                ], [0.12, 0.22, 0.28, 0.03, 0.06, 0.08]);
+                assert_eq!(new_style.scroll_bars, design::family::style::ScrollBars::Solid);
+                old_style.scroll_bars = new_style.scroll_bars;
+                old_style.scroll_handle_alpha_rest = new_style.scroll_handle_alpha_rest;
+                old_style.scroll_handle_alpha_hot = new_style.scroll_handle_alpha_hot;
+                old_style.scroll_handle_alpha_active = new_style.scroll_handle_alpha_active;
+                old_style.scroll_track_alpha_rest = new_style.scroll_track_alpha_rest;
+                old_style.scroll_track_alpha_hot = new_style.scroll_track_alpha_hot;
+                old_style.scroll_track_alpha_active = new_style.scroll_track_alpha_active;
+                let old_dump = format!("{old:#?}").into_bytes();
+                let new_dump = format!("{new:#?}").into_bytes();
+                assert_eq!(old_dump, new_dump, "{scheme:?}/{mode:?}/{contrast:?}");
+                println!("HOUSE_FORM_DUMP {scheme:?}/{mode:?}/{contrast:?} bytes={} sha256={}",
+                    new_dump.len(), design::source_digest(std::str::from_utf8(&new_dump).unwrap()));
+            }
+        }
+    }
+}
