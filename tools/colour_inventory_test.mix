@@ -1,0 +1,134 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scanner/ratchet contract tests, in a disposable tree. No Rust build.
+fn expect_inventory($ok, $message)
+  if not $ok then die($message) end
+end
+
+fn invoke($script, $root, $options)
+  $argv = ["/usr/local/bin/mix", $script]
+  for $arg in $options
+    push($argv, $arg)
+  end
+  return run_argv($argv, {cwd: $root, timeout: 30, max_output: 8000000})
+end
+
+fn has_record($records, $path, $kind, $fragment)
+  return length(filter($records, fn($r) = $r.path == $path and $r.kind == $kind and contains($r.value, $fragment))) > 0
+end
+
+$script = realpath("tools/colour_inventory.mix")
+$temp = run_argv_must(["mktemp", "-d", "/var/tmp/colour-inventory-test.XXXXXXXX"])
+$root = trim($temp)
+try
+  for $dir in ["libraries/design/src", "libraries/toolkit/src", "engines/viu/src", "apps/demo", "services/demo"]
+    mkdir($root .. "/" .. $dir)
+  end
+  copy("libraries/design/src/roles.rs", $root .. "/libraries/design/src/roles.rs")
+  copy("libraries/toolkit/src/chrome.rs", $root .. "/libraries/toolkit/src/chrome.rs")
+  write_file($root .. "/libraries/design/src/allowed.rs", 'const ALLOWED: Color32 = Color32::from_rgb(19, 29, 39);' .. "\n")
+  $sample = join([
+    '// Color32::from_rgb(99, 98, 97) is a comment.',
+    'let unicode = "é"; let a = Color32::from_rgb(',
+    '    12, 34, 56,',
+    ');',
+    'let adapted = Color32::from_rgba_unmultiplied(r, g, b, a);',
+    'let b = Srgba::hex(0x123456);',
+    'let c = Srgba { r: 0.1, g: 0.2, b: 0.3, a: 1.0 };',
+    'let colour = [',
+    '  21, 31, 41, 255',
+    '];',
+    'let ink = roles.colour("ink");',
+    'let fill = roles.panel("selected-hover");',
+    'let text = theme.editor_colour("text_dim");',
+    'let dynamic = roles.colour(name);',
+    'let alpha = ink.gamma_multiply(0.5);',
+    'let alpha = ink.linear_multiply(0.5);',
+    'let alpha = ink.with_alpha(0.5);',
+    'let alpha = ink.a();',
+    'v.widgets.hovered.bg_fill = fill;',
+    '#[cfg(test)]',
+    '#[path = "external_tests.rs"]',
+    'mod external_tests;',
+    'let still_live = roles.colour("link");',
+    '#[cfg(test)]',
+    'mod tests {',
+    '  let test_only = roles.colour("ink.faint");',
+    '}'
+  ], "\n") .. "\n"
+  $path = "engines/viu/src/sample.rs"
+  write_file($root .. "/" .. $path, $sample)
+  write_file($root .. "/services/demo/content.rs", join([
+    'let repeated = [0.125; 4];',
+    'let embedded = "background:\"#f0e1d2\"";',
+    'let url = "https://example.test"; let ink = "#aa7711";',
+    'let property = payload.get("text");'
+  ], "\n") .. "\n")
+  write_file($root .. "/apps/demo/scene.mix", join([
+    '-- background:"#badbad" is a comment',
+    'root:{widget:"row",background:"panel.selected",color:"panel.foreground",children:[]}',
+    'button:{widget:"button",background:"#123abc",color:"#fff"}',
+    'let not_a_colour = "Issue #483 and panel.mode"',
+    '$model.panel["selected-hover"]'
+  ], "\n") .. "\n")
+  $r = invoke($script, $root, ["--json"])
+  expect_inventory($r.exit_code == 0, "scan failed: " .. $r.stderr)
+  $data = json_parse($r.stdout)
+  $records = $data.records
+  expect_inventory(has_record($records, $path, "literal", "12, 34, 56"), "multiline RGB missing")
+  expect_inventory(has_record($records, $path, "literal", "0x123456"), "Srgba hex missing")
+  expect_inventory(has_record($records, $path, "literal", "r: 0.1"), "Srgba struct missing")
+  expect_inventory(has_record($records, $path, "literal", "21, 31, 41"), "multiline RGBA missing")
+  expect_inventory(has_record($records, "services/demo/content.rs", "literal", "0.125; 4"), "repeated RGBA missing")
+  expect_inventory(has_record($records, "services/demo/content.rs", "literal", "#f0e1d2"), "escaped hex missing")
+  expect_inventory(has_record($records, "services/demo/content.rs", "literal", "#aa7711"), "URL hid subsequent colour")
+  expect_inventory(has_record($records, "services/demo/content.rs", "lookup-candidate", 'get("text"'), "generic property lookup was called a colour read")
+  expect_inventory(not has_record($records, "services/demo/content.rs", "role", 'get("text"'), "generic property lookup inflated role usage")
+  expect_inventory(has_record($records, $path, "constructed-colour", "r, g, b, a"), "adapter not distinguished")
+  expect_inventory(not has_record($records, $path, "literal", "99, 98, 97"), "comment counted")
+  expect_inventory(not has_record($records, "libraries/design/src/allowed.rs", "literal", "19, 29, 39"), "design not exempt")
+  expect_inventory(has_record($records, $path, "dynamic", "colour(name"), "dynamic lookup missing")
+  expect_inventory(has_record($records, $path, "visuals", "widgets.hovered.bg_fill"), "Visuals write missing")
+  for $method in ["gamma_multiply", "linear_multiply", "with_alpha", ".a("]
+    expect_inventory(has_record($records, $path, "multiplier", $method), "alpha operation missing: " .. $method)
+  end
+  $ink = filter($records, fn($r) = $r.path == $path and $r.role == "ink")
+  expect_inventory(length($ink) == 1 and $ink[0].line == 11 and $ink[0].canonical == "ink", "role location/resolution wrong")
+  $live = filter($records, fn($r) = $r.path == $path and $r.role == "link")
+  expect_inventory($live[0].scope == "production", "external test module hid subsequent production")
+  $test = filter($records, fn($r) = $r.path == $path and $r.role == "ink.faint")
+  expect_inventory($test[0].scope == "test/example", "inline test module not labelled")
+  $scene = filter($records, fn($r) = $r.path == "apps/demo/scene.mix" and $r.role == "panel.selected")
+  expect_inventory(length($scene) == 1 and contains($scene[0].families, "rows/lists"), "scene duplicate or wrong family")
+  expect_inventory(not has_record($records, "apps/demo/scene.mix", "literal", "#483"), "issue number counted as hex")
+  expect_inventory(length(filter($records, fn($r) = $r.role == "panel.mode")) == 0, "non-colour panel property counted")
+  $unicode = filter($records, fn($r) = $r.path == $path and $r.kind == "literal" and $r.line == 2)
+  expect_inventory($unicode[0].column == length('let unicode = "é"; let a = ') + 1, "UTF-8 column wrong")
+
+  $base = $root .. "/baseline.json"
+  $r = invoke($script, $root, ["--write-baseline", $base, "report.md"])
+  expect_inventory($r.exit_code == 0 and contains(read_file($root .. "/report.md"), "# Colour inventory"), "markdown/bootstrap failed")
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code == 0, "unchanged tree failed ratchet")
+  $r = invoke($script, $root, ["--write-baseline", $base, "report.md"])
+  expect_inventory($r.exit_code != 0, "baseline overwrite allowed")
+  write_file($root .. "/" .. $path, "\n\n" .. $sample)
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code == 0, "line shifts changed baseline identity")
+  write_file($root .. "/" .. $path, $sample .. "\nlet another = Srgba::hex(0x123456);\n")
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code == 1 and contains($r.stdout, "NEW"), "duplicate literal addition accepted")
+  write_file($root .. "/" .. $path, replace($sample, "0x123456", "0xabcdef"))
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code == 1 and contains($r.stdout, "NEW"), "replacement literal accepted")
+  write_file($root .. "/" .. $path, replace($sample, "let b = Srgba::hex(0x123456);", ""))
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code == 1 and contains($r.stdout, "REMOVE stale allowance"), "baseline did not require shrinking")
+  write_file($base, '{"schema":1,"literals":null}')
+  $r = invoke($script, $root, ["--check", $base])
+  expect_inventory($r.exit_code != 0, "malformed baseline accepted")
+  print("Colour inventory contract tests passed")
+catch $message
+  remove_dir($root)
+  die($message)
+end
+remove_dir($root)
