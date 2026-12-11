@@ -361,6 +361,12 @@ try
   $lazy_graph = $u.closure($lazy.roots, $lazy.sources, $scan_files, [], $scan_temp, $lazy.pairs)
   verify(deep_eq($lazy_graph, $eager_graph), "on-demand closure matches eager closure through cycles")
   verify(contains($lazy_graph.covered,"spec/tests/two_test.mix") and not contains($lazy_graph.covered,"spec/tests/untracked_test.mix") and not contains($lazy_graph.covered,"spec/tests/orphan_test.mix"), "on-demand reads cannot cover untracked or deeper-module tests")
+  $no_paths = $u.closure(["tools/ci.mix"],{"tools/ci.mix":'glob("extra/tests/*")'},[],[])
+  verify(len($no_paths.errors) == 1, "raw path prefilter retains parity for selectors without a Mix suffix")
+  verify(rejected_pattern(fn() = $u.closure(["spec/check.rs"],{"spec/check.rs":'run_test_script("name"'},[],[])), "raw path prefilter retains unclosed named harness validation")
+  $comment_mod = {"spec/lib.rs":"mod /* keep token boundary */ checks;","spec/checks.rs":"#[ /* marker */ test ] fn real() {}"}
+  $comment_meta = {workspace_root:"/repo",workspace_members:["spec"],packages:[{id:"spec",name:"spec",features:{},targets:[{kind:["lib"],test:true,src_path:"/repo/spec/lib.rs"}]}]}
+  verify(contains($u.coverage_roots($comment_mod,$comment_meta),"spec/checks.rs"), "necessary-token filters retain comment-separated module and test syntax")
 finally
   run_argv_must(["rm","-rf",$scan_temp])
 end

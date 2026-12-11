@@ -402,11 +402,16 @@ fn closure($seeds, $sources, $files, $rules, $root = nil, $pairs = {})
       if $root == nil or not contains($files, $file) or not (ends_with($file, ".rs") or ends_with($file, ".mix")) then continue end
       $sources[$file] = read_file($root .. "/" .. $file)
     end
-    $pair = $pairs[$file] ?? source_pair($sources[$file], ends_with($file, ".rs"))
-    $pairs[$file] = $pair
     -- Parity applies to CI scripts and declared test runners, not arbitrary
     -- helper/test code that enumerates its own fixture directories.
-    if $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file) then
+    $parity = $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file)
+    -- Whole literal interiors must occur verbatim in the raw source. Keep
+    -- parity checks (including tests/* without .mix) and named Rust harness
+    -- validation even when no literal path can contribute another edge.
+    if not $parity and not contains($sources[$file], ".mix") and not (ends_with($file, ".rs") and contains($sources[$file], "run_test_script")) then continue end
+    $pair = $pairs[$file] ?? source_pair($sources[$file], ends_with($file, ".rs"))
+    $pairs[$file] = $pair
+    if $parity then
       $errors = concat($errors, selectors($file, $sources[$file], $rules, $pair))
     end
     $selected = filter($rules, fn($r) = $r.source == $file)
@@ -575,13 +580,23 @@ fn root_scan($sources, $metadata, $inventory = nil, $root = nil)
         if $root == nil then continue end
         $sources[$file] = read_file($root .. "/" .. $file)
       end
-      $pairs[$file] = $pairs[$file] ?? source_pair($sources[$file], true)
-      $bounded = concat([$file], rust_modules($file, $sources[$file], $files, $pairs[$file]))
+      -- Removing comments leaves token barriers, so a real mod declaration
+      -- requires raw "mod", and a real #[test] requires raw "test". These
+      -- necessary-token filters reject nothing that the masked scans accept.
+      $bounded = [$file]
+      if contains($sources[$file], "mod") then
+        $pairs[$file] = $pairs[$file] ?? source_pair($sources[$file], true)
+        $bounded = concat($bounded, rust_modules($file, $sources[$file], $files, $pairs[$file]))
+      end
+      $has_test = $integration
       for $module in $bounded
         if not has_key($sources, $module) then $sources[$module] = read_file($root .. "/" .. $module) end
-        $pairs[$module] = $pairs[$module] ?? source_pair($sources[$module], true)
+        if not $integration and contains($sources[$module], "test") then
+          $pairs[$module] = $pairs[$module] ?? source_pair($sources[$module], true)
+          if rust_test_source($sources[$module], $pairs[$module]) then $has_test = true end
+        end
       end
-      if $integration or len(filter($bounded, fn($p) = rust_test_source($sources[$p], $pairs[$p]))) > 0 then $roots = concat($roots, $bounded) end
+      if $has_test then $roots = concat($roots, $bounded) end
     end
   end
   return {roots:unique($roots), sources:$sources, pairs:$pairs}
