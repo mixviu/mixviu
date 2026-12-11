@@ -612,7 +612,10 @@ pub(crate) fn check_port_value(
             ));
         }
     }
-    if k == "letter_spacing" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.) {
+    if k == "letter_spacing"
+        && !length_token(v)
+        && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.)
+    {
         out.push(Diagnostic::error(
             "port-range",
             line,
