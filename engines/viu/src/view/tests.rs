@@ -1473,7 +1473,7 @@ fn volume_content() -> Arc<Content> {
     }
     for key in ["inputs", "outputs", "streams"] {
         model[key] = json!((0..4).map(|i| json!({
-            "id": format!("r{i}"), "name": format!("Device {i}"), "sub": "Stereo",
+            "id": format!("r{i}"), "cells": ["Device"], "name": format!("Device {i}"), "sub": "Stereo",
             "mark": "•", "level_text": "50%", "background": "panel.raised"
         })).collect::<Vec<_>>());
     }
@@ -1481,7 +1481,7 @@ fn volume_content() -> Arc<Content> {
         model[key]["shown"] = json!(true);
         model[key]["name"] = json!("Device");
         model[key]["level_text"] = json!("50%");
-        model[key]["bar"] = json!([{ "id": "b", "w": 18, "background": "panel.accent" }]);
+        model[key]["bar"] = json!([{ "id": "b", "cells": [""], "w": 18, "background": "panel.accent" }]);
     }
     let tree = scene::resolve(&doc).unwrap();
     let lists = crate::templates::validate_templates(&tree).unwrap();
@@ -1489,7 +1489,7 @@ fn volume_content() -> Arc<Content> {
 }
 
 fn volume_list_source(count: usize, scroll: bool) -> String {
-    let rows = (0..count).map(|i| format!(r##"{{id: "r{i}", name: "Device {i}", sub: "Stereo", mark: "•", background: "panel.raised"}}"##)).collect::<Vec<_>>().join(", ");
+    let rows = (0..count).map(|i| format!(r##"{{id: "r{i}", cells: ["Device"], name: "Device {i}", sub: "Stereo", mark: "•", background: "panel.raised"}}"##)).collect::<Vec<_>>().join(", ");
     format!(r##"---
 scene: 1
 name: volume-list
