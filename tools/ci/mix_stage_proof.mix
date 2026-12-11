@@ -65,6 +65,8 @@ fn replay_601($bin, $env)
   end
 end
 
+command([$mix, "tools/ci.mix", "preflight"])
+command([$mix, "tools/ci/preflight_test.mix"])
 command(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
 command(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
 command(["cargo", "build", "--locked", "-p", "viu"])
