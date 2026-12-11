@@ -13,6 +13,9 @@
 //!   `padding` and `padding_*` pad; `justify` is justify-content
 //!   (`between`/`around`/`evenly`, with their `space_*` spellings); `align` is
 //!   align-items and defaults to `start`, not CSS's `stretch`.
+//!   A row with `wrap: true` wraps at its available width, with `row_gap`
+//!   (or `gap`) between lines. A grid uses equal fractional tracks, either
+//!   a numeric `columns` count or auto-fill at `min_column_width`.
 //! - `fill`, `grow: n` and an unsized `spacer` grow along the parent's main
 //!   axis from a zero basis (`grow` is the share). A `width`/`height` of
 //!   `"fill"` grows on the main axis and stretches on the cross axis.
@@ -576,17 +579,21 @@ impl<'a> Builder<'a> {
                 let mut style = self.container_style(nodes, node, style, main);
                 if node.family == "grid" {
                     style.display = Display::Grid;
-                    let columns = if port_text(node, "columns") == "auto" {
+                    let auto = port_text(node, "columns") == "auto";
+                    let columns = if auto {
                         RepetitionCount::AutoFill
                     } else {
                         RepetitionCount::Count(
                             number(node, "columns").unwrap_or(2.0).clamp(1.0, 16.0) as u16,
                         )
                     };
+                    // A zero auto-repeat minimum still needs a finite track
+                    // count, matching the scene-app renderer's pixel floor.
+                    let minimum = number(node, "min_column_width").unwrap_or(0.0);
                     style.grid_template_columns = vec![repeat(
                         columns,
                         vec![minmax(
-                            length(number(node, "min_column_width").unwrap_or(0.0)),
+                            length(if auto { minimum.max(1.0) } else { minimum }),
                             fr(1.0),
                         )],
                     )];
