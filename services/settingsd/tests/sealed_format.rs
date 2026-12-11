@@ -42,6 +42,9 @@
 //! #470 changes four light-terminal ANSI entries. Historical pins below stay
 //! on their original fixtures. The shipped-default pins move separately: the
 //! pinned pre-#470 source and its explicit delta proof show nothing else changed.
+//!
+//! #610 quiets the house look's Adwaita scroll bars. Its pre-change fixture
+//! freezes the #470 pins; the scroll delta and current byte pins are separate.
 use settings::v1::{resolve, resolve_with_embedded};
 use settings::*;
 
@@ -78,8 +81,12 @@ const PINNED_SOURCE: &str = include_str!("fixtures/2026-12-07-before-s4.theme.co
 const BEFORE_470_SOURCE: &str = include_str!("fixtures/2026-12-10-before-470.theme.conf.mix");
 const BEFORE_470_SOURCE_DIGEST: &str =
     "059203db2dbcd778d083017cce4d6990ac2fbd111c3722615e2c9afa10cf623a";
-const SHIPPED_SOURCE_DIGEST: &str =
+const BEFORE_610_SOURCE: &str =
+    include_str!("fixtures/2026-12-11-before-610-scroll.theme.conf.mix");
+const BEFORE_610_SOURCE_DIGEST: &str =
     "b249849a13301f12361c61c28f086368a407f4e5034508fc8e6c063ddb6f3523";
+const SHIPPED_SOURCE_DIGEST: &str =
+    "e306f9f2345e350a319c19c6fa3cbebdaaea2b3b6aae38e14e58effe805a22ad";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -232,15 +239,15 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
     assert_eq!(
         (
             source_digest(BEFORE_470_SOURCE),
-            source_digest(EMBEDDED_DEFAULT_SOURCE)
+            source_digest(BEFORE_610_SOURCE)
         ),
         (
             BEFORE_470_SOURCE_DIGEST.into(),
-            SHIPPED_SOURCE_DIGEST.into()
+            BEFORE_610_SOURCE_DIGEST.into()
         )
     );
     let before: serde_json::Value = strict::from_str(BEFORE_470_SOURCE).unwrap();
-    let mut after: serde_json::Value = strict::from_str(EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let mut after: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
     for (scheme, white, bright_white) in [
         ("breeze.light", "#5a6068", "#21252a"),
         ("adwaita.light", "#5e5e66", "#303036"),
@@ -261,7 +268,7 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
         design::parse_design_source(design::SourceIdentity::new("term-470"), source).unwrap()
     };
     let before = document(BEFORE_470_SOURCE);
-    let after = document(EMBEDDED_DEFAULT_SOURCE);
+    let after = document(BEFORE_610_SOURCE);
     let mut changed = 0;
     for scheme in design::Scheme::ALL {
         for mode in design::Mode::ALL {
@@ -308,7 +315,7 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
 
 #[test]
 fn shipped_default_bytes_match_the_term_470_pins() {
-    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    let mut snapshot = snapshot_with_source(BEFORE_610_SOURCE);
     // Only the shipped source identity moves in these sealed projections;
     // terminal dictionaries are checked separately by the four-entry proof.
     assert_eq!(
@@ -325,10 +332,124 @@ fn shipped_default_bytes_match_the_term_470_pins() {
     );
     let before = snapshot_with_source(BEFORE_470_SOURCE);
     for effective in snapshot.effective.values_mut() {
-        assert_eq!(effective.design.source, SHIPPED_SOURCE_DIGEST);
+        assert_eq!(effective.design.source, BEFORE_610_SOURCE_DIGEST);
         effective.design.source = BEFORE_470_SOURCE_DIGEST.into();
     }
     snapshot.source_digest = BEFORE_470_SOURCE_DIGEST.into();
+    assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
+}
+
+#[test]
+fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
+    assert_eq!(source_digest(BEFORE_610_SOURCE), BEFORE_610_SOURCE_DIGEST);
+    assert_eq!(
+        source_digest(EMBEDDED_DEFAULT_SOURCE),
+        SHIPPED_SOURCE_DIGEST
+    );
+    let before: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
+    let mut after: serde_json::Value = strict::from_str(EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let path = "/design/v1/families/style/styles/adwaita";
+    for (token, old, new) in [
+        ("scroll_handle_alpha_rest", 0.6, 0.12),
+        ("scroll_handle_alpha_hot", 1.0, 0.22),
+        ("scroll_handle_alpha_active", 0.6, 0.28),
+        ("scroll_track_alpha_rest", 0.0, 0.03),
+        ("scroll_track_alpha_hot", 0.4, 0.06),
+        ("scroll_track_alpha_active", 0.0, 0.08),
+    ] {
+        let old_entry = &before.pointer(path).unwrap()[token];
+        assert_eq!(old_entry.as_f64(), Some(old));
+        let entry = &mut after.pointer_mut(path).unwrap()[token];
+        assert_eq!(entry.as_f64(), Some(new));
+        *entry = old_entry.clone();
+    }
+    assert_eq!(before.pointer(path).unwrap()["scroll_bars"], "thin");
+    assert_eq!(after.pointer(path).unwrap()["scroll_bars"], "solid");
+    after.pointer_mut(path).unwrap()["scroll_bars"] = "thin".into();
+    assert_eq!(after, before, "no other authored value changed");
+
+    let document = |source| {
+        design::parse_design_source(design::SourceIdentity::new("scroll-610"), source).unwrap()
+    };
+    let before = document(BEFORE_610_SOURCE);
+    let after = document(EMBEDDED_DEFAULT_SOURCE);
+    for scheme in design::Scheme::ALL {
+        for mode in design::Mode::ALL {
+            // None covers each scheme's binding; Some covers the explicit
+            // Adwaita selection used on desks, plus every other legacy style.
+            for style in std::iter::once(None).chain(design::Style::ALL.map(Some)) {
+                let context = design::DesignContext {
+                    scheme,
+                    mode,
+                    style,
+                    ..Default::default()
+                };
+                let compile = |document| {
+                    let design::DesignCompileResult::Success(result) =
+                        design::compile_design(document, context.clone())
+                    else {
+                        panic!("{scheme:?}/{mode:?}/{style:?} must compile");
+                    };
+                    result.candidate
+                };
+                let old = compile(&before);
+                let new = compile(&after);
+                let mut dictionary = new.dictionary().clone();
+                let old_style = old.dictionary().style.unwrap();
+                let tokens = dictionary.style.as_mut().unwrap();
+                if style == Some(design::Style::Adwaita)
+                    || (style.is_none()
+                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mixos))
+                {
+                    use design::family::style::ScrollBars;
+                    assert_eq!(tokens.scroll_bars, ScrollBars::Solid);
+                    assert_eq!(tokens.scroll_handle_alpha_rest, 0.12);
+                    assert_eq!(tokens.scroll_handle_alpha_hot, 0.22);
+                    assert_eq!(tokens.scroll_handle_alpha_active, 0.28);
+                    assert_eq!(tokens.scroll_track_alpha_rest, 0.03);
+                    assert_eq!(tokens.scroll_track_alpha_hot, 0.06);
+                    assert_eq!(tokens.scroll_track_alpha_active, 0.08);
+                    tokens.scroll_bars = old_style.scroll_bars;
+                    tokens.scroll_handle_alpha_rest = old_style.scroll_handle_alpha_rest;
+                    tokens.scroll_handle_alpha_hot = old_style.scroll_handle_alpha_hot;
+                    tokens.scroll_handle_alpha_active = old_style.scroll_handle_alpha_active;
+                    tokens.scroll_track_alpha_rest = old_style.scroll_track_alpha_rest;
+                    tokens.scroll_track_alpha_hot = old_style.scroll_track_alpha_hot;
+                    tokens.scroll_track_alpha_active = old_style.scroll_track_alpha_active;
+                }
+                assert_eq!(
+                    &dictionary,
+                    old.dictionary(),
+                    "{scheme:?}/{mode:?}/{style:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shipped_default_bytes_match_the_quiet_scroll_pins() {
+    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    assert_eq!(
+        (
+            snapshot.source_digest.clone(),
+            digest(&snapshot.effective).unwrap(),
+            digest(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot).unwrap().len(),
+        ),
+        (
+            SHIPPED_SOURCE_DIGEST.into(),
+            "54ff8f3c924dcff25af737b3b85e951910b12623636d9a0004253ada8e2a3351".into(),
+            "988aa502ebb9aa403401734cdde4368ab69302d22ce4d0125543cb15aa8297e3".into(),
+            SNAPSHOT_JSON_LEN_PINNED,
+        )
+    );
+    let before = snapshot_with_source(BEFORE_610_SOURCE);
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, SHIPPED_SOURCE_DIGEST);
+        effective.design.source = BEFORE_610_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = BEFORE_610_SOURCE_DIGEST.into();
     assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
 }
 

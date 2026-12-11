@@ -78,12 +78,12 @@ fn lex_text($source, $rust = false, $mask_literals = false)
       elif $ch == "*/" then $block = $block - 1
       elif $ch == "\n" then push($parts, "\n") end
     elif $quote != "" then
-      push($parts, if $mask_literals then re_replace($piece .. $ch, '(?s).', "@") else $piece .. $ch end)
+      push($parts, if $mask_literals then repeat("@", len($piece) + len($ch)) else $piece .. $ch end)
       $closing = false
       if $ch == $quote then
         if $raw != nil then
           if starts_with($pieces[$j + 1], $raw) then
-            if $mask_literals then $pieces[$j + 1] = re_replace($raw, '.', "@") .. substr($pieces[$j + 1], len($raw)) end
+            if $mask_literals then $pieces[$j + 1] = repeat("@", len($raw)) .. substr($pieces[$j + 1], len($raw)) end
             $closing = true
           end
         else
@@ -133,7 +133,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
             end
             if not $lifetime then
               $raw = $r[0].groups[1]
-              if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
+              if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. repeat("@", len($r[0].groups[0])) end
             end
           end
         end
@@ -143,7 +143,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
   end
   if not $line and $block == 0 then
     $tail = $pieces[len($marks)]
-    push($parts, if $mask_literals and $quote != "" then re_replace($tail, '(?s).', "@") else $tail end)
+    push($parts, if $mask_literals and $quote != "" then repeat("@", len($tail)) else $tail end)
   end
   return {text:join($parts, ""), strings:$strings}
 end
@@ -219,9 +219,11 @@ fn package_root($file, $files)
   return "."
 end
 
-fn literals($source, $rust = false, $keep_manifest = false)
+fn literals($source, $rust = false, $keep_manifest = false, $pair = nil)
   $out = []
-  for $literal in source_pair($source, $rust).strings
+  if not contains($source, ".mix") then return $out end
+  $pair = $pair ?? source_pair($source, $rust)
+  for $literal in $pair.strings
     -- Do not decode escapes or search inside a literal's contents.
     if not re_match($literal, '^/?[a-zA-Z0-9_./{}-]+\.mix$') then continue end
     if not $keep_manifest and starts_with($literal, "{}/") then $literal = substr($literal, 3) end
@@ -234,12 +236,13 @@ fn references($file, $source, $files)
   return reference_scan($file, $source, $files).found
 end
 
-fn reference_scan($file, $source, $files)
+fn reference_scan($file, $source, $files, $pair = nil)
   $found = []
   $skipped = []
   $pkg = package_root($file, $files)
   $rust = ends_with($file, ".rs")
-  for $literal in literals($source, $rust, true)
+  $pair = $pair ?? if contains($source, ".mix") then source_pair($source, $rust) else nil end
+  for $literal in literals($source, $rust, true, $pair)
     $manifest = starts_with($literal, "{}/")
     if $manifest then $literal = substr($literal, 3) end
     -- Decide containment after resolving dot components against the package.
@@ -269,7 +272,7 @@ fn reference_scan($file, $source, $files)
   end
   -- This named harness explicitly reads package-relative integration scripts.
   if $rust then
-    for $call in code_calls($source, "run_test_script", true)
+    for $call in code_calls($source, "run_test_script", true, $pair)
       for $literal in literals($call, true, true)
         if contains($literal, "/") then continue end
         $p = normalise($pkg .. "/tests/scripts/" .. $literal)
@@ -280,12 +283,12 @@ fn reference_scan($file, $source, $files)
   return {found:unique($found), skipped:$skipped}
 end
 
-fn glob_coverage($source, $expressions, $files)
+fn glob_coverage($source, $expressions, $files, $pairs = {})
   $found = []
   -- Expressions are frozen beside their expansions. A changed/new selector
   -- fails closed, including new Rust directory-discovery implementations.
   for $rule in $expressions
-    if not call_present($source[$rule.source], $rule.expression, ends_with($rule.source, ".rs")) then continue end
+    if not call_present($source[$rule.source], $rule.expression, ends_with($rule.source, ".rs"), $pairs[$rule.source]) then continue end
     for $pattern in $rule.patterns
       -- Match Git's regular-file inventory, never walk a directory symlink.
       -- Today's declared selectors use single-component stars only. A new
@@ -304,37 +307,44 @@ end
 
 -- Discover syntax in the mask, then recover arguments at identical offsets
 -- from comment-stripped text. Argument strings are data, not call sites.
-fn code_calls($source, $name, $rust = false)
-  $pair = source_pair($source, $rust); $code = $pair.code
+fn code_calls($source, $name, $rust = false, $pair = nil)
+  if not contains($source, $name) then return [] end
+  $pair = $pair ?? source_pair($source, $rust); $code = $pair.code
   $calls = []
   -- A dotted rule requires its dot; bare calls cannot be variable/method calls.
   $pattern = if starts_with($name, ".") then '\.' .. substr($name, 1) else '\b' .. $name end
-  for $m in re_find($code, $pattern .. '\s*\(')
-    if not starts_with($name,".") and $m.start > 0 and re_match(substr($code, $m.start - 1, 1), '[a-zA-Z0-9_$.]') then continue end
-    $i = $m.end
-    $depth = 1
-    while $i < len($code) and $depth > 0
-      $ch = substr($code, $i, 1)
-      if $ch == "(" then $depth = $depth + 1
-      elif $ch == ")" then $depth = $depth - 1 end
-      $i = $i + 1
+  $matches = re_find($code, $pattern .. '\s*\(')
+  if len($matches) == 0 then return $calls end
+  -- Balance delimiters once. substr walks the whole Unicode string even
+  -- for one character; calling it at every character makes long calls quadratic.
+  $stack = []; $ends = {}
+  for $paren in re_find($code, '[()]')
+    if $paren.match == "(" then push($stack, $paren.start)
+    elif len($stack) > 0 then
+      $ends[to_string($stack[len($stack) - 1])] = $paren.end
+      $stack = take($stack, len($stack) - 1)
     end
-    if $depth != 0 then raise("UNRUN_PATTERN", "unclosed " .. $name .. " call") end
+  end
+  for $m in $matches
+    if not starts_with($name,".") and $m.start > 0 and re_match(substr($code, $m.start - 1, 1), '[a-zA-Z0-9_$.]') then continue end
+    $i = $ends[to_string($m.end - 1)]
+    if $i == nil then raise("UNRUN_PATTERN", "unclosed " .. $name .. " call") end
     push($calls, substr($pair.clean, $m.start, $i - $m.start))
   end
   return $calls
 end
 
-fn glob_calls($source, $rust = false)
-  return code_calls($source, "glob", $rust)
+fn glob_calls($source, $rust = false, $pair = nil)
+  return code_calls($source, "glob", $rust, $pair)
 end
 
-fn call_present($source, $expression, $rust = false)
+fn call_present($source, $expression, $rust = false, $pair = nil)
   $syntax = re_find($expression, '^\.?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(')
   if len($syntax) != 1 then raise("UNRUN_PATTERN", "unsupported call expression: " .. $expression) end
   $name = if starts_with($expression, ".") then "." else "" end .. $syntax[0].groups[0]
-  for $call in code_calls($source, $name, $rust)
-    if call_key($call, $rust) == call_key($expression, $rust) then return true end
+  $key = call_key($expression, $rust)
+  for $call in code_calls($source, $name, $rust, $pair)
+    if call_key($call, $rust) == $key then return true end
   end
   return false
 end
@@ -350,17 +360,18 @@ fn call_key($source, $rust = false)
   return join($parts, "")
 end
 
-fn selectors($file, $source, $rules)
+fn selectors($file, $source, $rules, $pair = nil)
   -- Match each balanced call separately, including multiline/nested calls.
   -- Broad data globs (**/*.mix) and non-Mix fixtures are not test selectors.
   $rust = ends_with($file, ".rs")
   $unknown = []
+  $pair = $pair ?? source_pair($source, $rust)
   for $rule in $rules
-    if $rule.source == $file and not call_present($source, $rule.expression, $rust) then
+    if $rule.source == $file and not call_present($source, $rule.expression, $rust, $pair) then
       push($unknown, "selector changed: " .. $file .. ": " .. $rule.expression)
     end
   end
-  for $raw in glob_calls($source, $rust)
+  for $raw in glob_calls($source, $rust, $pair)
     $call = call_key($raw, $rust)
     if not (contains($call, "_test.mix") or contains($call, "-test.mix") or contains($call, "tests/")) then continue end
     -- A tests/* selector also includes Mix files. An explicit non-Mix
@@ -375,7 +386,7 @@ fn selectors($file, $source, $rules)
   return $unknown
 end
 
-fn closure($seeds, $sources, $files, $rules)
+fn closure($seeds, $sources, $files, $rules, $root = nil, $pairs = {})
   $covered = unique($seeds)
   $seen = []
   $pending = $covered
@@ -386,16 +397,27 @@ fn closure($seeds, $sources, $files, $rules)
     $pending = slice($pending, 1)
     if contains($seen, $file) then continue end
     push($seen, $file)
-    if not has_key($sources, $file) or ends_with($file, ".conf.mix") or contains(["tools/ci/unrun_tests.mix", "tools/ci/unrun_tests_test.mix"], $file) then continue end
+    if ends_with($file, ".conf.mix") or contains(["tools/ci/unrun_tests.mix", "tools/ci/unrun_tests_test.mix"], $file) then continue end
+    if not has_key($sources, $file) then
+      if $root == nil or not contains($files, $file) or not (ends_with($file, ".rs") or ends_with($file, ".mix")) then continue end
+      $sources[$file] = read_file($root .. "/" .. $file)
+    end
     -- Parity applies to CI scripts and declared test runners, not arbitrary
     -- helper/test code that enumerates its own fixture directories.
-    if $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file) then
-      $errors = concat($errors, selectors($file, $sources[$file], $rules))
+    $parity = $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file)
+    -- Whole literal interiors must occur verbatim in the raw source. Keep
+    -- parity checks (including tests/* without .mix) and named Rust harness
+    -- validation even when no literal path can contribute another edge.
+    if not $parity and not contains($sources[$file], ".mix") and not (ends_with($file, ".rs") and contains($sources[$file], "run_test_script")) then continue end
+    $pair = $pairs[$file] ?? source_pair($sources[$file], ends_with($file, ".rs"))
+    $pairs[$file] = $pair
+    if $parity then
+      $errors = concat($errors, selectors($file, $sources[$file], $rules, $pair))
     end
     $selected = filter($rules, fn($r) = $r.source == $file)
-    $scan = reference_scan($file, $sources[$file], $files)
+    $scan = reference_scan($file, $sources[$file], $files, $pair)
     $skipped = concat($skipped, $scan.skipped)
-    for $ref in unique(concat($scan.found, glob_coverage($sources, $selected, $files)))
+    for $ref in unique(concat($scan.found, glob_coverage($sources, $selected, $files, $pairs)))
       if not contains($covered, $ref) then
         push($covered, $ref)
         push($pending, $ref)
@@ -459,11 +481,12 @@ fn read_sources($files, $root = ".")
   return $sources
 end
 
-fn rust_test_source($source)
+fn rust_test_source($source, $pair = nil)
   -- Normal module/function braces may contain tests; macro token trees and
   -- nested bracket/parenthesis input may not. Track their delimiters first.
   $stack = []
-  for $m in re_find(source_pair($source, true).code, '\bmacro_rules!\s+[a-zA-Z_][a-zA-Z0-9_]*\s*[\{\[\(]|!\s*[\{\[\(]|#\s*\[\s*test\s*\]|\{|\}|\[|\]|\(|\)')
+  $pair = $pair ?? source_pair($source, true)
+  for $m in re_find($pair.code, '\bmacro_rules!\s+[a-zA-Z_][a-zA-Z0-9_]*\s*[\{\[\(]|!\s*[\{\[\(]|#\s*\[\s*test\s*\]|\{|\}|\[|\]|\(|\)')
     if starts_with($m.match,"#") then
       if not contains($stack,true) then return true end
     elif contains(["}","]",")"],$m.match) then
@@ -483,8 +506,8 @@ end
 
 -- Resolve only a target's top-level external modules, never arbitrary .rs
 -- neighbours. Mask literals for syntax; retain their offsets for #[path].
-fn rust_modules($file, $source, $files)
-  $pair = source_pair($source, true); $code = $pair.code
+fn rust_modules($file, $source, $files, $pair = nil)
+  $pair = $pair ?? source_pair($source, true); $code = $pair.code
   $depth = 0; $found = []
   for $m in re_find($code, '\{|\}|\[|\]|\(|\)|\bmod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;')
     if contains(["{", "[", "("], $m.match) then $depth = $depth + 1
@@ -531,8 +554,18 @@ fn target_features($package)
 end
 
 fn coverage_roots($sources, $metadata = {packages:[], workspace_members:[], workspace_root:""})
+  return root_scan($sources, $metadata).roots
+end
+
+-- Load only regular tracked target roots and their bounded modules. Keep the
+-- parsed pair beside each source so the module, marker and reference scans
+-- share one mask; the closure reads other reachable scripts on demand.
+fn root_scan($sources, $metadata, $inventory = nil, $root = nil)
   $roots = ["tools/ci.mix"]
-  $files = keys($sources)
+  -- Match read_sources' original source universe, including unusual Cargo
+  -- target/module paths: other tracked extensions never become Rust roots.
+  $files = if $inventory == nil then keys($sources) else filter($inventory, fn($p) = ends_with($p, ".mix") or ends_with($p, ".rs")) end
+  $pairs = {}
   for $package in $metadata.packages
     if not contains($metadata.workspace_members, $package.id) then continue end
     $features = target_features($package)
@@ -543,18 +576,40 @@ fn coverage_roots($sources, $metadata = {packages:[], workspace_members:[], work
       if not starts_with($target.src_path, $metadata.workspace_root .. "/") then continue end
       $file = substr($target.src_path, len($metadata.workspace_root) + 1)
       if not contains($files, $file) then continue end
-      $bounded = concat([$file], rust_modules($file, $sources[$file], $files))
-      if $integration or len(filter($bounded, fn($p) = rust_test_source($sources[$p]))) > 0 then $roots = concat($roots, $bounded) end
+      if not has_key($sources, $file) then
+        if $root == nil then continue end
+        $sources[$file] = read_file($root .. "/" .. $file)
+      end
+      -- Removing comments leaves token barriers, so a real mod declaration
+      -- requires raw "mod", and a real #[test] requires raw "test". These
+      -- necessary-token filters reject nothing that the masked scans accept.
+      $bounded = [$file]
+      if contains($sources[$file], "mod") then
+        $pairs[$file] = $pairs[$file] ?? source_pair($sources[$file], true)
+        $bounded = concat($bounded, rust_modules($file, $sources[$file], $files, $pairs[$file]))
+      end
+      $has_test = $integration
+      for $module in $bounded
+        if not has_key($sources, $module) then $sources[$module] = read_file($root .. "/" .. $module) end
+        if not $integration and contains($sources[$module], "test") then
+          $pairs[$module] = $pairs[$module] ?? source_pair($sources[$module], true)
+          if rust_test_source($sources[$module], $pairs[$module]) then $has_test = true end
+        end
+      end
+      if $has_test then $roots = concat($roots, $bounded) end
     end
   end
-  return unique($roots)
+  return {roots:unique($roots), sources:$sources, pairs:$pairs}
 end
 
 fn rust_ci_selection($ci)
   -- CI selects all workspace packages, mix separately with test-hooks.
+  -- Pool options precede `--` and change concurrency only. The package,
+  -- feature and workspace selectors after it remain frozen in full.
   -- A changed selection needs a fresh survey and matching fixture updates.
-  for $expr in ['run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"], $test_env)', 'run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"], $test_env)']
-    if not call_present($ci, $expr) then raise("UNRUN_PATTERN", "Rust CI test selection changed (including literal/format changes): " .. $expr) end
+  $pair = source_pair($ci)
+  for $expr in ['run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)', 'run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)']
+    if not call_present($ci, $expr, false, $pair) then raise("UNRUN_PATTERN", "Rust CI test selection changed (including literal/format changes): " .. $expr) end
   end
   return true
 end
@@ -580,10 +635,11 @@ if contains(args(), "--check") or contains(args(), "--report") then
   for $item in $inventory.skipped print("SKIP_MODE " .. $item.mode .. " " .. $item.path) end
   -- Fixed metadata and selector inputs must also be regular tracked files.
   required_inputs($files)
-  $sources = read_sources($files)
+  $sources = read_sources(filter($files, fn($p) = contains(["tools/ci.mix", "tools/mix_services_test.mix", "tools/mesh/tests/all.mix", "libraries/viu/tests/app_mix.rs"], $p)))
   $candidates = []
-  for $file in keys($sources)
-    if candidate($file, $sources[$file]) then push($candidates, $file) end
+  for $file in $files
+    if not candidate_path($file) then continue end
+    if test_suffix($file) or candidate($file, read_file($file)) then push($candidates, $file) end
   end
   $rules = [
     {source: "tools/ci.mix", expression: 'glob("apps/term/*-test.mix")', patterns: ["apps/term/*-test.mix"]},
@@ -606,7 +662,8 @@ if contains(args(), "--check") or contains(args(), "--report") then
   if $app_hash != "23eac924c7ed14204a7ff3aab732e6260475bcf70967e2f31328571b40a18633" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
-  $graph = closure(coverage_roots($sources, rust_metadata($sources["tools/ci.mix"])), $sources, $files, $rules)
+  $root_scan = root_scan($sources, rust_metadata($sources["tools/ci.mix"]), $files, ".")
+  $graph = closure($root_scan.roots, $root_scan.sources, $files, $rules, ".", $root_scan.pairs)
   $covered = $graph.covered
   if contains(args(), "--report") then
     for $note in $graph.skipped print($note) end
