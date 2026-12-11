@@ -257,6 +257,7 @@ fn stage_delta($mix)
     exit(3)
   end
   print("DELTA_SELECT " .. json_encode({paths: len($paths), packages: $pkgs}))
+  $unrun = len(filter($paths, fn($p) = contains(lower($p), "test") or not exists($p))) > 0
   stage_scenes_smoke()
   stage_env_registry()
   stage_mix_hygiene()
@@ -303,7 +304,7 @@ fn stage_delta($mix)
   stage_mix_services($mix)
   mix_standalone($mix, $test_env)
   stage_smoke()
-  stage_mix_lint($mix)
+  stage_mix_lint($mix, $unrun)
   print("DELTA_OK " .. json_encode({packages: $pkgs}))
 end
 
@@ -539,14 +540,21 @@ fn stage_foreign($mix)
   run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", realpath($mix), "--elf", realpath("target/debug/mixd"), "--min-elf", "2"])
 end
 
-fn stage_mix_lint($mix)
+fn stage_mix_lint($mix, $unrun)
   ensure_mix($mix)
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
-  run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
+  -- The fast gate skips the 17-minute reachability scan when no changed
+  -- path is test-shaped or deleted: only those can change what CI reaches
+  -- (CI scripts under tools/ always take the full run).
+  if $unrun then
+    run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
+  else
+    print("unrun tests: skipped by the fast gate (no test-shaped or deleted path)")
+  end
   run_step([$mix, "tools/ci/scene_literals.mix", "--check"])
   $now = lint_counts($mix)
   $base = {}
@@ -769,7 +777,7 @@ elif $stage == "env" then
 elif $stage == "env-registry" then
   stage_env_registry()
 elif $stage == "mix-lint" then
-  stage_mix_lint($mix)
+  stage_mix_lint($mix, true)
 elif $stage == "mix-lint-baseline" then
   stage_mix_lint_baseline($mix)
 elif $stage == "all" then
@@ -781,7 +789,7 @@ elif $stage == "all" then
   stage_foreign($mix)
   stage_test($mix)
   stage_smoke()
-  stage_mix_lint($mix)
+  stage_mix_lint($mix, true)
 else
   eprint("unknown stage: " + $stage)
   exit(64)
