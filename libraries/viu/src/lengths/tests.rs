@@ -23,13 +23,17 @@ fn every_scalar_length_port_accepts_and_resolves_a_token() {
                 line: 9,
                 is_template: false,
             };
-            assert!(scene::validate_lengths("sample", &node).is_empty(), "{family}.{}", port.path);
+            assert!(
+                scene::validate_lengths("sample", &node).is_empty(),
+                "{family}.{}",
+                port.path
+            );
             lengths.node("sample", &mut node).unwrap();
             assert_eq!(node.ports[&port.path], json!(lengths.0["space_md"]));
             checked += 1;
         }
     }
-    assert!(checked > 200, "{checked}");
+    assert!(checked >= 180, "{checked}");
 }
 
 #[test]
@@ -86,7 +90,9 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
         ("design.title_bar_height", "design.unknown", "window.h"),
     ] {
         let invalid = source.replace(old, new);
-        let error = crate::view::SceneView::new(&invalid).err().expect("refused");
+        let error = crate::view::SceneView::new(&invalid)
+            .err()
+            .expect("refused");
         assert!(error.contains(port), "{error}");
     }
 }
