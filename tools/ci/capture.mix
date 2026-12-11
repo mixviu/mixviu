@@ -16,7 +16,7 @@ fn checked($argv)
 end
 
 $started = monotonic()
-print(run_argv_must([which("mix"), dirname(script_path()) .. "/capture_plan_test.mix"], {timeout: 60, stderr: "inherit"}))
+print(run_argv_must([which("mix"), path_join(dirname(script_path()), "capture_plan_test.mix")], {timeout: 60, stderr: "inherit"}))
 $external = $o.opts.engines != nil
 if not $external then
   print(checked(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"]))
