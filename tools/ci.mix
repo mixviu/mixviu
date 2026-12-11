@@ -161,10 +161,10 @@ fn stage_test($mix)
   -- The test binaries run in parallel (tools/ci/test_pool.mix, which adds
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.
-  run_step(concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"])), $test_env)
-  run_step(concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"])), $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
   capture_tests($test_env)
-  run_step(concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"])), $test_env)
+  run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   stage_mix_services($mix)
   mix_standalone($mix, $test_env)
 end
@@ -320,7 +320,7 @@ fn stage_delta($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs}
   -- The same pool invocations as the test stage, narrowed to the selection.
   if contains($pkgs, "mix") then
-    run_step(concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"])), $test_env)
+    run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
   end
   $rest = filter($pkgs, fn($p) = $p != "mix" and $p != "portald")
   if len($rest) > 0 then
@@ -340,7 +340,7 @@ fn stage_delta($mix)
     end
   end
   if contains($pkgs, "portald") then
-    run_step(concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"])), $test_env)
+    run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   end
   stage_mix_services($mix)
   mix_standalone($mix, $test_env)
