@@ -15,6 +15,9 @@ end
 -- service before merging.
 --
 --   mix tools/ci.mix STAGE [--mix PATH]
+--   all [--resume MANIFEST]: CI_EVIDENCE_OUT names a new atomic JSON manifest.
+--   steps --json: the exact ordered names required for a complete full gate.
+--   verify --manifest PATH: refuse missing/duplicate/failed step or pool evidence.
 --   --quarantine-dir DIR: caller-owned external record directory; test stage
 --   uses mix.jsonl, workspace.jsonl and portald.jsonl. Never discover via stdout.
 --   --pool-jobs N, --pool-test-threads N: override the core-derived pool budget.
@@ -41,7 +44,7 @@ end
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
 
-$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
+$o = getopt(args(), {resume: {arg: true}, manifest: {arg: true}, json: {}, mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, "pool-jobs": {arg: true}, "pool-test-threads": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
   eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|all [--mix PATH] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
@@ -52,15 +55,39 @@ $pool_options = []
 if $o.opts["pool-jobs"] != nil then $pool_options = concat($pool_options, ["--jobs", $o.opts["pool-jobs"]]) end
 if $o.opts["pool-test-threads"] != nil then $pool_options = concat($pool_options, ["--test-threads", $o.opts["pool-test-threads"]]) end
 $baseline_path = "tools/ci/mix-lint-baseline.json"
+-- Cargo may replace this executable while the recipe is running. Resolve its
+-- launch path before that happens; /proc/self/exe then names a deleted inode.
+$recipe_mix = realpath("/proc/self/exe")
+$steps = require("ci/steps.mix")
+$gate_state = {failed: [], fatal: false}
+$planning = false
+$recipe = []
+$section = ""
+$ordinal = 0
+$all_records = ""
+$evidence = require("ci/evidence.mix")
 
-fn run_step($argv, $env = {})
-  print("::group::" + join($argv, " "))
-  $r = run_argv($argv, {timeout: 14400, stdout: "inherit", stderr: "inherit", env: $env})
-  print("::endgroup::")
-  if $r.exit_code != 0 then
-    print("::error::step failed (rc " + to_string($r.exit_code ?? 124) + "): " + join($argv, " "))
-    exit(1)
+fn run_step($argv, $env = {}, $capture = nil, $timeout = 14400)
+  global $recipe, $ordinal
+  if $planning then
+    $ordinal = $ordinal + 1
+    push($recipe, {name: $section .. "/" .. to_string($ordinal), argv: $argv, environment: $env, capture: $capture, timeout: $timeout})
+    return {exit_code: 0, duration_ms: 0}
   end
+  global $gate_state
+  $gate_state = $steps.execute($gate_state, $argv, $env, $capture, $timeout)
+  if $gate_state.fatal then
+    exit(if $stage == "hooks-markers" then 70 else 1 end)
+  end
+  return $gate_state.last
+end
+
+fn recipe_path($path)
+  return realpath($path) ?? path_join(realpath("."), $path)
+end
+
+fn internal_step($stage)
+  run_step([$recipe_mix, script_path(), $stage, "--mix", $mix])
 end
 
 fn ensure_mix($mix)
@@ -114,10 +141,10 @@ fn stage_test($mix)
   -- never an installed one; offline `cargo metadata` tests need every
   -- platform's crates in the cache.
   ensure_mix($mix)
-  $abs = realpath($mix)
+  $abs = recipe_path($mix)
   -- The consumer chooses record paths; never discover them in child stdout.
   $q = require("ci/quarantine.mix")
-  $records = $o.opts["quarantine-dir"] ?? $q.private_dir(env("TMPDIR", "/tmp"), realpath("."), realpath("target"))
+  $records = if $planning then $all_records else $o.opts["quarantine-dir"] ?? $q.private_dir(env("TMPDIR", "/tmp"), realpath("."), realpath("target")) end
   run_step([$mix, "tools/reserved_keys.mix", $abs])
   run_step([$mix, "tools/reserved-policy-test.mix"])
   run_step([$mix, "tools/term-targets-test.mix"])
@@ -129,7 +156,7 @@ fn stage_test($mix)
     $test_env.MIX_TEST_REQUIRE_FFMPEG = "1"
     $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
     run_step([$mix, "tools/opus_test_setup.mix", $vectors])
-    $test_env.MIX_TEST_OPUS_VECTORS = realpath($vectors)
+    $test_env.MIX_TEST_OPUS_VECTORS = recipe_path($vectors)
     run_step([$mix, "tools/media_bench/oracle_test.mix"], $test_env)
   end
   run_step(["cargo", "fetch", "--locked"])
@@ -142,18 +169,18 @@ fn stage_test($mix)
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)
   -- Only the scoped capture fixtures select an optimised test-hook compositor.
   run_step(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
-  $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: realpath("target/release/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")})
+  $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: recipe_path("target/release/viud"), MIX_TEST_VIU_EXE: recipe_path("target/debug/viu")})
   $capture_test = ["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"]
-  run_step(concat($capture_test, ["--", "--test-threads=1"]), $capture_env)
+  $retry_entries = load_data(path_join(dirname(realpath(script_path())), "ci/outside-consumers.conf.mix")).entries
+  run_step(concat($capture_test, ["--", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: [], entries: $retry_entries})
   for $filter in ["review_", "placement_", "moved_window_clip"]
-    run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env)
+    run_step(concat($capture_test, [$filter, "--", "--ignored", "--test-threads=1"]), $capture_env, {cargo: $capture_test, harness: ["--ignored"], entries: $retry_entries})
   end
   run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"]), $test_env)
   stage_mix_services($mix)
   for $case in ["engines/viud/crates/testkit/scripts/frame_ids_test.mix","tools/bench/proc_test.mix","tools/bench/workloads_test.mix","tools/tests/mesh_addr_identity_test.mix"]
-    $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:$test_env})
-    print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
-    if not $r.ok then raise("REGISTERED_TEST", $case) end
+    $r = run_step([$mix, $case], $test_env, nil, 120)
+    if not $planning then print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms})) end
   end
   run_step([$mix, "tools/mesh/tests/all.mix"])
   for $case in sort(glob("apps/term/*-test.mix"))
@@ -169,7 +196,7 @@ fn stage_test($mix)
   -- The daily pipeline: a fixture repository and fake gh, then the citizen
   -- on a private broker (noded is built by the workspace tests above).
   run_step([$mix, "services/daily/tests/manifest_test.mix"], $test_env)
-  run_step([$mix, "services/daily/tests/serve_test.mix"], merge($test_env, {MIX_TEST_NODED_EXE: realpath("target/debug/noded") ?? "target/debug/noded"}))
+  run_step([$mix, "services/daily/tests/serve_test.mix"], merge($test_env, {MIX_TEST_NODED_EXE: recipe_path("target/debug/noded")}))
 end
 
 fn stage_mix_services($mix)
@@ -177,15 +204,18 @@ fn stage_mix_services($mix)
   run_step(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
   -- noded and settingsd are where that build put them: the workspace target
   -- directory's dev-profile output, not wherever --mix happens to live.
-  $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
-  $bin = $meta.target_directory .. "/debug"
+  $bin = recipe_path("target/debug")
+  if not $planning then
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
+    $bin = $meta.target_directory .. "/debug"
+  end
   for $exe in ["noded", "settingsd"]
-    if not is_file($bin .. "/" .. $exe) then
+    if not $planning and not is_file($bin .. "/" .. $exe) then
       print("::error::mix-services: " .. $exe .. " was not built in " .. $bin)
       exit(1)
     end
   end
-  run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+  run_step([$mix, "tools/mix_services_test.mix", "--mix", recipe_path($mix), "--bin", $bin])
 end
 
 -- Both normal binaries and opt-in fault-injection binaries are exercised.
@@ -198,18 +228,28 @@ fn stage_mix_hygiene()
   run_step(["cargo", "test", "--locked", "-p", "mix", "--features", "test-hooks", "--test", "native_session_pty", "p4_termination_is_hard_and_the_outcome_names_the_policy"])
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--lib", "test_hooks::tests"])
   run_step(["cargo", "test", "--locked", "-p", "mix-shell", "--features", "test-hooks", "--lib", "test_hooks::tests"])
+  internal_step("hooks-release-guard")
+  internal_step("hooks-markers")
+end
+
+fn hooks_markers()
+  -- This stateful probe is atomic: it builds and checks the hook-enabled
+  -- binary, then restores and checks the ordinary binary. A resume cannot
+  -- reuse the first build against the artefact left by the second build.
+  -- Restore the ordinary binary before later checks.
+  run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix", "--features", "test-hooks"])
+  internal_step("hooks-present")
+  run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
+  internal_step("hooks-absent")
+end
+
+fn hooks_release_guard()
   $r = run_argv(["cargo", "check", "--locked", "-p", "mix", "--release", "--features", "test-hooks"], {timeout: 1800, max_output: 4000000})
   print($r.stdout + $r.stderr)
   if $r.exit_code == 0 or not contains($r.stderr, "test-hooks is forbidden outside the debug test profile") then
     eprint("::error::release test-hooks build did not fail at the profile guard")
     exit(1)
   end
-  -- The artefact marker is present exactly when the hooks are linked. The
-  -- hook-free build comes last, so later stages get an ordinary binary.
-  run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix", "--features", "test-hooks"])
-  require_hooks_marker("target/debug/mix", true)
-  run_step(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
-  require_hooks_marker("target/debug/mix", false)
 end
 
 -- Must match MARKER in libraries/mix-shell/src/test_hooks.rs.
@@ -252,12 +292,12 @@ fn git_grep($args)
 end
 
 fn stage_env()
-  stage_env_registry()
+  internal_step("env-registry")
   -- Build/refresh the default shell before running it, including in `all`.
   -- An explicit existing --mix (for example the installed shell) skips builds.
   ensure_mix($mix)
   run_step([$mix, "tools/serde_json_guard.mix"])
-  run_step([$mix, "tools/ci/env_registry_test.mix", realpath($mix)])
+  run_step([$mix, "tools/ci/env_registry_test.mix", recipe_path($mix)])
 end
 
 -- No bootstrap or cargo here: also callable from main against a PR worktree.
@@ -401,7 +441,7 @@ fn stage_foreign($mix)
   run_step(["cargo", "build", "--locked", "-p", "mixd"])
   run_step([$mix, "tools/foreign_admission_test.mix", "--cargo"])
   -- Both strict binaries: the gate names each one it scanned and fails on fewer.
-  run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", realpath($mix), "--elf", realpath("target/debug/mixd"), "--min-elf", "2"])
+  run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", recipe_path($mix), "--elf", recipe_path("target/debug/mixd"), "--min-elf", "2"])
 end
 
 fn stage_mix_lint($mix)
@@ -409,12 +449,22 @@ fn stage_mix_lint($mix)
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
   run_step([$mix, "tools/ci/retry_scope_check.mix"])
+  run_step([$mix, "tools/ci/capture-retry-test.mix"])
+  run_step([$mix, "tools/ci/keep-going-test.mix"])
+  run_step([$mix, "tools/ci/evidence-test.mix"])
+  run_step([$mix, "tools/ci/fixture-reset-test.mix"])
+  run_step([$mix, "tools/ci/resume-test.mix"])
+  run_step([$mix, "tools/ci/replay-test.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/pool-budget-test.mix"])
   run_step([$mix, "tools/ci/pool-budget-integration-test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
   run_step([$mix, "tools/ci/scene_literals.mix", "--check"])
+  internal_step("lint-check")
+end
+
+fn lint_check($mix)
   $now = lint_counts($mix)
   $base = {}
   if exists($baseline_path) then
@@ -607,7 +657,108 @@ fn stage_smoke()
   end
 end
 
-if $stage == "stage-install" then
+-- Plan and execution share these calls, including optional tracked Mix tests.
+fn full_recipe()
+  global $planning, $recipe, $section, $ordinal, $stage
+  $planning = true
+  $recipe = []
+  $saved_stage = $stage
+  $stage = "all"
+  for $part in ["fmt", "env", "clippy", "viud", "foreign", "test", "stage-smoke", "mix-lint"]
+    $section = $part
+    $ordinal = 0
+    if $part == "fmt" then stage_fmt()
+    elif $part == "env" then stage_env()
+    elif $part == "clippy" then stage_clippy()
+    elif $part == "viud" then internal_step("viud")
+    elif $part == "foreign" then stage_foreign($mix)
+    elif $part == "test" then stage_test($mix)
+    elif $part == "stage-smoke" then internal_step("stage-smoke")
+    else stage_mix_lint($mix)
+    end
+  end
+  $stage = $saved_stage
+  $planning = false
+  return $recipe
+end
+
+fn full_gate()
+  global $all_records, $gate_state
+  $source = $o.opts.resume
+  $out = env("CI_EVIDENCE_OUT", "")
+  if $source != nil and ($out == "" or recipe_path($source) == recipe_path($out)) then
+    raise("CI_EVIDENCE", "resume needs CI_EVIDENCE_OUT naming a new manifest")
+  end
+  if $source != nil then
+    $old = json_parse(read_file($source))
+    $all_records = $old.quarantine_dir
+  else
+    $all_records = $o.opts["quarantine-dir"] ?? path_join(env("TMPDIR", "/tmp"), "ci-quarantine-" .. uuid())
+  end
+  $plan = full_recipe()
+  mkdir($all_records, {parents: true})
+  chmod($all_records, 0o700)
+  $names = map($plan, fn($s) = $s.name)
+  $run = {id: uuid(), started: time(), recovery: $source != nil}
+  if $out != "" then
+    if exists($out) then raise("CI_EVIDENCE", "refusing to overwrite evidence: " .. $out) end
+    $pins = $evidence.pins($plan, recipe_path($mix))
+    if $source != nil then
+      -- Claim the input, not just the output: resuming the original twice
+      -- must refuse even after the first recovery was killed.
+      $m = $evidence.locked($source, fn($input) = $evidence.resume($input, $pins, $names, $run))
+    else
+      $m = $evidence.fresh($pins, $names, $run)
+    end
+    $m.quarantine_dir = $all_records
+    -- Fresh and resumed evidence runs must start without another job's outputs.
+    $m.fixture_resets = push($m.fixture_resets ?? [], merge($evidence.reset_targets(), {run: $run.id}))
+    $evidence.save($out, $m)
+    $out = recipe_path($out)
+  end
+  $gate_state = require("ci/replay.mix").recipe($plan, $out, $run, $source != nil, $gate_state)
+  if $out != "" then
+    $m = $evidence.locked($out, fn($current);
+      $complete = false;
+      try; $complete = $evidence.check_manifest($current, $names, true); catch $error; print("::error::" .. to_string($error)); end;
+      $current.verdict = if $complete then "green" else "red" end;
+      return $current;
+    end)
+    if $m.verdict != "green" and len($gate_state.failed) == 0 then
+      $gate_state.failed = push($gate_state.failed, {label: "evidence completeness", tests: [], rc: 1})
+    end
+    if $source != nil then
+      print("::group::Recovery evidence summary")
+      print(join($evidence.recovery_lines($m, $run.id), "\n"))
+      print("::endgroup::")
+    end
+  end
+end
+
+if $o.opts.resume != nil and $stage != "all" then raise("CI_EVIDENCE", "--resume is only valid with all") end
+try
+if $stage == "steps" then
+  $all_records = "<quarantine-dir>"
+  $plan = full_recipe()
+  print(if $o.opts.json then json_encode(map($plan, fn($s) = $s.name)) else join(map($plan, fn($s) = $s.name), "\n") end)
+elif $stage == "verify" then
+  if $o.opts.manifest == nil then raise("CI_EVIDENCE", "verify needs --manifest PATH") end
+  $all_records = "<quarantine-dir>"
+  $names = map(full_recipe(), fn($s) = $s.name)
+  $m = json_parse(read_file($o.opts.manifest))
+  $evidence.check_manifest($m, $names, true)
+  print("complete: " .. to_string(len($names)) .. " passed steps")
+elif $stage == "lint-check" then
+  lint_check($mix)
+elif $stage == "hooks-release-guard" then
+  hooks_release_guard()
+elif $stage == "hooks-markers" then
+  hooks_markers()
+elif $stage == "hooks-present" then
+  require_hooks_marker("target/debug/mix", true)
+elif $stage == "hooks-absent" then
+  require_hooks_marker("target/debug/mix", false)
+elif $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
 elif $stage == "stage-smoke" then
   stage_smoke()
@@ -636,15 +787,13 @@ elif $stage == "mix-lint" then
 elif $stage == "mix-lint-baseline" then
   stage_mix_lint_baseline($mix)
 elif $stage == "all" then
-  stage_fmt()
-  stage_env()
-  stage_clippy()
-  stage_viud_egui_free()
-  stage_foreign($mix)
-  stage_test($mix)
-  stage_smoke()
-  stage_mix_lint($mix)
+  full_gate()
 else
   eprint("unknown stage: " + $stage)
   exit(64)
 end
+
+finally
+  $steps.summary($gate_state)
+end
+if len($gate_state.failed) > 0 then exit(1) end
