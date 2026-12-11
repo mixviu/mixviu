@@ -59,6 +59,9 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
                                 | "text_dim"
                                 | "accent_text"
                                 | "primary_text"
+                                | "warning"
+                                | "danger"
+                                | "caption_close"
                         ),
                         "unruled {key}/{name}"
                     );

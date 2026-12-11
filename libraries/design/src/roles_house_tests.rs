@@ -23,7 +23,19 @@ fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
                     assert!(passes(actual));
                     if passes(today) { assert_eq!(actual.to_srgba8(), today.to_srgba8()); }
                     if contrast == Contrast::Normal && actual.to_srgba8() != today.to_srgba8() {
-                        println!("STATUS {scheme:?}/{mode:?}/{name}: {:?} -> {:?}", today.to_srgba8(), actual.to_srgba8());
+                        assert_eq!(mode, Mode::Dark);
+                        let (warning, danger) = match scheme {
+                            Scheme::Ocean => ("#f4c0ab", "#f4bebc"),
+                            Scheme::Crimson => ("#feb79b", "#feb5b1"),
+                            Scheme::Stone => ("#fbbb9f", "#fbb9b4"),
+                            Scheme::Forest => ("#f6c0a4", "#f6bfb7"),
+                            Scheme::Sunset => ("#ffb799", "#ffb5ae"),
+                            Scheme::Mono => ("#f9bea6", "#f9bcb8"),
+                            _ => unreachable!(),
+                        };
+                        let (old, new) = if name == "warning" { ("#ffa37d", warning) } else { ("#ffa09a", danger) };
+                        assert_eq!(today.to_srgba8(), crate::Colour8::from_hex(old).unwrap().0, "{scheme:?}/{mode:?}/{name} before");
+                        assert_eq!(actual.to_srgba8(), crate::Colour8::from_hex(new).unwrap().0, "{scheme:?}/{mode:?}/{name} after");
                     }
                 }
             }

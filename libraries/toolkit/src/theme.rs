@@ -114,7 +114,7 @@ mod tests {
             .metrics
             .insert("radius".into(), design::MetricSource::px(10.0));
         let theme = Theme::compile(&document, DesignContext::revision_one()).unwrap();
-        let m = crate::chrome::Chrome::for_theme(&theme).metrics;
+        let m = crate::chrome::Metrics::of(&theme.style());
         // One 48 pt control, and a 3 pt item gap above and below it.
         assert_eq!(
             (m.menu_row_height, m.menu_title_height, m.title_bar_height),
@@ -130,9 +130,7 @@ mod tests {
         styled.v1.primitives.scales.get_mut("spacing").unwrap()[9] = design::MetricSource::px(48.0);
         let theme = Theme::compile(&styled, DesignContext::revision_one()).unwrap();
         assert_eq!(
-            crate::chrome::Chrome::for_theme(&theme)
-                .metrics
-                .title_bar_height,
+            crate::chrome::Metrics::of(&theme.style()).title_bar_height,
             38.0
         );
     }

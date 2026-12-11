@@ -71,6 +71,33 @@ fn selected_ink_exception(
 
 type Colours = std::collections::BTreeMap<String, [u8; 4]>;
 
+// S7 round 3: warning/danger must pass on surface AND hover. These twelve
+// normal-contrast dark values are the only status-ink look changes.
+fn status_ink_exception(scheme: design::Scheme, mode: design::Mode, name: &str) -> Option<([u8; 4], [u8; 4])> {
+    use design::{Mode::*, Scheme::*};
+    if mode != Dark { return None; }
+    let warning = matches!(name, "warning" | "palette.warning" | "panel.warning");
+    let danger = matches!(name, "error" | "palette.danger" | "panel.danger");
+    if !warning && !danger { return None; }
+    let (old, new) = match (scheme, warning) {
+        (Ocean, true) => (0xffa37d, 0xf4c0ab),
+        (Ocean, false) => (0xffa09a, 0xf4bebc),
+        (Crimson, true) => (0xffa37d, 0xfeb79b),
+        (Crimson, false) => (0xffa09a, 0xfeb5b1),
+        (Stone, true) => (0xffa37d, 0xfbbb9f),
+        (Stone, false) => (0xffa09a, 0xfbb9b4),
+        (Forest, true) => (0xffa37d, 0xf6c0a4),
+        (Forest, false) => (0xffa09a, 0xf6bfb7),
+        (Sunset, true) => (0xffa37d, 0xffb799),
+        (Sunset, false) => (0xffa09a, 0xffb5ae),
+        (Mono, true) => (0xffa37d, 0xf9bea6),
+        (Mono, false) => (0xffa09a, 0xf9bcb8),
+        _ => return None,
+    };
+    let bytes = |rgb: u32| [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8, 255];
+    Some((bytes(old), bytes(new)))
+}
+
 fn house_colours(consumer: &str, scheme: design::Scheme, mode: design::Mode) -> Colours {
     let snapshots: std::collections::BTreeMap<String, Colours> =
         serde_json::from_str(include_str!(concat!(
@@ -126,6 +153,11 @@ fn compare_house_colours(
     let mut differences = Vec::new();
     for (name, new) in after {
         let mut old = before[name];
+        if let Some((expected_old, expected_new)) = status_ink_exception(scheme, mode, name) {
+            assert_eq!(old, expected_old, "{scheme:?}/{mode:?} {name} old");
+            assert_eq!(*new, expected_new, "{scheme:?}/{mode:?} {name} new");
+            continue;
+        }
         // The old inventory captured row_selected after drawing, but accent_soft
         // still as a wash. Compare both at the renderer's drawn quantisation.
         if name == "palette.accent_soft" {

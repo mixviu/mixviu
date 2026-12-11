@@ -46,6 +46,7 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
                         matches!(
                             name.as_str(),
                             "note"
+                                | "agent"
                                 | "highlight.1"
                                 | "highlight.10"
                                 | "highlight.11"

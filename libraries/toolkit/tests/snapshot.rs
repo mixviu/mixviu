@@ -65,16 +65,11 @@ fn panel(theme: &Theme, name: &str) {
 /// The panel, optionally with the top-bar menu `open` clicked open.
 fn panel_with(theme: &Theme, name: &str, open: Option<&str>) {
     let mut harness = panel_harness(theme, open);
-    let authored = Theme::from_source_in(
-        "panel-before-tint",
-        design::EMBEDDED_DEFAULT_SOURCE,
-        DesignContext {
-            scheme: theme.scheme(),
+    let authored = Theme::for_context(DesignContext {
+            scheme: Scheme::Mono,
             mode: theme.mode(),
             ..DesignContext::revision_one()
-        },
-    )
-    .unwrap();
+        });
     let before = panel_harness(&authored, open);
     let geometry = |h: &Harness<'_>| {
         h.ctx

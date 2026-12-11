@@ -8,9 +8,17 @@
       "#2D1722FF",
       "#422232FF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#FEB5B1FF"
+    ],
     "card": [
       "#512F40FF",
       "#422232FF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#FEB5B1FF"
     ],
     "primary_text": [
       "#0E0504FF",
@@ -23,6 +31,10 @@
     "text_faint": [
       "#9C868AFF",
       "#A69093FF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#FEB79BFF"
     ]
   },
   "crimson/light": {
@@ -68,9 +80,17 @@
       "#162318FF",
       "#203324FF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#F6BFB7FF"
+    ],
     "card": [
       "#2E4131FF",
       "#203324FF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#F6BFB7FF"
     ],
     "row_selected": [
       "#39583FFF",
@@ -79,6 +99,10 @@
     "text_faint": [
       "#839185FF",
       "#8D9B8FFF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#F6C0A4FF"
     ]
   },
   "forest/light": {
@@ -112,9 +136,17 @@
       "#1F1F1FFF",
       "#2E2E2EFF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#F9BCB8FF"
+    ],
     "card": [
       "#3B3B3BFF",
       "#2E2E2EFF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#F9BCB8FF"
     ],
     "primary_text": [
       "#0B0B0BFF",
@@ -127,6 +159,10 @@
     "text_faint": [
       "#8D8D8DFF",
       "#979797FF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#F9BEA6FF"
     ]
   },
   "mono/light": {
@@ -164,9 +200,17 @@
       "#102227FF",
       "#17323AFF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#F4BEBCFF"
+    ],
     "card": [
       "#254048FF",
       "#17323AFF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#F4BEBCFF"
     ],
     "primary_text": [
       "#000101FF",
@@ -179,6 +223,10 @@
     "text_faint": [
       "#7D9197FF",
       "#879BA1FF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#F4C0ABFF"
     ]
   },
   "ocean/light": {
@@ -212,9 +260,17 @@
       "#281D12FF",
       "#3B2A1BFF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#FBB9B4FF"
+    ],
     "card": [
       "#493728FF",
       "#3B2A1BFF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#FBB9B4FF"
     ],
     "primary_text": [
       "#050302FF",
@@ -227,6 +283,10 @@
     "text_faint": [
       "#958B82FF",
       "#9E958CFF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#FBBB9FFF"
     ]
   },
   "stone/light": {
@@ -264,9 +324,17 @@
       "#2F1812FF",
       "#45231AFF"
     ],
+    "caption_close": [
+      "#FFA09AFF",
+      "#FFB5AEFF"
+    ],
     "card": [
       "#543127FF",
       "#45231AFF"
+    ],
+    "danger": [
+      "#FFA09AFF",
+      "#FFB5AEFF"
     ],
     "row_selected": [
       "#734134FF",
@@ -275,6 +343,10 @@
     "text_faint": [
       "#9F867EFF",
       "#A89088FF"
+    ],
+    "warning": [
+      "#FFA37DFF",
+      "#FFB799FF"
     ]
   },
   "sunset/light": {
