@@ -27,6 +27,8 @@ end
 fn replay_601($bin, $env)
   $root = realpath(".")
   $work = trim(run_argv_must(["mktemp", "-d"]))
+  -- release_stage_test drops to nobody; its checkout must stay traversable.
+  chmod($work, 0o755)
   try
     for $commit in ["6eeb3b2645e72f4e2f6fb8f1dce9342c749a4277", "53fd7d70aabefb7e63a7725367d3f8027f1713a3"]
       run_argv_must(["git", "fetch", "-q", "origin", $commit], {timeout: 120})
