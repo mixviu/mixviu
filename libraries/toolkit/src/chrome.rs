@@ -734,6 +734,23 @@ mod tests {
                 )
                 .unwrap();
                 let palette = Chrome::for_theme(&theme).palette;
+                for name in ["danger", "warning"] {
+                    let ink = palette.get(name).unwrap();
+                    let contrast = design::roles::ratio(
+                        design::roles::from_bytes(ink.to_srgba_unmultiplied()),
+                        design::roles::from_bytes(palette.chrome.to_srgba_unmultiplied()),
+                    );
+                    println!(
+                        "S7_STATUS_FLOOR {scheme:?}/{mode:?} {name}={} surface={} ratio={contrast:.6}",
+                        hex(ink), hex(palette.chrome)
+                    );
+                    if contrast < 4.5 {
+                        differences.push(format!(
+                            "FLOOR {scheme:?}/{mode:?} {name}={} surface={}: {contrast:.6} < 4.5",
+                            hex(ink), hex(palette.chrome)
+                        ));
+                    }
+                }
                 for (legacy, role) in [
                     ("chrome", "surface"),
                     ("canvas", "surface"),
