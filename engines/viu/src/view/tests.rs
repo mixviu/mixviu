@@ -1464,6 +1464,66 @@ last: {{widget: "row", min_height: 80, max_height: 80, min_width: 120, max_width
     )
 }
 
+fn volume_content() -> Arc<Content> {
+    // PR #609's edge scene, retained verbatim from 58858868321a.
+    let mut doc = scene::parse(include_str!("../../tests/fixtures/volume.scene.mix")).unwrap();
+    let model = doc.model.as_mut().unwrap();
+    for key in ["has_in", "has_out", "has_inputs", "has_outputs", "has_streams"] {
+        model[key] = json!(true);
+    }
+    for key in ["inputs", "outputs", "streams"] {
+        model[key] = json!((0..4).map(|i| json!({
+            "id": format!("r{i}"), "name": format!("Device {i}"), "sub": "Stereo",
+            "mark": "•", "level_text": "50%", "background": "panel.raised"
+        })).collect::<Vec<_>>());
+    }
+    for key in ["inp", "out", "stream"] {
+        model[key]["shown"] = json!(true);
+        model[key]["name"] = json!("Device");
+        model[key]["level_text"] = json!("50%");
+        model[key]["bar"] = json!([{ "id": "b", "w": 18, "background": "panel.accent" }]);
+    }
+    let tree = scene::resolve(&doc).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    Arc::new(Content { tree, lists, revision: 1, frame: None, dialog: false })
+}
+
+fn volume_list_source(count: usize, scroll: bool) -> String {
+    let rows = (0..count).map(|i| format!(r##"{{id: "r{i}", name: "Device {i}", sub: "Stereo", mark: "•", background: "panel.raised"}}"##)).collect::<Vec<_>>().join(", ");
+    format!(r##"---
+scene: 1
+name: volume-list
+citizen: test
+---
+```mix
+root: {{widget: "column", scroll: true, fill: true, children: ["v_outs"]}}
+v_outs: {{shrink: 0, gap: 4, on_click: "vol_output_pick", scroll: {scroll}, row: "vo_row", row_height: 36, rows: [{rows}], widget: "list"}}
+vo_row: {{align: "center", background: "= $item.background", children: ["vo_mark", "vo_dname", "vo_dsub"], gap: 8, height: 36, hover: "panel.hover", padding: 8, radius: 8, widget: "row"}}
+vo_mark: {{widget: "text", text: "= $item.mark", size: 12}}
+vo_dname: {{widget: "text", text: "= $item.name", size: 13, elide: true, fill: true}}
+vo_dsub: {{widget: "text", text: "= $item.sub", size: 11}}
+```
+"##)
+}
+
+#[test]
+fn volume_scroll_reproduction() {
+    for scroll in [false, true] {
+        let rt = runtime(&volume_list_source(4, scroll), (400, 800));
+        eprintln!("exact list scroll={scroll}: {:?}; last row {:?}", rt.program.layout.lists, row_of(&rt, "v_outs", "r3"));
+    }
+    for target in ["v_out", "v_outs"] {
+        let mut rt = UiRuntime::headless(SceneUi::new(volume_content()), (400, 800), 1.0);
+        rt.tick();
+        eprintln!("volume {target} before: {:?}", rt.program.layout.lists);
+        let at = rt.program.layout.nodes[target].center();
+        rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
+        rt.queue_input(Input::Scroll { delta: ui::input::ScrollDelta::Pixels { x: 0.0, y: 100.0 }, source: ui::input::ScrollSource::Wheel });
+        rt.tick();
+        eprintln!("volume {target} after: {:?}", rt.program.scroll);
+    }
+}
+
 #[test]
 fn a_scrolling_column_clamps_and_clips_its_descendants() {
     let mut scene = SceneUi::new(content(&scroll_column_source(100.0), None, false));
