@@ -329,7 +329,15 @@ fn layout_in_both_renderers(source: &str, width: u32) -> Vec<BTreeMap<String, eg
 #[test]
 fn auto_grid_fills_each_row_and_narrowing_adds_rows() {
     let source = responsive_grid_source(json!("auto"), 7);
-    for (width, columns) in [(900, 4), (836, 4), (835, 3), (624, 3), (412, 2), (200, 1), (199, 1)] {
+    for (width, columns) in [
+        (900, 4),
+        (836, 4),
+        (835, 3),
+        (624, 3),
+        (412, 2),
+        (200, 1),
+        (199, 1),
+    ] {
         for rects in layout_in_both_renderers(&source, width) {
             let origin = rects["tile-0"].min;
             let cell_width =
