@@ -3,9 +3,9 @@
 //! Semantic design roles mapped onto egui colours; style tokens own geometry.
 
 use crate::theme::Theme;
+use design::LinearRgba;
 #[cfg(test)]
 use design::TypographyRole;
-use design::LinearRgba;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Style, TextStyle, Visuals};
 
 /// A design colour (linear-light sRGB) as the egui colour it renders as.
@@ -35,9 +35,14 @@ pub fn token_colour(value: design::family::style::StyleColour) -> Color32 {
 pub fn roles(theme: &Theme) -> design::roles::Roles {
     let accent = theme.accent().expect("compiled design accent").to_linear();
     design::roles::Roles::resolve_with_override(
-        theme.dictionary(), theme.mode(), theme.contrast(),
-        design::scale::DEFAULT_STRENGTH, accent, Some(accent),
-    ).expect("compiled design roles")
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        design::scale::DEFAULT_STRENGTH,
+        accent,
+        Some(accent),
+    )
+    .expect("compiled design roles")
 }
 
 /// The egui style for `theme`. A style with chrome widgets takes its whole
@@ -292,7 +297,7 @@ fn apply_role_overlay(visuals: &mut Visuals, theme: &Theme) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use design::{DesignContext, Scheme, Mode};
+    use design::{DesignContext, Mode, Scheme};
 
     #[test]
     fn native_region_roles_match_the_existing_visuals_in_every_shipped_context() {
@@ -453,5 +458,4 @@ mod tests {
             assert_eq!(a.field_height, b.field_height);
         }
     }
-
 }

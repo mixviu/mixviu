@@ -748,10 +748,7 @@ mod tests {
                     } else {
                         4.5
                     };
-                    for (ink, fill, floor) in [
-                        ("icon", "surface", floor),
-                        ("icon", "hover", 3.0),
-                    ] {
+                    for (ink, fill, floor) in [("icon", "surface", floor), ("icon", "hover", 3.0)] {
                         let ratio = design::roles::ratio(c(ink), c(fill));
                         if ratio < floor {
                             failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} {ink} on {fill}: {ratio:.9} < {floor}"));
@@ -781,7 +778,8 @@ mod tests {
                         assert_eq!(contrast, design::Contrast::High);
                         assert_eq!(mode, Mode::Dark);
                         assert_eq!(c("highlight.ink"), design::LinearRgba::WHITE);
-                        highlight_floor_exceptions.push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                        highlight_floor_exceptions
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
                     let ratio = design::roles::ratio(c("ink"), c("control"));
                     if ratio < floor {
@@ -804,5 +802,4 @@ mod tests {
         println!("S7_MUTED_HIGHLIGHT_TODO {muted_highlight_failures:?}");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
-
 }

@@ -141,18 +141,35 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
     let doc = crate::parse_design_source(
         SourceIdentity::new("s7-selected-floor"),
         crate::EMBEDDED_DEFAULT_SOURCE,
-    ).unwrap();
+    )
+    .unwrap();
     let mut failures = Vec::new();
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
             for contrast in [Contrast::Normal, Contrast::High] {
                 let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(
                     &doc,
-                    DesignContext { scheme, mode, contrast, style: Some(Style::Adwaita), ..Default::default() },
-                ) else { panic!("compile {scheme:?}/{mode:?}/{contrast:?}") };
+                    DesignContext {
+                        scheme,
+                        mode,
+                        contrast,
+                        style: Some(Style::Adwaita),
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("compile {scheme:?}/{mode:?}/{contrast:?}")
+                };
                 let d = compiled.candidate.dictionary();
                 let accent = crate::resolved_accent_of(d).unwrap().to_linear();
-                let roles = Roles::resolve_with_override(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent, Some(accent)).unwrap();
+                let roles = Roles::resolve_with_override(
+                    d,
+                    mode,
+                    contrast,
+                    crate::scale::DEFAULT_STRENGTH,
+                    accent,
+                    Some(accent),
+                )
+                .unwrap();
                 // Compile the retained derivation separately for each contrast;
                 // normal-mode snapshots are not high-contrast before oracles.
                 let today = d.chrome.as_ref().unwrap().get("accent_text").unwrap();
@@ -171,8 +188,16 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
                 } else {
                     assert!(actual <= ratio(anchor, fill) + 0.005);
                 }
-                println!("S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={:?} ink={:?} anchor={:?} drawn_selected={:?} ratio={actual:.9}", today.to_srgba8(), ink.to_srgba8(), anchor.to_srgba8(), fill.to_srgba8());
-                let anchor_exception = contrast == Contrast::High && mode == Mode::Dark && matches!(scheme, Scheme::Stone | Scheme::Mono);
+                println!(
+                    "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={:?} ink={:?} anchor={:?} drawn_selected={:?} ratio={actual:.9}",
+                    today.to_srgba8(),
+                    ink.to_srgba8(),
+                    anchor.to_srgba8(),
+                    fill.to_srgba8()
+                );
+                let anchor_exception = contrast == Contrast::High
+                    && mode == Mode::Dark
+                    && matches!(scheme, Scheme::Stone | Scheme::Mono);
                 if anchor_exception {
                     assert_eq!(ink.to_srgba8(), anchor.to_srgba8());
                     assert!(ratio(anchor, fill) < floor);

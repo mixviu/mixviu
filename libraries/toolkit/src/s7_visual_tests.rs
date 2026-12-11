@@ -171,8 +171,10 @@ fn compare_house_colours(
                 let deltas = std::array::from_fn::<_, 4, _>(|i| old[i].abs_diff(new[i]));
                 assert_eq!(deltas, [2, 16, 26, 0]);
             } else {
-                assert!(old.into_iter().zip(*new).all(|(a, b)| a.abs_diff(b) <= 16),
-                    "{scheme:?}/{mode:?} {name}: {old:?} -> {new:?} exceeds the fifth ruling's 16/255 channel limit");
+                assert!(
+                    old.into_iter().zip(*new).all(|(a, b)| a.abs_diff(b) <= 16),
+                    "{scheme:?}/{mode:?} {name}: {old:?} -> {new:?} exceeds the fifth ruling's 16/255 channel limit"
+                );
             }
             let c = design::roles::from_bytes;
             let fill = c(before["palette.primary_bg"]);
