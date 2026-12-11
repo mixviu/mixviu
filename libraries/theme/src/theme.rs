@@ -646,8 +646,7 @@ impl Theme {
             return style;
         }
         let mut style = self.style;
-        if self.dictionary().style.is_none()
-        {
+        if self.dictionary().style.is_none() {
             // Sources predating style families keep deriving pair geometry
             // from their own design metrics before an overlay is applied.
             let dictionary = self.dictionary();
@@ -1047,7 +1046,11 @@ mod tests {
             "the document's own selection"
         );
         assert_eq!(theme.style_axis(), Some(design::Style::Classic));
-        assert_eq!(theme.style(), Theme::embedded().style(), "retired style names use the house form");
+        assert_eq!(
+            theme.style(),
+            Theme::embedded().style(),
+            "retired style names use the house form"
+        );
         assert_eq!(
             (theme.decorations(), theme.captions()),
             (Decorations::Server, CaptionSide::Left)

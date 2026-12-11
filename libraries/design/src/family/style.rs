@@ -170,7 +170,9 @@ pub enum Widgets {
 
 impl Widgets {
     pub const ALL: &[Self] = &[Self::Chrome];
-    pub const fn name(self) -> &'static str { "chrome" }
+    pub const fn name(self) -> &'static str {
+        "chrome"
+    }
     /// Old source documents retain their bytes and compile through this alias.
     pub fn from_name(name: &str) -> Option<Self> {
         matches!(name, "chrome" | "pairs").then_some(Self::Chrome)
@@ -178,11 +180,17 @@ impl Widgets {
 }
 
 impl Token for Widgets {
-    fn write(&self) -> StyleValueSource { StyleValueSource::Name(self.name().into()) }
-    fn variants() -> Option<Vec<String>> { Some(vec!["chrome".into()]) }
+    fn write(&self) -> StyleValueSource {
+        StyleValueSource::Name(self.name().into())
+    }
+    fn variants() -> Option<Vec<String>> {
+        Some(vec!["chrome".into()])
+    }
     fn read(value: &StyleValueSource, _: Range) -> Result<Self, String> {
         match value {
-            StyleValueSource::Name(name) => Self::from_name(name).ok_or_else(|| format!("unknown widget grammar `{name}`")),
+            StyleValueSource::Name(name) => {
+                Self::from_name(name).ok_or_else(|| format!("unknown widget grammar `{name}`"))
+            }
             _ => Err("expected chrome widget grammar".into()),
         }
     }
@@ -801,14 +809,28 @@ fn complete_family(
     let mut family = family.clone();
     // Retired built-in names are aliases, never authored token sets. Preserve
     // explicit custom-source styles while supplying the one complete form.
-    let house = family.styles.entry(crate::form::Form::Mixviu.name().into())
-        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone()).clone();
+    let house = family
+        .styles
+        .entry(crate::form::Form::Mixviu.name().into())
+        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone())
+        .clone();
     for style in Style::ALL {
-        family.styles.entry(style.name().into())
+        family
+            .styles
+            .entry(style.name().into())
             .or_insert_with(|| house.clone());
     }
-    for scheme in [Scheme::Pro, Scheme::Studio, Scheme::Classic, Scheme::Breeze, Scheme::Adwaita, Scheme::Mixos] {
-        family.schemes.entry(scheme.name().into())
+    for scheme in [
+        Scheme::Pro,
+        Scheme::Studio,
+        Scheme::Classic,
+        Scheme::Breeze,
+        Scheme::Adwaita,
+        Scheme::Mixos,
+    ] {
+        family
+            .schemes
+            .entry(scheme.name().into())
             .or_insert_with(|| crate::form::Form::Mixviu.name().into());
     }
     for form in crate::form::Form::ALL {
@@ -1052,7 +1074,10 @@ mod tests {
         );
         let custom = compile_family(family, Scheme::Studio).unwrap();
         assert_eq!(custom.body_size, 12.5);
-        assert_eq!(custom.values(), compile_styles(&complete_family(family, &v3).0).unwrap()["custom"].values());
+        assert_eq!(
+            custom.values(),
+            compile_styles(&complete_family(family, &v3).0).unwrap()["custom"].values()
+        );
         let DesignCompileResult::Success(compiled) = crate::compile_design(
             &source,
             DesignContext {
@@ -1476,11 +1501,9 @@ mod tests {
         }
         let mut missing = family();
         missing.styles.remove("classic");
-        assert_eq!(select(&missing, Scheme::Forest, Some(Style::Classic)).unwrap(), house());
+        assert_eq!(
+            select(&missing, Scheme::Forest, Some(Style::Classic)).unwrap(),
+            house()
+        );
     }
-
-
-
-
-
 }

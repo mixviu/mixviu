@@ -815,8 +815,6 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-
-
     /// A chrome colour a scheme's block authors wins over the derivation;
     /// the rest of that scheme's chrome still derives.
     #[test]
@@ -830,8 +828,19 @@ mod tests {
             h: 25.0,
             alpha: 1.0,
         };
-        document.v1.primitives.colors.insert("chrome.accent".into(), red);
-        document.v1.families.chrome.as_mut().unwrap().roles.insert("accent".into(), "chrome.accent".into());
+        document
+            .v1
+            .primitives
+            .colors
+            .insert("chrome.accent".into(), red);
+        document
+            .v1
+            .families
+            .chrome
+            .as_mut()
+            .unwrap()
+            .roles
+            .insert("accent".into(), "chrome.accent".into());
         let block = document
             .v1
             .modifiers

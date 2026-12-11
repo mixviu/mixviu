@@ -2,7 +2,10 @@
 //! Deleting authored styles must preserve the independently frozen house form.
 use design::{DesignCompileResult, DesignContext, Mode, Scheme, Style};
 
-fn compile(doc: &design::DesignSourceDocument, context: DesignContext) -> design::UnstampedResolvedDesign {
+fn compile(
+    doc: &design::DesignSourceDocument,
+    context: DesignContext,
+) -> design::UnstampedResolvedDesign {
     match design::compile_design_context(doc, context) {
         DesignCompileResult::Success(s) => s.candidate,
         DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
@@ -11,14 +14,32 @@ fn compile(doc: &design::DesignSourceDocument, context: DesignContext) -> design
 
 #[test]
 fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
-    let before = design::parse_design_source(design::SourceIdentity::new("frozen-before-scroll"), include_str!("../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix")).unwrap();
-    let after = design::parse_design_source(design::SourceIdentity::new("current"), design::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let before = design::parse_design_source(
+        design::SourceIdentity::new("frozen-before-scroll"),
+        include_str!(
+            "../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+        ),
+    )
+    .unwrap();
+    let after = design::parse_design_source(
+        design::SourceIdentity::new("current"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
     assert!(after.v1.families.chrome.as_ref().unwrap().roles.is_empty());
     assert!(after.v1.families.style.as_ref().unwrap().styles.is_empty());
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
-            let context = DesignContext {scheme, mode, style: Some(Style::Adwaita), ..Default::default()};
-            let mut expected = compile(&before, context.clone()).dictionary().style.unwrap();
+            let context = DesignContext {
+                scheme,
+                mode,
+                style: Some(Style::Adwaita),
+                ..Default::default()
+            };
+            let mut expected = compile(&before, context.clone())
+                .dictionary()
+                .style
+                .unwrap();
             // #610's explicitly ruled quiet solid scroll values are the only
             // normalisation of the independent pre-scroll source.
             expected.scroll_bars = design::family::style::ScrollBars::Solid;
@@ -28,8 +49,25 @@ fn s8_deletion_preserves_every_house_token_in_twelve_contexts() {
             expected.scroll_track_alpha_rest = 0.03;
             expected.scroll_track_alpha_hot = 0.06;
             expected.scroll_track_alpha_active = 0.08;
-            assert_eq!(compile(&after, context.clone()).dictionary().style.unwrap(), expected, "{scheme:?}/{mode:?} retired spelling");
-            assert_eq!(compile(&after, DesignContext {style:None, ..context}).dictionary().style.unwrap(), expected, "{scheme:?}/{mode:?} form binding");
+            assert_eq!(
+                compile(&after, context.clone()).dictionary().style.unwrap(),
+                expected,
+                "{scheme:?}/{mode:?} retired spelling"
+            );
+            assert_eq!(
+                compile(
+                    &after,
+                    DesignContext {
+                        style: None,
+                        ..context
+                    }
+                )
+                .dictionary()
+                .style
+                .unwrap(),
+                expected,
+                "{scheme:?}/{mode:?} form binding"
+            );
         }
     }
 }

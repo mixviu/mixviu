@@ -422,8 +422,9 @@ pub(crate) fn oklch(colour: SrgbColour) -> OklchSource {
 /// produced it, for provenance.
 pub(crate) fn bind_roles(source: &mut DesignV1Source) {
     if let Some(chrome) = source.families.chrome.as_mut() {
-        chrome.roles.extend(ROLE_MAP.map(|(name, _)|
-            (name.into(), format!("chrome.{name}"))));
+        chrome
+            .roles
+            .extend(ROLE_MAP.map(|(name, _)| (name.into(), format!("chrome.{name}"))));
     }
 }
 

@@ -110,7 +110,10 @@ fn compile_selected(
     };
     // Internal derivation contexts remain callable without being offered as
     // a current colour family. A requested context must produce an artifact.
-    if !reachable.iter().any(|point| same_claimed_context(point, &context, &axes)) {
+    if !reachable
+        .iter()
+        .any(|point| same_claimed_context(point, &context, &axes))
+    {
         reachable.push(context.clone());
     }
     let reachable_count = reachable.len();
