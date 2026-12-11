@@ -622,9 +622,8 @@ fn mode_echo($binding)
   write_file($root.."/panel-mode-history","")
   write_file($root.."/panel-mode-hold","hold")
   rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
-  -- The host consumes this file from its Bus loop; publish complete JSON.
-  write_file($root.."/panel-mode-batch.next",json_encode([["bottom","hidden"],["left","docked"]]))
-  rename($root.."/panel-mode-batch.next",$root.."/panel-mode-batch")
+  -- The native fixture parses this concurrently; publish one complete command.
+  write_atomic($root.."/panel-mode-batch",json_encode([["bottom","hidden"],["left","docked"]]))
   mode_wait("bottom","hidden")
   mode_wait("left","docked")
   write_file($root.."/panel-mode-history","")
@@ -697,10 +696,8 @@ fn mode_case()
     return
   end
   for $edge in ["bottom","left","right"]
-    -- The compositor polls this file each frame. Publish the whole command
-    -- atomically so it cannot consume an empty file between create and write.
-    write_file($root.."/panel-corner-click.next",$edge)
-    rename($root.."/panel-corner-click.next",$root.."/panel-corner-click")
+    -- The compositor consumes this during frames and rejects a partial value.
+    write_atomic($root.."/panel-corner-click",$edge)
     mode_wait($edge,"pinned")
     -- Wait for the confirming settings snapshot, then check the echo did not
     -- toggle again. Restart is deliberately the first persistence oracle:
