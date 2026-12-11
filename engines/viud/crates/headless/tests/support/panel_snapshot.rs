@@ -308,6 +308,11 @@ fn run_case(case: &str) {
     fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
     let log = root.path().join("harness.log");
     let file = fs::File::create(&log).unwrap();
+    file.set_permissions(fs::Permissions::from_mode(0o600))
+        .unwrap();
+    // The managed Mix harness binds its native Bus below this root before
+    // restoring its private 0700 mode. BUS-013 needs traversal at bind time.
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711)).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
             "viud":viud,"viu":viu,"noded":noded,"settingsd":settingsd,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
