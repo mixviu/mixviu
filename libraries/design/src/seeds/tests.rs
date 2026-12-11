@@ -36,7 +36,9 @@ fn roles8(design: &UnstampedResolvedDesign) -> BTreeMap<String, [u8; 4]> {
 
 // These tests exercise the retained derivation, not the exporter aliases.
 fn derived_roles(d: &crate::ResolvedDictionary) -> BTreeMap<String, SrgbColour> {
-    d.chrome.iter().flat_map(|c| c.iter())
+    d.chrome
+        .iter()
+        .flat_map(|c| c.iter())
         .map(|(name, colour)| (name.to_owned(), SrgbColour::from_linear(colour)))
         .collect()
 }

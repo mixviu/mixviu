@@ -35,8 +35,8 @@ use crate::derive::primitives::over;
 use crate::derive::{DerivedTheme, FrostedGlass, Seeds, derive};
 use crate::geometry::Geometry;
 use crate::{
-    DesignCompileResult, DesignContext, DesignDiagnostic, DesignSourceDocument, Mode,
-    SrgbColour, compile_design,
+    DesignCompileResult, DesignContext, DesignDiagnostic, DesignSourceDocument, Mode, SrgbColour,
+    compile_design,
 };
 
 /// Both modes of one look.
@@ -302,25 +302,46 @@ fn mode_palette_inner(
 /// resting control; text wells and containers share the desktop surface.
 pub fn roles_of(roles: &crate::roles::Roles) -> BTreeMap<String, SrgbColour> {
     [
-        ("chrome", "surface"), ("canvas", "surface"),
-        ("canvas_dot", "separator"), ("dock", "surface"),
-        ("card", "surface"), ("card_border", "border"),
-        ("tab_strip", "surface"), ("field", "control"),
-        ("field_border", "border.strong"), ("hover", "hover"),
-        ("pressed", "pressed"), ("row_selected", "selected"),
-        ("text", "ink"), ("text_dim", "ink.muted"),
-        ("text_faint", "ink.faint"), ("icon", "icon"),
-        ("accent", "accent"), ("accent_soft", "selected"),
-        ("accent_border", "accent"), ("accent_text", "selected.ink"),
-        ("menu_highlight", "highlight"), ("menu_highlight_text", "highlight.ink"),
-        ("separator", "separator"), ("shadow", "shadow"), ("scrim", "scrim"),
-        ("primary_bg", "accent"), ("primary_text", "on.accent"),
-        ("danger", "danger"), ("warning", "warning"),
-        ("caption_close", "danger"), ("caption_close_text", "on.accent"),
+        ("chrome", "surface"),
+        ("canvas", "surface"),
+        ("canvas_dot", "separator"),
+        ("dock", "surface"),
+        ("card", "surface"),
+        ("card_border", "border"),
+        ("tab_strip", "surface"),
+        ("field", "control"),
+        ("field_border", "border.strong"),
+        ("hover", "hover"),
+        ("pressed", "pressed"),
+        ("row_selected", "selected"),
+        ("text", "ink"),
+        ("text_dim", "ink.muted"),
+        ("text_faint", "ink.faint"),
+        ("icon", "icon"),
+        ("accent", "accent"),
+        ("accent_soft", "selected"),
+        ("accent_border", "accent"),
+        ("accent_text", "selected.ink"),
+        ("menu_highlight", "highlight"),
+        ("menu_highlight_text", "highlight.ink"),
+        ("separator", "separator"),
+        ("shadow", "shadow"),
+        ("scrim", "scrim"),
+        ("primary_bg", "accent"),
+        ("primary_text", "on.accent"),
+        ("danger", "danger"),
+        ("warning", "warning"),
+        ("caption_close", "danger"),
+        ("caption_close_text", "on.accent"),
     ]
-        .into_iter()
-        .map(|(export, role)| (export.to_owned(), SrgbColour::from_linear(roles.colour(role).expect("complete semantic roles"))))
-        .collect()
+    .into_iter()
+    .map(|(export, role)| {
+        (
+            export.to_owned(),
+            SrgbColour::from_linear(roles.colour(role).expect("complete semantic roles")),
+        )
+    })
+    .collect()
 }
 
 /// Every role, opaque: composited over the surface it is drawn on.
@@ -349,6 +370,6 @@ fn flatten(role: &str, roles: &BTreeMap<String, SrgbColour>, depth: usize) -> Sr
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod s7_tests;
+#[cfg(test)]
+mod tests;
