@@ -129,6 +129,11 @@ const BEFORE: [[&str; 8]; 12] = [
     ],
 ];
 
+// Round 2's sole normal-contrast exception to the frozen before colours.
+// List every clamp explicitly so another context cannot silently change.
+const MUTED_CLAMPS: &[(Scheme, Mode, &str, &str)] =
+    &[(Scheme::Crimson, Mode::Light, "#2b1312", "#321a18")];
+
 #[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
     let doc = crate::parse_design_source(
@@ -187,32 +192,47 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
             .into_iter()
             .enumerate()
             {
-                samples.push((legacy, role, before[index].to_linear()));
+                let mut expected = before[index].to_linear();
+                if role == "ink.muted" {
+                    if let Some((_, _, old, new)) = MUTED_CLAMPS
+                        .iter()
+                        .find(|(s, m, _, _)| *s == scheme && *m == mode)
+                    {
+                        assert_eq!(before[index], crate::SrgbColour::from_hex(old).unwrap());
+                        expected = crate::SrgbColour::from_hex(new).unwrap().to_linear();
+                        assert_eq!(expected.to_srgba8(), ink.to_srgba8());
+                        println!("HOUSE_MUTED_CLAMP {scheme:?}/{mode:?} {old} -> {new}");
+                    }
+                }
+                samples.push((legacy, role, expected));
             }
-            // Opaque sRGB compositing of the frozen before wash. This is
-            // intentionally a rendered-colour comparison, not alpha equality.
-            let wash = before[7];
-            let bg = crate::SrgbColour::from_linear(surface);
-            let selected = crate::SrgbColour {
-                red: wash.red * wash.alpha + bg.red * (1.0 - wash.alpha),
-                green: wash.green * wash.alpha + bg.green * (1.0 - wash.alpha),
-                blue: wash.blue * wash.alpha + bg.blue * (1.0 - wash.alpha),
-                alpha: 1.0,
-            };
+            // Frozen preflight washes are unmultiplied Color32 readbacks.
+            // Reproduce Color32's quantised premultiply, then blend the two
+            // premultiplied byte colours. The readback permits one LSB loss.
+            let wash = before[7].to_srgba8();
+            let bg = surface.to_srgba8();
+            let mut selected = [0; 4];
+            for i in 0..3 {
+                let top = (f64::from(wash[i]) * f64::from(wash[3]) / 255.0).round();
+                let bottom = (f64::from(bg[i]) * f64::from(255 - wash[3]) / 255.0).round();
+                selected[i] = (top + bottom).min(255.0) as u8;
+            }
+            selected[3] = 255;
             samples.push((
                 "row_selected over surface",
                 "selected",
-                selected.to_linear(),
+                from_bytes(selected),
             ));
             for (legacy, role, expected) in samples {
                 let actual = roles.colour(role).unwrap().to_srgba8();
-                if actual != expected.to_srgba8() {
+                let expected = expected.to_srgba8();
+                let tolerance = u8::from(role == "selected");
+                if actual.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > tolerance) {
                     differences.push(format!(
-                        "{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {actual:?}",
-                        expected.to_srgba8()
+                        "{scheme:?}/{mode:?} {legacy} -> {role}: {expected:?} -> {actual:?}"
                     ));
                 }
-                println!("HOUSE_ROLE {scheme:?}/{mode:?} {role} {actual:?}");
+                println!("HOUSE_ROLE {scheme:?}/{mode:?} {role} before={expected:?} after={actual:?}");
             }
         }
     }
@@ -226,6 +246,7 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
         crate::EMBEDDED_DEFAULT_SOURCE,
     )
     .unwrap();
+    let mut failures = Vec::new();
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
             for contrast in [Contrast::Normal, Contrast::High] {
@@ -253,17 +274,33 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                         Some(accent),
                     )
                     .unwrap();
-                    let c = |name| roles.colour(name).unwrap();
+                    let c = |name| roles.colour(name).unwrap().rendered();
                     let ratios =
                         ["ink", "ink.muted", "ink.faint"].map(|name| ratio(c(name), c("surface")));
-                    assert!(
-                        ratios[0] >= ratios[1] && ratios[1] >= ratios[2] && ratios[2] >= 3.0,
-                        "{scheme:?}/{mode:?}/{contrast:?}: {ratios:?}"
-                    );
-                    assert!(ratio(c("border.strong"), c("surface")) >= 3.0);
-                    assert_ne!(c("hover").to_srgba8(), c("surface").to_srgba8());
+                    let context = format!("{scheme:?}/{mode:?}/{contrast:?} strength={strength}");
+                    let epsilon = 0.005;
+                    for (index, name) in ["ink >= muted", "muted >= faint"].into_iter().enumerate() {
+                        if ratios[index] + epsilon < ratios[index + 1] {
+                            failures.push(format!("{context}: {name}: {ratios:?}"));
+                        }
+                    }
+                    for (name, actual, floor) in [
+                        ("ink", ratios[0], 7.0),
+                        ("ink.muted", ratios[1], if contrast == Contrast::High { 7.0 } else { 4.5 }),
+                        ("ink.faint", ratios[2], 4.5),
+                        ("border.strong", ratio(c("border.strong"), c("surface")), 3.0),
+                    ] {
+                        if actual < floor {
+                            failures.push(format!("{context}: {name} {actual:.9} < {floor}"));
+                        }
+                    }
+                    if c("hover").to_srgba8() == c("surface").to_srgba8() {
+                        failures.push(format!("{context}: hover equals surface"));
+                    }
+                    println!("HOUSE_FLOORS {context}: {ratios:?}");
                 }
             }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

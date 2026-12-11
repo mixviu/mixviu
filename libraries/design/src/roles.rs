@@ -328,7 +328,14 @@ impl Roles {
                 }
             };
         let muted = if projected {
-            fixed(chrome_colour("text_dim")?)
+            let retained = chrome_colour("text_dim")?;
+            // Body ink is the ceiling, including the Crimson light case
+            // where the retained dim colour is darker than body ink.
+            fixed(if ratio(retained, surface) > ratio(ink.colour, surface) {
+                ink.colour
+            } else {
+                retained
+            })
         } else {
             repair(
                 old_muted,
@@ -340,7 +347,15 @@ impl Roles {
             )?
         };
         let faint = if projected {
-            fixed(chrome_colour("text_faint")?)
+            // Match toolkit::style::legible_on's drawn sRGB8 colour: ten
+            // gamma-space steps towards the shared body ink, with a 4.5 floor.
+            let retained = chrome_colour("text_faint")?;
+            fixed(
+                (0..=10)
+                    .map(|step| gamma(retained, original_ink, step as f32 / 10.0))
+                    .find(|colour| ratio(*colour, surface) >= 4.5)
+                    .unwrap_or(original_ink),
+            )
         } else {
             walk(
                 &scale.neutral,
@@ -407,13 +422,21 @@ impl Roles {
         // The resting desktop selection is the retained wash on the shared
         // surface. Keep S2's paired hover/ink/border solve for panel states.
         let selected_fill = if projected {
-            fixed(
-                crate::derive::primitives::over(
-                    crate::SrgbColour::from_linear(chrome_colour("row_selected")?),
-                    crate::SrgbColour::from_linear(surface),
-                )
-                .to_linear(),
-            )
+            // Color32 quantises the wash, premultiplies its gamma channels,
+            // then blends over the quantised surface. Preserve both rounding
+            // steps rather than quantising a floating-point composite once.
+            let wash = chrome_colour("row_selected")?.to_srgba8();
+            let bg = surface.to_srgba8();
+            let mul = |channel: u8, alpha: u8| {
+                ((u32::from(channel) * u32::from(alpha) + 127) / 255) as u8
+            };
+            fixed(from_bytes(std::array::from_fn(|i| {
+                if i == 3 {
+                    255
+                } else {
+                    mul(wash[i], wash[3]).saturating_add(mul(bg[i], 255 - wash[3]))
+                }
+            })))
         } else {
             selected.fill
         };
