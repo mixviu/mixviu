@@ -755,16 +755,24 @@ mod tests {
                     let after = colour(roles.colour(role).unwrap());
                     if legacy == "row_selected" {
                         before = palette.chrome.blend(before);
-                        if before.to_array().into_iter().zip(after.to_array())
-                            .all(|(a, b)| a.abs_diff(b) <= 1) {
+                        if before
+                            .to_array()
+                            .into_iter()
+                            .zip(after.to_array())
+                            .all(|(a, b)| a.abs_diff(b) <= 1)
+                        {
                             continue;
                         }
                     }
-                    // Fable's named exception: Crimson light muted is clamped
-                    // from #2B1312 to body ink #321A18.
-                    if scheme == Scheme::Crimson && mode == Mode::Light && legacy == "text_dim" {
-                        assert_eq!(hex(before), "#2B1312FF");
-                        assert_eq!(hex(after), "#321A18FF");
+                    // Named muted-to-ink clamps from #614's MUTED_CLAMPS.
+                    if mode == Mode::Light && legacy == "text_dim"
+                        && let Some((_, old, new)) = [
+                            (Scheme::Crimson, "#2B1312FF", "#321A18FF"),
+                            (Scheme::Sunset, "#2E0D00FF", "#4D1E04FF"),
+                        ].into_iter().find(|(s, _, _)| *s == scheme)
+                    {
+                        assert_eq!(hex(before), old);
+                        assert_eq!(hex(after), new);
                         continue;
                     }
                     if before != after {
@@ -782,18 +790,44 @@ mod tests {
                     ("faint_bg_color", v.faint_bg_color, "surface"),
                     ("extreme_bg_color", v.extreme_bg_color, "surface"),
                     ("code_bg_color", v.code_bg_color, "surface"),
-                    ("text_edit_bg_color", v.text_edit_bg_color.unwrap(), "surface"),
+                    (
+                        "text_edit_bg_color",
+                        v.text_edit_bg_color.unwrap(),
+                        "surface",
+                    ),
                     ("override_text_color", v.override_text_color.unwrap(), "ink"),
                     ("weak_text_color", v.weak_text_color(), "ink.faint"),
                     ("window_stroke.color", v.window_stroke.color, "border"),
-                    ("widgets.noninteractive.bg_fill", v.widgets.noninteractive.bg_fill, "surface"),
-                    ("widgets.noninteractive.weak_bg_fill", v.widgets.noninteractive.weak_bg_fill, "surface"),
-                    ("widgets.noninteractive.fg_stroke.color", v.widgets.noninteractive.fg_stroke.color, "ink"),
-                    ("widgets.noninteractive.bg_stroke.color", v.widgets.noninteractive.bg_stroke.color, "separator"),
+                    (
+                        "widgets.noninteractive.bg_fill",
+                        v.widgets.noninteractive.bg_fill,
+                        "surface",
+                    ),
+                    (
+                        "widgets.noninteractive.weak_bg_fill",
+                        v.widgets.noninteractive.weak_bg_fill,
+                        "surface",
+                    ),
+                    (
+                        "widgets.noninteractive.fg_stroke.color",
+                        v.widgets.noninteractive.fg_stroke.color,
+                        "ink",
+                    ),
+                    (
+                        "widgets.noninteractive.bg_stroke.color",
+                        v.widgets.noninteractive.bg_stroke.color,
+                        "separator",
+                    ),
                 ] {
                     let after = colour(roles.colour(role).unwrap());
                     if before != after {
-                        differences.push(format!("{scheme:?}/{mode:?} Visuals.{slot} -> {role}: {} -> {}", hex(before), hex(after)));
+                        differences.push(format!(
+                            "{scheme:?}/{mode:?} Visuals.{slot} -> {role}: {} -> {} (drawn {} -> {})",
+                            hex(before),
+                            hex(after),
+                            hex(v.panel_fill.blend(before)),
+                            hex(v.panel_fill.blend(after)),
+                        ));
                     }
                 }
                 for (name, widget, fill, border) in [

@@ -65,15 +65,24 @@ mod s7_preflight {
                     let after = colour(roles.colour(role).unwrap());
                     if legacy == "row_selected" {
                         before = current.colours["surface.background"].blend(before);
-                        if before.to_array().into_iter().zip(after.to_array())
-                            .all(|(a, b)| a.abs_diff(b) <= 1) {
+                        if before
+                            .to_array()
+                            .into_iter()
+                            .zip(after.to_array())
+                            .all(|(a, b)| a.abs_diff(b) <= 1)
+                        {
                             continue;
                         }
                     }
-                    // Fable: Crimson light muted #2B1312 is clamped to #321A18.
-                    if scheme == Scheme::Crimson && mode == Mode::Light && legacy == "text_dim" {
-                        assert_eq!(before.to_array(), [43, 19, 18, 255]);
-                        assert_eq!(after.to_array(), [50, 26, 24, 255]);
+                    // Named muted-to-ink clamps from #614's MUTED_CLAMPS.
+                    if mode == Mode::Light && legacy == "text_dim"
+                        && let Some((_, old, new)) = [
+                            (Scheme::Crimson, [43, 19, 18, 255], [50, 26, 24, 255]),
+                            (Scheme::Sunset, [46, 13, 0, 255], [77, 30, 4, 255]),
+                        ].into_iter().find(|(s, _, _)| *s == scheme)
+                    {
+                        assert_eq!(before.to_array(), old);
+                        assert_eq!(after.to_array(), new);
                         continue;
                     }
                     if before != after {
@@ -83,6 +92,19 @@ mod s7_preflight {
                             after.to_srgba_unmultiplied()
                         ));
                     }
+                }
+                let before = current.style.visuals.weak_text_color();
+                let after = colour(roles.colour("ink.faint").unwrap());
+                if before != after {
+                    let hex = |c: Color32| {
+                        let [r, g, b, a] = c.to_srgba_unmultiplied();
+                        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+                    };
+                    let surface = current.style.visuals.panel_fill;
+                    differences.push(format!(
+                        "{scheme:?}/{mode:?} Visuals.weak_text_color -> ink.faint: {} -> {} (drawn {} -> {})",
+                        hex(before), hex(after), hex(surface.blend(before)), hex(surface.blend(after))
+                    ));
                 }
             }
         }
