@@ -239,6 +239,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map_or(1.5, |m| m.value)
         }) as f32;
     Ok(crate::appearance::ResolvedAppearance {
+        roles,
         style,
         colours,
         body_weight,

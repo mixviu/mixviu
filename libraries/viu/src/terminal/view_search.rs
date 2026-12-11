@@ -9,18 +9,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(super) fn colors(ctx: &egui::Context) -> SearchColors {
-    let palette = toolkit::chrome::Chrome::of(ctx).palette;
-    let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
-    // Terminal cells store opaque RGB, including for schemes whose menu
-    // highlight is translucent. Measure exactly the bytes the grid paints.
-    let opaque = |c: egui::Color32| egui::Color32::from_rgb(c.r(), c.g(), c.b());
-    let background = opaque(palette.menu_highlight);
+    let roles = crate::appearance::roles(ctx);
+    let rgb = |name| {
+        let [r, g, b, _] = roles.colour(name).expect("terminal semantic role").to_srgba8();
+        [r, g, b]
+    };
     SearchColors {
-        foreground: rgb(toolkit::style::readable_on(
-            background,
-            opaque(palette.menu_highlight_text),
-        )),
-        background: rgb(background),
+        foreground: rgb("highlight.ink"),
+        background: rgb("highlight"),
     }
 }
 
@@ -164,34 +160,26 @@ mod tests {
         background: [80, 90, 100],
     };
 
+
     #[test]
-    fn studio_search_uses_a_readable_theme_pair_in_dark_and_light_modes() {
-        let luminance = |rgb: [u8; 3]| {
-            let channels = rgb.map(|v| {
-                let v = v as f64 / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            });
-            0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
-        };
-        for mode in ["dark", "light"] {
-            let ctx = egui::Context::default();
-            let appearance =
-                crate::appearance::resolve(&json!({"scheme":"studio","mode":mode})).unwrap();
-            crate::appearance::install_style(
-                &ctx,
-                &json!({"scheme":"studio","mode":mode}),
-                appearance,
-            );
-            let colors = colors(&ctx);
-            let foreground = luminance(colors.foreground);
-            let background = luminance(colors.background);
-            let contrast =
-                (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
-            assert!(contrast >= 4.5, "{mode}: {colors:?} contrast={contrast}");
+    fn s7_search_roles_preserve_the_drawn_highlight_in_all_twelve_contexts() {
+        let before: Value = serde_json::from_str(include_str!("../../../toolkit/src/s7_house_colours.json")).unwrap();
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let description = json!({"scheme":scheme.name(), "mode":mode.name(), "style":"adwaita"});
+                let ctx = egui::Context::default();
+                let appearance = crate::appearance::resolve(&description).unwrap();
+                crate::appearance::install_style(&ctx, &description, appearance);
+                let key = format!("viu/{}/{}", scheme.name(), mode.name());
+                let rgb = |name| {
+                    let values = before[&key][name].as_array().unwrap();
+                    [values[0].as_u64().unwrap() as u8, values[1].as_u64().unwrap() as u8, values[2].as_u64().unwrap() as u8]
+                };
+                let expected = SearchColors {foreground: rgb("palette.menu_highlight_text"), background: rgb("palette.menu_highlight")};
+                assert_eq!(colors(&ctx), expected, "{key} scene installation");
+                crate::appearance::install_theme(&ctx, &toolkit::Theme::for_context(design::DesignContext {scheme, mode, style: Some(design::Style::Adwaita), ..Default::default()})).unwrap();
+                assert_eq!(colors(&ctx), expected, "{key} toolkit installation");
+            }
         }
     }
 
