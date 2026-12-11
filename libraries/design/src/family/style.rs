@@ -1315,6 +1315,19 @@ mod tests {
         }
     }
 
+    fn house() -> ResolvedStyle {
+        ResolvedStyle {
+            scroll_bars: ScrollBars::Solid,
+            scroll_handle_alpha_rest: 0.12,
+            scroll_handle_alpha_hot: 0.22,
+            scroll_handle_alpha_active: 0.28,
+            scroll_track_alpha_rest: 0.03,
+            scroll_track_alpha_hot: 0.06,
+            scroll_track_alpha_active: 0.08,
+            ..adwaita()
+        }
+    }
+
     fn pro() -> ResolvedStyle {
         ResolvedStyle {
             body_size: 14.667,
@@ -1427,7 +1440,7 @@ mod tests {
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
                 Scheme::Adwaita | Scheme::Mixos => adwaita(),
-                _ => adwaita(),
+                _ => house(),
             };
             for mode in Mode::ALL {
                 let context = DesignContext {
@@ -1469,7 +1482,7 @@ mod tests {
                 };
                 result.candidate.dictionary().clone()
             };
-            let reference = resolve(Scheme::Adwaita);
+            let reference = resolve(Scheme::Ocean);
             let mut colours = Vec::new();
             for scheme in [
                 Scheme::Ocean,
@@ -1515,7 +1528,7 @@ mod tests {
             compile(&document.v1, Scheme::Crimson, None)
                 .unwrap()
                 .unwrap(),
-            adwaita()
+            house()
         );
     }
 
