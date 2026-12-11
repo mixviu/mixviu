@@ -19,6 +19,63 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
         blend(a.a(), b.a()),
     )
 }
+
+#[cfg(test)]
+mod s7_preflight {
+    use super::*;
+
+    #[test]
+    fn s7_role_look_equality_preflight() {
+        let mut differences = Vec::new();
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                let current = resolve(&serde_json::json!({
+                    "scheme": scheme.name(),
+                    "mode": mode.name(),
+                    "style": "adwaita",
+                }))
+                .unwrap();
+                let theme = toolkit::Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Adwaita),
+                    ..Default::default()
+                });
+                let accent = theme.accent().unwrap().to_linear();
+                let roles = design::roles::Roles::resolve_with_override(
+                    theme.dictionary(),
+                    mode,
+                    theme.contrast(),
+                    design::scale::DEFAULT_STRENGTH,
+                    accent,
+                    Some(accent),
+                )
+                .unwrap();
+                for (legacy, role) in [
+                    ("surface.background", "surface"),
+                    ("surface.foreground", "ink"),
+                    ("control.border", "border"),
+                    ("hover", "hover"),
+                    ("pressed", "pressed"),
+                    ("text_dim", "ink.muted"),
+                    ("text_faint", "ink.faint"),
+                    ("row_selected", "selected"),
+                ] {
+                    let before = current.colours[legacy];
+                    let after = colour(roles.colour(role).unwrap());
+                    if before != after {
+                        differences.push(format!(
+                            "{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {:?}",
+                            before.to_srgba_unmultiplied(),
+                            after.to_srgba_unmultiplied()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+}
 pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, String> {
     if !value.is_object() {
         return Err("design context must be an object".into());

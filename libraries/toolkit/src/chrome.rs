@@ -709,6 +709,63 @@ mod tests {
     use super::*;
     use design::{DesignContext, Scheme};
 
+    /// S7 preflight: report every sampled mismatch before changing a writer.
+    /// This deliberately fails if switching to the corresponding S2 role
+    /// would change the current house look.
+    #[test]
+    fn s7_role_look_equality_preflight() {
+        let mut differences = Vec::new();
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                let theme = Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Adwaita),
+                    ..Default::default()
+                });
+                let accent = theme.accent().unwrap().to_linear();
+                let roles = design::roles::Roles::resolve_with_override(
+                    theme.dictionary(),
+                    mode,
+                    theme.contrast(),
+                    design::scale::DEFAULT_STRENGTH,
+                    accent,
+                    Some(accent),
+                )
+                .unwrap();
+                let palette = Chrome::for_theme(&theme).palette;
+                for (legacy, role) in [
+                    ("chrome", "surface"),
+                    ("canvas", "surface"),
+                    ("card", "surface"),
+                    ("field", "surface"),
+                    ("dock", "surface"),
+                    ("tab_strip", "surface"),
+                    ("text", "ink"),
+                    ("text_dim", "ink.muted"),
+                    ("text_faint", "ink.faint"),
+                    ("hover", "hover"),
+                    ("pressed", "pressed"),
+                    ("card_border", "border"),
+                    ("field_border", "border"),
+                    ("separator", "border"),
+                    ("row_selected", "selected"),
+                ] {
+                    let before = palette.get(legacy).unwrap();
+                    let after = colour(roles.colour(role).unwrap());
+                    if before != after {
+                        differences.push(format!(
+                            "{scheme:?}/{mode:?} {legacy} -> {role}: {} -> {}",
+                            hex(before),
+                            hex(after)
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+
     fn theme(scheme: Scheme, mode: Mode) -> Theme {
         Theme::for_context(DesignContext {
             scheme,
