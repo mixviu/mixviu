@@ -267,7 +267,7 @@ impl Theme {
                     (embedded_document(), selection)
                 }
             };
-        let context = DesignContext {
+        let mut context = DesignContext {
             scheme: axis(selection.scheme.as_deref(), "scheme", Scheme::from_name)?,
             mode: axis(selection.mode.as_deref(), "mode", Mode::from_name)?,
             contrast: Contrast::default(),
@@ -285,6 +285,11 @@ impl Theme {
             accent: design::AccentChoice::Auto,
             tints: design::Tints::default(),
         };
+        // Selection files use today's embedded source; historical full
+        // documents preserve their authored axes and sealed identities.
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         let mut theme = Self::compile(&document, context)?;
         theme.decorations = axis(
             selection.decorations.as_deref(),
@@ -319,7 +324,7 @@ impl Theme {
     fn from_source_in_inner(
         identity: &str,
         source: &str,
-        context: DesignContext,
+        mut context: DesignContext,
     ) -> Result<Self, Error> {
         let document = match design::parse_design_source(SourceIdentity::new(identity), source) {
             Ok(document) => document,
@@ -330,6 +335,9 @@ impl Theme {
                 embedded_document()
             }
         };
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         Self::compile(&document, context)
     }
 
@@ -1013,6 +1021,7 @@ mod tests {
             (Decorations::Server, CaptionSide::Left)
         );
         let plain = Theme::from_source("test", "scheme: \"pro\"\n").unwrap();
+        assert_eq!(plain.scheme(), Scheme::Mono);
         assert_eq!(
             (plain.style_axis(), plain.decorations(), plain.captions()),
             (None, Decorations::Client, CaptionSide::Auto)

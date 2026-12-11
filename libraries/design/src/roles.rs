@@ -47,6 +47,16 @@ fn ink_walk(scale: &Scale, mode: Mode, contrast: Contrast, fills: &[LinearRgba])
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct SelectionDiagnostic {
+    pub code: &'static str,
+    pub mode: Mode,
+    pub contrast: Contrast,
+    pub surface_fill_ratio: f64,
+    pub hover_step_ratio: f64,
+    pub ink_ratio: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Selection {
     pub fill: Role,
     pub hover: Role,
@@ -56,6 +66,8 @@ pub struct Selection {
     pub hover_border: Role,
     pub fallback: bool,
     pub relation: &'static str,
+    /// Only custom sources without a style family may miss selection floors.
+    pub diagnostic: Option<SelectionDiagnostic>,
 }
 
 fn fill_floors(surface: LinearRgba, selected: LinearRgba) -> bool {
@@ -430,7 +442,7 @@ impl Roles {
         } else {
             fixed(LinearRgba::WHITE)
         };
-        let selected = selection(&scale, mode, contrast, over)?;
+        let selected = selection_with_policy(&scale, mode, contrast, over, d.style.is_none())?;
         // The resting desktop selection is the retained wash on the shared
         // surface. Keep S2's paired hover/ink/border solve for panel states.
         let selected_fill = if projected {
@@ -649,6 +661,16 @@ pub fn selection(
     contrast: Contrast,
     hover: LinearRgba,
 ) -> Result<Selection, &'static str> {
+    selection_with_policy(scale, mode, contrast, hover, false)
+}
+
+fn selection_with_policy(
+    scale: &Scale,
+    mode: Mode,
+    contrast: Contrast,
+    hover: LinearRgba,
+    custom_source: bool,
+) -> Result<Selection, &'static str> {
     let surface = scale.neutral[0];
     let mut solution = None;
     for index in (0..=2).rev() {
@@ -677,6 +699,35 @@ pub fn selection(
             }
         }
     }
+    // Free-form sources are outside the shipped look contract. Retain the
+    // existing three candidate pairs, choose the greatest fill separation
+    // (then hover separation), and expose the missed floors to the caller.
+    // The public strict solve and every source with a style family still fail.
+    let mut diagnostic = None;
+    if solution.is_none() && custom_source {
+        let index = (0..=2)
+            .max_by(|a, b| {
+                ratio(surface, scale.accent[*a])
+                    .total_cmp(&ratio(surface, scale.accent[*b]))
+                    .then_with(|| {
+                        ratio(scale.accent[*a], scale.accent[*a + 1])
+                            .total_cmp(&ratio(scale.accent[*b], scale.accent[*b + 1]))
+                    })
+            })
+            .expect("three selection candidates");
+        let fill = Role::at(&scale.accent, index);
+        let over = Role::at(&scale.accent, index + 1);
+        let ink = terminal(mode);
+        diagnostic = Some(SelectionDiagnostic {
+            code: "custom-selection-floor-fallback",
+            mode,
+            contrast,
+            surface_fill_ratio: ratio(surface, fill.colour),
+            hover_step_ratio: ratio(fill.colour, over.colour),
+            ink_ratio: ratio(ink.colour, fill.colour).min(ratio(ink.colour, over.colour)),
+        });
+        solution = Some((fill, over, ink, true));
+    }
     let (fill, over, ink, fallback) =
         solution.ok_or("no selection pair meets fill and ink floors")?;
     let border = (5..11)
@@ -698,6 +749,7 @@ pub fn selection(
         hover_border: if fallback { terminal(mode) } else { border },
         fallback,
         relation,
+        diagnostic,
     })
 }
 
