@@ -37,6 +37,9 @@ fn replay_601($bin, $env)
       try
         -- New entry points against the historical app/scene specimen.
         run_argv_must(["cp", "-a", $root .. "/tools/.", $fixture .. "/tools/"])
+        -- Older fixtures resolve target/debug/mix from their own source root.
+        -- Reuse this job's built output without compiling the historical tree.
+        run_argv_must(["ln", "-s", "--", $root .. "/target", $fixture .. "/target"])
         if starts_with($commit, "6eeb3b26") then
           $r = run_argv([$mix, "tools/ci.mix", "preflight"], {cwd: $fixture, env: $env, timeout: 60, max_output: 1000000})
           print($r.stdout .. $r.stderr)
