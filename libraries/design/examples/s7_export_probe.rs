@@ -100,7 +100,14 @@ fn main() {
                     println!("EXPORT_DIFF {scheme:?}/{mode:?} {old}->{new}: {before} -> {after}; exact_roles={matching:?}");
                 }
             }
-            println!("EXPORT_BEFORE {}", serde_json::to_string(&exported).unwrap());
+            println!(
+                "EXPORT_CHECKED {scheme:?}/{mode:?}: flat={} gtk={} qt={}/{}/{}",
+                exported.flat.len(),
+                exported.toolkit.gtk.len(),
+                exported.toolkit.qt.active.len(),
+                exported.toolkit.qt.inactive.len(),
+                exported.toolkit.qt.disabled.len(),
+            );
         }
     }
 }
