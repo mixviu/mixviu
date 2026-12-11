@@ -1749,7 +1749,14 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
                 ..Default::default()
             },
             |ui| {
-                assert!(!ui.style().spacing.scroll.floating, "{mode}: solid bar");
+                // Solid is egui's floating bar with its width allocated
+                // beside the content (egui paints non-floating bars opaque).
+                let scroll = &ui.style().spacing.scroll;
+                assert!(scroll.floating, "{mode}: opacities honoured");
+                assert_eq!(
+                    scroll.floating_allocated_width, scroll.bar_width,
+                    "{mode}: solid bar keeps its own column"
+                );
                 scene.show(ui, &mut Vec::new());
             },
         );
