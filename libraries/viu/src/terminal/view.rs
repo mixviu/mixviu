@@ -418,6 +418,18 @@ mod tests {
         assert!(terminal.selection_text().is_none());
         assert!(super::pointer_order_tests::read(&receiver).is_empty());
         assert!(views.surfaces["vt-1"].scroll_grab.is_none());
+        drop(terminal);
+        // A wheel event in the following frame has no new pointer move.
+        // Shift retains the existing local-scroll override of mouse reporting.
+        frame(&mut views, vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            modifiers: egui::Modifiers::SHIFT,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }]);
+        assert!(owner.lock().unwrap().display_offset() < history);
+        assert!(super::pointer_order_tests::read(&receiver).is_empty());
     }
 
     #[test]
@@ -1724,6 +1736,9 @@ impl Views {
                 }
                 if let Some(handle) = bar_owner {
                     sessions.activity();
+                    if let egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } = event {
+                        mouse.observe_position(*pos);
+                    }
                     if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
                         self.pointer_effect(
                             ui,
