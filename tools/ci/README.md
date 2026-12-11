@@ -25,8 +25,10 @@ Missing or ambiguous helpers fail; this mode never builds replacements.
 The serial capture suite runs only when changed paths select `headless`
 through `outside-consumers.conf.mix` and the workspace consumer graph.
 Unmapped paths select capture. Supply `deps/ci-capture-tests` (or one matching
-`deps/capture-*`), the testkit lock/layer/screenshot clients, and a compositor built with `backend-native,test-support`,
-either as `ci-capture-viud` or as `viud`. Its ordinary tests and the ignored
+`deps/capture-*`), the testkit lock/layer/screenshot clients, a compositor built
+with `backend-native,test-support` (`ci-capture-viud` or `viud`), and a host built
+with `viu/test-support` (`ci-capture-viu` or `viu`). The host's echo-hold fixture
+is checked before the suite. Its ordinary tests and the ignored
 `review_`, `placement_` and `moved_window_clip` filters run serially, as in
 `all`. `--base REF` also controls this selection; `--base HEAD` selects no
 capture. The final line reports total, without-capture and capture times.

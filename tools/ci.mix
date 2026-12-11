@@ -164,7 +164,7 @@ end
 fn stage_capture($mix, $test_env, $bin = nil)
   if $bin != nil then
     $viud = if is_file($bin .. "/ci-capture-viud") then $bin .. "/ci-capture-viud" else $bin .. "/viud" end
-    $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: $viud, MIX_TEST_VIU_EXE: $bin .. "/viu"})
+    $capture_env = merge($test_env, {MIX_TEST_VIUD_EXE: $viud, MIX_TEST_VIU_EXE: capture_viu($bin)})
     for $exe in prebuilt_captures($bin)
       run_step([$exe, "--test-threads=1"], $capture_env)
       for $filter in ["review_", "placement_", "moved_window_clip"]
@@ -255,6 +255,9 @@ fn stage_mix($mix)
     if $capture then $_captures = prebuilt_captures($bin) end
   elif $capture then
     run_step(["cargo", "build", "--locked", "-p", "testkit", "--bins"])
+    -- The full Rust pool enables this fixture through viu's dev dependency.
+    -- The Mix tier must provision it explicitly before the live panel tests.
+    run_step(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support"])
   end
   $abs = realpath($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs,
@@ -315,6 +318,7 @@ fn require_test_harness($exe, $markers)
 end
 
 fn prebuilt_captures($bin)
+  $_viu = capture_viu($bin)
   for $name in ["testkit-lock-client", "testkit-layer-client", "testkit-screenshot"]
     if not is_file($bin .. "/" .. $name) or not access($bin .. "/" .. $name, "x") then raise("ENGINES", "selected capture needs " .. $bin .. "/" .. $name) end
   end
@@ -331,6 +335,13 @@ fn prebuilt_captures($bin)
   if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "/deps; provision deps/ci-capture-tests") end
   require_test_harness($found[0], ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
   return sort($found)
+end
+
+fn capture_viu($bin)
+  $exe = if is_file($bin .. "/ci-capture-viu") then $bin .. "/ci-capture-viu" else $bin .. "/viu" end
+  $r = run_argv(["grep", "-a", "-F", "-q", "viu: fixture holds echo", $exe], {timeout: 5})
+  if not $r.ok then raise("ENGINES", $exe .. ": selected capture needs viu built with --features test-support") end
+  return $exe
 end
 
 fn stage_app_mix($mix, $bin, $test_env)
