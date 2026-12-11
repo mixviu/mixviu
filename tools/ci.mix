@@ -253,6 +253,8 @@ fn stage_mix($mix)
     $_app = prebuilt_test($bin, "ci-app-mix-tests", "app_mix-*", "every_app_mix_test_runs_with_real_host_bindings")
     $_paths = prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults")
     if $capture then $_captures = prebuilt_captures($bin) end
+  elif $capture then
+    run_step(["cargo", "build", "--locked", "-p", "testkit", "--bins"])
   end
   $abs = realpath($mix)
   $test_env = {MIX_TEST_E2E_EXE: $abs, MIX_TEST_MIX_EXE: $abs,
@@ -313,15 +315,20 @@ fn require_test_harness($exe, $markers)
 end
 
 fn prebuilt_captures($bin)
-  if is_file($bin .. "/ci-capture-tests") then
-    require_test_harness($bin .. "/ci-capture-tests", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
-    return [$bin .. "/ci-capture-tests"]
+  for $name in ["testkit-lock-client", "testkit-layer-client", "testkit-screenshot"]
+    if not is_file($bin .. "/" .. $name) or not access($bin .. "/" .. $name, "x") then raise("ENGINES", "selected capture needs " .. $bin .. "/" .. $name) end
+  end
+  -- The retained capture harness resolves sibling clients via ../. Keep the
+  -- same deps/ layout Cargo gives it, including when engines are installed.
+  if is_file($bin .. "/deps/ci-capture-tests") then
+    require_test_harness($bin .. "/deps/ci-capture-tests", ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
+    return [$bin .. "/deps/ci-capture-tests"]
   end
   $found = []
   for $exe in glob($bin .. "/deps/capture-*")
     if is_file($exe) and access($exe, "x") then push($found, $exe) end
   end
-  if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "; provision ci-capture-tests") end
+  if len($found) != 1 then raise("ENGINES", "selected headless needs one prebuilt capture harness in " .. $bin .. "/deps; provision deps/ci-capture-tests") end
   require_test_harness($found[0], ["capture_admission_native_and_tcp: test", "panel_snapshot::"])
   return sort($found)
 end
@@ -332,7 +339,14 @@ fn stage_app_mix($mix, $bin, $test_env)
   else
     build_test_exe(["-p", "lib-viu", "--test", "app_mix"], "app_mix")
   end
-  run_step([$exe, "--exact", "every_app_mix_test_runs_with_real_host_bindings", "--nocapture"], $test_env)
+  -- Supply paths from this checkout rather than the helper's compiled-in
+  -- workspace. Each script still uses the original Rust run_script setup.
+  $cases = sort(glob("apps/*/*-test.mix"))
+  if len($cases) == 0 then raise("APP_MIX", "no apps/*/*-test.mix scripts in this checkout") end
+  for $case in $cases
+    print("app Mix: " .. $case)
+    run_step([$exe, "--exact", "every_app_mix_test_runs_with_real_host_bindings", "--nocapture"], merge($test_env, {MIX_TEST_VIU_APP_SCRIPT: realpath($case)}))
+  end
 end
 
 fn build_test_exe($selection, $name)
