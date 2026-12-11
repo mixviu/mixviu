@@ -124,7 +124,7 @@ fn floor(colour: SrgbColour, backgrounds: &[SrgbColour], minimum: f64) -> SrgbCo
         .expect("a neutral ramp reaches its contrast floor")
 }
 
-pub(crate) fn is_projected(dictionary: &ResolvedDictionary) -> bool {
+pub fn is_projected(dictionary: &ResolvedDictionary) -> bool {
     // This primitive is emitted only by the live compiler, never persisted.
     dictionary
         .colours
