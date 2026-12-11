@@ -1456,8 +1456,8 @@ citizen: c
 ```mix
 root: {{widget: "column", children: ["pane"]}}
 pane: {{widget: "column", scroll: true, width: 120, height: {height}, shrink: 0, children: ["first", "last"]}}
-first: {{widget: "row", height: 80, width: 120, shrink: 0, background: "#123456", on_click: "first", children: ["label"]}}
-label: {{widget: "text", text: "First", width: 120, height: 80}}
+first: {{widget: "row", height: 80, width: 120, shrink: 0, align: "end", background: "#123456", on_click: "first", children: ["label"]}}
+label: {{widget: "text", text: "First", width: 120, height: 20}}
 last: {{widget: "row", height: 80, width: 120, shrink: 0, background: "#654321", on_click: "last", children: []}}
 ```
 "##
@@ -1502,7 +1502,7 @@ fn a_scrolling_column_clamps_and_clips_its_descendants() {
             _ => None,
         })
         .expect("nested text paints with its section");
-    assert!(label.0.y < pane.top());
+    assert!(label.0.y >= pane.top() && label.0.y < pane.top() + 20.0);
     assert_eq!(label.1, pane);
 
     // The last section extends below the viewport but cannot take a click there.
@@ -1616,6 +1616,7 @@ tail: {{widget: "row", height: 120, shrink: 0, children: []}}
                     delta: egui::vec2(0.0, -20.0),
                     modifiers: egui::Modifiers::NONE,
                     source: egui::MouseWheelSource::Wheel,
+                    phase: egui::TouchPhase::Move,
                 },
             ],
             ..Default::default()
