@@ -394,7 +394,8 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     if ratio < 4.5 {
                         failures.push(format!(
                             "{scheme:?}/{mode:?} {surface} {:?} {ink} {:?}: {ratio:.9} < 4.5",
-                            bg.to_array(), fg.to_array()
+                            bg.to_array(),
+                            fg.to_array()
                         ));
                     }
                 }
