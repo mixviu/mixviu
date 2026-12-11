@@ -144,8 +144,18 @@ fn check($mix, $base = nil)
   end
   $r = run_argv([$mix, "tools/ci.mix", "env-registry"], {timeout: 30, max_output: 1000000})
   if not outcome("etc/env.conf.mix env-registry", $r) then $ok = false end
-  if not changed_lint($mix, $ref, $files) then $ok = false end
-  if not outcome("share/scenes/install.mix staged require", scene_smoke($mix)) then $ok = false end
+  try
+    if not changed_lint($mix, $ref, $files) then $ok = false end
+  catch $message
+    print("preflight changed .mix lint: FAIL " .. replace($message, "\n", " | "))
+    $ok = false
+  end
+  try
+    if not outcome("share/scenes/install.mix staged require", scene_smoke($mix)) then $ok = false end
+  catch $message
+    print("preflight share/scenes/install.mix staged require: FAIL " .. replace($message, "\n", " | "))
+    $ok = false
+  end
   print("preflight: " .. ($ok ? "PASS" : "FAIL") .. " in " .. round(monotonic() - $started, 3) .. "s")
   return $ok
 end

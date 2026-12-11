@@ -745,14 +745,14 @@ fn paths_test_exe()
 end
 
 fn stage_smoke($bin = nil)
-  if $bin != nil then
-    stage_prebuilt_smoke($bin)
-    return
-  end
   $dir = "target/stage-smoke"
-  $exe = paths_test_exe()
+  $exe = if $bin != nil and $engines != nil then
+    prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults")
+  else
+    paths_test_exe()
+  end
   try
-    $s = stage_install($dir)
+    $s = if $bin == nil then stage_install($dir) else stage_prebuilt_install($bin, $dir) end
     run_argv_must(["cp", "--", $exe, $s.prefix .. "/bin/paths-smoke"])
     $test = "env_tests::staged_install_resolves_installed_defaults"
     $r = run_argv([$s.prefix .. "/bin/paths-smoke", "--exact", $test], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $s.commit}, timeout: 300})
@@ -767,27 +767,18 @@ fn stage_smoke($bin = nil)
   end
 end
 
-fn stage_prebuilt_smoke($bin)
-  $exe = if $engines != nil then prebuilt_test($bin, "ci-paths-tests", "paths-*", "env_tests::staged_install_resolves_installed_defaults") else paths_test_exe() end
-  $dir = "target/stage-smoke"
+fn stage_prebuilt_install($bin, $dir)
   $prefix = stage_dir($dir)
   if exists($prefix) then raise("STAGE_SMOKE", "stage already exists: " .. $dir) end
   mkdir($prefix .. "/bin", {parents: true})
   write_file($prefix .. "/.mix-stage", "")
-  try
-    for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
-      run_argv_must(["cp", "--", $bin .. "/" .. $name, $prefix .. "/bin/" .. $name])
-    end
-    $commit = json_parse(run_argv_must([$prefix .. "/bin/mix", "--version", "--json"], {clear_env: true})).git_sha_full
-    require("env_mx.mix").write($prefix .. "/env.mx", "etc/env.conf.mix", $commit)
-    run_argv_must(["cp", "--", $exe, $prefix .. "/bin/paths-smoke"])
-    $r = run_argv([$prefix .. "/bin/paths-smoke", "--exact", "env_tests::staged_install_resolves_installed_defaults"], {clear_env: true, env: {MIX_TEST_PATH_CACHE: "staged:" .. $commit}, timeout: 30})
-    print($r.stdout .. $r.stderr)
-    if not $r.ok or not contains($r.stdout, "test result: ok. 1 passed") then raise("STAGE_SMOKE", "staged binary did not resolve installed defaults") end
-    print("stage-smoke: staged binary resolved its installed defaults")
-  finally
-    remove_dir($prefix)
+  for $name in ["mix", "mixd", "viu", "viud", "noded", "settingsd"]
+    run_argv_must(["cp", "--", $bin .. "/" .. $name, $prefix .. "/bin/" .. $name])
   end
+  $commit = json_parse(run_argv_must([$prefix .. "/bin/mix", "--version", "--json"], {clear_env: true})).git_sha_full
+  if type($commit) != "string" or not re_match($commit, "^[0-9a-f]{40}$") then raise("STAGE_SMOKE", "staged mix has no full commit stamp") end
+  require("env_mx.mix").write($prefix .. "/env.mx", "etc/env.conf.mix", $commit)
+  return {prefix: $prefix, commit: $commit}
 end
 
 if $stage == "mix" then
