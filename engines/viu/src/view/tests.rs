@@ -1723,6 +1723,51 @@ fn scroll_overflow_below_one_logical_pixel_fits() {
 }
 
 #[test]
+fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
+    for mode in ["light", "dark"] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.mode = mode.into();
+        let snapshot = crate::appearance::snapshot_of(desktop);
+        let profile = settings::view::Profile::read(&snapshot).unwrap();
+        assert!(profile.appearance.source.is_none());
+        assert_eq!(profile.appearance.form, "mixviu");
+        assert_eq!(snapshot.effective["desktop"].scheme, "mono");
+        let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
+        let tokens = look.theme.style();
+        assert_eq!(tokens.scroll_bars, design::family::style::ScrollBars::Solid);
+        assert_eq!(tokens.scroll_handle_alpha_rest, 0.12);
+        assert_eq!(tokens.scroll_track_alpha_rest, 0.03);
+        let mut scene = SceneUi::with_look(
+            content(&scroll_column_source(100.0), None, false),
+            look,
+        );
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::PointerGone],
+                ..Default::default()
+            },
+            |ui| scene.show(ui, &mut Vec::new()),
+        );
+        assert!(scene.layout.lists["pane"].max_scroll() > 0.0);
+        assert!(!ctx.style().spacing.scroll.floating, "{mode}: solid bar");
+        let ink = colour(scene.palette().base.foreground);
+        for alpha in [0.12, 0.03] {
+            let expected = ink.gamma_multiply(alpha);
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+                if r.fill == expected && r.rect.width() == scene.theme().style().scroll_width as f32
+                    && r.corner_radius == egui::CornerRadius::ZERO)),
+                "{mode}: quiet square bar at rest, alpha={alpha}");
+        }
+        let old_handle = ink.gamma_multiply(0.6);
+        assert!(!output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r)
+            if r.fill == old_handle && r.rect.width() == scene.theme().style().scroll_width as f32)));
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn scene_scroll_bars_follow_design_tokens_in_both_styles_and_all_states() {
     use design::StyleValueSource::{Name, Number};
     for mode in ["solid", "thin"] {

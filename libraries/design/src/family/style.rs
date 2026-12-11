@@ -1311,12 +1311,6 @@ mod tests {
         ResolvedStyle {
             field_radius: 6,
             radius: 9,
-            ..studio()
-        }
-    }
-
-    fn house() -> ResolvedStyle {
-        ResolvedStyle {
             scroll_bars: ScrollBars::Solid,
             scroll_handle_alpha_rest: 0.12,
             scroll_handle_alpha_hot: 0.22,
@@ -1324,8 +1318,12 @@ mod tests {
             scroll_track_alpha_rest: 0.03,
             scroll_track_alpha_hot: 0.06,
             scroll_track_alpha_active: 0.08,
-            ..adwaita()
+            ..studio()
         }
+    }
+
+    fn house() -> ResolvedStyle {
+        adwaita()
     }
 
     fn pro() -> ResolvedStyle {
