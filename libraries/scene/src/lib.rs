@@ -82,7 +82,6 @@ pub const ALL_CODES: &[&str] = &[
     "binding-eval",
     "binding-type",
     "model-path",
-    "length-token",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
