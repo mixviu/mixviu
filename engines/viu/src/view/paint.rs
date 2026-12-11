@@ -274,7 +274,12 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let mut bars = std::collections::BTreeMap::new();
     for item in &placed {
         let id = item.scroll_id();
-        let Some(area) = scene.layout.lists.get(id).filter(|area| area.max_scroll() > 0.0) else {
+        let Some(area) = scene
+            .layout
+            .lists
+            .get(id)
+            .filter(|area| area.max_scroll() > 0.0)
+        else {
             continue;
         };
         let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
@@ -285,26 +290,54 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
         let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
         let response_id = Id::unique(("scene-scroll", id));
-        let response = ui.interact(hot_rect.intersect(clip), response_id, Sense::click_and_drag());
+        let response = ui.interact(
+            hot_rect.intersect(clip),
+            response_id,
+            Sense::click_and_drag(),
+        );
         let active = response.is_pointer_button_down_on();
         let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-        let mut bar = scroll_bar(rect, area.content_height, *offset, &scroll_style, (hot, active), ink);
+        let mut bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
         if response.drag_started() {
-            ui.ctx().data_mut(|data| data.insert_temp(response_id, *offset));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(response_id, *offset));
         }
         if response.dragged() {
-            let from = ui.ctx().data(|data| data.get_temp::<f32>(response_id)).unwrap_or(*offset);
+            let from = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(response_id))
+                .unwrap_or(*offset);
             let travel = rect.height() - bar.thumb.height();
             if travel > 0.0 {
-                *offset = (from + response.drag_delta().y * area.max_scroll() / travel).clamp(0.0, area.max_scroll());
+                *offset = (from + response.drag_delta().y * area.max_scroll() / travel)
+                    .clamp(0.0, area.max_scroll());
             }
-        } else if response.clicked() && let Some(at) = response.interact_pointer_pos() && !bar.thumb.contains(at) {
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && !bar.thumb.contains(at)
+        {
             let travel = rect.height() - bar.thumb.height();
             if travel > 0.0 {
-                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll() / travel).clamp(0.0, area.max_scroll());
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
+                    / travel)
+                    .clamp(0.0, area.max_scroll());
             }
         }
-        bar = scroll_bar(rect, area.content_height, *offset, &scroll_style, (hot, active), ink);
+        bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
         bars.insert(id.to_owned(), bar);
     }
     let styles = scene.text_styles();
@@ -849,7 +882,10 @@ pub(super) struct ScrollBar {
 
 fn scroll_track(rect: Rect, width: f32, margin: f32) -> Rect {
     let right = (rect.right() - margin).max(rect.left());
-    Rect::from_min_max(pos2((right - width).max(rect.left()), rect.top()), pos2(right, rect.bottom()))
+    Rect::from_min_max(
+        pos2((right - width).max(rect.left()), rect.top()),
+        pos2(right, rect.bottom()),
+    )
 }
 
 /// Scene bars use the same resolved scroll style as egui widgets.
@@ -861,17 +897,28 @@ pub(super) fn scroll_bar(
     (hot, active): (bool, bool),
     ink: Color32,
 ) -> ScrollBar {
-    let width = if style.floating && !hot && !active { style.floating_width } else { style.bar_width };
+    let width = if style.floating && !hot && !active {
+        style.floating_width
+    } else {
+        style.bar_width
+    };
     let track = scroll_track(rect, width, style.bar_outer_margin);
     let length = (rect.height() * rect.height() / content_height)
         .clamp(style.handle_min_length.min(rect.height()), rect.height());
-    let start = (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
+    let start =
+        (offset / (content_height - rect.height())).clamp(0.0, 1.0) * (rect.height() - length);
     let (handle, background) = if active {
         (style.active_handle_opacity, style.active_background_opacity)
     } else if hot {
-        (style.interact_handle_opacity, style.interact_background_opacity)
+        (
+            style.interact_handle_opacity,
+            style.interact_background_opacity,
+        )
     } else {
-        (style.dormant_handle_opacity, style.dormant_background_opacity)
+        (
+            style.dormant_handle_opacity,
+            style.dormant_background_opacity,
+        )
     };
     ScrollBar {
         track,

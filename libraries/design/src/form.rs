@@ -36,8 +36,15 @@ mod tests {
     #[test]
     fn house_scroll_bars_are_solid_and_quiet_at_rest() {
         let theme = crate::DesignContext::default();
-        let source = crate::parse_design_source(crate::SourceIdentity::new("embedded"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
-        let crate::DesignCompileResult::Success(compiled) = crate::compile_design(&source, theme) else { panic!("embedded design compiles") };
+        let source = crate::parse_design_source(
+            crate::SourceIdentity::new("embedded"),
+            crate::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        let crate::DesignCompileResult::Success(compiled) = crate::compile_design(&source, theme)
+        else {
+            panic!("embedded design compiles")
+        };
         let style = compiled.candidate.dictionary().style.unwrap();
         assert_eq!(style.scroll_bars, crate::family::style::ScrollBars::Solid);
         assert!(style.scroll_handle_alpha_rest > 0.0 && style.scroll_handle_alpha_rest <= 0.2);
