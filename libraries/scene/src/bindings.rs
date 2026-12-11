@@ -575,6 +575,7 @@ pub(crate) fn coerce_port(
         (port.ty, value),
         ("string", JsonValue::String(_))
             | ("number", JsonValue::Number(_))
+            | ("number|string", JsonValue::Number(_) | JsonValue::String(_))
             | ("bool", JsonValue::Bool(_))
             | ("list", JsonValue::Array(_))
             | ("object", JsonValue::Object(_))
