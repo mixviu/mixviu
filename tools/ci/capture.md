@@ -28,11 +28,12 @@ the fixture, shard, exit status and elapsed milliseconds; a failure does not
 hide the remaining fixture results. Missing render hardware fails the lane.
 
 Assignment uses longest measured fixture first, with lexical name ties and
-lowest shard index ties. The committed `capture_durations.mix` snapshot is
-shared by every worker; unknown fixtures receive a 1000 ms weight. Update
+lowest shard index ties. The entire committed `capture_durations.mix` snapshot
+is shared by every worker; unknown fixtures use a stable name hash. Update
 that snapshot deliberately from a serial run's `CAPTURE_FIXTURE` records.
-Changing N, the inventory or the snapshot can change membership; worker-local
-timings never change it.
+Changing N or deliberately updating the snapshot can change membership.
+Adding or removing live fixtures leaves other names in their existing shards;
+worker-local timings never change membership.
 
 The original serialisation is a process-wide mutex in `capture.rs`: recorder
 queue and render-node measurements require bounded contention. Each shard

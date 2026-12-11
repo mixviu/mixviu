@@ -1,4 +1,4 @@
--- Frozen serial measurements; unknown fixtures receive a 1000 ms weight.
+-- Frozen serial measurements; unknown fixtures use a stable name hash.
 -- Update deliberately from CAPTURE_FIXTURE duration_ms records, never from a
 -- worker's ambient history: all workers must use the same snapshot.
 $milliseconds = {}
