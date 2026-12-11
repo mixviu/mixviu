@@ -1724,13 +1724,15 @@ fn scroll_overflow_below_one_logical_pixel_fits() {
 
 #[test]
 fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
+    use settings::view::{Appearance, View};
+
     for mode in ["light", "dark"] {
         let mut desktop = settings::Desktop::default();
         desktop.appearance.mode = mode.into();
         let snapshot = crate::appearance::snapshot_of(desktop);
-        let profile = settings::view::Profile::read(&snapshot).unwrap();
-        assert!(profile.appearance.source.is_none());
-        assert_eq!(profile.appearance.form, "mixviu");
+        let appearance = Appearance::of(&snapshot.values);
+        assert!(appearance.source.is_none());
+        assert_eq!(appearance.form, "mixviu");
         assert_eq!(snapshot.effective["desktop"].scheme, "mono");
         let look = Arc::new(crate::appearance::build(&snapshot).unwrap());
         let tokens = look.theme.style();
@@ -1746,10 +1748,12 @@ fn desk_snapshot_scroll_bars_are_solid_and_quiet_at_rest() {
                 events: vec![egui::Event::PointerGone],
                 ..Default::default()
             },
-            |ui| scene.show(ui, &mut Vec::new()),
+            |ui| {
+                assert!(!ui.style().spacing.scroll.floating, "{mode}: solid bar");
+                scene.show(ui, &mut Vec::new());
+            },
         );
         assert!(scene.layout.lists["pane"].max_scroll() > 0.0);
-        assert!(!ctx.style().spacing.scroll.floating, "{mode}: solid bar");
         let ink = colour(scene.palette().base.foreground);
         for alpha in [0.12, 0.03] {
             let expected = ink.gamma_multiply(alpha);
