@@ -87,6 +87,11 @@ const BEFORE_610_SOURCE_DIGEST: &str =
     "b249849a13301f12361c61c28f086368a407f4e5034508fc8e6c063ddb6f3523";
 const SHIPPED_SOURCE_DIGEST: &str =
     "e306f9f2345e350a319c19c6fa3cbebdaaea2b3b6aae38e14e58effe805a22ad";
+// Freeze #610's authored layout before S8a moves retired styles into
+// compatibility data. Its historical delta proof remains unchanged.
+const AFTER_610_SOURCE: &str = include_str!("fixtures/2026-12-12-before-s8a.theme.conf.mix");
+const S8A_SOURCE_DIGEST: &str =
+    "2f418c18f1a60d00564357a669922a08432b686258b763f1ee7c74160c05d330";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -343,11 +348,11 @@ fn shipped_default_bytes_match_the_term_470_pins() {
 fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
     assert_eq!(source_digest(BEFORE_610_SOURCE), BEFORE_610_SOURCE_DIGEST);
     assert_eq!(
-        source_digest(EMBEDDED_DEFAULT_SOURCE),
+        source_digest(AFTER_610_SOURCE),
         SHIPPED_SOURCE_DIGEST
     );
     let before: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
-    let mut after: serde_json::Value = strict::from_str(EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let mut after: serde_json::Value = strict::from_str(AFTER_610_SOURCE).unwrap();
     let path = "/design/v1/families/style/styles/adwaita";
     for (token, old, new) in [
         ("scroll_handle_alpha_rest", 0.6, 0.12),
@@ -372,7 +377,7 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
         design::parse_design_source(design::SourceIdentity::new("scroll-610"), source).unwrap()
     };
     let before = document(BEFORE_610_SOURCE);
-    let after = document(EMBEDDED_DEFAULT_SOURCE);
+    let after = document(AFTER_610_SOURCE);
     for scheme in design::Scheme::ALL {
         for mode in design::Mode::ALL {
             // None covers each scheme's binding; Some covers the explicit
@@ -429,7 +434,7 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
 
 #[test]
 fn shipped_default_bytes_match_the_quiet_scroll_pins() {
-    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    let mut snapshot = snapshot_with_source(AFTER_610_SOURCE);
     assert_eq!(
         (
             snapshot.source_digest.clone(),
@@ -450,6 +455,32 @@ fn shipped_default_bytes_match_the_quiet_scroll_pins() {
         effective.design.source = BEFORE_610_SOURCE_DIGEST.into();
     }
     snapshot.source_digest = BEFORE_610_SOURCE_DIGEST.into();
+    assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
+}
+
+#[test]
+fn s8a_changes_only_the_shipped_source_identity() {
+    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    assert_eq!(
+        (
+            snapshot.source_digest.clone(),
+            digest(&snapshot.effective).unwrap(),
+            digest(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot).unwrap().len(),
+        ),
+        (
+            S8A_SOURCE_DIGEST.into(),
+            "d8cab85b91804bb1d23af3830dd4990ec56854ae593af0737730bdb60388aa61".into(),
+            "856f60423490f88685410756958c36be3bb7704f82d25f7bb18a3397d5231460".into(),
+            SNAPSHOT_JSON_LEN_PINNED,
+        )
+    );
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, S8A_SOURCE_DIGEST);
+        effective.design.source = SHIPPED_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = SHIPPED_SOURCE_DIGEST.into();
+    let before = snapshot_with_source(AFTER_610_SOURCE);
     assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
 }
 
