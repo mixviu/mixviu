@@ -157,48 +157,6 @@
             "separator": true
           },
           {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.pro",
-            "label": "Pro",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.studio",
-            "label": "Studio",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.classic",
-            "label": "Classic",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.breeze",
-            "label": "Breeze",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.adwaita",
-            "label": "Adwaita",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.theme.mixos",
-            "label": "MixViu",
-            "shortcut": null
-          },
-          {
             "separator": true
           },
           {
@@ -234,62 +192,6 @@
           },
           {
             "separator": true
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.own",
-            "label": "Scheme's own style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.plain",
-            "label": "Plain style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.pro",
-            "label": "Pro style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.studio",
-            "label": "Studio style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.classic",
-            "label": "Classic style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.breeze",
-            "label": "Breeze style",
-            "shortcut": null
-          },
-          {
-            "checked": false,
-            "enabled": true,
-            "id": "view.style.adwaita",
-            "label": "Adwaita style",
-            "shortcut": null
-          },
-          {
-            "checked": true,
-            "enabled": true,
-            "id": "view.style.session",
-            "label": "Session style",
-            "shortcut": null
           },
           {
             "separator": true
