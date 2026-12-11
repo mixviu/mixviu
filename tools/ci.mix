@@ -232,7 +232,7 @@ fn stage_scenes_smoke()
     end
     $bad = []
     for $lib in $libs
-      $r = run_argv([$self, "-c", "$m = require(" .. json_encode($lib) .. ")"], {timeout: 60, stderr: "stdout"})
+      $r = run_argv([$self, "-c", '$m = require(' .. json_encode($lib) .. ')'], {timeout: 60, stderr: "stdout"})
       if $r.exit_code != 0 then push($bad, basename($lib) .. ": " .. trim(split(trim($r.stdout), "\n")[-1] ?? "")) end
     end
     if len($bad) > 0 then
