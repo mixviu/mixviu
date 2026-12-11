@@ -556,14 +556,16 @@ impl Roles {
         ];
         let mut status_fallbacks = Vec::new();
         for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
-            // The projected desktop keeps the toolkit's shipped status ink.
-            // Its contract is text on the shared surface, not the panel's
-            // independent multi-surface hue walk.
+            // Keep today's status ink wherever it passes on both shared
+            // surfaces. Otherwise take the first quantised 1/100 gamma step
+            // towards body ink that meets the text floor (S7 round 3).
             if projected && name != "success" {
-                let colour = chrome_colour(name)?;
-                if ratio(colour, surface) < 4.5 {
-                    return Err("retained desktop status ink fails its surface floor");
-                }
+                let today = chrome_colour(name)?;
+                let floor = if high { 7.0 } else { 4.5 };
+                let colour = (0..=100)
+                    .map(|step| gamma(today, ink.colour, step as f32 / 100.0))
+                    .find(|colour| [surface, over].iter().all(|bg| ratio(*colour, *bg) >= floor))
+                    .ok_or("retained desktop status ink cannot meet both surface floors")?;
                 values.insert(name, fixed(colour));
                 continue;
             }

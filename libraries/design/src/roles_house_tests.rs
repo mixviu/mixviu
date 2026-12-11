@@ -3,6 +3,34 @@
 use super::*;
 use crate::{DesignCompileResult, DesignContext, Scheme, SourceIdentity, Style};
 
+#[test]
+fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
+    let doc = crate::parse_design_source(SourceIdentity::new("s7-status-floor"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    for scheme in Scheme::REVISION_ONE {
+        for mode in Mode::ALL {
+            for contrast in Contrast::ALL {
+                let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(&doc, DesignContext { scheme, mode, contrast, ..Default::default() }) else { panic!("compile {scheme:?}/{mode:?}/{contrast:?}") };
+                let d = compiled.candidate.dictionary();
+                let accent = crate::resolved_accent_of(d).unwrap().to_linear();
+                let roles = Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent).unwrap();
+                let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                for name in ["warning", "danger"] {
+                    let today = d.chrome.as_ref().unwrap().get(name).unwrap();
+                    let passes = |c| ["surface", "hover"].iter().all(|bg| ratio(c, roles.colour(bg).unwrap()) >= floor);
+                    let expected = (0..=100).map(|step| gamma(today, roles.colour("ink").unwrap(), step as f32 / 100.0)).find(|c| passes(*c)).unwrap();
+                    let actual = roles.colour(name).unwrap();
+                    assert_eq!(actual.to_srgba8(), expected.to_srgba8());
+                    assert!(passes(actual));
+                    if passes(today) { assert_eq!(actual.to_srgba8(), today.to_srgba8()); }
+                    if contrast == Contrast::Normal && actual.to_srgba8() != today.to_srgba8() {
+                        println!("STATUS {scheme:?}/{mode:?}/{name}: {:?} -> {:?}", today.to_srgba8(), actual.to_srgba8());
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Columns: text_dim, text_faint, hover, pressed, card_border, field_border,
 // separator, row_selected. The selection column is a translucent wash;
 // equality is checked after compositing it on the shared surface.
