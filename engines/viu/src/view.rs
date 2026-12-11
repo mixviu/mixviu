@@ -295,14 +295,24 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The rows a vertical list shows before it scrolls: Quoin's
-/// `min(rows, max_rows (8)).max(1) * (row_height + gap)`.
+/// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
-    let shown = rows(node)
-        .len()
-        .min(number(node, "max_rows").unwrap_or(8.0) as usize)
-        .max(1);
-    shown as f32 * (number(node, "row_height").unwrap_or(24.0) + number(node, "gap").unwrap_or(0.0))
+    let count = rows(node).len();
+    let shown = if list_scrolls(node) {
+        count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
+    } else {
+        count
+    };
+    shown as f32 * number(node, "row_height").unwrap_or(24.0)
+        + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+}
+
+/// Lists scroll by default; an explicit false expands them into their parent.
+fn list_scrolls(node: &Node) -> bool {
+    node.ports
+        .get("scroll")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
 }
 
 /// Where a node's ports are read from: the document, or one list row's
@@ -566,6 +576,7 @@ impl SceneUi {
     }
 
     /// How far list `list` is scrolled.
+    #[cfg(test)]
     pub(crate) fn scrolled(&self, list: &str) -> f32 {
         self.scroll.get(list).copied().unwrap_or(0.0)
     }

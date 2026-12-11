@@ -12,6 +12,11 @@ fn rejected_pattern($callback)
   end
   return false
 end
+-- A large literal is one masked token, not a character-by-character call walk.
+$long_call = 'glob("' .. repeat("é😀()", 16000) .. '", glob("inner_test.mix"))'
+verify(deep_eq($u.code_calls($long_call, "glob"), [$long_call, 'glob("inner_test.mix")']), "long Unicode call preserves nested call order and quoted parentheses")
+verify(rejected_pattern(fn() = $u.code_calls('glob("x_test.mix"', "glob")), "unclosed real call still fails closed")
+verify(len($u.code_calls('$glob("x_test.mix"', "glob")) == 0, "unclosed variable call stays outside the bare-call contract")
 $path = "spec/tests/one_test.mix"
 $files = [$path, "spec/tests/two_test.mix", "spec/Cargo.toml"]
 $entry = {path:$path, reason:"not selected", todo:"TODO#one"}
@@ -325,4 +330,43 @@ try
   verify(len(keys($u.read_sources($inv.files,$temp))) == 1, "external endless symlink target is never opened")
 finally
   run_argv_must(["rm","-rf",$temp])
+end
+
+-- Exercise on-demand IO against the eager fixture path. Inventory membership
+-- is authoritative even when an untracked file or a symlink exists on disk.
+$scan_temp = trim(run_argv_must(["mktemp", "-d"]))
+try
+  mkdir($scan_temp .. "/spec/src", {parents:true})
+  mkdir($scan_temp .. "/spec/tests", {parents:true})
+  write_file($scan_temp .. "/spec/src/lib.rs", 'mod checks; mod nested; #[path = "data.txt"] mod data;')
+  write_file($scan_temp .. "/spec/src/checks.rs", '#[test] fn real() {} const SCRIPT: &str = "spec/tests/one_test.mix";')
+  mkdir($scan_temp .. "/spec/src/nested", {parents:true})
+  write_file($scan_temp .. "/spec/src/nested/mod.rs", "mod deeper;")
+  write_file($scan_temp .. "/spec/src/nested/deeper.rs", 'const SCRIPT: &str = "spec/tests/orphan_test.mix";')
+  write_file($scan_temp .. "/spec/src/data.txt", "#[test] fn hidden() {}")
+  write_file($scan_temp .. "/spec/tests/one_test.mix", 'require("two_test.mix"); require("untracked_test.mix")')
+  write_file($scan_temp .. "/spec/tests/two_test.mix", 'require("one_test.mix")')
+  write_file($scan_temp .. "/spec/tests/orphan_test.mix", "assert(true)")
+  write_file($scan_temp .. "/spec/tests/untracked_test.mix", "assert(true)")
+  run_argv_must(["ln","-s","/dev/zero",$scan_temp .. "/spec/src/link.rs"])
+  $scan_files = ["spec/src/lib.rs","spec/src/checks.rs","spec/src/nested/mod.rs","spec/src/nested/deeper.rs","spec/src/data.txt","spec/tests/one_test.mix","spec/tests/two_test.mix","spec/tests/orphan_test.mix"]
+  $scan_meta = {workspace_root:"/repo",workspace_members:["spec"],packages:[{id:"spec",name:"spec",features:{},targets:[{kind:["lib"],test:true,src_path:"/repo/spec/src/lib.rs"},{kind:["test"],test:true,src_path:"/repo/spec/src/link.rs"}]}]}
+  $eager_sources = $u.read_sources($scan_files, $scan_temp)
+  $eager_roots = $u.coverage_roots($eager_sources, $scan_meta)
+  $lazy = $u.root_scan({}, $scan_meta, $scan_files, $scan_temp)
+  verify(not has_key($lazy.sources,"spec/src/data.txt"), "on-demand loading retains the original source-extension filter")
+  verify(deep_eq($lazy.roots, $eager_roots), "on-demand Cargo roots match eager roots without opening excluded symlinks")
+  verify(not has_key($lazy.sources,"spec/src/nested/deeper.rs"), "on-demand module loading keeps the one-level bound")
+  $eager_graph = $u.closure($eager_roots, $eager_sources, $scan_files, [])
+  $lazy_graph = $u.closure($lazy.roots, $lazy.sources, $scan_files, [], $scan_temp, $lazy.pairs)
+  verify(deep_eq($lazy_graph, $eager_graph), "on-demand closure matches eager closure through cycles")
+  verify(contains($lazy_graph.covered,"spec/tests/two_test.mix") and not contains($lazy_graph.covered,"spec/tests/untracked_test.mix") and not contains($lazy_graph.covered,"spec/tests/orphan_test.mix"), "on-demand reads cannot cover untracked or deeper-module tests")
+  $no_paths = $u.closure(["tools/ci.mix"],{"tools/ci.mix":'glob("extra/tests/*")'},[],[])
+  verify(len($no_paths.errors) == 1, "raw path prefilter retains parity for selectors without a Mix suffix")
+  verify(rejected_pattern(fn() = $u.closure(["spec/check.rs"],{"spec/check.rs":'run_test_script("name"'},[],[])), "raw path prefilter retains unclosed named harness validation")
+  $comment_mod = {"spec/lib.rs":"mod /* keep token boundary */ checks;","spec/checks.rs":"#[ /* marker */ test ] fn real() {}"}
+  $comment_meta = {workspace_root:"/repo",workspace_members:["spec"],packages:[{id:"spec",name:"spec",features:{},targets:[{kind:["lib"],test:true,src_path:"/repo/spec/lib.rs"}]}]}
+  verify(contains($u.coverage_roots($comment_mod,$comment_meta),"spec/checks.rs"), "necessary-token filters retain comment-separated module and test syntax")
+finally
+  run_argv_must(["rm","-rf",$scan_temp])
 end

@@ -255,7 +255,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     ];
     static GRID: [Port; 6] = [
         p("children", "list", true, None),
-        pn("columns", true, Some(1.0)),
+        Port {
+            name: "columns",
+            ty: "number|string",
+            required: true,
+            default: None,
+            enum_values: &["auto"],
+            min: Some(1.0),
+        },
         p("identity", "string", false, None),
         pnd("column_gap", "12", None),
         pnd("row_gap", "3", None),
@@ -862,6 +869,7 @@ fn type_matches(v: &JsonValue, t: &str) -> bool {
         "string" => v.is_string(),
         "number" => v.is_number(),
         "length" => v.as_f64().is_some_and(f64::is_finite) || length_token(v),
+        "number|string" => v.is_number() || v.is_string(),
         "bool" => v.is_boolean(),
         "list" => v.is_array(),
         "object" => v.is_object(),
