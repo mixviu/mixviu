@@ -499,6 +499,17 @@ impl Roles {
         ];
         let mut status_fallbacks = Vec::new();
         for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
+            // The projected desktop keeps the toolkit's shipped status ink.
+            // Its contract is text on the shared surface, not the panel's
+            // independent multi-surface hue walk.
+            if projected && name != "success" {
+                let colour = chrome_colour(name)?;
+                if ratio(colour, surface) < 4.5 {
+                    return Err("retained desktop status ink fails its surface floor");
+                }
+                values.insert(name, fixed(colour));
+                continue;
+            }
             let floor = if high { 7.0 } else { 4.5 };
             let solved = (0..=1000)
                 .map(|step| fixed(text_hue_at(hue, mode == Mode::Dark, step).to_linear()))
@@ -523,7 +534,14 @@ impl Roles {
             ("shadow", "chrome.shade.shadow"),
             ("scrim", "chrome.shade.scrim"),
         ] {
-            values.insert(name, fixed(d.colours.primitives[key]));
+            values.insert(
+                name,
+                fixed(if projected {
+                    chrome_colour(name)?
+                } else {
+                    d.colours.primitives[key]
+                }),
+            );
         }
         Ok(Self {
             scale,

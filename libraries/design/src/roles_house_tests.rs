@@ -182,6 +182,15 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                 ),
                 ("text; surface.foreground", "ink", ink),
             ];
+            for (name, light, dark) in [
+                ("danger", "#890418ff", "#ffa09aff"),
+                ("warning", "#792c00ff", "#ffa37dff"),
+                ("shadow", "#00000014", "#00000052"),
+                ("scrim", "#0000006e", "#0000006e"),
+            ] {
+                let expected = if mode == Mode::Light { light } else { dark };
+                samples.push((name, name, crate::SrgbColour::from_hex(expected).unwrap().to_linear()));
+            }
             for (index, (legacy, role)) in [
                 ("text_dim", "ink.muted"),
                 ("text_faint", "ink.faint"),
@@ -300,6 +309,8 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                             if contrast == Contrast::High { 7.0 } else { 4.5 },
                         ),
                         ("ink.faint", ratios[2], 4.5),
+                        ("danger", ratio(c("danger"), c("surface")), 4.5),
+                        ("warning", ratio(c("warning"), c("surface")), 4.5),
                         (
                             "border.strong",
                             ratio(c("border.strong"), c("surface")),
