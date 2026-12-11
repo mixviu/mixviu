@@ -364,26 +364,53 @@ mod tests {
         let mut bytes = b"line\r\n".repeat(100);
         bytes.extend_from_slice(b"\x1b[?1003h\x1b[?1006h");
         sessions.fixture_pane("vt-1", &bytes);
-        let receiver = sessions.get("vt-1").unwrap().lock().unwrap().listener.test_input_receiver();
+        let receiver = sessions
+            .get("vt-1")
+            .unwrap()
+            .lock()
+            .unwrap()
+            .listener
+            .test_input_receiver();
         let ctx = egui::Context::default();
         crate::appearance::install(&ctx);
         crate::fonts::install(&ctx, 400, 600);
         let mut views = Views::default();
         let widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
         let frame = |views: &mut Views, events| {
-            ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))),
-                events,
-                ..Default::default()
-            }, |ui| { views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new()); }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 400.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
+                },
+            )
+            .drop_without_applying_deltas();
         };
         frame(&mut views, vec![]);
         frame(&mut views, vec![]);
         let bar = views.surfaces["vt-1"].scroll.as_ref().unwrap();
         let start = bar.thumb(true).center();
         let end = egui::pos2(start.x, bar.area.top());
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        frame(&mut views, vec![button(start, true), egui::Event::PointerMoved(end), button(end, false)]);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut views,
+            vec![
+                button(start, true),
+                egui::Event::PointerMoved(end),
+                button(end, false),
+            ],
+        );
         let owner = sessions.get("vt-1").unwrap();
         let terminal = owner.lock().unwrap();
         let (history, _, offset) = terminal.scroll_metrics();
