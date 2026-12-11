@@ -95,6 +95,8 @@ exit($r.exit_code ?? 1)
 ')
   chmod($tmp .. "/cargo", 0o755)
   $env = {PATH: $tmp .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1"}
+  -- Keep the historical negative proofs independent of later capture faults.
+  if contains(args(), "--replay-601") then replay_601($bin, $env) end
   if contains(args(), "--capture-only") then
     $started = monotonic()
     $capture_env = merge($env, {MIX_TEST_E2E_EXE: $bin .. "/mix", MIX_TEST_MIX_EXE: $bin .. "/mix", MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/ci-capture-viud"})
@@ -112,7 +114,6 @@ exit($r.exit_code ?? 1)
     if not $r.ok then raise("PROOF", "Mix lane failed: rc " .. $r.exit_code) end
     print("CI_PROOF_DURATION_MS=" .. $r.duration_ms)
   end
-  if contains(args(), "--replay-601") then replay_601($bin, $env) end
 finally
   remove_dir($tmp)
 end
