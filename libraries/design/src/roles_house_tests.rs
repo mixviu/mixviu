@@ -195,6 +195,18 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                     crate::SrgbColour::from_hex(expected).unwrap().to_linear(),
                 ));
             }
+            // Fourth ruling: preserve the six passing contexts and pin the
+            // first passing gamma step in the six repaired contexts.
+            let selected_ink = [
+                "#00657b", "#4ec4e4", "#960c62", "#ffb8d9",
+                "#6a4f39", "#cdbaab", "#1a6a34", "#81c290",
+                "#000000", "#f29982", "#222222", "#cecece",
+            ][scheme_index * 2 + mode_index];
+            samples.push((
+                "selection text (fourth ruling)",
+                "selected.ink",
+                crate::SrgbColour::from_hex(selected_ink).unwrap().to_linear(),
+            ));
             for (index, (legacy, role)) in [
                 ("text_dim", "ink.muted"),
                 ("text_faint", "ink.faint"),
