@@ -195,16 +195,15 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
             .enumerate()
             {
                 let mut expected = before[index].to_linear();
-                if role == "ink.muted" {
-                    if let Some((_, _, old, new)) = MUTED_CLAMPS
+                if role == "ink.muted"
+                    && let Some((_, _, old, new)) = MUTED_CLAMPS
                         .iter()
                         .find(|(s, m, _, _)| *s == scheme && *m == mode)
-                    {
-                        assert_eq!(before[index], crate::SrgbColour::from_hex(old).unwrap());
-                        expected = crate::SrgbColour::from_hex(new).unwrap().to_linear();
-                        assert_eq!(expected.to_srgba8(), ink.to_srgba8());
-                        println!("HOUSE_MUTED_CLAMP {scheme:?}/{mode:?} {old} -> {new}");
-                    }
+                {
+                    assert_eq!(before[index], crate::SrgbColour::from_hex(old).unwrap());
+                    expected = crate::SrgbColour::from_hex(new).unwrap().to_linear();
+                    assert_eq!(expected.to_srgba8(), ink.to_srgba8());
+                    println!("HOUSE_MUTED_CLAMP {scheme:?}/{mode:?} {old} -> {new}");
                 }
                 samples.push((legacy, role, expected));
             }
