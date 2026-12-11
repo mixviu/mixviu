@@ -270,7 +270,11 @@ impl Roles {
         // derivation. Solve its roles without adding S2's tint a second time.
         let projected = crate::desktop_tint::is_projected(d);
         let chrome = if projected {
-            Some(d.chrome.as_ref().ok_or("desktop projection omitted chrome")?)
+            Some(
+                d.chrome
+                    .as_ref()
+                    .ok_or("desktop projection omitted chrome")?,
+            )
         } else {
             None
         };
@@ -279,11 +283,7 @@ impl Roles {
                 .and_then(|c| c.get(name))
                 .ok_or("desktop projection omitted a retained chrome role")
         };
-        let strength = if projected {
-            0.0
-        } else {
-            strength
-        };
+        let strength = if projected { 0.0 } else { strength };
         let scale = override_accent
             .map_or_else(|| authored.clone(), |a| authored.clone().with_accent(a))
             .tinted(strength);
@@ -295,8 +295,16 @@ impl Roles {
         } else {
             walk(&scale.neutral, 10, &[surface], 7.0, None)?
         };
-        let over = if projected { chrome_colour("hover")? } else { hover(surface, original_ink) };
-        let pressed = if projected { chrome_colour("pressed")? } else { pressed(d) };
+        let over = if projected {
+            chrome_colour("hover")?
+        } else {
+            hover(surface, original_ink)
+        };
+        let pressed = if projected {
+            chrome_colour("pressed")?
+        } else {
+            pressed(d)
+        };
         let raised = gamma(surface, original_ink, 0.06);
         let soft = gamma(surface, accent, 0.12);
         let surfaces = [surface, raised, over, soft];
@@ -321,23 +329,27 @@ impl Roles {
             };
         let muted = if projected {
             fixed(chrome_colour("text_dim")?)
-        } else { repair(
-            old_muted,
-            &scale.neutral,
-            7,
-            &[surface],
-            if high { 7.0 } else { 4.5 },
-            high.then(|| terminal(mode)),
-        )? };
+        } else {
+            repair(
+                old_muted,
+                &scale.neutral,
+                7,
+                &[surface],
+                if high { 7.0 } else { 4.5 },
+                high.then(|| terminal(mode)),
+            )?
+        };
         let faint = if projected {
             fixed(chrome_colour("text_faint")?)
-        } else { walk(
-            &scale.neutral,
-            6,
-            &[surface],
-            if high { 4.5 } else { 3.0 },
-            high.then(|| terminal(mode)),
-        )? };
+        } else {
+            walk(
+                &scale.neutral,
+                6,
+                &[surface],
+                if high { 4.5 } else { 3.0 },
+                high.then(|| terminal(mode)),
+            )?
+        };
         // A coarse S2 ramp can jump past the preserved muted value.
         let faint = if !projected && ratio(faint.colour, surface) > ratio(muted.colour, surface) {
             muted
@@ -346,19 +358,25 @@ impl Roles {
         };
         let border = if projected {
             fixed(chrome_colour("card_border")?)
-        } else { walk(
-            &scale.neutral,
-            3,
-            &[surface],
-            if high { 3.0 } else { 1.3 },
-            None,
-        )? };
+        } else {
+            walk(
+                &scale.neutral,
+                3,
+                &[surface],
+                if high { 3.0 } else { 1.3 },
+                None,
+            )?
+        };
         let strong_border = if projected {
             fixed(chrome_colour("field_border")?)
         } else {
             walk(&scale.neutral, 3, &[surface], 3.0, None)?
         };
-        let separator = if projected { fixed(chrome_colour("separator")?) } else { border };
+        let separator = if projected {
+            fixed(chrome_colour("separator")?)
+        } else {
+            border
+        };
         let primary = walk(&scale.accent, 5, &[surface], 3.0, None)?;
         let primary_hover = walk(&scale.accent, 6, &[surface], 3.0, None)?;
         let accent_ink = repair(
@@ -389,10 +407,13 @@ impl Roles {
         // The resting desktop selection is the retained wash on the shared
         // surface. Keep S2's paired hover/ink/border solve for panel states.
         let selected_fill = if projected {
-            fixed(crate::derive::primitives::over(
-                crate::SrgbColour::from_linear(chrome_colour("row_selected")?),
-                crate::SrgbColour::from_linear(surface),
-            ).to_linear())
+            fixed(
+                crate::derive::primitives::over(
+                    crate::SrgbColour::from_linear(chrome_colour("row_selected")?),
+                    crate::SrgbColour::from_linear(surface),
+                )
+                .to_linear(),
+            )
         } else {
             selected.fill
         };
@@ -679,8 +700,13 @@ mod tests {
                         assert_ne!(c("ink.muted").to_srgba8(), c("ink").to_srgba8());
                         assert_ne!(c("link").to_srgba8(), c("ink").to_srgba8());
                         assert_eq!(c("focus"), c("accent"));
-                        assert!(ratio(c("ink"), c("surface")) >= ratio(c("ink.muted"), c("surface")));
-                        assert!(ratio(c("ink.muted"), c("surface")) >= ratio(c("ink.faint"), c("surface")));
+                        assert!(
+                            ratio(c("ink"), c("surface")) >= ratio(c("ink.muted"), c("surface"))
+                        );
+                        assert!(
+                            ratio(c("ink.muted"), c("surface"))
+                                >= ratio(c("ink.faint"), c("surface"))
+                        );
                         let s = roles.selection;
                         assert!(ratio(c("surface"), s.fill.colour) >= 1.2);
                         assert!(

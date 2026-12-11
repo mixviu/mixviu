@@ -7,44 +7,186 @@ use crate::{DesignCompileResult, DesignContext, Scheme, SourceIdentity, Style};
 // separator, row_selected. The selection column is a translucent wash;
 // equality is checked after compositing it on the shared surface.
 const BEFORE: [[&str; 8]; 12] = [
-    ["#032935", "#50717b", "#cce2ea", "#d2e6ec", "#a7bfc7", "#799098", "#b2ced7", "#006e8733"],
-    ["#b3c4c9", "#879ba1", "#425a62", "#576d73", "#51666d", "#657b82", "#364f57", "#3cbee133"],
-    ["#2b1312", "#75585d", "#d1adbd", "#edcddb", "#c7a2b0", "#997785", "#d5afbd", "#a00a6933"],
-    ["#cdbcba", "#a69093", "#6a4b5a", "#7a5f6c", "#745966", "#896d7a", "#5e414d", "#e6329b33"],
-    ["#2c221b", "#766a61", "#eadbd0", "#ecdfd5", "#c6b7ac", "#97887e", "#d5c5ba", "#69503733"],
-    ["#c6bfba", "#9e958c", "#635244", "#746659", "#6d5f53", "#827467", "#57483b", "#cdb9aa33"],
-    ["#0a2c14", "#55745d", "#d0e4d3", "#d5e7d8", "#aac1ae", "#7c9280", "#b7d0bb", "#1e733733"],
-    ["#b8c4ba", "#8d9b8f", "#495b4d", "#5e6d61", "#57675b", "#6b7b6e", "#3e5042", "#64b47833"],
-    ["#2e0d00", "#775548", "#cfada4", "#ebcdc5", "#c3a29a", "#997971", "#d5b0a6", "#af412333"],
-    ["#cfbcb3", "#a89088", "#6d4c44", "#7d6059", "#765a52", "#8c6e66", "#614239", "#f0826433"],
-    ["#252525", "#6c6c6c", "#dedede", "#e2e2e2", "#bababa", "#8c8c8c", "#c9c9c9", "#23232333"],
-    ["#c0c0c0", "#979797", "#565656", "#696969", "#626262", "#777777", "#4b4b4b", "#cdcdcd33"],
+    [
+        "#032935",
+        "#50717b",
+        "#cce2ea",
+        "#d2e6ec",
+        "#a7bfc7",
+        "#799098",
+        "#b2ced7",
+        "#006e8733",
+    ],
+    [
+        "#b3c4c9",
+        "#879ba1",
+        "#425a62",
+        "#576d73",
+        "#51666d",
+        "#657b82",
+        "#364f57",
+        "#3cbee133",
+    ],
+    [
+        "#2b1312",
+        "#75585d",
+        "#d1adbd",
+        "#edcddb",
+        "#c7a2b0",
+        "#997785",
+        "#d5afbd",
+        "#a00a6933",
+    ],
+    [
+        "#cdbcba",
+        "#a69093",
+        "#6a4b5a",
+        "#7a5f6c",
+        "#745966",
+        "#896d7a",
+        "#5e414d",
+        "#e6329b33",
+    ],
+    [
+        "#2c221b",
+        "#766a61",
+        "#eadbd0",
+        "#ecdfd5",
+        "#c6b7ac",
+        "#97887e",
+        "#d5c5ba",
+        "#69503733",
+    ],
+    [
+        "#c6bfba",
+        "#9e958c",
+        "#635244",
+        "#746659",
+        "#6d5f53",
+        "#827467",
+        "#57483b",
+        "#cdb9aa33",
+    ],
+    [
+        "#0a2c14",
+        "#55745d",
+        "#d0e4d3",
+        "#d5e7d8",
+        "#aac1ae",
+        "#7c9280",
+        "#b7d0bb",
+        "#1e733733",
+    ],
+    [
+        "#b8c4ba",
+        "#8d9b8f",
+        "#495b4d",
+        "#5e6d61",
+        "#57675b",
+        "#6b7b6e",
+        "#3e5042",
+        "#64b47833",
+    ],
+    [
+        "#2e0d00",
+        "#775548",
+        "#cfada4",
+        "#ebcdc5",
+        "#c3a29a",
+        "#997971",
+        "#d5b0a6",
+        "#af412333",
+    ],
+    [
+        "#cfbcb3",
+        "#a89088",
+        "#6d4c44",
+        "#7d6059",
+        "#765a52",
+        "#8c6e66",
+        "#614239",
+        "#f0826433",
+    ],
+    [
+        "#252525",
+        "#6c6c6c",
+        "#dedede",
+        "#e2e2e2",
+        "#bababa",
+        "#8c8c8c",
+        "#c9c9c9",
+        "#23232333",
+    ],
+    [
+        "#c0c0c0",
+        "#979797",
+        "#565656",
+        "#696969",
+        "#626262",
+        "#777777",
+        "#4b4b4b",
+        "#cdcdcd33",
+    ],
 ];
 
 #[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
-    let doc = crate::parse_design_source(SourceIdentity::new("s7-house-equality"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let doc = crate::parse_design_source(
+        SourceIdentity::new("s7-house-equality"),
+        crate::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
     let mut differences = Vec::new();
     for (scheme_index, scheme) in Scheme::REVISION_ONE.into_iter().enumerate() {
         for (mode_index, mode) in [Mode::Light, Mode::Dark].into_iter().enumerate() {
-            let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(&doc, DesignContext {
-                scheme, mode, style: Some(Style::Adwaita), ..Default::default()
-            }) else { panic!("compile {scheme:?}/{mode:?}") };
+            let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(
+                &doc,
+                DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(Style::Adwaita),
+                    ..Default::default()
+                },
+            ) else {
+                panic!("compile {scheme:?}/{mode:?}")
+            };
             let d = compiled.candidate.dictionary();
             assert!(crate::desktop_tint::is_projected(d));
             let accent = crate::resolved_accent_of(d).unwrap().to_linear();
-            let roles = Roles::resolve_with_override(d, mode, Contrast::Normal, crate::scale::DEFAULT_STRENGTH, accent, Some(accent)).unwrap();
+            let roles = Roles::resolve_with_override(
+                d,
+                mode,
+                Contrast::Normal,
+                crate::scale::DEFAULT_STRENGTH,
+                accent,
+                Some(accent),
+            )
+            .unwrap();
             let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
-            let before = BEFORE[scheme_index * 2 + mode_index].map(|hex| crate::SrgbColour::from_hex(hex).unwrap());
+            let before = BEFORE[scheme_index * 2 + mode_index]
+                .map(|hex| crate::SrgbColour::from_hex(hex).unwrap());
             // The six toolkit surface slots and both viu surface slots were
             // already equal; retain them alongside every recalibrated slot.
-            let mut samples = vec![("chrome/canvas/card/field/dock/tab_strip; surface.background", "surface", surface), ("text; surface.foreground", "ink", ink)];
+            let mut samples = vec![
+                (
+                    "chrome/canvas/card/field/dock/tab_strip; surface.background",
+                    "surface",
+                    surface,
+                ),
+                ("text; surface.foreground", "ink", ink),
+            ];
             for (index, (legacy, role)) in [
-                ("text_dim", "ink.muted"), ("text_faint", "ink.faint"),
-                ("hover", "hover"), ("pressed", "pressed"),
-                ("card_border", "border"), ("field_border/control.border", "border.strong"),
+                ("text_dim", "ink.muted"),
+                ("text_faint", "ink.faint"),
+                ("hover", "hover"),
+                ("pressed", "pressed"),
+                ("card_border", "border"),
+                ("field_border/control.border", "border.strong"),
                 ("separator", "separator"),
-            ].into_iter().enumerate() {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 samples.push((legacy, role, before[index].to_linear()));
             }
             // Opaque sRGB compositing of the frozen before wash. This is
@@ -54,13 +196,21 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
             let selected = crate::SrgbColour {
                 red: wash.red * wash.alpha + bg.red * (1.0 - wash.alpha),
                 green: wash.green * wash.alpha + bg.green * (1.0 - wash.alpha),
-                blue: wash.blue * wash.alpha + bg.blue * (1.0 - wash.alpha), alpha: 1.0,
+                blue: wash.blue * wash.alpha + bg.blue * (1.0 - wash.alpha),
+                alpha: 1.0,
             };
-            samples.push(("row_selected over surface", "selected", selected.to_linear()));
+            samples.push((
+                "row_selected over surface",
+                "selected",
+                selected.to_linear(),
+            ));
             for (legacy, role, expected) in samples {
                 let actual = roles.colour(role).unwrap().to_srgba8();
                 if actual != expected.to_srgba8() {
-                    differences.push(format!("{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {actual:?}", expected.to_srgba8()));
+                    differences.push(format!(
+                        "{scheme:?}/{mode:?} {legacy} -> {role}: {:?} -> {actual:?}",
+                        expected.to_srgba8()
+                    ));
                 }
                 println!("HOUSE_ROLE {scheme:?}/{mode:?} {role} {actual:?}");
             }
@@ -71,20 +221,45 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
 
 #[test]
 fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
-    let doc = crate::parse_design_source(SourceIdentity::new("s7-house-floors"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let doc = crate::parse_design_source(
+        SourceIdentity::new("s7-house-floors"),
+        crate::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
             for contrast in [Contrast::Normal, Contrast::High] {
-                let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(&doc, DesignContext {
-                    scheme, mode, contrast, style: Some(Style::Adwaita), ..Default::default()
-                }) else { panic!("compile {scheme:?}/{mode:?}/{contrast:?}") };
+                let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(
+                    &doc,
+                    DesignContext {
+                        scheme,
+                        mode,
+                        contrast,
+                        style: Some(Style::Adwaita),
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("compile {scheme:?}/{mode:?}/{contrast:?}")
+                };
                 let d = compiled.candidate.dictionary();
                 let accent = crate::resolved_accent_of(d).unwrap().to_linear();
                 for strength in crate::scale::STRENGTHS {
-                    let roles = Roles::resolve_with_override(d, mode, contrast, strength, accent, Some(accent)).unwrap();
+                    let roles = Roles::resolve_with_override(
+                        d,
+                        mode,
+                        contrast,
+                        strength,
+                        accent,
+                        Some(accent),
+                    )
+                    .unwrap();
                     let c = |name| roles.colour(name).unwrap();
-                    let ratios = ["ink", "ink.muted", "ink.faint"].map(|name| ratio(c(name), c("surface")));
-                    assert!(ratios[0] >= ratios[1] && ratios[1] >= ratios[2] && ratios[2] >= 3.0, "{scheme:?}/{mode:?}/{contrast:?}: {ratios:?}");
+                    let ratios =
+                        ["ink", "ink.muted", "ink.faint"].map(|name| ratio(c(name), c("surface")));
+                    assert!(
+                        ratios[0] >= ratios[1] && ratios[1] >= ratios[2] && ratios[2] >= 3.0,
+                        "{scheme:?}/{mode:?}/{contrast:?}: {ratios:?}"
+                    );
                     assert!(ratio(c("border.strong"), c("surface")) >= 3.0);
                     assert_ne!(c("hover").to_srgba8(), c("surface").to_srgba8());
                 }
