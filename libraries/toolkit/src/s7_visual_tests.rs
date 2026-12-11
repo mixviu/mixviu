@@ -77,7 +77,7 @@ fn status_ink_exception(scheme: design::Scheme, mode: design::Mode, name: &str) 
     use design::{Mode::*, Scheme::*};
     if mode != Dark { return None; }
     let warning = matches!(name, "warning" | "palette.warning" | "panel.warning");
-    let danger = matches!(name, "error" | "palette.danger" | "panel.danger");
+    let danger = matches!(name, "error" | "palette.danger" | "palette.caption_close" | "panel.danger");
     if !warning && !danger { return None; }
     let (old, new) = match (scheme, warning) {
         (Ocean, true) => (0xffa37d, 0xf4c0ab),
