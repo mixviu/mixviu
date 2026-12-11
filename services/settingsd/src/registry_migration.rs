@@ -378,11 +378,8 @@ mod tests {
         let mut after = before.clone();
         registry::theming::migrate(&mut after);
         let render = |source: &str, scheme, style, mode| {
-            let doc = design::parse_design_source(
-                design::SourceIdentity::new("gate"),
-                source,
-            )
-            .unwrap();
+            let doc =
+                design::parse_design_source(design::SourceIdentity::new("gate"), source).unwrap();
             let design::DesignCompileResult::Success(result) = design::compile_design_context(
                 &doc,
                 design::DesignContext {
@@ -398,7 +395,12 @@ mod tests {
         };
         let look = Look::of(&after);
         for mode in design::Mode::ALL {
-            let mut old = render(include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"), design::Scheme::Adwaita, None, mode);
+            let mut old = render(
+                include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"),
+                design::Scheme::Adwaita,
+                None,
+                mode,
+            );
             let tokens = old.style.as_mut().unwrap();
             tokens.scroll_bars = design::family::style::ScrollBars::Solid;
             tokens.scroll_handle_alpha_rest = 0.12;

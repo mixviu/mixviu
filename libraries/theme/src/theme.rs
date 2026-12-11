@@ -1105,7 +1105,10 @@ mod tests {
         assert_eq!(style.radius, 4, "the source's six-pixel radius metric");
         assert_eq!(style.window_margin, 8.0, "the source's spacing scale");
         assert_eq!(style.widgets, design::family::style::Widgets::Chrome);
-        assert_eq!(style.scroll_bars, Theme::for_context(context).style().scroll_bars);
+        assert_eq!(
+            style.scroll_bars,
+            Theme::for_context(context).style().scroll_bars
+        );
     }
 
     #[test]
