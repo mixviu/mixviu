@@ -12,7 +12,6 @@ pub mod export {
 pub use crate::camera::transform::translate::transform::*;
 
 use crate::environment::type_::base::Environment;
-use drivers::world::audio::controller::interface::AudioController;
 use drivers::world::audio::controller::interface::media::MediaController;
 use protocols::window::find;
 use protocols::window::shell;
@@ -274,12 +273,8 @@ impl Orchestrator {
         // Keyboard-shortcut overrides loaded fresh from keybinding.json.
         let keybinding = model::environment::keybinding::base::load();
 
-        // Audio/media are driver data: stored in the kernel/driver storage by
+        // Media transports are driver data: stored in the kernel/driver storage by
         // token, not as Orchestrator fields.
-        kernel_data.insert(
-            &drivers::audio::base::AUDIO,
-            AudioController::new("viud").ok(),
-        );
         kernel_data.insert(&drivers::audio::base::MEDIA, Some(MediaController::new()));
         // GPU driver: DRM binding slot, populated post-init by the backend.
         kernel_data.insert(&GPU_BINDING, None);

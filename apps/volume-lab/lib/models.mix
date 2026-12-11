@@ -697,7 +697,7 @@ fn net_refusal($status, $link, $body)
 end
 
 -- ── the volume popup (share/scenes/volume) ──────────────────────────────
--- $snap: lib/audio.mix snapshot() ({ok:false, reason} when pactl did not
+-- $snap: lib/audio.mix snapshot() ({ok:false, reason} when PipeWire did not
 -- answer), or nil before the first one. $ui (optional): {selected: the
 -- chosen stream's index, note: the last write's error line}. The output and
 -- input cards control the default sink and source; their lists pick the
@@ -759,11 +759,11 @@ fn vol_stream($streams, $selected)
   return length($streams) > 0 ? $streams[0] : nil
 end
 
--- The volume popup's one write guard: true only when pactl's raw read (see
--- audio.from_pactl) has the default sink and, when it lists any source,
+-- The volume popup's one write guard: true only when PipeWire's raw read (see
+-- audio.from_devices) has the default sink and, when it lists any source,
 -- the default source. Anything else fails closed: no snapshot, a failed or
 -- unparseable read, a field missing or of the wrong type. Every write
--- handler in volume/behaviour.mix checks it before building a pactl argv,
+-- handler in volume/behaviour.mix checks it before building a PipeWire argv,
 -- and the model shows no control card while it is false.
 fn vol_writes_allowed($snap)
   if type($snap) != "map" or $snap.ok != true then return false end

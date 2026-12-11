@@ -268,11 +268,22 @@ impl Roles {
         let authored = Scale::authored(&d.colours).with_shared_surface(shared_surface, shared_ink);
         // S6 has already applied the measured family tint through the retained
         // derivation. Solve its roles without adding S2's tint a second time.
-        let strength = if crate::desktop_tint::is_projected(d) {
-            0.0
+        let projected = crate::desktop_tint::is_projected(d);
+        let chrome = if projected {
+            Some(
+                d.chrome
+                    .as_ref()
+                    .ok_or("desktop projection omitted chrome")?,
+            )
         } else {
-            strength
+            None
         };
+        let chrome_colour = |name| {
+            chrome
+                .and_then(|c| c.get(name))
+                .ok_or("desktop projection omitted a retained chrome role")
+        };
+        let strength = if projected { 0.0 } else { strength };
         let scale = override_accent
             .map_or_else(|| authored.clone(), |a| authored.clone().with_accent(a))
             .tinted(strength);
@@ -284,8 +295,16 @@ impl Roles {
         } else {
             walk(&scale.neutral, 10, &[surface], 7.0, None)?
         };
-        let over = hover(surface, original_ink);
-        let pressed = pressed(d);
+        let over = if projected {
+            chrome_colour("hover")?
+        } else {
+            hover(surface, original_ink)
+        };
+        let pressed = if projected {
+            chrome_colour("pressed")?
+        } else {
+            pressed(d)
+        };
         let raised = gamma(surface, original_ink, 0.06);
         let soft = gamma(surface, accent, 0.12);
         let surfaces = [surface, raised, over, soft];
@@ -308,28 +327,83 @@ impl Roles {
                     walk(ramp, start, bgs, floor, end)
                 }
             };
-        let muted = repair(
-            old_muted,
-            &scale.neutral,
-            7,
-            &[surface],
-            if high { 7.0 } else { 4.5 },
-            high.then(|| terminal(mode)),
-        )?;
-        let faint = walk(
-            &scale.neutral,
-            6,
-            &[surface],
-            if high { 4.5 } else { 3.0 },
-            high.then(|| terminal(mode)),
-        )?;
-        let border = walk(
-            &scale.neutral,
-            3,
-            &[surface],
-            if high { 3.0 } else { 1.3 },
-            None,
-        )?;
+        let muted = if projected {
+            let retained = chrome_colour("text_dim")?;
+            // Body ink is the ceiling, including the Crimson light case
+            // where the retained dim colour is darker than body ink.
+            fixed(if ratio(retained, surface) > ratio(ink.colour, surface) {
+                ink.colour
+            } else {
+                retained
+            })
+        } else {
+            repair(
+                old_muted,
+                &scale.neutral,
+                7,
+                &[surface],
+                if high { 7.0 } else { 4.5 },
+                high.then(|| terminal(mode)),
+            )?
+        };
+        // Muted row text keeps its resting colour until the hover surface
+        // needs more contrast. Use the same quantised gamma walk as status.
+        let hover_muted = if ratio(muted.colour, over) >= 4.5 {
+            muted
+        } else {
+            fixed(
+                (0..=100)
+                    .map(|step| gamma(muted.colour, ink.colour, step as f32 / 100.0))
+                    .find(|colour| ratio(*colour, over) >= 4.5)
+                    .ok_or("hover muted ink exhausted before meeting its floor")?,
+            )
+        };
+        let faint = if projected {
+            // Match toolkit::style::legible_on's drawn sRGB8 colour: ten
+            // gamma-space steps towards the shared body ink, with a 4.5 floor.
+            let retained = chrome_colour("text_faint")?;
+            fixed(
+                (0..=10)
+                    .map(|step| gamma(retained, original_ink, step as f32 / 10.0))
+                    .find(|colour| ratio(*colour, surface) >= 4.5)
+                    .unwrap_or(original_ink),
+            )
+        } else {
+            walk(
+                &scale.neutral,
+                6,
+                &[surface],
+                if high { 4.5 } else { 3.0 },
+                high.then(|| terminal(mode)),
+            )?
+        };
+        // A coarse S2 ramp can jump past the preserved muted value.
+        let faint = if !projected && ratio(faint.colour, surface) > ratio(muted.colour, surface) {
+            muted
+        } else {
+            faint
+        };
+        let border = if projected {
+            fixed(chrome_colour("card_border")?)
+        } else {
+            walk(
+                &scale.neutral,
+                3,
+                &[surface],
+                if high { 3.0 } else { 1.3 },
+                None,
+            )?
+        };
+        let strong_border = if projected {
+            fixed(chrome_colour("field_border")?)
+        } else {
+            walk(&scale.neutral, 3, &[surface], 3.0, None)?
+        };
+        let separator = if projected {
+            fixed(chrome_colour("separator")?)
+        } else {
+            border
+        };
         let primary = walk(&scale.accent, 5, &[surface], 3.0, None)?;
         let primary_hover = walk(&scale.accent, 6, &[surface], 3.0, None)?;
         let accent_ink = repair(
@@ -357,15 +431,39 @@ impl Roles {
             fixed(LinearRgba::WHITE)
         };
         let selected = selection(&scale, mode, contrast, over)?;
+        // The resting desktop selection is the retained wash on the shared
+        // surface. Keep S2's paired hover/ink/border solve for panel states.
+        let selected_fill = if projected {
+            // Color32 quantises the wash, premultiplies its gamma channels,
+            // then blends over the quantised surface. Preserve both rounding
+            // steps rather than quantising a floating-point composite once.
+            let wash = chrome_colour("row_selected")?.to_srgba8();
+            let bg = surface.to_srgba8();
+            let mul = |channel: u8, alpha: u8| {
+                ((u32::from(channel) * u32::from(alpha) + 127) / 255) as u8
+            };
+            fixed(from_bytes(std::array::from_fn(|i| {
+                if i == 3 {
+                    255
+                } else {
+                    mul(wash[i], wash[3]).saturating_add(mul(bg[i], 255 - wash[3]))
+                }
+            })))
+        } else {
+            selected.fill
+        };
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
             ("ink.muted", muted),
+            ("hover.ink.muted", hover_muted),
             ("ink.faint", faint),
             ("hover", fixed(over)),
             ("pressed", fixed(pressed)),
             ("raised", fixed(raised)),
             ("border", border),
+            ("border.strong", strong_border),
+            ("separator", separator),
             ("window.border", fixed(window_border(d, mode))),
             (
                 "window.border.inactive",
@@ -378,7 +476,7 @@ impl Roles {
             ("link", link),
             ("on.accent", knockout),
             ("focus", primary),
-            ("selected", selected.fill),
+            ("selected", selected_fill),
             ("selected.hover", selected.hover),
             ("selected.ink", selected.ink),
             ("selected.border", selected.border),
@@ -396,7 +494,7 @@ impl Roles {
             raised,
             over,
             soft,
-            selected.fill.colour,
+            selected_fill.colour,
             selected.hover.colour,
         ];
         let mut status_fallbacks = Vec::new();
@@ -526,6 +624,10 @@ pub fn selection(
 mod audit;
 
 #[cfg(test)]
+#[path = "roles_house_tests.rs"]
+mod house_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -634,6 +736,13 @@ mod tests {
                         assert_ne!(c("ink.muted").to_srgba8(), c("ink").to_srgba8());
                         assert_ne!(c("link").to_srgba8(), c("ink").to_srgba8());
                         assert_eq!(c("focus"), c("accent"));
+                        assert!(
+                            ratio(c("ink"), c("surface")) >= ratio(c("ink.muted"), c("surface"))
+                        );
+                        assert!(
+                            ratio(c("ink.muted"), c("surface"))
+                                >= ratio(c("ink.faint"), c("surface"))
+                        );
                         let s = roles.selection;
                         assert!(ratio(c("surface"), s.fill.colour) >= 1.2);
                         assert!(

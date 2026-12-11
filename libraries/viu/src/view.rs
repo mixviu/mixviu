@@ -1280,12 +1280,12 @@ impl SceneView {
                     },
                     "split"=>self.split(ui,&key,node,nodes,route,depth,events),
                     "grid" => {
-                        let columns=(num(node,"columns").unwrap_or(2.0) as usize).clamp(1, 16);
+                        let columns=grid_columns(node,bounded_layout(ui.available_width(),1e6));
                         let gap=num(node,"column_gap").unwrap_or(12.0);
                         let width=((bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32)/columns as f32).max(num(node,"min_column_width").unwrap_or(0.0));
                         let active:Vec<_>=children(node).collect();
                         let mut widths=vec![width;columns];
-                        if node.ports.get("content_columns")==Some(&Value::Bool(true)){widths.fill(0.);for (i,c) in active.iter().enumerate(){if let Some(child)=nodes.get(*c){widths[i%columns]=widths[i%columns].max(intrinsic_text_width(ui,child,nodes,&self.tree.model,&mut self.numbers,false,0));}}let total=widths.iter().sum::<f32>();let floor=num(node,"min_column_width").unwrap_or(0.);let budget=(bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32).max(floor*columns as f32);for w in &mut widths{*w=if total>0.{floor+(budget-floor*columns as f32)*(*w)/total}else{budget/columns as f32};}}
+                        if text(node,"columns")!="auto" && node.ports.get("content_columns")==Some(&Value::Bool(true)){widths.fill(0.);for (i,c) in active.iter().enumerate(){if let Some(child)=nodes.get(*c){widths[i%columns]=widths[i%columns].max(intrinsic_text_width(ui,child,nodes,&self.tree.model,&mut self.numbers,false,0));}}let total=widths.iter().sum::<f32>();let floor=num(node,"min_column_width").unwrap_or(0.);let budget=(bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32).max(floor*columns as f32);for w in &mut widths{*w=if total>0.{floor+(budget-floor*columns as f32)*(*w)/total}else{budget/columns as f32};}}
                         let origin=ui.available_rect_before_wrap().min;
                         let mut top=origin.y;
                         for group in active.chunks(columns) {
@@ -3590,6 +3590,18 @@ fn finite_available_height(ui: &egui::Ui) -> f32 {
     }
 }
 
+fn grid_columns(node: &Node, available_width: f32) -> usize {
+    if text(node, "columns") == "auto" {
+        let gap = num(node, "column_gap").unwrap_or(12.0);
+        // CSS floors an auto-repeat track to one logical pixel when counting
+        // repetitions, so a zero minimum cannot divide by zero.
+        let minimum = num(node, "min_column_width").unwrap_or(0.0).max(1.0);
+        ((available_width + gap) / (minimum + gap)).floor().max(1.0) as usize
+    } else {
+        (num(node, "columns").unwrap_or(2.0) as usize).clamp(1, 16)
+    }
+}
+
 fn horizontal_spacing(ui: &egui::Ui, node: &Node) -> f32 {
     if node.ports.get("native_spacing") == Some(&Value::Bool(true))
         || text(node, "packing") == "toolbar"
@@ -3737,7 +3749,9 @@ fn intrinsic_text_width(
         widths.iter().sum::<f32>()
             + horizontal_spacing(ui, node) * widths.len().saturating_sub(1) as f32
     } else if node.family == "grid" {
-        let columns = (num(node, "columns").unwrap_or(2.) as usize).clamp(1, 16);
+        // An auto grid can narrow to one track. Its current track count is
+        // chosen only when it has the parent's actual available width.
+        let columns = grid_columns(node, 0.0);
         let mut maxima = vec![num(node, "min_column_width").unwrap_or(0.); columns];
         for (i, w) in widths.iter().enumerate() {
             maxima[i % columns] = maxima[i % columns].max(*w);

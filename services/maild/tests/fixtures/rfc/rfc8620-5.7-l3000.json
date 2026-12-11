@@ -1,0 +1,16 @@
+[
+  [
+    "Todo/set",
+    {
+      "accountId": "x",
+      "ifInState": "10324",
+      "update": {
+        "a": {
+          "keywords/chopin": true,
+          "keywords/mozart": null
+        }
+      }
+    },
+    "0"
+  ]
+]
