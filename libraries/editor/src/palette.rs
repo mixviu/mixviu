@@ -267,8 +267,7 @@ mod tests {
     struct TestTheme(toolkit::Theme);
     impl super::Theme for TestTheme {
         fn surface_pair(&self) -> (Color32, Color32) {
-            let (_, bg, fg) =
-                design::surface::shared(&self.0.dictionary().colours, self.0.mode());
+            let (_, bg, fg) = design::surface::shared(&self.0.dictionary().colours, self.0.mode());
             (toolkit::style::colour(bg), toolkit::style::colour(fg))
         }
         fn editor_colour(&self, role: &str) -> Color32 {
@@ -279,38 +278,53 @@ mod tests {
             c.palette
                 .get(role)
                 .or_else(|| {
-        self.0
-            .dictionary()
-            .colours
-            .primitives
-            .get(role)
-            .map(|v| toolkit::style::colour(*v))
+                    self.0
+                        .dictionary()
+                        .colours
+                        .primitives
+                        .get(role)
+                        .map(|v| toolkit::style::colour(*v))
                 })
                 .unwrap_or(if role == "palette.accent.hover" {
-        c.palette.accent
+                    c.palette.accent
                 } else {
-        c.palette.text
+                    c.palette.text
                 })
         }
     }
 
-
-
-
     #[test]
     fn only_text_area_derived_colours_change_with_the_intended_accent_tint() {
-        for scheme in [Scheme::Mono, Scheme::Ocean, Scheme::Forest, Scheme::Sunset, Scheme::Crimson, Scheme::Stone] {
+        for scheme in [
+            Scheme::Mono,
+            Scheme::Ocean,
+            Scheme::Forest,
+            Scheme::Sunset,
+            Scheme::Crimson,
+            Scheme::Stone,
+        ] {
             for mode in [Mode::Light, Mode::Dark] {
-                let theme = TestTheme(Theme::for_context(DesignContext { scheme, mode, ..Default::default() }));
+                let theme = TestTheme(Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                }));
                 let (surface, text) = super::Theme::surface_pair(&theme);
                 let accent = super::Theme::editor_colour(&theme, "accent");
                 let before = Palette::on_background(&theme, surface, text);
                 let after = Palette::from_theme(&theme);
-                assert_eq!(after.background, surface.lerp_to_gamma(accent, TEXT_AREA_TINT));
+                assert_eq!(
+                    after.background,
+                    surface.lerp_to_gamma(accent, TEXT_AREA_TINT)
+                );
                 assert_ne!(after.background, surface, "{scheme:?} {mode:?}");
                 // Each quantised channel moves toward, never away from, the
                 // accent. Coloured accents therefore retain their hue direction.
-                for ((base, tinted), target) in surface.to_array()[..3].iter().zip(after.background.to_array()).zip(accent.to_array()) {
+                for ((base, tinted), target) in surface.to_array()[..3]
+                    .iter()
+                    .zip(after.background.to_array())
+                    .zip(accent.to_array())
+                {
                     let change = i16::from(tinted) - i16::from(*base);
                     let direction = i16::from(target) - i16::from(*base);
                     assert!(change == 0 || change.signum() == direction.signum());
@@ -319,20 +333,33 @@ mod tests {
                 assert!(contrast(after.text, after.background) >= 4.5);
                 // All background-dependent colours intentionally follow the
                 // tinted surface; every other emitted role stays byte-identical.
-                assert_eq!(after, Palette {
-                    ansi: after.ansi,
-                    background: after.background,
-                    gutter_text: after.gutter_text,
-                    current_line: after.current_line,
-                    selection: after.selection,
-                    separator: after.separator,
-                    error: after.error,
-                    warning: after.warning,
-                    note: after.note,
-                    highlight: after.highlight,
-                    ..before
-                });
-                println!("TEXT_AREA {} {} #{:02x}{:02x}{:02x} #{:02x}{:02x}{:02x}", scheme.name(), mode.name(), surface.r(), surface.g(), surface.b(), after.background.r(), after.background.g(), after.background.b());
+                assert_eq!(
+                    after,
+                    Palette {
+                        ansi: after.ansi,
+                        background: after.background,
+                        gutter_text: after.gutter_text,
+                        current_line: after.current_line,
+                        selection: after.selection,
+                        separator: after.separator,
+                        error: after.error,
+                        warning: after.warning,
+                        note: after.note,
+                        highlight: after.highlight,
+                        ..before
+                    }
+                );
+                println!(
+                    "TEXT_AREA {} {} #{:02x}{:02x}{:02x} #{:02x}{:02x}{:02x}",
+                    scheme.name(),
+                    mode.name(),
+                    surface.r(),
+                    surface.g(),
+                    surface.b(),
+                    after.background.r(),
+                    after.background.g(),
+                    after.background.b()
+                );
             }
         }
     }

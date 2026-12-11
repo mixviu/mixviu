@@ -1561,6 +1561,7 @@ impl Terminal {
     }
     /// One coherent scrollbar observation; alternate screens have no history.
     pub(super) fn scroll_metrics(&self) -> (usize, usize, usize) {
+        use rio_vt::crosswords::grid::Dimensions;
         let term = self.grid.lock();
         let history = if term.mode().contains(rio_vt::crosswords::Mode::ALT_SCREEN) {
             0

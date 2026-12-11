@@ -38,13 +38,23 @@ struct ScrollBar {
 }
 
 impl ScrollBar {
-    fn new(area: Rect, (history, rows, offset): (usize, usize, usize), style: egui::style::ScrollStyle) -> Option<Self> {
+    fn new(
+        area: Rect,
+        (history, rows, offset): (usize, usize, usize),
+        style: egui::style::ScrollStyle,
+    ) -> Option<Self> {
         if history == 0 || area.height() <= 0.0 {
             return None;
         }
         let length = (area.height() * rows as f32 / (history + rows) as f32)
             .clamp(style.handle_min_length.min(area.height()), area.height());
-        Some(Self { area, style, history, offset, length })
+        Some(Self {
+            area,
+            style,
+            history,
+            offset,
+            length,
+        })
     }
 
     fn track(&self, hot: bool) -> Rect {
@@ -54,8 +64,14 @@ impl ScrollBar {
             self.style.bar_width
         };
         Rect::from_min_max(
-            egui::pos2(self.area.right() - self.style.bar_outer_margin - width, self.area.top()),
-            egui::pos2(self.area.right() - self.style.bar_outer_margin, self.area.bottom()),
+            egui::pos2(
+                self.area.right() - self.style.bar_outer_margin - width,
+                self.area.top(),
+            ),
+            egui::pos2(
+                self.area.right() - self.style.bar_outer_margin,
+                self.area.bottom(),
+            ),
         )
     }
 
@@ -63,27 +79,52 @@ impl ScrollBar {
         let track = self.track(hot);
         let start = (1.0 - self.offset as f32 / self.history as f32).clamp(0.0, 1.0)
             * (track.height() - self.length);
-        Rect::from_min_size(track.min + egui::vec2(0.0, start), egui::vec2(track.width(), self.length))
+        Rect::from_min_size(
+            track.min + egui::vec2(0.0, start),
+            egui::vec2(track.width(), self.length),
+        )
     }
 
     fn move_to(&mut self, y: f32, grab: f32, terminal: &super::Terminal) {
         let travel = self.area.height() - self.length;
-        if travel <= 0.0 { return; }
+        if travel <= 0.0 {
+            return;
+        }
         let fraction = ((y - self.area.top() - grab * self.length) / travel).clamp(0.0, 1.0);
         let target = ((1.0 - fraction) * self.history as f32).round() as usize;
-        terminal.scroll_view(super::model::ScrollRequest::Lines(target as i64 - terminal.display_offset() as i64));
+        terminal.scroll_view(super::model::ScrollRequest::Lines(
+            target as i64 - terminal.display_offset() as i64,
+        ));
         self.offset = terminal.display_offset();
     }
 
-    fn event(&mut self, event: &egui::Event, grab: &mut Option<f32>, terminal: &super::Terminal) -> bool {
+    fn event(
+        &mut self,
+        event: &egui::Event,
+        grab: &mut Option<f32>,
+        terminal: &super::Terminal,
+    ) -> bool {
         match event {
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                ..
+            } => {
                 if *pressed && self.track(true).contains(*pos) {
                     let thumb = self.thumb(true);
-                    *grab = Some(if thumb.contains(*pos) { (pos.y - thumb.top()) / self.length } else { 0.5 });
-                } else if grab.is_none() { return false; }
+                    *grab = Some(if thumb.contains(*pos) {
+                        (pos.y - thumb.top()) / self.length
+                    } else {
+                        0.5
+                    });
+                } else if grab.is_none() {
+                    return false;
+                }
                 self.move_to(pos.y, grab.unwrap(), terminal);
-                if !pressed { *grab = None; }
+                if !pressed {
+                    *grab = None;
+                }
                 true
             }
             egui::Event::PointerMoved(pos) if grab.is_some() => {
@@ -97,17 +138,34 @@ impl ScrollBar {
     fn paint(&self, ui: &Ui, ink: Color32, active: bool) {
         let hot = ui.rect_contains_pointer(self.track(true));
         let (handle, track) = if active {
-            (self.style.active_handle_opacity, self.style.active_background_opacity)
+            (
+                self.style.active_handle_opacity,
+                self.style.active_background_opacity,
+            )
         } else if hot {
-            (self.style.interact_handle_opacity, self.style.interact_background_opacity)
+            (
+                self.style.interact_handle_opacity,
+                self.style.interact_background_opacity,
+            )
         } else {
-            (self.style.dormant_handle_opacity, self.style.dormant_background_opacity)
+            (
+                self.style.dormant_handle_opacity,
+                self.style.dormant_background_opacity,
+            )
         };
         let rect = self.track(hot || active);
-        let radius = if self.style.floating { rect.width() / 2.0 } else { 0.0 };
+        let radius = if self.style.floating {
+            rect.width() / 2.0
+        } else {
+            0.0
+        };
         let painter = ui.painter().with_clip_rect(self.area);
         painter.rect_filled(rect, radius, ink.gamma_multiply(track));
-        painter.rect_filled(self.thumb(hot || active), radius, ink.gamma_multiply(handle));
+        painter.rect_filled(
+            self.thumb(hot || active),
+            radius,
+            ink.gamma_multiply(handle),
+        );
     }
 }
 
@@ -220,7 +278,9 @@ mod tests {
 
     fn scroll_fixture(alternate: bool) -> super::super::Terminal {
         let mut bytes = b"line\r\n".repeat(100);
-        if alternate { bytes.extend_from_slice(b"\x1b[?1049h"); }
+        if alternate {
+            bytes.extend_from_slice(b"\x1b[?1049h");
+        }
         super::super::Terminal::from_test_vt(80, 24, &bytes)
     }
 
@@ -228,7 +288,10 @@ mod tests {
     fn scrollbar_is_absent_without_history_and_on_the_alternate_screen() {
         let style = egui::style::ScrollStyle::solid();
         let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 240.0));
-        for terminal in [super::super::Terminal::from_test_vt(80, 24, b"prompt"), scroll_fixture(true)] {
+        for terminal in [
+            super::super::Terminal::from_test_vt(80, 24, b"prompt"),
+            scroll_fixture(true),
+        ] {
             assert!(ScrollBar::new(area, terminal.scroll_metrics(), style).is_none());
         }
         assert!(ScrollBar::new(area, scroll_fixture(false).scroll_metrics(), style).is_some());
@@ -241,10 +304,15 @@ mod tests {
         let style = egui::style::ScrollStyle::solid();
         let (history, rows, _) = terminal.scroll_metrics();
         for offset in [history, history / 2, 0] {
-            terminal.scroll_view(super::super::model::ScrollRequest::Lines(offset as i64 - terminal.display_offset() as i64));
+            terminal.scroll_view(super::super::model::ScrollRequest::Lines(
+                offset as i64 - terminal.display_offset() as i64,
+            ));
             let bar = ScrollBar::new(area, terminal.scroll_metrics(), style).unwrap();
             let knob = bar.thumb(false);
-            assert!((knob.height() - area.height() * rows as f32 / (history + rows) as f32).abs() < 0.001);
+            assert!(
+                (knob.height() - area.height() * rows as f32 / (history + rows) as f32).abs()
+                    < 0.001
+            );
             let fraction = (knob.top() - area.top()) / (area.height() - knob.height());
             assert!((fraction - (1.0 - offset as f32 / history as f32)).abs() < 0.001);
         }
@@ -254,11 +322,29 @@ mod tests {
     fn knob_drag_and_track_click_move_the_existing_scrollback_offset() {
         let terminal = scroll_fixture(false);
         let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
-        let mut bar = ScrollBar::new(area, terminal.scroll_metrics(), egui::style::ScrollStyle::solid()).unwrap();
+        let mut bar = ScrollBar::new(
+            area,
+            terminal.scroll_metrics(),
+            egui::style::ScrollStyle::solid(),
+        )
+        .unwrap();
         let mut grab = None;
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        assert!(bar.event(&button(bar.thumb(true).center(), true), &mut grab, &terminal));
-        assert_eq!(terminal.display_offset(), 0, "pressing the knob must not jump");
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(bar.event(
+            &button(bar.thumb(true).center(), true),
+            &mut grab,
+            &terminal
+        ));
+        assert_eq!(
+            terminal.display_offset(),
+            0,
+            "pressing the knob must not jump"
+        );
         let middle = egui::pos2(bar.track(true).center().x, area.center().y);
         assert!(bar.event(&egui::Event::PointerMoved(middle), &mut grab, &terminal));
         assert!(terminal.display_offset().abs_diff(bar.history / 2) <= 1);
@@ -278,37 +364,103 @@ mod tests {
         let mut tokens = toolkit::Theme::for_context(Default::default()).style();
         tokens.scroll_width = 10.0;
         for solid in [true, false] {
-            tokens.scroll_bars = if solid { design::family::style::ScrollBars::Solid } else { design::family::style::ScrollBars::Thin };
+            tokens.scroll_bars = if solid {
+                design::family::style::ScrollBars::Solid
+            } else {
+                design::family::style::ScrollBars::Thin
+            };
             for history in [0, 100] {
                 let fitted = scroll_grid_area(area, history, &tokens);
                 let expected = if solid && history > 0 { 790.0 } else { 800.0 };
                 assert_eq!(fitted.width(), expected);
-                assert_eq!(grid_geometry(fitted, (10, 10), 1.0, 1.0, 0.0).0.0, (expected / 10.0) as u16);
+                assert_eq!(
+                    grid_geometry(fitted, (10, 10), 1.0, 1.0, 0.0).0.0,
+                    (expected / 10.0) as u16
+                );
             }
         }
     }
 
     #[test]
     fn terminal_bar_preserves_the_shared_scroll_look_for_each_colour_and_mode() {
-        for scheme in [design::Scheme::Mono, design::Scheme::Ocean, design::Scheme::Forest, design::Scheme::Sunset, design::Scheme::Crimson, design::Scheme::Stone] {
+        for scheme in [
+            design::Scheme::Mono,
+            design::Scheme::Ocean,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+        ] {
             for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
                 let tokens = theme.style();
                 let style = toolkit::style::scroll_style(&tokens);
                 let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
                 let bar = ScrollBar::new(area, (100, 24, 0), style).unwrap();
                 assert_eq!(bar.track(false).width(), tokens.scroll_width as f32);
-                assert_eq!(bar.track(true).width(), if tokens.scroll_bars == design::family::style::ScrollBars::Solid { tokens.scroll_width } else { tokens.scroll_width_hot } as f32);
+                assert_eq!(
+                    bar.track(true).width(),
+                    if tokens.scroll_bars == design::family::style::ScrollBars::Solid {
+                        tokens.scroll_width
+                    } else {
+                        tokens.scroll_width_hot
+                    } as f32
+                );
                 let ink = toolkit::chrome::Chrome::for_theme(&theme).palette.text;
                 for (hot, active, handle, track) in [
-                    (false, false, tokens.scroll_handle_alpha_rest, tokens.scroll_track_alpha_rest),
-                    (true, false, tokens.scroll_handle_alpha_hot, tokens.scroll_track_alpha_hot),
-                    (false, true, tokens.scroll_handle_alpha_active, tokens.scroll_track_alpha_active),
+                    (
+                        false,
+                        false,
+                        tokens.scroll_handle_alpha_rest,
+                        tokens.scroll_track_alpha_rest,
+                    ),
+                    (
+                        true,
+                        false,
+                        tokens.scroll_handle_alpha_hot,
+                        tokens.scroll_track_alpha_hot,
+                    ),
+                    (
+                        false,
+                        true,
+                        tokens.scroll_handle_alpha_active,
+                        tokens.scroll_track_alpha_active,
+                    ),
                 ] {
                     let ctx = egui::Context::default();
-                    let output = ctx.run_ui(egui::RawInput { events: if hot { vec![egui::Event::PointerMoved(bar.track(true).center())] } else { vec![] }, ..Default::default() }, |ui| bar.paint(ui, ink, active));
-                    let fills: Vec<_> = output.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect();
-                    assert!(fills.ends_with(&[ink.gamma_multiply(track as f32), ink.gamma_multiply(handle as f32)]), "{scheme:?} {mode:?} {hot} {active}: {fills:?}");
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            events: if hot {
+                                vec![egui::Event::PointerMoved(bar.track(true).center())]
+                            } else {
+                                vec![]
+                            },
+                            ..Default::default()
+                        },
+                        |ui| bar.paint(ui, ink, active),
+                    );
+                    let fills: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|s| {
+                            if let egui::Shape::Rect(r) = &s.shape {
+                                Some(r.fill)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    assert!(
+                        fills.ends_with(&[
+                            ink.gamma_multiply(track as f32),
+                            ink.gamma_multiply(handle as f32)
+                        ]),
+                        "{scheme:?} {mode:?} {hot} {active}: {fills:?}"
+                    );
                     output.drop_without_applying_deltas();
                 }
             }
@@ -377,7 +529,12 @@ mod tests {
                         let body = crate::editor::native_palette(ui, &widget);
                         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
                         views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
-                        let grid = sessions.get("vt-1").unwrap().lock().unwrap().grid_snapshot();
+                        let grid = sessions
+                            .get("vt-1")
+                            .unwrap()
+                            .lock()
+                            .unwrap()
+                            .grid_snapshot();
                         let expected = editor::Palette::from_theme(if light {
                             toolkit::content::light_theme()
                         } else {
@@ -1487,7 +1644,9 @@ impl Views {
                 let mut bar_owner = None;
                 if accepting && !blocked && !another_grab && !mouse.grabbed() {
                     for placed in &self.placements {
-                        let Some(surface) = self.surfaces.get_mut(&placed.handle) else { continue; };
+                        let Some(surface) = self.surfaces.get_mut(&placed.handle) else {
+                            continue;
+                        };
                         if let Some(bar) = &mut surface.scroll
                             && let Ok(terminal) = sessions.get(&placed.handle)
                             && bar.event(event, &mut surface.scroll_grab, &terminal.lock().unwrap())
@@ -1499,7 +1658,13 @@ impl Views {
                 }
                 if let Some(handle) = bar_owner {
                     if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
-                        self.pointer_effect(ui, widget, sessions, events, super::pointer::Effect::Focus(handle));
+                        self.pointer_effect(
+                            ui,
+                            widget,
+                            sessions,
+                            events,
+                            super::pointer::Effect::Focus(handle),
+                        );
                     }
                     ui.ctx().request_repaint();
                     continue;
@@ -1772,7 +1937,11 @@ impl Views {
             terminal.resize(grid_size.0, grid_size.1, grid_size.2, grid_size.3);
             surface.grid_size = grid_size;
         }
-        surface.scroll = ScrollBar::new(inner, terminal.scroll_metrics(), toolkit::style::scroll_style(&tokens));
+        surface.scroll = ScrollBar::new(
+            inner,
+            terminal.scroll_metrics(),
+            toolkit::style::scroll_style(&tokens),
+        );
         if surface.scroll.is_none() {
             surface.scroll_grab = None;
         }
