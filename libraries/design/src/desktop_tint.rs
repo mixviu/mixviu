@@ -444,10 +444,14 @@ mod tests {
                         }
                         for role in ["danger", "warning", "success"] {
                             if role != "success" {
-                                assert!(ratio(role, "surface") >= 4.5,
-                                    "{scheme:?} {mode:?} {contrast:?} {role}/surface");
-                                assert_eq!(roles.colour(role).unwrap().to_srgba8(),
-                                    d.chrome.as_ref().unwrap().get(role).unwrap().to_srgba8());
+                                assert!(
+                                    ratio(role, "surface") >= 4.5,
+                                    "{scheme:?} {mode:?} {contrast:?} {role}/surface"
+                                );
+                                assert_eq!(
+                                    roles.colour(role).unwrap().to_srgba8(),
+                                    d.chrome.as_ref().unwrap().get(role).unwrap().to_srgba8()
+                                );
                                 continue;
                             }
                             for surface in [

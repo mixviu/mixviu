@@ -742,12 +742,14 @@ mod tests {
                     );
                     println!(
                         "S7_STATUS_FLOOR {scheme:?}/{mode:?} {name}={} surface={} ratio={contrast:.6}",
-                        hex(ink), hex(palette.chrome)
+                        hex(ink),
+                        hex(palette.chrome)
                     );
                     if contrast < 4.5 {
                         differences.push(format!(
                             "FLOOR {scheme:?}/{mode:?} {name}={} surface={}: {contrast:.6} < 4.5",
-                            hex(ink), hex(palette.chrome)
+                            hex(ink),
+                            hex(palette.chrome)
                         ));
                     }
                 }
@@ -826,11 +828,31 @@ mod tests {
                     ("window_shadow.color", v.window_shadow.color, "shadow"),
                     ("popup_shadow.color", v.popup_shadow.color, "shadow"),
                     ("hyperlink_color", v.hyperlink_color, "accent"),
-                    ("selection.stroke.color", v.selection.stroke.color, "selected.ink"),
-                    ("widgets.active.bg_fill", v.widgets.active.bg_fill, "pressed"),
-                    ("widgets.active.weak_bg_fill", v.widgets.active.weak_bg_fill, "pressed"),
-                    ("widgets.active.bg_stroke.color", v.widgets.active.bg_stroke.color, "focus"),
-                    ("widgets.active.fg_stroke.color", v.widgets.active.fg_stroke.color, "ink"),
+                    (
+                        "selection.stroke.color",
+                        v.selection.stroke.color,
+                        "selected.ink",
+                    ),
+                    (
+                        "widgets.active.bg_fill",
+                        v.widgets.active.bg_fill,
+                        "pressed",
+                    ),
+                    (
+                        "widgets.active.weak_bg_fill",
+                        v.widgets.active.weak_bg_fill,
+                        "pressed",
+                    ),
+                    (
+                        "widgets.active.bg_stroke.color",
+                        v.widgets.active.bg_stroke.color,
+                        "focus",
+                    ),
+                    (
+                        "widgets.active.fg_stroke.color",
+                        v.widgets.active.fg_stroke.color,
+                        "ink",
+                    ),
                     (
                         "widgets.noninteractive.bg_fill",
                         v.widgets.noninteractive.bg_fill,
@@ -865,11 +887,16 @@ mod tests {
                 }
                 let before = v.panel_fill.blend(v.selection.bg_fill);
                 let after = colour(roles.colour("selected").unwrap());
-                if before.to_array().into_iter().zip(after.to_array())
-                    .any(|(a, b)| a.abs_diff(b) > 1) {
+                if before
+                    .to_array()
+                    .into_iter()
+                    .zip(after.to_array())
+                    .any(|(a, b)| a.abs_diff(b) > 1)
+                {
                     differences.push(format!(
                         "{scheme:?}/{mode:?} Visuals.selection.bg_fill drawn -> selected: {} -> {}",
-                        hex(before), hex(after)
+                        hex(before),
+                        hex(after)
                     ));
                 }
                 // Round 3: egui weak text is body ink at the existing alpha,

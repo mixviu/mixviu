@@ -189,7 +189,11 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                 ("scrim", "#0000006e", "#0000006e"),
             ] {
                 let expected = if mode == Mode::Light { light } else { dark };
-                samples.push((name, name, crate::SrgbColour::from_hex(expected).unwrap().to_linear()));
+                samples.push((
+                    name,
+                    name,
+                    crate::SrgbColour::from_hex(expected).unwrap().to_linear(),
+                ));
             }
             for (index, (legacy, role)) in [
                 ("text_dim", "ink.muted"),
