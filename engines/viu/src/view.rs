@@ -509,7 +509,10 @@ impl SceneUi {
     }
 
     fn resolve_lengths(&mut self) {
-        let style = self.look.as_ref().map_or_else(|| self.theme().style(), |look| look.length_style);
+        let style = self
+            .look
+            .as_ref()
+            .map_or_else(|| self.theme().style(), |look| look.length_style);
         let lengths = viu::lengths::Lengths::new(&style);
         let mut content = (*self.authored).clone();
         let result = lengths.scene(&mut content.tree).and_then(|()| {

@@ -2,8 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use decor::{ChromeStyle, ChromeTheme, Palette};
 use design::TypographyRole;
-use settings::{Diagnostic, Snapshot};
 use settings::view::View;
+use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
 use toolkit::theme::Theme;
 #[derive(Clone, Debug)]
@@ -18,11 +18,9 @@ pub struct Look {
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let native = decor::appearance::build(snapshot)?;
     let theme: Theme = (*native.theme).clone().into();
-    let length_style = toolkit::session_look::look_or(
-        &settings::view::Look::of(&snapshot.values),
-        None,
-        &theme,
-    ).style();
+    let length_style =
+        toolkit::session_look::look_or(&settings::view::Look::of(&snapshot.values), None, &theme)
+            .style();
     Ok(Look {
         theme: Arc::new(theme),
         length_style,
