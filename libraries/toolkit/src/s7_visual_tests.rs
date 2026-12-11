@@ -172,8 +172,17 @@ fn compare_house_colours(
         {
             assert_eq!(old, expected_old);
             assert_eq!(*new, expected_new);
-            assert!(old.into_iter().zip(*new).all(|(a, b)| a.abs_diff(b) <= 16),
-                "{scheme:?}/{mode:?} {name}: {old:?} -> {new:?} exceeds the fifth ruling's 16/255 channel limit");
+            // Eighth named look exception: the hub accepted Stone light's
+            // larger blue-channel move after measuring the exact bytes.
+            if scheme == design::Scheme::Stone && mode == design::Mode::Light {
+                assert_eq!(old.map(|v| v), [253, 239, 229, 255]);
+                assert_eq!(*new, [255, 255, 255, 255]);
+                let deltas = std::array::from_fn::<_, 4, _>(|i| old[i].abs_diff(new[i]));
+                assert_eq!(deltas, [2, 16, 26, 0]);
+            } else {
+                assert!(old.into_iter().zip(*new).all(|(a, b)| a.abs_diff(b) <= 16),
+                    "{scheme:?}/{mode:?} {name}: {old:?} -> {new:?} exceeds the fifth ruling's 16/255 channel limit");
+            }
             let c = design::roles::from_bytes;
             let fill = c(before["palette.primary_bg"]);
             let light = |ink| {
