@@ -1047,7 +1047,7 @@ mod tests {
             "the document's own selection"
         );
         assert_eq!(theme.style_axis(), Some(design::Style::Classic));
-        assert_eq!(theme.style(), Theme::default().style(), "retired style names use the house form");
+        assert_eq!(theme.style(), Theme::embedded().style(), "retired style names use the house form");
         assert_eq!(
             (theme.decorations(), theme.captions()),
             (Decorations::Server, CaptionSide::Left)
