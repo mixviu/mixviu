@@ -28,10 +28,10 @@ fn gallery(ui: &mut Ui, text: &mut String) {
 
 fn theme() -> Theme {
     Theme::for_context(design::DesignContext {
-            scheme: design::Scheme::Ocean,
-            mode: design::Mode::Dark,
-            ..Default::default()
-        })
+        scheme: design::Scheme::Ocean,
+        mode: design::Mode::Dark,
+        ..Default::default()
+    })
 }
 
 #[test]
@@ -233,11 +233,11 @@ fn field_focus_width_is_drawn_from_the_installed_style() {
                 design::StyleValueSource::Number(width),
             );
             let theme = Theme::for_context(design::DesignContext {
-                    scheme: design::Scheme::Ocean,
-                    style: Some(style),
-                    mode: design::Mode::Light,
-                    ..Default::default()
-                })
+                scheme: design::Scheme::Ocean,
+                style: Some(style),
+                mode: design::Mode::Light,
+                ..Default::default()
+            })
             .with_overlay(overlay)
             .unwrap();
             let mut h = test_harness::configure(Harness::builder())

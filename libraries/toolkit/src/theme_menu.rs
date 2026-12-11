@@ -534,7 +534,10 @@ mod tests {
             },
         };
         let described = r.describe(&app, &strings);
-        let pro = described.iter().find(|d| d.id == "view.theme.mono").unwrap();
+        let pro = described
+            .iter()
+            .find(|d| d.id == "view.theme.mono")
+            .unwrap();
         assert_eq!(
             (pro.label.as_str(), pro.checked, pro.menu.as_deref()),
             ("Mono", Some(true), Some("View"))

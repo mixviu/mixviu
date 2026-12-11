@@ -73,12 +73,23 @@ type Colours = std::collections::BTreeMap<String, [u8; 4]>;
 
 // S7 round 3: warning/danger must pass on surface AND hover. These twelve
 // normal-contrast dark values are the only status-ink look changes.
-fn status_ink_exception(scheme: design::Scheme, mode: design::Mode, name: &str) -> Option<([u8; 4], [u8; 4])> {
+fn status_ink_exception(
+    scheme: design::Scheme,
+    mode: design::Mode,
+    name: &str,
+) -> Option<([u8; 4], [u8; 4])> {
     use design::{Mode::*, Scheme::*};
-    if mode != Dark { return None; }
+    if mode != Dark {
+        return None;
+    }
     let warning = matches!(name, "warning" | "palette.warning" | "panel.warning");
-    let danger = matches!(name, "error" | "palette.danger" | "palette.caption_close" | "panel.danger");
-    if !warning && !danger { return None; }
+    let danger = matches!(
+        name,
+        "error" | "palette.danger" | "palette.caption_close" | "panel.danger"
+    );
+    if !warning && !danger {
+        return None;
+    }
     let (old, new) = match (scheme, warning) {
         (Ocean, true) => (0xffa37d, 0xf4c0ab),
         (Ocean, false) => (0xffa09a, 0xf4bebc),

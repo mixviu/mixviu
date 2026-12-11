@@ -695,8 +695,8 @@ fn popup_anchors_and_bare_alt_work_with_collapsed_menus() {
 fn alt_gestures_and_focus_loss_do_not_open_menus() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
         for gesture in ["click", "secondary", "drag", "wheel", "tab", "focus"] {
-            let theme =
-                fixture::theme(Scheme::Ocean, Mode::Light).with_menus(style, design::MenuSide::Left);
+            let theme = fixture::theme(Scheme::Ocean, Mode::Light)
+                .with_menus(style, design::MenuSide::Left);
             let mut h = fixture::harness(
                 test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 500.0)),
                 &theme,

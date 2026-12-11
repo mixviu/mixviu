@@ -239,10 +239,10 @@ fn components_in_the_house_form() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, mode) in [("house_light", Mode::Light), ("house_dark", Mode::Dark)] {
         let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme: Scheme::Ocean,
-                mode,
-                ..Default::default()
-            });
+            scheme: Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
         let mut h = window_for(theme, false);
         results.add(h.try_snapshot(format!("components_{id}")));
     }

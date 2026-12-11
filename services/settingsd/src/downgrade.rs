@@ -404,7 +404,8 @@ mod tests {
         };
         let mut before = Accepted::initial(binding.clone(), registry::Values::new()).unwrap();
         before.registry_version = 6;
-        before.embedded_source = include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix").into();
+        before.embedded_source =
+            include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix").into();
         before.values = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         before.effective_map = before.resolve().unwrap().0;
         before.effective_digest = settings::digest(&before.effective_map).unwrap();

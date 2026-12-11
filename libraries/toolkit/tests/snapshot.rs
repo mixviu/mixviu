@@ -66,10 +66,10 @@ fn panel(theme: &Theme, name: &str) {
 fn panel_with(theme: &Theme, name: &str, open: Option<&str>) {
     let mut harness = panel_harness(theme, open);
     let authored = Theme::for_context(DesignContext {
-            scheme: Scheme::Mono,
-            mode: theme.mode(),
-            ..DesignContext::revision_one()
-        });
+        scheme: Scheme::Mono,
+        mode: theme.mode(),
+        ..DesignContext::revision_one()
+    });
     let before = panel_harness(&authored, open);
     let geometry = |h: &Harness<'_>| {
         h.ctx

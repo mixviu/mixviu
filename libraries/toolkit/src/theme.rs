@@ -130,7 +130,9 @@ mod tests {
         styled.v1.primitives.scales.get_mut("spacing").unwrap()[9] = design::MetricSource::px(48.0);
         let theme = Theme::compile(&styled, DesignContext::revision_one()).unwrap();
         assert_eq!(
-            crate::chrome::Chrome::for_theme(&theme).metrics.title_bar_height,
+            crate::chrome::Chrome::for_theme(&theme)
+                .metrics
+                .title_bar_height,
             38.0
         );
     }

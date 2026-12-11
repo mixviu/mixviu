@@ -564,7 +564,11 @@ impl Roles {
                 let floor = if high { 7.0 } else { 4.5 };
                 let colour = (0..=100)
                     .map(|step| gamma(today, ink.colour, step as f32 / 100.0))
-                    .find(|colour| [surface, over].iter().all(|bg| ratio(*colour, *bg) >= floor))
+                    .find(|colour| {
+                        [surface, over]
+                            .iter()
+                            .all(|bg| ratio(*colour, *bg) >= floor)
+                    })
                     .ok_or("retained desktop status ink cannot meet both surface floors")?;
                 values.insert(name, fixed(colour));
                 continue;
