@@ -95,8 +95,13 @@ impl Scheme {
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
-            "pro" | "studio" | "classic" | "breeze" | "adwaita" => Some(Self::Mono),
-            // Internal derivation; settings migration still aliases it to Mono.
+            // Parsing historical design sources preserves their authored axes.
+            // Native desktop selection and S6 settings migration own aliases.
+            "pro" => Some(Self::Pro),
+            "studio" => Some(Self::Studio),
+            "classic" => Some(Self::Classic),
+            "breeze" => Some(Self::Breeze),
+            "adwaita" => Some(Self::Adwaita),
             "mixos" => Some(Self::Mixos),
             _ => Self::ALL.into_iter().find(|scheme| scheme.name() == name),
         }

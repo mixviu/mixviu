@@ -262,7 +262,13 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
     // style. The built-in house form is the same Adwaita token set. Project
     // only our shipped pin; an authored appearance.source remains opaque.
     let embedded_source = if source.embedded_source == settings::EMBEDDED_DEFAULT_SOURCE {
-        source.embedded_source.replace("\"mixviu\"", "\"adwaita\"")
+        let mut document: serde_json::Value = strict::from_str(&source.embedded_source)?;
+        let family = &mut document["design"]["v1"]["families"]["style"];
+        for binding in family["schemes"].as_object_mut().unwrap().values_mut() {
+            *binding = "adwaita".into();
+        }
+        family["styles"]["adwaita"] = serde_json::to_value(design::form::Form::Mixviu.tokens())?;
+        strict::to_string_pretty(&document)?
     } else {
         source.embedded_source.clone()
     };
