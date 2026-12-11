@@ -258,24 +258,29 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                     ..Default::default()
                 },
             );
-            let dictionary = match design::compile_desktop_context(&before, context.clone()) {
-                design::DesignCompileResult::Success(s) => s.candidate.dictionary(),
+            let resolved = match design::compile_desktop_context(&before, context.clone()) {
+                design::DesignCompileResult::Success(s) => s.candidate,
                 design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
             };
+            let dictionary = resolved.dictionary();
             let after = toolkit::Theme::for_context(design::DesignContext {
                 scheme,
                 mode,
                 style: None,
                 ..Default::default()
             });
-            let accent = design::accent_for(&dictionary, dictionary.style.unwrap().widgets).unwrap();
+            let accent =
+                design::accent_for(dictionary, dictionary.style.unwrap().widgets).unwrap();
             let expected = design::roles::Roles::resolve_with_override(
-                &dictionary,
+                dictionary,
                 mode,
                 context.contrast,
                 0.0,
                 design::roles::from_bytes(accent.to_srgba8()),
-                context.accent.resolve(mode).map(|c| design::roles::from_bytes(c.to_srgba8())),
+                context
+                    .accent
+                    .resolve(mode)
+                    .map(|c| design::roles::from_bytes(c.to_srgba8())),
             )
             .unwrap();
             let actual = roles(&after, 0.0).unwrap();
