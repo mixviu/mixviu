@@ -290,8 +290,6 @@ fn compile_flat_source_at(
     let mut completed_source = flattened.source.clone();
     let mut authored_colors = flattened.authored_colours();
     authored_colors.extend(flattened.runtime_colours.iter().cloned());
-    let palette_origins = BTreeMap::new();
-    let palette_pair_origins = BTreeMap::new();
     // The colour axes: the derived scheme's roles, or an authored scheme's
     // chosen semantic accent, as authored primitives.
     let mut derived_origins = crate::seeds::complete_source(
@@ -363,15 +361,6 @@ fn compile_flat_source_at(
 
     let terminal_name = format!("{}.{}", context.scheme.name(), context.mode.name());
     let mut defaulted = crate::family::style::default_provenance(source, crate::compat::table());
-    for (name, (version, _)) in &palette_origins {
-        defaulted.insert(
-            format!("design.v1.primitives.colors.{name}"),
-            version.clone(),
-        );
-    }
-    for (name, (version, _)) in &palette_pair_origins {
-        defaulted.insert(format!("design.v1.semantics.pairs.{name}"), version.clone());
-    }
     let terminal = source
         .families
         .terminal
@@ -406,25 +395,11 @@ fn compile_flat_source_at(
         };
 
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
-    for (name, (_, rule)) in palette_origins {
-        provenance.insert(
-            DesignValueId::ColourPrimitive(name),
-            authored(rule, Vec::new()),
-        );
-    }
     for (name, rule) in derived_origins {
         provenance.insert(
             DesignValueId::ColourPrimitive(name),
             authored(rule, Vec::new()),
         );
-    }
-    for (name, (_, rule)) in palette_pair_origins {
-        let id = DesignValueId::ColourPair(name);
-        if let Some(mut entry) = provenance.value(&id).cloned() {
-            entry.applied_rule = rule.clone();
-            entry.value_origin_rule = rule;
-            provenance.insert(id, entry);
-        }
     }
     provenance.extend(mapping.value.provenance.clone());
     let mut diagnostics = colours.diagnostics;
