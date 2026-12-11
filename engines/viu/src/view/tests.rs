@@ -1455,10 +1455,10 @@ citizen: c
 ---
 ```mix
 root: {{widget: "column", children: ["pane"]}}
-pane: {{widget: "column", scroll: true, width: 120, height: {height}, shrink: 0, children: ["first", "last"]}}
-first: {{widget: "row", height: 80, width: 120, shrink: 0, align: "end", background: "#123456", on_click: "first", children: ["label"]}}
+pane: {{widget: "column", scroll: true, min_width: 120, max_width: 120, min_height: {height}, max_height: {height}, shrink: 0, children: ["first", "last"]}}
+first: {{widget: "row", min_height: 80, max_height: 80, min_width: 120, max_width: 120, shrink: 0, align: "end", background: "#123456", on_click: "first", children: ["label"]}}
 label: {{widget: "text", text: "First", width: 120, height: 20}}
-last: {{widget: "row", height: 80, width: 120, shrink: 0, background: "#654321", on_click: "last", children: []}}
+last: {{widget: "row", min_height: 80, max_height: 80, min_width: 120, max_width: 120, shrink: 0, background: "#654321", on_click: "last", children: []}}
 ```
 "##
     )
@@ -1588,12 +1588,12 @@ name: nested-scroll
 citizen: c
 ---
 ```mix
-root: {{widget: "column", scroll: true, height: 100, width: 120, shrink: 0, children: ["head", "list", "tail"]}}
-head: {{widget: "row", height: 60, shrink: 0, children: []}}
-list: {{widget: "list", height: 40, width: 120, shrink: 0, row_height: 20, row: "item", rows: [{rows}]}}
+root: {{widget: "column", scroll: true, min_height: 100, max_height: 100, min_width: 120, max_width: 120, shrink: 0, children: ["head", "list", "tail"]}}
+head: {{widget: "row", min_height: 60, max_height: 60, shrink: 0, children: []}}
+list: {{widget: "list", min_height: 40, max_height: 40, min_width: 120, max_width: 120, shrink: 0, row_height: 20, row: "item", rows: [{rows}]}}
 item: {{widget: "row", children: ["label"]}}
 label: {{widget: "text", text: "row"}}
-tail: {{widget: "row", height: 120, shrink: 0, children: []}}
+tail: {{widget: "row", min_height: 120, max_height: 120, shrink: 0, children: []}}
 ```
 "#
         );
