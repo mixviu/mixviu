@@ -52,6 +52,10 @@ end
 -- Use the same analyser/context on both sides of the ratchet. Fixtures are
 -- linted too; existing diagnostics may stay, new files start at zero.
 fn changed_lint($mix, $base, $files)
+  if len($files) == 0 then
+    print("preflight lint: PASS no changed .mix files")
+    return true
+  end
   $context = require("lint_context.mix")
   $contracts = require("preflight_contracts.mix")
   $source = ""

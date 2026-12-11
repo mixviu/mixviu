@@ -209,9 +209,9 @@ fn stage_mix_services($mix, $bin = nil)
   ensure_mix($mix)
   if $bin == nil then
     run_step(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
-  -- noded and settingsd are where that build put them: the workspace target
-  -- directory's dev-profile output, not wherever --mix happens to live.
-  $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
+    -- noded and settingsd are where that build put them: the workspace target
+    -- directory's dev-profile output, not wherever --mix happens to live.
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
     $bin = $meta.target_directory .. "/debug"
   end
   for $exe in ["noded", "settingsd"]
@@ -793,7 +793,7 @@ end
 if $stage == "mix" then
   stage_mix($mix)
 elif $stage == "preflight" then
-  $argv = [$mix, "tools/ci/preflight.mix", $mix]
+  $argv = [$mix, dirname(realpath($0)) .. "/ci/preflight.mix", $mix]
   if $o.opts.base != nil then push($argv, $o.opts.base) end
   $r = run_argv($argv, {timeout: 55, stdout: "inherit", stderr: "inherit"})
   if $r.timed_out then print("preflight tools/ci/preflight.mix deadline: FAIL exceeded 55s") end
