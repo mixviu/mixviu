@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+#[test]
+fn every_scalar_length_port_accepts_and_resolves_a_token() {
+    let lengths = defaults();
+    let mut checked = 0;
+    for family in ["window", "column", "row", "text", "button", "field", "list", "image", "drawing", "spacer", "grid", "dock", "band", "split", "panes", "control", "section", "content", "sides", "toggle"] {
+        for port in scene::describe(family).unwrap() {
+            if !scene::is_length_port(&port.path) { continue; }
+            assert_eq!(port.ty, "length", "{family}.{}", port.path);
+            let mut node = Node { family: family.into(), ports: [(port.path.clone(),json!("design.space_md"))].into_iter().collect(), line: 9, is_template:false };
+            lengths.node("sample", &mut node).unwrap();
+            assert_eq!(node.ports[&port.path], json!(lengths.0["space_md"]));
+            checked += 1;
+        }
+    }
+    assert!(checked > 200, "{checked}");
+}
+
+#[test]
+fn unknown_nonnumeric_and_out_of_range_tokens_are_validation_errors() {
+    for token in ["design.no_such_length", "design.widgets", "design.icon_mask"] {
+        let source = format!("---\nscene: 1\nname: token-test\ncitizen: test\n---\n```mix\nroot: {{widget: column, children: [], gap: \"{token}\"}}\n```\n");
+        let error = crate::view::SceneView::new(&source).err().expect("refused");
+        assert!(error.contains("root.gap") && error.contains(token), "{error}");
+    }
+    let source = "---\nscene: 1\nname: token-test\ncitizen: test\n---\n```mix\nroot: {widget: column, children: [], padding: \"design.dock_width\"}\n```\n";
+    let mut lengths = defaults().clone();
+    lengths.0.insert("dock_width".into(), 2000.);
+    let mut tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+    assert!(lengths.scene(&mut tree).is_err());
+}
+
+#[test]
+fn bindings_and_cached_list_instances_resolve_after_evaluation() {
+    let source = "---\nscene: 1\nname: token-test\ncitizen: test\nmodel: {\"height\":\"design.field_height\"}\nwindow: {\"kind\":\"edge\",\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: list, rows: [{id: one, cells: [], length: \"design.space_md\"}], row: template, row_height: \"= $model.height\"}\ntemplate: {widget: spacer, size: \"= $item.length\"}\n```\n";
+    let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+    let mut lists = crate::templates::validate_templates(&tree).unwrap();
+    let mut resolved = tree.clone();
+    defaults().scene(&mut resolved).unwrap();
+    assert_eq!(resolved.window.unwrap()["h"], json!(defaults().0["title_bar_height"]));
+    assert_eq!(resolved.nodes["root"].ports["row_height"], json!(defaults().0["field_height"]));
+    let node = lists.get_mut("root").unwrap().instances.get_mut("one").unwrap().get_mut("template").unwrap();
+    defaults().node("template", node).unwrap();
+    assert_eq!(node.ports["size"], json!(defaults().0["space_md"]));
+    assert_eq!(tree.window.unwrap()["h"], "design.title_bar_height");
+}
+
+#[test]
+fn shipped_scene_length_ports_keep_their_previous_values() {
+    // Independent oracle for the scalar aliases understood by the old host.
+    // All other shipped scalar lengths are numeric and must remain untouched.
+    fn before(value: &Value, style: &ResolvedStyle) -> Value {
+        match value.as_str() {
+            Some("design.tool_margin") => json!(style.tool_margin),
+            Some("design.bar_inset") => json!(style.bars_bar_inset),
+            Some("design.bar_padding_y") => json!(style.bar_padding_y),
+            _ => { assert!(!value.as_str().is_some_and(|s| s.starts_with("design.")), "new shipped token needs a pinned oracle: {value}"); value.clone() }
+        }
+    }
+    fn visit(path: &std::path::Path, style: &ResolvedStyle, lengths: &Lengths, scenes: &mut usize, ports: &mut usize) {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() { visit(&entry.unwrap().path(), style, lengths, scenes, ports); }
+            return;
+        }
+        if !matches!(path.extension().and_then(|e|e.to_str()),Some("mix" | "json")) {return;}
+        if path.components().any(|p| p.as_os_str().to_string_lossy().contains("test")) {return;}
+        let source = std::fs::read_to_string(path).unwrap();
+        if path.extension().is_some_and(|e| e == "json") {
+            fn embedded(value: &Value, lengths: &Lengths, scenes: &mut usize, ports: &mut usize) {
+                if let Some(nodes) = value.get("scene").and_then(Value::as_object) {
+                    if nodes.contains_key("root") {
+                        for (id, raw) in nodes {
+                            let Some(family) = raw["widget"].as_str() else {continue;};
+                            let mut node = Node {family:family.into(),ports:raw.as_object().unwrap().iter().filter(|(k,_)|k.as_str()!="widget").map(|(k,v)|(k.clone(),v.clone())).collect(),line:1,is_template:false};
+                            let old = node.clone();
+                            lengths.node(id,&mut node).unwrap();
+                            for (port,value) in &old.ports {
+                                if scene::is_length_port(port) {
+                                    assert!(value.is_number(),"unconverted JSON length oracle: {id}.{port}");
+                                    assert_eq!(&node.ports[port],value,"{id}.{port}");
+                                    *ports += 1;
+                                }
+                            }
+                        }
+                        *scenes += 1;
+                    }
+                }
+                match value {
+                    Value::Object(o) => for v in o.values() {embedded(v,lengths,scenes,ports);},
+                    Value::Array(a) => for v in a {embedded(v,lengths,scenes,ports);},
+                    _ => ()
+                }
+            }
+            embedded(&serde_json::from_str::<Value>(&source).unwrap(),lengths,scenes,ports);
+            return;
+        }
+        if !source.starts_with("---\n") {return;}
+        let doc = scene::parse(&source).unwrap_or_else(|e|panic!("{}: {e:?}",path.display()));
+        let tree = scene::resolve(&doc).unwrap_or_else(|e|panic!("{}: {e:?}",path.display()));
+        let mut resolved = tree.clone();
+        lengths.scene(&mut resolved).unwrap_or_else(|e|panic!("{}: {e:?}",path.display()));
+        for (id,node) in &tree.nodes {
+            for (port,value) in &node.ports {
+                if scene::is_length_port(port) {
+                    assert_eq!(resolved.nodes[id].ports[port],before(value,style),"{} {id}.{port}",path.display());
+                    *ports += 1;
+                }
+            }
+        }
+        if let Some(window) = &tree.window {
+            for port in ["w","h"] {
+                if let Some(value) = window.get(port) {
+                    assert_eq!(resolved.window.as_ref().unwrap()[port],before(value,style),"{} window.{port}",path.display());
+                    *ports += 1;
+                }
+            }
+        }
+        *scenes += 1;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let style = toolkit::Theme::embedded().style();
+    let mut scenes = 0;
+    let mut ports = 0;
+    for dir in ["share/scenes", "apps"] { visit(&root.join(dir), &style, &Lengths::new(&style), &mut scenes, &mut ports); }
+    assert!(scenes >= 20 && ports >= 1000,"{scenes} scenes, {ports} ports");
+}

@@ -67,6 +67,13 @@ pub(crate) struct TextStyle {
 }
 
 impl TextStyle {
+    pub fn node_size(&self, node: &Node) -> f32 {
+        if flag(node, "__design_size") {
+            number(node, "size").unwrap_or(self.size)
+        } else {
+            self.size(number(node, "size"))
+        }
+    }
     pub fn size(&self, authored: Option<f32>) -> f32 {
         authored.map_or(self.size, |size| size * self.scale)
     }
@@ -263,7 +270,7 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(style.size(number(node, "size"))))
+                    .unwrap_or_else(|| style.line(style.node_size(node)))
             }
             "image" => number(node, "h").unwrap_or(16.0),
             "row" => children(node)
@@ -562,7 +569,7 @@ impl<'a> Builder<'a> {
             "list" => return self.list(id, node, style, &key, list, depth),
             "text" => {
                 let mono = flag(node, "mono");
-                let size = self.text_style(mono).size(number(node, "size"));
+                let size = self.text_style(mono).node_size(node);
                 let leaf = Leaf::Text {
                     text: port_text(node, "text").to_owned(),
                     size,

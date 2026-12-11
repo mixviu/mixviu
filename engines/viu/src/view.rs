@@ -144,7 +144,7 @@ pub fn panel_palette_preview(
 }
 
 /// What one surface draws: an accepted revision and its prepared rows.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Content {
     pub tree: ResolvedScene,
     pub lists: crate::templates::PreparedLists,
@@ -387,6 +387,7 @@ fn embedded(dialog: bool) -> Arc<Theme> {
 pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
+    authored: Arc<Content>,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -411,7 +412,7 @@ pub struct SceneUi {
 
 impl SceneUi {
     pub fn new(content: Arc<Content>) -> SceneUi {
-        SceneUi {
+        let mut ui = SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
             images: crate::images::prepare(
@@ -419,6 +420,7 @@ impl SceneUi {
                 &content.lists,
                 toolkit::icons::DEFAULT_STROKE,
             ),
+            authored: content.clone(),
             content,
             look: None,
             fallback_theme: None,
@@ -429,7 +431,9 @@ impl SceneUi {
             scroll: BTreeMap::new(),
             installed: None,
             focused: None,
-        }
+        };
+        ui.resolve_lengths();
+        ui
     }
 
     #[cfg(test)]
@@ -442,6 +446,7 @@ impl SceneUi {
     pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
         let mut ui = Self::new(content);
         ui.fallback_theme = Some(theme);
+        ui.resolve_lengths();
         ui
     }
 
@@ -489,7 +494,25 @@ impl SceneUi {
             self.textures.retain(|(id, _, _), _| live.contains(id));
         }
         self.look = Some(look);
+        self.resolve_lengths();
         self.installed = None;
+    }
+
+    fn resolve_lengths(&mut self) {
+        let lengths = viu::lengths::Lengths::new(&self.theme().style());
+        let mut content = (*self.authored).clone();
+        let result = lengths.scene(&mut content.tree).and_then(|()| {
+            for list in content.lists.values_mut() {
+                for nodes in list.instances.values_mut() {
+                    for (id, node) in nodes { lengths.node(id, node)?; }
+                }
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.content = Arc::new(content),
+            Err(error) => tracing::error!(?error, "scene length validation failed"),
+        }
     }
 
     /// The text metrics layout and paint use: the design's ui and mono roles
@@ -573,6 +596,7 @@ impl SceneUi {
 
 impl SceneUi {
     pub fn setup(&mut self, ctx: &egui::Context) {
+        self.resolve_lengths();
         // Before the first pass: egui binds new fonts from the next pass on,
         // and the first pass already measures text in the named families.
         let identity = self
@@ -640,7 +664,8 @@ impl SceneUi {
                 if self.content.dialog != content.dialog {
                     self.installed = None;
                 }
-                self.content = content;
+                self.authored = content;
+                self.resolve_lengths();
             }
             SceneMessage::Appearance(look) => self.apply_appearance(look),
             SceneMessage::Input(_, key, value) => {

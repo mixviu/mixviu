@@ -26,7 +26,7 @@ pub mod fixtures;
 mod schema;
 mod source;
 
-pub use schema::{PortDescribe, describe};
+pub use schema::{PortDescribe, describe, is_length_port};
 use schema::{check_port_value, normalize_number, port_for, schema};
 pub use source::to_source;
 
@@ -82,6 +82,7 @@ pub const ALL_CODES: &[&str] = &[
     "binding-eval",
     "binding-type",
     "model-path",
+    "length-token",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,7 +297,7 @@ fn check_window_declaration<'a>(
             ));
         }
         for key in ["w", "h"] {
-            if get(key).is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.0)) {
+            if get(key).is_some_and(|v| !schema::length_token(v) && v.as_f64().is_none_or(|n| n < 0.0)) {
                 out.push(Diagnostic::error(
                     "port-type",
                     line,
@@ -335,6 +336,7 @@ fn check_window_declaration<'a>(
                 format!("a dialog window needs {key}"),
             )),
             Some(n) if (DIALOG_MIN_PX..=DIALOG_MAX_PX).contains(&n) => {}
+            None if get(key).is_some_and(schema::length_token) => {}
             _ => out.push(Diagnostic::error(
                 "port-type",
                 line,
@@ -995,6 +997,18 @@ pub fn diff(old: &ResolvedScene, new: &ResolvedScene) -> Vec<Op> {
 /// The source `d` was parsed from.
 pub fn source(d: &SceneDocument) -> &str {
     &d.source
+}
+
+/// Recheck substituted scalar geometry before a host measures it.
+pub fn validate_lengths(id: &str, node: &Node) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    for (key, value) in &node.ports {
+        if let Some(port) = port_for(&node.family, key) {
+            if port.ty == "length" { check_port_value(id, node.line, port, value, &mut out); }
+        }
+    }
+    check_layout_bounds(id, node, &mut out);
+    out
 }
 
 fn valid_name(s: &str) -> bool {

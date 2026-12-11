@@ -237,6 +237,31 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn length_tokens_relayout_live_density_but_not_colour() {
+    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
+    let look = |density, mode: &str| {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
+        desktop.appearance.mode = mode.into();
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+    };
+    let mut rt = UiRuntime::headless(SceneUi::with_look(content(source,None,false),look(1.0,"dark")),(300,200),1.0);
+    rt.tick();
+    let original = rt.program.layout.clone();
+    let height = rt.program.content.tree.window.as_ref().unwrap()["h"].clone();
+    rt.program.apply_appearance(look(1.2,"dark"));
+    rt.tick();
+    let dense = rt.program.layout.clone();
+    assert_ne!(original.nodes["list"], dense.nodes["list"]);
+    assert_ne!(height, rt.program.content.tree.window.as_ref().unwrap()["h"]);
+    let list = &rt.program.content.lists["list"].instances["one"]["item"];
+    assert_eq!(list.ports["height"],rt.program.content.tree.nodes["list"].ports["row_height"]);
+    rt.program.apply_appearance(look(1.2,"light"));
+    rt.tick();
+    for (id,node) in &dense.nodes { assert_eq!(*node,rt.program.layout.nodes[id],"{id}"); }
+}
+
+#[test]
 fn fallback_only_image_reference_prepares_and_places_the_colour_brand() {
     let source = "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_text\"]}\nlauncher_text: {widget: \"text\", text: \"Apps\"}\nlauncher_icon: {widget: \"image\", src: \"brand:cyclops\", w: 28, h: 28}\n```\n";
     let rt = runtime(source, (200, 52));

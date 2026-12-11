@@ -67,6 +67,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
+    length_style: Option<crate::lengths::Lengths>,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -176,6 +177,7 @@ impl SceneView {
             natural_heights: BTreeMap::new(),
             measurement_hashes: BTreeMap::new(),
             measurement_nodes: None,
+            length_style: None,
             tree,
             bindings,
             model_bytes,
@@ -603,6 +605,11 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        let lengths = crate::lengths::Lengths::new(&toolkit::chrome::Chrome::of(ui.ctx()).style);
+        if self.length_style.as_ref() != Some(&lengths) {
+            self.measurement_nodes = None;
+            self.length_style = Some(lengths.clone());
+        }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
             && !toolkit::menu::is_open(ui.ctx())
@@ -645,6 +652,12 @@ impl SceneView {
             .is_none_or(|(revision, ..)| *revision != self.revision)
         {
             let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
+            for (id, node) in &mut nodes {
+                if let Err(error) = lengths.node(id, node) {
+                    self.focus_error = Some(error.message);
+                    return Vec::new();
+                }
+            }
             let mut alive = BTreeSet::new();
             prepare_measurements(
                 &mut nodes,
@@ -656,6 +669,12 @@ impl SceneView {
             let mut lists = self.lists.clone();
             for (list_id, list) in lists.iter_mut() {
                 for (item_id, nodes) in list.instances.iter_mut() {
+                    for (id, node) in nodes.iter_mut() {
+                        if let Err(error) = lengths.node(id, node) {
+                            self.focus_error = Some(error.message);
+                            return Vec::new();
+                        }
+                    }
                     prepare_measurements(
                         nodes,
                         &format!("{}/{list_id}/{item_id}", self.tree.name),
@@ -2538,7 +2557,6 @@ impl SceneView {
             let requested = placement["size"]
                 .as_f64()
                 .map(|v| v as f32)
-                .or_else(|| design_length(&placement["size"], Some(ui.ctx())))
                 .unwrap_or_else(|| {
                     placement["fraction"].as_f64().unwrap_or(0.2) as f32 * dimension
                 });
@@ -2599,7 +2617,7 @@ impl SceneView {
                 }
                 "bottom" => {
                     rect.min.y = rect.max.y - size;
-                    if placement["size"] == "design.status_height" {
+                    if placement["__status_height"] == true {
                         use egui::emath::GuiRounding;
                         rect = rect.round_ui();
                     }
@@ -2631,7 +2649,7 @@ impl SceneView {
                 self.child_rect(ui, child, rect, nodes, route, depth, events);
             }
 
-            if edge == "bottom" && placement["size"] == "design.status_height" {
+            if edge == "bottom" && placement["__status_height"] == true {
                 // The native panel rounds its frame and integer margins after
                 // applying live scale. Reserve its painted bounds, rather than
                 // leaving a fractional strip between it and the document.
@@ -2734,6 +2752,9 @@ fn validate_controls(
     tree: &ResolvedScene,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
+    let mut resolved = tree.clone();
+    crate::lengths::defaults().scene(&mut resolved).map_err(|e| e.message)?;
+    let tree = &resolved;
     if let Some(families) = families {
         for node in tree.nodes.values() {
             let weight = num(node, "weight").unwrap_or(
@@ -2906,7 +2927,7 @@ fn validate_controls(
                             if key == "size" && v == "content" && matches!(edge, "top" | "bottom") {
                                 continue;
                             }
-                            if key == "size" && design_length(v, None).is_some() {
+                            if key == "size" && crate::lengths::defaults().token(v).is_some() {
                                 continue;
                             }
                             if v.as_f64().is_none_or(|n| {
@@ -3015,46 +3036,6 @@ fn validate_controls(
     Ok(())
 }
 
-fn design_length(value: &Value, ctx: Option<&egui::Context>) -> Option<f32> {
-    match value.as_str()? {
-        "design.mark_slot" => Some(ctx.map_or(44.0, |ctx| {
-            let c = toolkit::chrome::Chrome::of(ctx);
-            c.metrics.mark + c.metrics.mark_gap + c.metrics.title_bar_margin
-        })),
-        "design.title_bar_height" => {
-            use egui::emath::GuiRounding;
-            Some(ctx.map_or(38.0, |ctx| {
-                crate::window_frame::Metrics::of(ctx).height.round_ui()
-            }))
-        }
-        "design.status_height" => Some(ctx.map_or(30.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.status
-        })),
-        "design.dock_margin" => Some(ctx.map_or(2.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.dock_margin
-        })),
-        "design.collapsed_dock" => Some(ctx.map_or(42.0, |ctx| {
-            let chrome = toolkit::chrome::Chrome::of(ctx);
-            chrome.style.icon_button as f32 + 2.0 * chrome.metrics.dock_margin
-        })),
-        "design.options_height" => Some(ctx.map_or(42.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.options
-        })),
-        "design.tools_width" => Some(ctx.map_or(50.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.tool
-        })),
-        "design.tool_margin" => Some(ctx.map_or(8.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.tool_margin
-        })),
-        "design.bar_inset" => Some(ctx.map_or(8.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).style.bars_bar_inset as f32
-        })),
-        "design.bar_padding_y" => Some(ctx.map_or(6.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).style.bar_padding_y as f32
-        })),
-        _ => None,
-    }
-}
 
 fn band_groups(
     node: &Node,
@@ -3075,7 +3056,7 @@ fn band_groups(
     }
     children.into_iter().map(|child|{
         let group=groups.get(child).ok_or("band child missing group")?;
-        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else if let Some(length)=design_length(&group[name],ctx){Ok(length)}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
+        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
         let chrome=ctx.map(toolkit::chrome::Chrome::of);
         let align=match group["align"].as_str(){Some("window.captions")=>caption_side,Some("window.menu")=>chrome.as_ref().map_or(Alignment::Left,|c|c.menu_side.alignment()),Some("window.actions")=>chrome.as_ref().map_or(Alignment::Right,|c|c.band.actions.alignment()),Some("window.title")=>chrome.as_ref().map_or(Alignment::Center,|c|c.band.title.alignment(c.band.style.title_alignment())),Some("left")=>Alignment::Left,Some("center")=>Alignment::Center,Some("right")=>Alignment::Right,_=>return Err("band alignment must be left, center, right or a native window alignment".into())};
         let integer=|name:&str|group[name].as_f64().filter(|n|n.is_finite()&&n.fract()==0.0&&(0.0..=255.0).contains(n)).map(|n|n as u8).ok_or_else(||format!("band {name} must be an integer 0..255"));
@@ -3362,6 +3343,9 @@ fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, v
         cache.values.insert(key, value);
     });
 }
+
+#[cfg(test)]
+mod length_tests;
 
 #[cfg(test)]
 mod measurement_cache_tests {

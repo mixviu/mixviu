@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Scene geometry resolves once, after expressions and before measurement,
+//! layout and paint. Callers retain the authored tree and repeat this pass
+//! when the resolved style changes. Values are logical pixels; this pass
+//! neither applies modifiers nor scales numeric literals.
+
+use std::collections::BTreeMap;
+use design::{ResolvedStyle, StyleValueSource};
+use scene::{Diagnostic, Node, ResolvedScene, Severity};
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lengths(BTreeMap<String, f64>);
+
+impl Lengths {
+    /// Supply the style AFTER geometry::apply (normally Theme::style()).
+    pub fn new(style: &ResolvedStyle) -> Self {
+        let mut values: BTreeMap<_, _> = style.values().into_iter().filter_map(|(k,v)| {
+            if let StyleValueSource::Number(n) = v { Some((k,n)) } else { None }
+        }).collect();
+        // Retain the old scene vocabulary where it names a composite metric
+        // or an existing token by another name. No second spacing scale.
+        for (name, value) in [
+            ("mark_slot", style.mark + style.mark_gap + style.title_bar_margin),
+            ("collapsed_dock", style.icon_button + 2.0 * style.dock_margin),
+            ("status_height", style.status_bar),
+            ("options_height", style.options_bar),
+            ("tools_width", style.tool_bar),
+            ("bar_inset", style.bars_bar_inset),
+        ] { values.insert(name.into(), value); }
+        Self(values)
+    }
+
+    pub fn token(&self, value: &Value) -> Option<f64> {
+        self.0.get(value.as_str()?.strip_prefix("design.")?).copied()
+    }
+
+    fn value(&self, id: &str, port: &str, line: usize, value: &mut Value) -> Result<(), Diagnostic> {
+        if !value.as_str().is_some_and(|s| s.starts_with("design.")) { return Ok(()); }
+        let number = self.token(value).filter(|n| n.is_finite()).ok_or_else(|| Diagnostic {
+            severity: Severity::Error, code: "length-token".into(), line,
+            message: format!("unknown or nonnumeric length {value} on {id}.{port}"),
+        })?;
+        *value = json!(number);
+        Ok(())
+    }
+
+    pub fn node(&self, id: &str, node: &mut Node) -> Result<(), Diagnostic> {
+        if node.family == "text" && node.ports.get("size").is_some_and(|v| v.as_str().is_some_and(|s| s.starts_with("design."))) {
+            node.ports.insert("__design_size".into(), json!(true));
+        }
+        for (port, value) in &mut node.ports {
+            if scene::is_length_port(port) { self.value(id, port, node.line, value)?; }
+            // Dock and title-band metrics are nested geometry, not arbitrary
+            // application data such as a control definition or model.
+            if matches!(port.as_str(), "placements" | "groups") {
+                if let Some(groups) = value.as_object_mut() {
+                    for (child, group) in groups {
+                        if port == "placements" && group["size"] == "design.status_height" {
+                            group["__status_height"] = json!(true);
+                        }
+                        for key in if port == "placements" { &["size"][..] } else { &["preferred", "minimum"][..] } {
+                            if let Some(v) = group.get_mut(*key) {
+                                self.value(id, &format!("{port}.{child}.{key}"), node.line, v)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = scene::validate_lengths(id, node).into_iter().next() { return Err(error); }
+        Ok(())
+    }
+
+    pub fn scene(&self, tree: &mut ResolvedScene) -> Result<(), Diagnostic> {
+        for (id,node) in &mut tree.nodes { self.node(id,node)?; }
+        if let Some(window) = tree.window.as_mut() {
+            self.window(window)?;
+        }
+        Ok(())
+    }
+
+    pub fn window(&self, window: &mut Value) -> Result<(), Diagnostic> {
+        for key in ["w", "h"] {
+            if let Some(value) = window.get_mut(key) { self.value("window",key,1,value)?; }
+        }
+        Ok(())
+    }
+}
+
+/// Ingress validation also covers token results in instantiated list rows.
+/// Resolution at render time uses the live style instead of this default.
+pub fn validate(tree: &ResolvedScene) -> Result<(), Diagnostic> {
+    defaults().scene(&mut tree.clone())
+}
+
+pub fn defaults() -> &'static Lengths {
+    static LENGTHS: std::sync::OnceLock<Lengths> = std::sync::OnceLock::new();
+    LENGTHS.get_or_init(|| Lengths::new(&toolkit::Theme::embedded().style()))
+}
+
+#[cfg(test)]
+mod tests;
