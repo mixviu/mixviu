@@ -1,0 +1,302 @@
+{
+  "crimson/dark": {
+    "accent_soft": [
+      "#6F3052FF",
+      "#632547FF"
+    ],
+    "canvas": [
+      "#2D1722FF",
+      "#422232FF"
+    ],
+    "card": [
+      "#512F40FF",
+      "#422232FF"
+    ],
+    "primary_text": [
+      "#0E0504FF",
+      "#000000FF"
+    ],
+    "row_selected": [
+      "#6F3052FF",
+      "#632547FF"
+    ],
+    "text_faint": [
+      "#9C868AFF",
+      "#A69093FF"
+    ]
+  },
+  "crimson/light": {
+    "accent_soft": [
+      "#E3A4C5FF",
+      "#ECADCFFF"
+    ],
+    "accent_text": [
+      "#A10A69FF",
+      "#960C62FF"
+    ],
+    "canvas": [
+      "#EBC5D5FF",
+      "#FFD6E8FF"
+    ],
+    "card": [
+      "#F3CADCFF",
+      "#FFD6E8FF"
+    ],
+    "primary_text": [
+      "#FFF6F5FF",
+      "#FFFFFFFF"
+    ],
+    "row_selected": [
+      "#E3A4C5FF",
+      "#ECADCFFF"
+    ],
+    "text_dim": [
+      "#2B1312FF",
+      "#321A18FF"
+    ]
+  },
+  "forest/dark": {
+    "accent_soft": [
+      "#39583FFF",
+      "#2E4D35FF"
+    ],
+    "accent_text": [
+      "#63B376FF",
+      "#81C290FF"
+    ],
+    "canvas": [
+      "#162318FF",
+      "#203324FF"
+    ],
+    "card": [
+      "#2E4131FF",
+      "#203324FF"
+    ],
+    "row_selected": [
+      "#39583FFF",
+      "#2E4D35FF"
+    ],
+    "text_faint": [
+      "#839185FF",
+      "#8D9B8FFF"
+    ]
+  },
+  "forest/light": {
+    "accent_soft": [
+      "#B0D3B8FF",
+      "#BBDEC2FF"
+    ],
+    "accent_text": [
+      "#1D7339FF",
+      "#1A6A34FF"
+    ],
+    "canvas": [
+      "#D0E5D3FF",
+      "#E2F9E5FF"
+    ],
+    "card": [
+      "#D5EBD8FF",
+      "#E2F9E5FF"
+    ],
+    "row_selected": [
+      "#B0D3B8FF",
+      "#BBDEC2FF"
+    ]
+  },
+  "mono/dark": {
+    "accent_soft": [
+      "#585858FF",
+      "#4E4E4EFF"
+    ],
+    "canvas": [
+      "#1F1F1FFF",
+      "#2E2E2EFF"
+    ],
+    "card": [
+      "#3B3B3BFF",
+      "#2E2E2EFF"
+    ],
+    "primary_text": [
+      "#0B0B0BFF",
+      "#000000FF"
+    ],
+    "row_selected": [
+      "#585858FF",
+      "#4E4E4EFF"
+    ],
+    "text_faint": [
+      "#8D8D8DFF",
+      "#979797FF"
+    ]
+  },
+  "mono/light": {
+    "accent_soft": [
+      "#BDBDBDFF",
+      "#C9C9C9FF"
+    ],
+    "canvas": [
+      "#DFDFDFFF",
+      "#F2F2F2FF"
+    ],
+    "card": [
+      "#E4E4E4FF",
+      "#F2F2F2FF"
+    ],
+    "primary_text": [
+      "#F1F1F1FF",
+      "#FFFFFFFF"
+    ],
+    "row_selected": [
+      "#BDBDBDFF",
+      "#C9C9C9FF"
+    ]
+  },
+  "ocean/dark": {
+    "accent_soft": [
+      "#2A5967FF",
+      "#1E4E5BFF"
+    ],
+    "accent_text": [
+      "#3DBFE2FF",
+      "#4EC4E4FF"
+    ],
+    "canvas": [
+      "#102227FF",
+      "#17323AFF"
+    ],
+    "card": [
+      "#254048FF",
+      "#17323AFF"
+    ],
+    "primary_text": [
+      "#000101FF",
+      "#000000FF"
+    ],
+    "row_selected": [
+      "#2A5967FF",
+      "#1E4E5BFF"
+    ],
+    "text_faint": [
+      "#7D9197FF",
+      "#879BA1FF"
+    ]
+  },
+  "ocean/light": {
+    "accent_soft": [
+      "#A7D1DCFF",
+      "#B2DCE7FF"
+    ],
+    "accent_text": [
+      "#006F87FF",
+      "#00657BFF"
+    ],
+    "canvas": [
+      "#CCE3EBFF",
+      "#DEF7FFFF"
+    ],
+    "card": [
+      "#D1E9F1FF",
+      "#DEF7FFFF"
+    ],
+    "row_selected": [
+      "#A7D1DCFF",
+      "#B2DCE7FF"
+    ]
+  },
+  "stone/dark": {
+    "accent_soft": [
+      "#635142FF",
+      "#584738FF"
+    ],
+    "canvas": [
+      "#281D12FF",
+      "#3B2A1BFF"
+    ],
+    "card": [
+      "#493728FF",
+      "#3B2A1BFF"
+    ],
+    "primary_text": [
+      "#050302FF",
+      "#000000FF"
+    ],
+    "row_selected": [
+      "#635142FF",
+      "#584738FF"
+    ],
+    "text_faint": [
+      "#958B82FF",
+      "#9E958CFF"
+    ]
+  },
+  "stone/light": {
+    "accent_soft": [
+      "#D7C4B6FF",
+      "#E1CEC0FF"
+    ],
+    "canvas": [
+      "#EBDBD0FF",
+      "#FFEEE2FF"
+    ],
+    "card": [
+      "#F2E1D5FF",
+      "#FFEEE2FF"
+    ],
+    "primary_text": [
+      "#FDEFE5FF",
+      "#FFFFFFFF"
+    ],
+    "row_selected": [
+      "#D7C4B6FF",
+      "#E1CEC0FF"
+    ]
+  },
+  "sunset/dark": {
+    "accent_soft": [
+      "#734134FF",
+      "#673629FF"
+    ],
+    "accent_text": [
+      "#EE8266FF",
+      "#F29982FF"
+    ],
+    "canvas": [
+      "#2F1812FF",
+      "#45231AFF"
+    ],
+    "card": [
+      "#543127FF",
+      "#45231AFF"
+    ],
+    "row_selected": [
+      "#734134FF",
+      "#673629FF"
+    ],
+    "text_faint": [
+      "#9F867EFF",
+      "#A89088FF"
+    ]
+  },
+  "sunset/light": {
+    "accent_soft": [
+      "#E3AEA1FF",
+      "#EFBBADFF"
+    ],
+    "canvas": [
+      "#EBC8BEFF",
+      "#FFD9CFFF"
+    ],
+    "card": [
+      "#F0CAC0FF",
+      "#FFD9CFFF"
+    ],
+    "row_selected": [
+      "#E3AEA1FF",
+      "#EFBBADFF"
+    ],
+    "text_dim": [
+      "#2E0D00FF",
+      "#4D1E04FF"
+    ]
+  }
+}

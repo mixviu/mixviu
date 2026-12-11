@@ -36,7 +36,7 @@ use crate::derive::{DerivedTheme, FrostedGlass, Seeds, derive};
 use crate::geometry::Geometry;
 use crate::{
     DesignCompileResult, DesignContext, DesignDiagnostic, DesignSourceDocument, Mode,
-    ResolvedDictionary, SrgbColour, compile_design,
+    SrgbColour, compile_design,
 };
 
 /// Both modes of one look.
@@ -241,7 +241,6 @@ fn mode_palette_inner(
     };
     let fonts = Fonts::of(&design);
     let dictionary = design.dictionary();
-    let roles = roles_of(dictionary);
     let builder = if context.scheme.is_derived()
         || (desktop && crate::desktop_tint::is_family(context.scheme))
     {
@@ -255,6 +254,16 @@ fn mode_palette_inner(
         .resolve(context.mode)
         .or_else(|| crate::resolved_accent_of(dictionary))
         .unwrap_or(theme.accent.base);
+    let resolved = crate::roles::Roles::resolve_with_override(
+        dictionary,
+        context.mode,
+        context.contrast,
+        crate::scale::DEFAULT_STRENGTH,
+        accent.to_linear(),
+        Some(accent.to_linear()),
+    )
+    .map_err(|message| vec![DesignDiagnostic::error("palette-roles", "roles", message)])?;
+    let roles = roles_of(&resolved);
     let swatches = BasePalette::builtin(context.mode, context.contrast).swatches();
     let [r0, xs, s, m, l, xl] = geometry.roundness.radii().map(|r| [f64::from(r); 4]);
     Ok(ModePalette {
@@ -289,13 +298,28 @@ fn mode_palette_inner(
     })
 }
 
-/// The compiled chrome roles, as 8-bit sRGB.
-pub fn roles_of(dictionary: &ResolvedDictionary) -> BTreeMap<String, SrgbColour> {
-    dictionary
-        .chrome
-        .iter()
-        .flat_map(|chrome| chrome.iter())
-        .map(|(role, colour)| (role.to_owned(), SrgbColour::from_linear(colour)))
+/// Stable exporter names projected from semantic roles. `field` is a
+/// resting control; text wells and containers share the desktop surface.
+pub fn roles_of(roles: &crate::roles::Roles) -> BTreeMap<String, SrgbColour> {
+    [
+        ("chrome", "surface"), ("canvas", "surface"),
+        ("canvas_dot", "separator"), ("dock", "surface"),
+        ("card", "surface"), ("card_border", "border"),
+        ("tab_strip", "surface"), ("field", "control"),
+        ("field_border", "border.strong"), ("hover", "hover"),
+        ("pressed", "pressed"), ("row_selected", "selected"),
+        ("text", "ink"), ("text_dim", "ink.muted"),
+        ("text_faint", "ink.faint"), ("icon", "icon"),
+        ("accent", "accent"), ("accent_soft", "selected"),
+        ("accent_border", "accent"), ("accent_text", "selected.ink"),
+        ("menu_highlight", "highlight"), ("menu_highlight_text", "highlight.ink"),
+        ("separator", "separator"), ("shadow", "shadow"), ("scrim", "scrim"),
+        ("primary_bg", "accent"), ("primary_text", "on.accent"),
+        ("danger", "danger"), ("warning", "warning"),
+        ("caption_close", "danger"), ("caption_close_text", "on.accent"),
+    ]
+        .into_iter()
+        .map(|(export, role)| (export.to_owned(), SrgbColour::from_linear(roles.colour(role).expect("complete semantic roles"))))
         .collect()
 }
 
@@ -326,3 +350,5 @@ fn flatten(role: &str, roles: &BTreeMap<String, SrgbColour>, depth: usize) -> Sr
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod s7_tests;
