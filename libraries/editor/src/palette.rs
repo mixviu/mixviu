@@ -221,7 +221,11 @@ fn oklch(colour: Color32) -> (f64, f64, f64) {
     let s = (0.088_302_461_9 * c.red + 0.281_718_837_6 * c.green + 0.629_978_700_5 * c.blue).cbrt();
     let a = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
     let b = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
-    (0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s, a.hypot(b), b.atan2(a))
+    (
+        0.210_454_255_3 * l + 0.793_617_785 * m - 0.004_072_046_8 * s,
+        a.hypot(b),
+        b.atan2(a),
+    )
 }
 
 // Measure the actual composited band, including translucent selections.
@@ -382,10 +386,7 @@ mod tests {
                 let accent = super::Theme::editor_colour(&theme, "accent");
                 let before = Palette::on_background(&theme, surface, text);
                 let after = Palette::from_theme(&theme);
-                assert_eq!(
-                    after.background,
-                    text_area_background(surface, accent)
-                );
+                assert_eq!(after.background, text_area_background(surface, accent));
                 assert_ne!(after.background, surface, "{scheme:?} {mode:?}");
                 let (l, c, h) = oklch(after.background);
                 let (surface_l, _, _) = oklch(surface);
@@ -448,7 +449,10 @@ mod tests {
             (Color32::from_gray(46), Color32::from_gray(10)),
             (Color32::from_gray(242), Color32::from_gray(250)),
         ] {
-            assert_eq!(text_area_background(surface, Color32::from_gray(180)), expected);
+            assert_eq!(
+                text_area_background(surface, Color32::from_gray(180)),
+                expected
+            );
             let accent = Color32::from_rgb(180, 181, 180);
             let background = text_area_background(surface, accent);
             assert!(oklch(background).1 < TEXT_AREA_CHROMA / 2.0);
