@@ -757,7 +757,7 @@ impl<'a> Builder<'a> {
                 height: length(gap),
             };
             style.align_items = AlignItems::STRETCH;
-            if flag(node, "scroll") {
+            if super::list_scrolls(node) {
                 style.overflow.y = Overflow::Scroll;
                 style.scrollbar_width = 0.0;
             } else {
