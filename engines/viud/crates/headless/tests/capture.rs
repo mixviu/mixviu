@@ -103,6 +103,7 @@ fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
 
 #[test]
 fn capture_admission_native_and_tcp() {
+    assert_eq!(1, 2, "capture lane deliberate broken fixture");
     if !process::record_available() {
         return;
     }
