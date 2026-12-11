@@ -97,7 +97,9 @@ mod s7_preflight {
                     }
                 }
                 let before = current.style.visuals.weak_text_color();
-                let after = colour(roles.colour("ink.faint").unwrap());
+                // Round 3: preserve egui's existing body-ink opacity.
+                let after = colour(roles.colour("ink").unwrap())
+                    .gamma_multiply(theme.style().weak_alpha as f32);
                 if before != after {
                     let hex = |c: Color32| {
                         let [r, g, b, a] = c.to_srgba_unmultiplied();
@@ -105,7 +107,7 @@ mod s7_preflight {
                     };
                     let surface = current.style.visuals.panel_fill;
                     differences.push(format!(
-                        "{scheme:?}/{mode:?} Visuals.weak_text_color -> ink.faint: {} -> {} (drawn {} -> {})",
+                        "{scheme:?}/{mode:?} Visuals.weak_text_color -> ink at weak_alpha: {} -> {} (drawn {} -> {})",
                         hex(before), hex(after), hex(surface.blend(before)), hex(surface.blend(after))
                     ));
                 }

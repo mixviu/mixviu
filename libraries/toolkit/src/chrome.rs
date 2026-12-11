@@ -799,7 +799,6 @@ mod tests {
                         "surface",
                     ),
                     ("override_text_color", v.override_text_color.unwrap(), "ink"),
-                    ("weak_text_color", v.weak_text_color(), "ink.faint"),
                     ("window_stroke.color", v.window_stroke.color, "border"),
                     (
                         "widgets.noninteractive.bg_fill",
@@ -833,6 +832,11 @@ mod tests {
                         ));
                     }
                 }
+                // Round 3: egui weak text is body ink at the existing alpha,
+                // independent of the opaque hint role ink.faint.
+                let weak = colour(roles.colour("ink").unwrap())
+                    .gamma_multiply(theme.style().weak_alpha as f32);
+                assert_eq!(v.weak_text_color(), weak, "{scheme:?}/{mode:?}: weak text");
                 for (name, widget, fill, border) in [
                     ("inactive", v.widgets.inactive, "surface", "border.strong"),
                     ("hovered", v.widgets.hovered, "hover", "border.strong"),
