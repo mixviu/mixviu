@@ -26,7 +26,8 @@ end
 
 fn replay_601($bin, $env)
   $root = realpath(".")
-  $work = trim(run_argv_must(["mktemp", "-d"]))
+  -- Agent credential fixtures reject every writable ancestor, including /tmp.
+  $work = trim(run_argv_must(["mktemp", "-d", "-p", $root, ".ci-replay-XXXXXXXX"]))
   -- release_stage_test drops to nobody; its checkout must stay traversable.
   chmod($work, 0o755)
   try
