@@ -1,0 +1,4 @@
+-- Frozen serial measurements; unknown fixtures receive a 1000 ms weight.
+-- Update deliberately from CAPTURE_FIXTURE duration_ms records, never from a
+-- worker's ambient history: all workers must use the same snapshot.
+$milliseconds = {}

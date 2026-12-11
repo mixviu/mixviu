@@ -33,7 +33,13 @@
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
 -- native vocabulary differences without depending on an installed version.
 
-$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}, shard: {arg: true}, engines: {arg: true}, list: {}, "prepare-only": {}})
+-- Dispatch before the shared stage parser, so the preflight/Mix lane can
+-- extend its own options independently. Capture owns its complete CLI.
+if len(args()) > 0 and args()[0] == "capture" then
+  exec_argv(concat([which("mix"), "tools/ci/capture.mix"], slice(args(), 1)))
+end
+
+$o = getopt(args(), {mix: {arg: true}, dir: {arg: true}, "quarantine-dir": {arg: true}})
 if len($o.errors) > 0 or len($o.rest) != 1 then
   eprint("usage: mix tools/ci.mix fmt|env-registry|env|mix-services|mix-hygiene|clippy|viud|foreign|test|stage-smoke|mix-lint|mix-lint-baseline|release-mix|stage-install|all [--mix PATH] [--dir DIR] [--quarantine-dir DIR]")
   exit(64)
@@ -594,18 +600,7 @@ fn stage_smoke()
   end
 end
 
-if $stage == "capture" then
-  -- Keep this entry independent of the preflight/mix stage work. `all`
-  -- retains its serial capture commands and requires no new worker tool.
-  $capture_args = []
-  for $key in ["shard", "engines"]
-    if $o.opts[$key] != nil then $capture_args = concat($capture_args, ["--" .. $key, $o.opts[$key]]) end
-  end
-  for $key in ["list", "prepare-only"]
-    if $o.opts[$key] then push($capture_args, "--" .. $key) end
-  end
-  run_step(concat(["/usr/local/bin/mix", "tools/ci/capture.mix"], $capture_args))
-elif $stage == "stage-install" then
+if $stage == "stage-install" then
   print(stage_install($o.opts.dir ?? "target/stage-install").prefix)
 elif $stage == "stage-smoke" then
   stage_smoke()

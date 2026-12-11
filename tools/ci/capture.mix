@@ -56,7 +56,7 @@ $ignored_names = $plan.inventory($ignored, "")
 $ordinary = join(filter(lines($all), fn($l) = not contains($ignored_names, replace($l, ": test", ""))), "\n")
 $names = $plan.inventory($ordinary, $ignored)
 if len($names) == 0 then raise("CAPTURE_EMPTY", "libtest listed no capture fixtures") end
-$weights = if is_file("tools/ci/capture-durations.json") then json_parse(read_file("tools/ci/capture-durations.json")) else {} end
+$weights = require("capture_durations.mix").milliseconds
 $selected = $plan.assign($names, $shard.total, $weights)[$shard.index - 1]
 for $name in $selected print("CAPTURE_LIST " .. $name) end
 print("CAPTURE_SELECTION " .. json_encode({shard: $shard, fixtures: len($selected), total: len($names)}))
