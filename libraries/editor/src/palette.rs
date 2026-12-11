@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! The editor's colours, from the MixViu theme.
 //!
-//! Surfaces and text use the shared scheme surface pair. Other roles start
+//! Text areas tint the shared scheme surface toward its accent. Other roles start
 //! from toolkit chrome colours and are made legible against that surface.
 //!
 //! Syntax aliases design::roles text hues, shared with ANSI defaults.
@@ -37,6 +37,10 @@ pub const HL_CLASSES: usize = HlClass::Invalid as usize + 1;
 
 /// Minimum contrast of every highlight colour against the background.
 pub const MIN_HL_CONTRAST: f64 = 3.0;
+
+/// Mark's 2026-12-11 ruling: Term and Ced text areas carry a slight scheme
+/// accent tint, mixed in gamma space so it remains visible on a dim monitor.
+pub const TEXT_AREA_TINT: f32 = 0.06;
 
 /// How strongly tints (selection, find matches, other origins) cover the
 /// background.
@@ -89,12 +93,17 @@ impl Palette {
 
     /// The editor colours of `theme`.
     pub fn from_theme(theme: &(impl Theme + ?Sized)) -> Self {
+        let (surface, text) = theme.surface_pair();
+        let background = surface.lerp_to_gamma(theme.editor_colour("accent"), TEXT_AREA_TINT);
+        Self::on_background(theme, background, text)
+    }
+
+    fn on_background(theme: &(impl Theme + ?Sized), background: Color32, text: Color32) -> Self {
         let get = |role| theme.editor_colour(role);
         let srgb = |c: Color32| {
             design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()))
                 .unwrap()
         };
-        let (background, text) = theme.surface_pair();
         let hues = design::roles::text_hues(srgb(background));
         let colour = |i: usize| {
             let [r, g, b, _] = hues.normal[i].to_srgba8();
@@ -253,6 +262,81 @@ mod tests {
     use design::{DesignContext, Mode, Scheme};
     use toolkit::Theme;
 
+    // Unit tests compile this crate separately from toolkit's
+    // normal dependency. Adapt its normal-build palette here.
+    struct TestTheme(toolkit::Theme);
+    impl super::Theme for TestTheme {
+        fn surface_pair(&self) -> (Color32, Color32) {
+            let (_, bg, fg) =
+                design::surface::shared(&self.0.dictionary().colours, self.0.mode());
+            (toolkit::style::colour(bg), toolkit::style::colour(fg))
+        }
+        fn editor_colour(&self, role: &str) -> Color32 {
+            let c = toolkit::chrome::Chrome::for_theme(&self.0);
+            if role == "selection" {
+                return c.palette.selection(&c.style);
+            }
+            c.palette
+                .get(role)
+                .or_else(|| {
+        self.0
+            .dictionary()
+            .colours
+            .primitives
+            .get(role)
+            .map(|v| toolkit::style::colour(*v))
+                })
+                .unwrap_or(if role == "palette.accent.hover" {
+        c.palette.accent
+                } else {
+        c.palette.text
+                })
+        }
+    }
+
+
+
+
+    #[test]
+    fn only_text_area_derived_colours_change_with_the_intended_accent_tint() {
+        for scheme in [Scheme::Mono, Scheme::Ocean, Scheme::Forest, Scheme::Sunset, Scheme::Crimson, Scheme::Stone] {
+            for mode in [Mode::Light, Mode::Dark] {
+                let theme = TestTheme(Theme::for_context(DesignContext { scheme, mode, ..Default::default() }));
+                let (surface, text) = super::Theme::surface_pair(&theme);
+                let accent = super::Theme::editor_colour(&theme, "accent");
+                let before = Palette::on_background(&theme, surface, text);
+                let after = Palette::from_theme(&theme);
+                assert_eq!(after.background, surface.lerp_to_gamma(accent, TEXT_AREA_TINT));
+                assert_ne!(after.background, surface, "{scheme:?} {mode:?}");
+                // Each quantised channel moves toward, never away from, the
+                // accent. Coloured accents therefore retain their hue direction.
+                for ((base, tinted), target) in surface.to_array()[..3].iter().zip(after.background.to_array()).zip(accent.to_array()) {
+                    let change = i16::from(tinted) - i16::from(*base);
+                    let direction = i16::from(target) - i16::from(*base);
+                    assert!(change == 0 || change.signum() == direction.signum());
+                    assert!(change.abs() <= direction.abs());
+                }
+                assert!(contrast(after.text, after.background) >= 4.5);
+                // All background-dependent colours intentionally follow the
+                // tinted surface; every other emitted role stays byte-identical.
+                assert_eq!(after, Palette {
+                    ansi: after.ansi,
+                    background: after.background,
+                    gutter_text: after.gutter_text,
+                    current_line: after.current_line,
+                    selection: after.selection,
+                    separator: after.separator,
+                    error: after.error,
+                    warning: after.warning,
+                    note: after.note,
+                    highlight: after.highlight,
+                    ..before
+                });
+                println!("TEXT_AREA {} {} #{:02x}{:02x}{:02x} #{:02x}{:02x}{:02x}", scheme.name(), mode.name(), surface.r(), surface.g(), surface.b(), after.background.r(), after.background.g(), after.background.b());
+            }
+        }
+    }
+
     #[test]
     fn classes_are_in_discriminant_order() {
         for (i, c) in ALL_CLASSES.iter().enumerate() {
@@ -270,37 +354,6 @@ mod tests {
                     mode,
                     ..DesignContext::default()
                 });
-                // Unit tests compile this crate separately from toolkit's
-                // normal dependency. Adapt its normal-build palette here.
-                struct TestTheme(toolkit::Theme);
-                impl super::Theme for TestTheme {
-                    fn surface_pair(&self) -> (Color32, Color32) {
-                        let (_, bg, fg) =
-                            design::surface::shared(&self.0.dictionary().colours, self.0.mode());
-                        (toolkit::style::colour(bg), toolkit::style::colour(fg))
-                    }
-                    fn editor_colour(&self, role: &str) -> Color32 {
-                        let c = toolkit::chrome::Chrome::for_theme(&self.0);
-                        if role == "selection" {
-                            return c.palette.selection(&c.style);
-                        }
-                        c.palette
-                            .get(role)
-                            .or_else(|| {
-                                self.0
-                                    .dictionary()
-                                    .colours
-                                    .primitives
-                                    .get(role)
-                                    .map(|v| toolkit::style::colour(*v))
-                            })
-                            .unwrap_or(if role == "palette.accent.hover" {
-                                c.palette.accent
-                            } else {
-                                c.palette.text
-                            })
-                    }
-                }
                 let p = Palette::from_theme(&TestTheme(theme));
                 println!(
                     "TEXT_HUES {}",

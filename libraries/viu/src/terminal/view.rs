@@ -23,6 +23,99 @@ struct Surface {
     preedit: String,
     grid_size: (u16, u16, u16, u16),
     search: Option<super::view_search::Search>,
+    scroll: Option<ScrollBar>,
+    scroll_grab: Option<f32>,
+}
+
+/// Terminal offsets count upwards from the live bottom; painter positions
+/// count downwards from the oldest history. Use the app/scene token mapping.
+struct ScrollBar {
+    area: Rect,
+    style: egui::style::ScrollStyle,
+    history: usize,
+    offset: usize,
+    length: f32,
+}
+
+impl ScrollBar {
+    fn new(area: Rect, (history, rows, offset): (usize, usize, usize), style: egui::style::ScrollStyle) -> Option<Self> {
+        if history == 0 || area.height() <= 0.0 {
+            return None;
+        }
+        let length = (area.height() * rows as f32 / (history + rows) as f32)
+            .clamp(style.handle_min_length.min(area.height()), area.height());
+        Some(Self { area, style, history, offset, length })
+    }
+
+    fn track(&self, hot: bool) -> Rect {
+        let width = if self.style.floating && !hot {
+            self.style.floating_width
+        } else {
+            self.style.bar_width
+        };
+        Rect::from_min_max(
+            egui::pos2(self.area.right() - self.style.bar_outer_margin - width, self.area.top()),
+            egui::pos2(self.area.right() - self.style.bar_outer_margin, self.area.bottom()),
+        )
+    }
+
+    fn thumb(&self, hot: bool) -> Rect {
+        let track = self.track(hot);
+        let start = (1.0 - self.offset as f32 / self.history as f32).clamp(0.0, 1.0)
+            * (track.height() - self.length);
+        Rect::from_min_size(track.min + egui::vec2(0.0, start), egui::vec2(track.width(), self.length))
+    }
+
+    fn move_to(&mut self, y: f32, grab: f32, terminal: &super::Terminal) {
+        let travel = self.area.height() - self.length;
+        if travel <= 0.0 { return; }
+        let fraction = ((y - self.area.top() - grab * self.length) / travel).clamp(0.0, 1.0);
+        let target = ((1.0 - fraction) * self.history as f32).round() as usize;
+        terminal.scroll_view(super::model::ScrollRequest::Lines(target as i64 - terminal.display_offset() as i64));
+        self.offset = terminal.display_offset();
+    }
+
+    fn event(&mut self, event: &egui::Event, grab: &mut Option<f32>, terminal: &super::Terminal) -> bool {
+        match event {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, .. } => {
+                if *pressed && self.track(true).contains(*pos) {
+                    let thumb = self.thumb(true);
+                    *grab = Some(if thumb.contains(*pos) { (pos.y - thumb.top()) / self.length } else { 0.5 });
+                } else if grab.is_none() { return false; }
+                self.move_to(pos.y, grab.unwrap(), terminal);
+                if !pressed { *grab = None; }
+                true
+            }
+            egui::Event::PointerMoved(pos) if grab.is_some() => {
+                self.move_to(pos.y, grab.unwrap(), terminal);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn paint(&self, ui: &Ui, ink: Color32, active: bool) {
+        let hot = ui.rect_contains_pointer(self.track(true));
+        let (handle, track) = if active {
+            (self.style.active_handle_opacity, self.style.active_background_opacity)
+        } else if hot {
+            (self.style.interact_handle_opacity, self.style.interact_background_opacity)
+        } else {
+            (self.style.dormant_handle_opacity, self.style.dormant_background_opacity)
+        };
+        let rect = self.track(hot || active);
+        let radius = if self.style.floating { rect.width() / 2.0 } else { 0.0 };
+        let painter = ui.painter().with_clip_rect(self.area);
+        painter.rect_filled(rect, radius, ink.gamma_multiply(track));
+        painter.rect_filled(self.thumb(hot || active), radius, ink.gamma_multiply(handle));
+    }
+}
+
+fn scroll_grid_area(mut area: Rect, history: usize, tokens: &design::ResolvedStyle) -> Rect {
+    if history > 0 && tokens.scroll_bars == design::family::style::ScrollBars::Solid {
+        area.max.x = (area.max.x - tokens.scroll_width as f32).max(area.min.x);
+    }
+    area
 }
 
 fn paint_launch_notice(
@@ -125,6 +218,103 @@ pub fn validate(value: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn scroll_fixture(alternate: bool) -> super::super::Terminal {
+        let mut bytes = b"line\r\n".repeat(100);
+        if alternate { bytes.extend_from_slice(b"\x1b[?1049h"); }
+        super::super::Terminal::from_test_vt(80, 24, &bytes)
+    }
+
+    #[test]
+    fn scrollbar_is_absent_without_history_and_on_the_alternate_screen() {
+        let style = egui::style::ScrollStyle::solid();
+        let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 240.0));
+        for terminal in [super::super::Terminal::from_test_vt(80, 24, b"prompt"), scroll_fixture(true)] {
+            assert!(ScrollBar::new(area, terminal.scroll_metrics(), style).is_none());
+        }
+        assert!(ScrollBar::new(area, scroll_fixture(false).scroll_metrics(), style).is_some());
+    }
+
+    #[test]
+    fn knob_covers_the_screen_share_and_tracks_top_middle_and_live_bottom() {
+        let terminal = scroll_fixture(false);
+        let area = Rect::from_min_size(egui::pos2(20.0, 30.0), egui::vec2(800.0, 400.0));
+        let style = egui::style::ScrollStyle::solid();
+        let (history, rows, _) = terminal.scroll_metrics();
+        for offset in [history, history / 2, 0] {
+            terminal.scroll_view(super::super::model::ScrollRequest::Lines(offset as i64 - terminal.display_offset() as i64));
+            let bar = ScrollBar::new(area, terminal.scroll_metrics(), style).unwrap();
+            let knob = bar.thumb(false);
+            assert!((knob.height() - area.height() * rows as f32 / (history + rows) as f32).abs() < 0.001);
+            let fraction = (knob.top() - area.top()) / (area.height() - knob.height());
+            assert!((fraction - (1.0 - offset as f32 / history as f32)).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn knob_drag_and_track_click_move_the_existing_scrollback_offset() {
+        let terminal = scroll_fixture(false);
+        let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let mut bar = ScrollBar::new(area, terminal.scroll_metrics(), egui::style::ScrollStyle::solid()).unwrap();
+        let mut grab = None;
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        assert!(bar.event(&button(bar.thumb(true).center(), true), &mut grab, &terminal));
+        assert_eq!(terminal.display_offset(), 0, "pressing the knob must not jump");
+        let middle = egui::pos2(bar.track(true).center().x, area.center().y);
+        assert!(bar.event(&egui::Event::PointerMoved(middle), &mut grab, &terminal));
+        assert!(terminal.display_offset().abs_diff(bar.history / 2) <= 1);
+        let top = egui::pos2(middle.x, area.top());
+        assert!(bar.event(&button(top, false), &mut grab, &terminal));
+        assert_eq!(terminal.display_offset(), bar.history);
+        assert!(grab.is_none());
+        let bottom = egui::pos2(middle.x, area.bottom() - 1.0);
+        assert!(bar.event(&button(bottom, true), &mut grab, &terminal));
+        assert!(bar.event(&button(bottom, false), &mut grab, &terminal));
+        assert_eq!(terminal.display_offset(), 0);
+    }
+
+    #[test]
+    fn solid_scrollbar_reserves_its_width_before_fitting_grid_columns_only_with_history() {
+        let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let mut tokens = toolkit::Theme::for_context(Default::default()).style();
+        tokens.scroll_width = 10.0;
+        for solid in [true, false] {
+            tokens.scroll_bars = if solid { design::family::style::ScrollBars::Solid } else { design::family::style::ScrollBars::Thin };
+            for history in [0, 100] {
+                let fitted = scroll_grid_area(area, history, &tokens);
+                let expected = if solid && history > 0 { 790.0 } else { 800.0 };
+                assert_eq!(fitted.width(), expected);
+                assert_eq!(grid_geometry(fitted, (10, 10), 1.0, 1.0, 0.0).0.0, (expected / 10.0) as u16);
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_bar_preserves_the_shared_scroll_look_for_each_colour_and_mode() {
+        for scheme in [design::Scheme::Mono, design::Scheme::Ocean, design::Scheme::Forest, design::Scheme::Sunset, design::Scheme::Crimson, design::Scheme::Stone] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                let tokens = theme.style();
+                let style = toolkit::style::scroll_style(&tokens);
+                let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+                let bar = ScrollBar::new(area, (100, 24, 0), style).unwrap();
+                assert_eq!(bar.track(false).width(), tokens.scroll_width as f32);
+                assert_eq!(bar.track(true).width(), if tokens.scroll_bars == design::family::style::ScrollBars::Solid { tokens.scroll_width } else { tokens.scroll_width_hot } as f32);
+                let ink = toolkit::chrome::Chrome::for_theme(&theme).palette.text;
+                for (hot, active, handle, track) in [
+                    (false, false, tokens.scroll_handle_alpha_rest, tokens.scroll_track_alpha_rest),
+                    (true, false, tokens.scroll_handle_alpha_hot, tokens.scroll_track_alpha_hot),
+                    (false, true, tokens.scroll_handle_alpha_active, tokens.scroll_track_alpha_active),
+                ] {
+                    let ctx = egui::Context::default();
+                    let output = ctx.run_ui(egui::RawInput { events: if hot { vec![egui::Event::PointerMoved(bar.track(true).center())] } else { vec![] }, ..Default::default() }, |ui| bar.paint(ui, ink, active));
+                    let fills: Vec<_> = output.shapes.iter().filter_map(|s| if let egui::Shape::Rect(r) = &s.shape { Some(r.fill) } else { None }).collect();
+                    assert!(fills.ends_with(&[ink.gamma_multiply(track as f32), ink.gamma_multiply(handle as f32)]), "{scheme:?} {mode:?} {hot} {active}: {fills:?}");
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
     #[test]
     fn pending_scene_notice_has_a_300_ms_boundary_and_fallback_mark_lasts() {
         let mut terminal = super::super::Terminal::empty(80, 24, 100);
@@ -167,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn default_colours_follow_editor_surface_and_light_override() {
+    fn drawn_terminal_follows_the_intended_editor_tint_and_light_override() {
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
                 let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -177,15 +367,17 @@ mod tests {
                 });
                 let ctx = egui::Context::default();
                 crate::appearance::install_theme(&ctx, &theme).unwrap();
-                let terminal = super::super::model::Terminal::from_test_vt(12, 3, b"text");
+                crate::fonts::install(&ctx, 400, 600);
+                let sessions = Sessions::fixture();
+                let mut views = Views::default();
                 let mut widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
                 for light in [false, true] {
                     widget.properties = json!({"light":light});
                     ctx.run_ui(Default::default(), |ui| {
                         let body = crate::editor::native_palette(ui, &widget);
                         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
-                        terminal.set_default_colours(rgb(body.text), rgb(body.background));
-                        let grid = terminal.grid_snapshot();
+                        views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new());
+                        let grid = sessions.get("vt-1").unwrap().lock().unwrap().grid_snapshot();
                         let expected = editor::Palette::from_theme(if light {
                             toolkit::content::light_theme()
                         } else {
@@ -1253,6 +1445,11 @@ impl Views {
         let mut mouse = self.mice.remove(&widget.id).unwrap_or_default();
         let raw = ui.input(|i| i.events.clone());
         let accepting = ui.is_enabled() && ui.input(|i| i.focused);
+        if !accepting {
+            for surface in self.surfaces.values_mut() {
+                surface.scroll_grab = None;
+            }
+        }
         let now = Instant::now();
         let copy = widget.properties["copy_on_select"] == true;
         mouse.update(&self.placements, sessions, &[], accepting, copy, now);
@@ -1283,6 +1480,29 @@ impl Views {
                 if blocked {
                     mouse.cancel();
                     delivered = egui::Event::PointerGone;
+                    for surface in self.surfaces.values_mut() {
+                        surface.scroll_grab = None;
+                    }
+                }
+                let mut bar_owner = None;
+                if accepting && !blocked && !another_grab && !mouse.grabbed() {
+                    for placed in &self.placements {
+                        let Some(surface) = self.surfaces.get_mut(&placed.handle) else { continue; };
+                        if let Some(bar) = &mut surface.scroll
+                            && let Ok(terminal) = sessions.get(&placed.handle)
+                            && bar.event(event, &mut surface.scroll_grab, &terminal.lock().unwrap())
+                        {
+                            bar_owner = Some(placed.handle.clone());
+                            break;
+                        }
+                    }
+                }
+                if let Some(handle) = bar_owner {
+                    if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
+                        self.pointer_effect(ui, widget, sessions, events, super::pointer::Effect::Focus(handle));
+                    }
+                    ui.ctx().request_repaint();
+                    continue;
                 }
                 if let egui::Event::PointerButton {
                     pos, pressed: true, ..
@@ -1477,6 +1697,8 @@ impl Views {
                     preedit: String::new(),
                     grid_size: (0, 0, 0, 0),
                     search: None,
+                    scroll: None,
+                    scroll_grab: None,
                 },
             );
         }
@@ -1510,8 +1732,11 @@ impl Views {
         });
         let response = ui.interact(area, id, Sense::focusable_noninteractive());
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
+        let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;
+        let metrics = terminal.scroll_metrics();
+        let content_area = scroll_grid_area(area, metrics.0, &tokens);
         let ((cols, rows), grid, border) = grid_geometry(
-            area,
+            content_area,
             cell,
             scale,
             p["border_width"].as_f64().unwrap_or(1.0).max(0.0) as f32,
@@ -1547,6 +1772,10 @@ impl Views {
             terminal.resize(grid_size.0, grid_size.1, grid_size.2, grid_size.3);
             surface.grid_size = grid_size;
         }
+        surface.scroll = ScrollBar::new(inner, terminal.scroll_metrics(), toolkit::style::scroll_style(&tokens));
+        if surface.scroll.is_none() {
+            surface.scroll_grab = None;
+        }
         let serial = crate::widgets::whole(&p["focus_serial"]).unwrap_or(0);
         let focus_target = p["focused_handle"]
             .as_str()
@@ -1571,25 +1800,8 @@ impl Views {
                 },
             )
         });
-        let mut body = crate::editor::native_palette(ui, widget);
-        // A terminal is a page, not an input field. The scheme's own terminal
-        // palette (families.terminal) decides its colours; without one it
-        // sits on the canvas role, never the raised field grey.
-        let scheme = (widget.properties["light"] != true)
-            .then(|| crate::appearance::terminal_palette(ui.ctx()))
-            .flatten();
-        let ansi = if let Some((foreground, background, ansi)) = scheme {
-            body.text = Color32::from_rgb(foreground[0], foreground[1], foreground[2]);
-            body.background = Color32::from_rgb(background[0], background[1], background[2]);
-            Some(ansi)
-        } else {
-            if widget.properties["light"] != true
-                && let Some(canvas) = crate::appearance::colour(ui.ctx(), "canvas")
-            {
-                body.background = canvas;
-            }
-            None
-        };
+        // Term and Ced share the tinted text surface and ANSI/syntax hues.
+        let body = crate::editor::native_palette(ui, widget);
         terminal.set_theme_colours(
             [body.text.r(), body.text.g(), body.text.b()],
             [
@@ -1597,7 +1809,7 @@ impl Views {
                 body.background.g(),
                 body.background.b(),
             ],
-            ansi,
+            Some(body.ansi),
         );
         let accent = toolkit::chrome::Chrome::of(ui.ctx()).palette.accent;
         let prompt_key = egui::Id::new(("term.prompt", accent, body.background));
@@ -1687,7 +1899,7 @@ impl Views {
         ui.painter().rect_filled(inner, 0.0, body.background);
         surface.pane.update(snapshot.screen, snapshot.dirty_rows);
         ui.painter()
-            .with_clip_rect(inner)
+            .with_clip_rect(content_area.shrink(border))
             .add(surface.pane.callback(grid, surface.raster.clone()));
         paint_launch_notice(
             ui,
@@ -1730,6 +1942,9 @@ impl Views {
                 rect.bottom() - 1.0,
                 egui::Stroke::new(1.0, palette.accent),
             );
+        }
+        if let Some(bar) = &surface.scroll {
+            bar.paint(ui, body.text, surface.scroll_grab.is_some());
         }
         response
     }
