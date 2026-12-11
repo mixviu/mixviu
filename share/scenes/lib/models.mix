@@ -63,6 +63,17 @@ fn calendar($now, $offset)
   return {day: date_format($now, "%A"), full: date_format($now, "%-d ") .. $p.month_title($today.year, $today.month) .. "  ·  " .. $p.clock_text($now), title: $p.month_title($shown.year, $shown.month), year: $shown.year, month: $shown.month, cells: $cells}
 end
 
+-- Notification text for a one-line row cell: freedesktop body markup tags
+-- stripped, common entities decoded, and line breaks (mail clients send one
+-- message per line) joined with " · " so a row never grows past one line.
+fn one_line($text)
+  $t = re_replace(to_string($text ?? ""), "<[^>]*>", "")
+  $t = replace(replace(replace(replace(replace($t, "&lt;", "<"), "&gt;", ">"), "&quot;", "\""), "&apos;", "'"), "&#39;", "'")
+  $t = replace($t, "&amp;", "&")
+  $parts = filter(map(split(replace(replace($t, "\r\n", "\n"), "\r", "\n"), "\n"), fn($l) = trim(replace($l, "\t", " "))), fn($l) = $l != "")
+  return join($parts, " · ")
+end
+
 -- Input is the service's oldest-first snapshot, as in the legacy builder.
 fn notes($notes)
   $rows = []
@@ -74,7 +85,7 @@ fn notes($notes)
     if $n.outcome == nil then
       $count = $count + 1
       if length($rows) < 50 then
-        push($rows, {id: to_string($n.id), cells: [$p.short_title($app, 60), $p.short_title($n.summary ?? "", 120), $p.short_title($n.body ?? "", 240)]})
+        push($rows, {id: to_string($n.id), cells: [$p.short_title($app, 60), $p.short_title(one_line($n.summary), 120), $p.short_title(one_line($n.body), 240)]})
       end
     elif length($history) < 50 then
       $outcome = $n.outcome.kind
@@ -84,7 +95,7 @@ fn notes($notes)
           if $a.id == $n.outcome.action then $outcome = $a.label end
         end
       end
-      push($history, {id: to_string($n.id), cells: [$p.short_title($app, 60) .. " · " .. ($n.outcome.at ?? $n.created_at ?? ""), $p.short_title($n.summary ?? "", 120), $outcome]})
+      push($history, {id: to_string($n.id), cells: [$p.short_title($app, 60) .. " · " .. ($n.outcome.at ?? $n.created_at ?? ""), $p.short_title(one_line($n.summary), 120), $outcome]})
     end
   end
   return {rows: $rows, history: $history, count: $count, empty: length($rows) == 0, history_empty: length($history) == 0}
