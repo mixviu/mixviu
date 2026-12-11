@@ -30,8 +30,8 @@
 -- MixViu has four engines: mix, mixd, viu, viud. The `mix` package is built and tested apart from the
 -- rest of the workspace: the workspace build would unify features and ship
 -- a service-profile mix, which its compile guard refuses.
--- Mix-level tests run with the mix built from this tree (--mix, default
--- target/debug/mix, built on demand), never an installed mix.
+-- Tests normally use the tree's mix (--mix, default target/debug/mix, built
+-- on demand). The mix stage can explicitly reuse an installed engine set.
 -- mix-lint is a ratchet: diagnostics may only shrink against
 -- tools/ci/mix-lint-baseline.json. Regenerate it only in a PR that fixes lint.
 -- Lint uses the selected --mix analyser too. Source-derived context bridges
@@ -788,6 +788,8 @@ fn stage_smoke($bin = nil)
 end
 
 fn stage_prebuilt_install($bin, $dir)
+  -- Reusing installed engines must not require an earlier Cargo invocation.
+  if not exists("target") then mkdir("target") end
   $prefix = stage_dir($dir)
   if exists($prefix) then raise("STAGE_SMOKE", "stage already exists: " .. $dir) end
   mkdir($prefix .. "/bin", {parents: true})
