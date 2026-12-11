@@ -8,7 +8,7 @@ commands and ordering.
 
 Use `--shard I/N` to select a disjoint part of that inventory. Run all N
 shards against the same source revision and duration snapshot for full
-coverage. `--list` prints sorted `CAPTURE_LIST` records without running tests;
+coverage. `--list` prints sorted `CAPTURE_LIST` records without running fixtures;
 `--prepare-only` also stops after building and listing. Preparation can run
 before starting several shard processes on one worker, avoiding competing
 engine builds. Cargo's build lock still protects concurrent invocations.
