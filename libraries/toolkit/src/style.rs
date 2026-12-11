@@ -47,8 +47,7 @@ pub fn roles(theme: &Theme) -> design::roles::Roles {
 
 /// The egui style for `theme`. A style with chrome widgets takes its whole
 /// egui style from the chrome family ([`crate::chrome::style`]); one with
-/// pair widgets is built on egui's default for the theme's mode by
-/// [`pair_style`].
+/// widgets use the house chrome grammar.
 pub fn style(theme: &Theme) -> Style {
     let mut style = crate::chrome::style(theme);
     let tokens = theme.style();

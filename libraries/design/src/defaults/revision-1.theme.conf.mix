@@ -57,10 +57,6 @@ design: {
         # Shadow and scrim for chrome derived from a palette (families.chrome.derive).
         "chrome.shade.shadow": { color_space: "oklch", l: 0.0, c: 0.0, h: 0.0, alpha: 0.2 },
         "chrome.shade.scrim": { color_space: "oklch", l: 0.0, c: 0.0, h: 0.0, alpha: 0.4 },
-        # Chrome (families.chrome): placeholders, declared here so the scheme
-        # blocks may author them (pro, studio and classic do, every role). A
-        # scheme that authors none derives its chrome from its palette
-        # (families.chrome.derive).
       },
       metrics: {
         "button.height.sm": { kind: "px", value: 24.0 },

@@ -1480,8 +1480,6 @@ mod tests {
     }
 
 
-    /// Programs print "white" (ANSI 7) and "bright white" (15) expecting it
-    /// to read; on a light terminal background those slots must be dark.
 
 
 
