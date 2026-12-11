@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Headless services: owned loopback brokers, fake agents and HTTP fixtures.
-$g = getopt(args(), {mix: {arg: true}, bin: {arg: true}, service: {arg: true}})
+$g = getopt(args(), {mix: {arg: true}, bin: {arg: true}, service: {arg: true}, "keep-going": {}})
 if len($g.errors) != 0 or $g.opts.mix == nil or $g.opts.bin == nil then
   raise("USAGE", "mix_services_test.mix --mix EXE --bin DIR [--service NAME]")
 end
@@ -101,7 +101,13 @@ for $case in [
   $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",
     env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_TEST_SETTINGSD_EXE:$bin .. "/settingsd", MIX_STATS:"off", TZ:"UTC"}})
   print("SERVICE_TEST " .. json_encode({service:"scenes", case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
-  if not $r.ok then raise("SCENES_TEST", "scene loader upgrade regression failed: " .. $case) end
+    if not $r.ok then
+      if $g.opts["keep-going"] == true then
+        push($failed, $case)
+      else
+        raise("SCENES_TEST", "scene loader upgrade regression failed: " .. $case)
+      end
+    end
 end
 -- Exercise the negative entry in normal CI too. Only its intended deadline
 -- refusal counts: a setup error or timeout must fail this stage.
@@ -112,3 +118,4 @@ if $r.ok or not contains($r.stderr, "registration re-arms exhausted work within 
   raise("SCENES_NEGATIVE_TEST", "control did not fail at registration deadline")
 end
 print("PASS scenes negative control fails at registration deadline")
+if len($failed) > 0 then raise("SCENES_TEST", "scene loader regressions: " .. join($failed, ", ")) end
