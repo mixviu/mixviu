@@ -359,6 +359,41 @@ mod tests {
     }
 
     #[test]
+    fn drawn_bar_drag_stays_out_of_selection_and_program_mouse_input() {
+        let sessions = Sessions::fixture();
+        let mut bytes = b"line\r\n".repeat(100);
+        bytes.extend_from_slice(b"\x1b[?1003h\x1b[?1006h");
+        sessions.fixture_pane("vt-1", &bytes);
+        let receiver = sessions.get("vt-1").unwrap().lock().unwrap().listener.test_input_receiver();
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::fonts::install(&ctx, 400, 600);
+        let mut views = Views::default();
+        let widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
+        let frame = |views: &mut Views, events| {
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0))),
+                events,
+                ..Default::default()
+            }, |ui| { views.draw(ui, &widget, &json!("vt-1"), &sessions, &mut Vec::new()); }).drop_without_applying_deltas();
+        };
+        frame(&mut views, vec![]);
+        frame(&mut views, vec![]);
+        let bar = views.surfaces["vt-1"].scroll.as_ref().unwrap();
+        let start = bar.thumb(true).center();
+        let end = egui::pos2(start.x, bar.area.top());
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut views, vec![button(start, true), egui::Event::PointerMoved(end), button(end, false)]);
+        let owner = sessions.get("vt-1").unwrap();
+        let terminal = owner.lock().unwrap();
+        let (history, _, offset) = terminal.scroll_metrics();
+        assert_eq!(offset, history);
+        assert!(terminal.selection_text().is_none());
+        assert!(super::pointer_order_tests::read(&receiver).is_empty());
+        assert!(views.surfaces["vt-1"].scroll_grab.is_none());
+    }
+
+    #[test]
     fn solid_scrollbar_reserves_its_width_before_fitting_grid_columns_only_with_history() {
         let area = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
         let mut tokens = toolkit::Theme::for_context(Default::default()).style();
@@ -1598,7 +1633,11 @@ impl Views {
         let another_grab = self
             .mice
             .iter()
-            .any(|(id, mouse)| id != &widget.id && mouse.grabbed());
+            .any(|(id, mouse)| id != &widget.id && mouse.grabbed())
+            || self.surfaces.iter().any(|(handle, surface)| {
+                surface.scroll_grab.is_some()
+                    && !self.placements.iter().any(|p| &p.handle == handle)
+            });
         let mut mouse = self.mice.remove(&widget.id).unwrap_or_default();
         let raw = ui.input(|i| i.events.clone());
         let accepting = ui.is_enabled() && ui.input(|i| i.focused);
@@ -1657,6 +1696,7 @@ impl Views {
                     }
                 }
                 if let Some(handle) = bar_owner {
+                    sessions.activity();
                     if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
                         self.pointer_effect(
                             ui,
@@ -1937,9 +1977,13 @@ impl Views {
             terminal.resize(grid_size.0, grid_size.1, grid_size.2, grid_size.3);
             surface.grid_size = grid_size;
         }
+        let updated_metrics = terminal.scroll_metrics();
+        if (metrics.0 > 0) != (updated_metrics.0 > 0) {
+            ui.ctx().request_repaint();
+        }
         surface.scroll = ScrollBar::new(
             inner,
-            terminal.scroll_metrics(),
+            updated_metrics,
             toolkit::style::scroll_style(&tokens),
         );
         if surface.scroll.is_none() {
