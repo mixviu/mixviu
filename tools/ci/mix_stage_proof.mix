@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC integration proof: provision named test helpers, then prove that the
+-- explicit-engine lane cannot call a compiler. Not part of ci.mix all.
+-- Usage: mix tools/ci/mix_stage_proof.mix [--capture]
+$mix = realpath("/opt/mix/bin/mix") ?? which("mix")
+$capture = contains(args(), "--capture")
+fn command($argv)
+  $r = run_argv($argv, {timeout: 7200, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then raise("PROOF", join($argv, " ") .. ": rc " .. $r.exit_code) end
+end
+fn prepare_test($selection, $target, $dest)
+  $r = run_argv(concat(["cargo", "test", "--locked", "--no-run", "--message-format", "json"], $selection), {timeout: 3600, max_output: 64000000})
+  print($r.stderr)
+  if not $r.ok then raise("PROOF", "prepare " .. $target .. ": rc " .. $r.exit_code) end
+  $found = false
+  for $line in lines($r.stdout)
+    if not starts_with($line, "{") then continue end
+    $m = json_parse($line)
+    if $m.reason == "compiler-artifact" and $m.executable != nil and $m.target.name == $target then
+      run_argv_must(["cp", "--", $m.executable, $dest])
+      $found = true
+    end
+  end
+  if not $found then raise("PROOF", "cargo named no " .. $target .. " executable") end
+end
+
+command(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
+command(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
+command(["cargo", "build", "--locked", "-p", "viu"])
+command(["cargo", "build", "--locked", "-p", "viud"])
+$bin = realpath("target/debug")
+prepare_test(["-p", "lib-viu", "--test", "app_mix"], "app_mix", $bin .. "/ci-app-mix-tests")
+prepare_test(["-p", "paths", "--lib"], "paths", $bin .. "/ci-paths-tests")
+if $capture then
+  command(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
+  prepare_test(["-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"], "capture", $bin .. "/ci-capture-tests")
+end
+$tmp = trim(run_argv_must(["mktemp", "-d"]))
+try
+  $cargo = which("cargo")
+  write_file($tmp .. "/cargo", '#!/usr/bin/env mix
+$a = args()
+if contains(["build", "test", "check", "clippy", "run", "bench", "rustc"], $a[0] ?? "") then
+  eprint("PROOF: explicit --engines attempted cargo " .. join($a, " "))
+  exit(99)
+end
+$r = run_argv(concat([' .. json_encode($cargo) .. '], $a), {stdout: "inherit", stderr: "inherit", timeout: 600})
+exit($r.exit_code ?? 1)
+')
+  chmod($tmp .. "/cargo", 0o755)
+  $env = {PATH: $tmp .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1"}
+  -- No changed paths provides the timing of the complete tier sans capture.
+  $r = run_argv([$mix, "tools/ci.mix", "mix", "--engines", $bin, "--base", "HEAD"], {env: $env, timeout: 7200, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then raise("PROOF", "Mix lane failed: rc " .. $r.exit_code) end
+  print("MIX_PROOF_WITHOUT_CAPTURE_MS=" .. $r.duration_ms)
+  -- Capture is timed separately with the exact serial filters used by all.
+  if $capture then
+    $started = monotonic()
+    $env.MIX_TEST_VIUD_EXE = realpath("target/release/viud")
+    $env.MIX_TEST_VIU_EXE = $bin .. "/viu"
+    $env.MIX_TEST_NODED_EXE = $bin .. "/noded"
+    for $filter in ["", "review_", "placement_", "moved_window_clip"]
+      $argv = [$bin .. "/ci-capture-tests"]
+      if $filter != "" then $argv = concat($argv, [$filter, "--ignored"]) end
+      $r = run_argv(concat($argv, ["--test-threads=1"]), {env: $env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+      if not $r.ok then raise("PROOF", "serial capture failed: " .. $filter) end
+    end
+    print("MIX_PROOF_CAPTURE_SECONDS=" .. round(monotonic() - $started, 3))
+  end
+finally
+  remove_dir($tmp)
+end
