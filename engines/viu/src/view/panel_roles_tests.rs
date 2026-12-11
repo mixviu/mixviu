@@ -269,8 +269,7 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                 style: None,
                 ..Default::default()
             });
-            let accent =
-                design::accent_for(dictionary, dictionary.style.unwrap().widgets).unwrap();
+            let accent = design::accent_for(dictionary, dictionary.style.unwrap().widgets).unwrap();
             let expected = design::roles::Roles::resolve_with_override(
                 dictionary,
                 mode,
