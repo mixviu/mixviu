@@ -405,7 +405,11 @@ mod tests {
                         // Crimson #2B1312 -> #321A18, Sunset #2E0D00 -> #4D1E04.
                         assert_eq!(p.hl(HlClass::Comment), p.text);
                     } else {
-                        assert_ne!(p.hl(HlClass::Comment), p.text, "{scheme:?} {mode:?}: comments");
+                        assert_ne!(
+                            p.hl(HlClass::Comment),
+                            p.text,
+                            "{scheme:?} {mode:?}: comments"
+                        );
                     }
                 }
             }

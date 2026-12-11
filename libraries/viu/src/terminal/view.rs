@@ -487,7 +487,8 @@ mod tests {
                         tokens.scroll_width_hot
                     } as f32
                 );
-                let ink = toolkit::style::colour(toolkit::style::roles(&theme).colour("ink").unwrap());
+                let ink =
+                    toolkit::style::colour(toolkit::style::roles(&theme).colour("ink").unwrap());
                 for (hot, active, handle, track) in [
                     (
                         false,
