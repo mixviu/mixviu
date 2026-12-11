@@ -31,7 +31,7 @@ fn require_closure()
       $target = dirname($file) .. "/" .. $m.groups[0]
       plain_file($target)
       if not starts_with(realpath($target), $root) then raise("PREFLIGHT_REQUIRE", $file .. ": require outside tools: " .. $m.groups[0]) end
-      push($queue, $target)
+      push($queue, replace(realpath($target), realpath(".") .. "/", ""))
     end
   end
 end
