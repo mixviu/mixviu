@@ -115,6 +115,14 @@ mod s7_preflight {
                         hex(before), hex(after), hex(surface.blend(before)), hex(surface.blend(after))
                     ));
                 }
+                let before = current.style.visuals.selection.stroke.color;
+                let after = colour(roles.colour("selected.ink").unwrap());
+                if before != after {
+                    differences.push(format!(
+                        "{scheme:?}/{mode:?} Visuals.selection.stroke.color -> selected.ink: {:?} -> {:?}",
+                        before.to_srgba_unmultiplied(), after.to_srgba_unmultiplied()
+                    ));
+                }
             }
         }
         assert!(differences.is_empty(), "{}", differences.join("\n"));
