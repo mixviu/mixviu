@@ -386,8 +386,8 @@ fn apply_dictionary(
     let b = &mut theme.buttons;
     match theme.style {
         ChromeStyle::Mac => {
-            // The three lights are status colours; their glyphs the base text.
-            let glyph = role("ink");
+            // Filled caption buttons use knockout ink, like close hover.
+            let glyph = role("on.accent");
             recolour_button(&mut b.close, role("danger"), glyph);
             recolour_button(&mut b.minimize, role("warning"), glyph);
             recolour_button(&mut b.maximize, role("success"), glyph);
