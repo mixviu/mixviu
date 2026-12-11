@@ -260,7 +260,7 @@ fn mode_palette_inner(
         context.contrast,
         crate::scale::DEFAULT_STRENGTH,
         accent.to_linear(),
-        Some(accent.to_linear()),
+        context.accent.resolve(context.mode).map(SrgbColour::to_linear),
     )
     .map_err(|message| vec![DesignDiagnostic::error("palette-roles", "roles", message)])?;
     let roles = roles_of(&resolved);
