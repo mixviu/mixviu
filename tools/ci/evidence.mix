@@ -1,0 +1,345 @@
+-- Version 1 gate evidence. Writers serialise atomic replacements through flock.
+fn refuse($why) raise("CI_EVIDENCE", $why) end
+
+fn save($path, $value)
+  $temp = $path .. ".tmp-" .. to_string(pid())
+  write_file($temp, json_encode($value) .. "\n")
+  chmod($temp, 0o600)
+  rename($temp, $path)
+end
+
+fn locked($path, $change)
+  if not flock($path .. ".lock", {wait: 30}) then refuse("evidence writer lock busy") end
+  try
+    $m = json_parse(read_file($path))
+    $m = $change($m)
+    save($path, $m)
+    return $m
+  finally
+    funlock($path .. ".lock")
+  end
+end
+
+fn assert_pins($old, $now)
+  for $field in ["candidate", "tree", "tools", "toolchain", "features", "fixtures", "fixture_sources", "environment", "worker", "recipe", "retry_budget"]
+    if not deep_eq($old[$field], $now[$field]) then refuse("resume pin mismatch: " .. $field) end
+  end
+end
+
+fn check_manifest($m, $names, $complete = false)
+  if $m.schema != 1 then refuse("unknown manifest schema") end
+  if type($m.snapshots) != "map" then refuse("missing per-step fixture snapshots; full run required") end
+  if $m.resume_refusal != nil then refuse("fixture comparison refused; full run required") end
+  if not deep_eq($m.expected, $names) then refuse("step list mismatch") end
+  if type($m.pins.fixtures) == "map" and has_key($m.pins.fixtures, "selected_mix") then
+    if type($m.pins.fixture_sources) != "map" or not deep_eq(sort(keys($m.pins.fixtures)), sort(keys($m.pins.fixture_sources))) then refuse("missing or inconsistent root fixture identities") end
+  end
+  if not deep_eq(map($m.pins.recipe, fn($s) = $s.name), $names) then refuse("pinned recipe step list mismatch") end
+  $seen = {}
+  for $e in $m.steps
+    if not contains($names, $e.name) or has_key($seen, $e.name) then refuse("unknown or duplicate step: " .. $e.name) end
+    $seen[$e.name] = true
+    $command = $e.command
+    if $e.recovery and contains($command, "tools/ci/test_pool.mix") and contains($command, "--binaries") then
+      $at = index_of($command, "--binaries")
+      if $at != index_of($command, "--") - 2 then refuse("invalid pool recovery command") end
+      $command = concat(slice($command, 0, $at), slice($command, $at + 2))
+    end
+    $recipe_step = filter($m.pins.recipe, fn($s) = $s.name == $e.name)[0]
+    if not deep_eq($command, $recipe_step.argv) then refuse("step command mismatch: " .. $e.name) end
+    if not contains(map($m.runs, fn($r) = $r.id), $e.run) then refuse("unknown proving run") end
+    if $complete and ($e.result != "passed" or $e.rc != 0) then refuse("failed step: " .. $e.name) end
+    if $complete and type($m.pins.fixture_sources) == "map" then
+      $snapshot = $m.snapshots[$e.name]
+      if type($e.fixtures) != "map" or len($e.fixtures) != 7 or not deep_eq($e.fixtures, $snapshot.fixtures) then refuse("missing or inconsistent step snapshot: " .. $e.name) end
+      if $m.resume_count == 1 and $snapshot.run != $m.runs[-1].id and not any($snapshot.comparisons, fn($c) = $c.run == $m.runs[-1].id and $c.matched == true and deep_eq($c.fixtures, $snapshot.fixtures)) then refuse("missing resume comparison: " .. $e.name) end
+    end
+  end
+  if $complete and len($seen) != len($names) then refuse("incomplete manifest") end
+  for $spec in $m.pins.recipe
+    if contains($spec.argv, "tools/ci/test_pool.mix") and ($complete or passed($m.steps, $spec.name)) and not has_key($m.pools, $spec.name) then refuse("missing pool inventory: " .. $spec.name) end
+  end
+  for $name in keys($m.pools)
+    if not contains($names, $name) then refuse("unknown pool step") end
+    $pool = $m.pools[$name]
+    if $complete and $pool.selection_complete != true then refuse("incomplete pool inventory: " .. $name) end
+    if $complete and len($pool.expected) == 0 then refuse("empty pool inventory: " .. $name) end
+    if len(unique($pool.expected)) != len($pool.expected) then refuse("duplicate expected binary") end
+    $seen_bins = {}
+    for $entry in $pool.entries
+      if not contains($pool.expected, $entry.name) or has_key($seen_bins, $entry.name) then refuse("unknown or duplicate binary") end
+      $seen_bins[$entry.name] = true
+      if not contains(map($m.runs, fn($r) = $r.id), $entry.run) then refuse("unknown binary proving run") end
+      if $complete and ($entry.result != "passed" or $entry.rc != 0) then refuse("failed binary: " .. $entry.name) end
+    end
+    if $complete and len($seen_bins) != len($pool.expected) then refuse("incomplete pool: " .. $name) end
+  end
+  return true
+end
+
+fn fresh($pins, $names, $run)
+  return {schema: 1, pins: $pins, expected: $names, steps: [], snapshots: {}, pools: {}, runs: [$run], resume_count: 0, verdict: "incomplete"}
+end
+
+fn resume($m, $pins, $names, $run)
+  check_manifest($m, $names)
+  assert_pins($m.pins, $pins)
+  if $m.resume_count != 0 then refuse("one resume already used for this candidate") end
+  $m.resume_count = 1
+  $m.runs = push($m.runs, $run)
+  $m.verdict = "incomplete"
+  return $m
+end
+
+fn passed($entries, $name)
+  return any($entries, fn($e) = $e.name == $name and $e.result == "passed" and $e.rc == 0)
+end
+
+fn merge_entry($entries, $entry)
+  $prior = filter($entries, fn($e) = $e.name == $entry.name)
+  if len($prior) > 1 then refuse("duplicate entry: " .. $entry.name) end
+  if len($prior) == 1 then
+    if $prior[0].result == "passed" then refuse("passed entry cannot be re-proved: " .. $entry.name) end
+    $entry.previous = $prior[0]
+  end
+  return concat(filter($entries, fn($e) = $e.name != $entry.name), [$entry])
+end
+
+fn entry($name, $argv, $r, $run, $recovery)
+  $ok = $r.ok and not ($r.stdout_truncated ?? false)
+  return {name: $name, command: $argv, rc: (if $ok then 0 elif $r.exit_code == 0 then 1 else $r.exit_code ?? 124 end),
+    result: (if $ok then "passed" else "failed" end), duration_ms: $r.duration_ms,
+    run: $run, recovery: $recovery, attempts: $r.attempts ?? []}
+end
+
+fn recovery_lines($m, $run)
+  $out = []
+  for $e in filter($m.steps, fn($s) = $s.run == $run)
+    $was = if $e.previous == nil then "unrun" else "rc " .. to_string($e.previous.rc) end
+    push($out, "RECOVERY STEP " .. $e.name .. ": " .. $was .. " -> " .. $e.result .. " (rc " .. to_string($e.rc) .. ")")
+  end
+  for $pool in keys($m.pools)
+    for $e in filter($m.pools[$pool].entries, fn($b) = $b.run == $run)
+      $was = if $e.previous == nil then "unrun" else "rc " .. to_string($e.previous.rc) end
+      push($out, "RECOVERY BINARY " .. $e.name .. ": " .. $was .. " -> " .. $e.result .. " (rc " .. to_string($e.rc) .. ")")
+    end
+  end
+  push($out, "RECOVERY VERDICT " .. $m.verdict .. "; reused " .. to_string(len(filter($m.steps, fn($s) = $s.run != $run and $s.result == "passed" and $s.rc == 0))) .. " passed steps")
+  return $out
+end
+
+fn record_step($path, $entry, $replay = false)
+  return locked($path, fn($m);
+    $prior = filter($m.steps, fn($s) = $s.name == $entry.name);
+    if has_key($m.snapshots ?? {}, $entry.name) then $entry.fixtures = $m.snapshots[$entry.name].fixtures end;
+    if $replay and len($prior) == 1 and $prior[0].result == "passed" then;
+      for $i in range(0, len($m.steps) - 1);
+        if $m.steps[$i].name == $entry.name then $m.steps[$i].replays = push($m.steps[$i].replays ?? [], $entry) end;
+      end;
+    else;
+      $m.steps = merge_entry($m.steps, $entry);
+    end;
+    return $m;
+  end)
+end
+
+fn pool_plan($path, $name, $keys, $selection_complete = true)
+  return locked($path, fn($m);
+    if has_key($m.pools, $name) then;
+      $prior = $m.pools[$name];
+      if $prior.selection_complete == true and not deep_eq($prior.expected, $keys) then refuse("pool binary selection changed: " .. $name) end;
+      if $selection_complete and any($prior.expected, fn($key) = not contains($keys, $key)) then refuse("previous pool binary disappeared: " .. $name) end;
+      $m.pools[$name].expected = if $selection_complete then $keys else unique(concat($prior.expected, $keys)) end;
+    else;
+      $m.pools[$name] = {expected: $keys, entries: []};
+    end;
+    $m.pools[$name].selection_complete = $selection_complete;
+    return $m;
+  end)
+end
+
+fn binary($path, $name, $entry, $retry_budget = nil)
+  return locked($path, fn($m);
+    if not contains($m.pools[$name].expected, $entry.name) then refuse("unknown pool binary") end;
+    $m.pools[$name].entries = merge_entry($m.pools[$name].entries, $entry);
+    if $retry_budget != nil then $m.pins.retry_budget = $retry_budget end;
+    return $m;
+  end)
+end
+
+fn file_identity($path)
+  if not is_file($path) then return "absent" end
+  return split(trim(run_argv_must(["sha256sum", "--", $path])), " ")[0]
+end
+
+fn file_identities($paths)
+  $out = {}
+  $existing = []
+  for $p in unique($paths)
+    $out[$p] = "absent"
+    if is_file($p) then push($existing, $p) end
+  end
+  if len($existing) > 0 then
+    -- One process for the fixture set; spawning once per vector per gate
+    -- step adds minutes. NUL records preserve spaces and newlines in paths.
+    $records = run_argv_must(concat(["sha256sum", "--zero", "--"], $existing), {timeout: 600, max_output: 64000000})
+    for $record in filter(split($records, chr(0)), fn($r) = $r != "")
+      $path = substr($record, 66)
+      $hash = substr($record, 0, 64)
+      if not contains($existing, $path) or not re_match($hash, "^[0-9a-f]{64}$") then refuse("invalid fixture hash record") end
+      $out[$path] = $hash
+    end
+    if any($existing, fn($p) = $out[$p] == "absent") then refuse("missing fixture hash record") end
+  end
+  return $out
+end
+
+fn binary_key($pkg, $file, $targets)
+  $base = basename($file)
+  $target = re_replace($base, "-[0-9a-f]{16}$", "")
+  $key = $pkg .. "/" .. $target
+  -- Use the full metadata inventory, not the binaries reached before a
+  -- compile failure. The identity must not change when recovery reaches
+  -- another target of the same name. Cargo's fingerprint distinguishes
+  -- lib/bin/test executables without consuming cosmetic Running labels.
+  if len(filter($targets, fn($t) = $t.name == $target or replace($t.name, "-", "_") == $target)) > 1 then
+    $fingerprint = re_find($base, "-([0-9a-f]{16})$")
+    if len($fingerprint) != 1 then refuse("ambiguous binary lacks Cargo fingerprint: " .. $key) end
+    $key = $key .. "@" .. $fingerprint[0].groups[0]
+  end
+  return $key
+end
+
+fn fixture_sources($mix = "")
+  $paths = {}
+  $target = (realpath("target") ?? path_join(realpath("."), "target")) .. "/"
+  $selected = realpath($mix) ?? $mix
+  if $mix != "" and not starts_with($selected, $target) and not starts_with($mix, "target/") then $paths.selected_mix = $mix end
+  for $v in load_data("etc/env.conf.mix").vars
+    if ends_with($v.name, "_EXE") and env($v.name, "") != "" then $paths[$v.name] = env($v.name) end
+  end
+  $vectors = env("HOME") .. "/.cache/mix/opus-vectors"
+  $files = if is_dir($vectors) then sort(glob($vectors .. "/**/*")) else [] end
+  for $p in $files
+    if is_file($p) then $paths[replace($p, $vectors, "opus-vectors")] = $p end
+  end
+  return $paths
+end
+
+fn fixture_hashes($paths)
+  $hashes = file_identities(map(keys($paths), fn($k) = $paths[$k]))
+  $out = {}
+  for $k in keys($paths) $out[$k] = $hashes[$paths[$k]] end
+  return $out
+end
+
+fn fixtures($mix = "")
+  return fixture_hashes(fixture_sources($mix))
+end
+
+fn target_paths()
+  return ["target/release/viud", "target/debug/viud", "target/debug/viu", "target/debug/mix", "target/debug/mixd", "target/debug/noded", "target/debug/settingsd"]
+end
+
+fn reset_targets()
+  $started = monotonic()
+  $paths = target_paths()
+  -- Unlink only these outputs. Cargo retains every fingerprint and deps artifact.
+  $removed = filter($paths, fn($p) = exists($p))
+  run_argv_must(concat(["rm", "-f", "--"], $paths))
+  $reset = {removed: $removed, duration_ms: (monotonic() - $started) * 1000}
+  print("FIXTURE_RESET " .. json_encode($reset))
+  return $reset
+end
+
+fn target_snapshot($fixture_cache = {})
+  $started = monotonic()
+  $paths = target_paths()
+  $changed = []
+  $stamps = {}
+  for $p in $paths
+    $s = if is_file($p) then stat($p) else nil end
+    $stamp = if $s == nil then nil else [$s.dev, $s.ino, $s.size, $s.mtime, $s.mtime_nsec, $s.ctime, $s.ctime_nsec] end
+    $stamps[$p] = $stamp
+    if not has_key($fixture_cache, $p) or not deep_eq($fixture_cache[$p].stamp, $stamp) then push($changed, $p) end
+  end
+  $hashes = file_identities($changed)
+  for $p in $changed $fixture_cache[$p] = {stamp: $stamps[$p], hash: $hashes[$p]} end
+  $out = {}
+  for $p in $paths $out[$p] = $fixture_cache[$p].hash end
+  return {fixtures: $out, hashing_ms: (monotonic() - $started) * 1000, hashed: len($changed), cache: $fixture_cache}
+end
+
+fn snapshot($path, $name, $run, $command, $cache = {})
+  $sample = target_snapshot($cache)
+  $now = delete($sample, "cache")
+  $m = locked($path, fn($m);
+    if has_key($m.snapshots, $name) then;
+      $old = $m.snapshots[$name].fixtures;
+      if not deep_eq($old, $now.fixtures) then;
+        $m.resume_refusal = {step: $name, command: $command, before: $old, after: $now.fixtures, hashing_ms: $now.hashing_ms};
+        $m.verdict = "red";
+      else;
+        $m.snapshots[$name].comparisons = push($m.snapshots[$name].comparisons ?? [], merge($now, {run: $run, matched: true}));
+      end;
+    else;
+      $m.snapshots[$name] = merge($now, {run: $run, comparisons: []});
+    end;
+    return $m;
+  end)
+  if $m.resume_refusal != nil then raise("CI_FIXTURE", "resume fixture mismatch; full run required: " .. json_encode($m.resume_refusal)) end
+  print("FIXTURES " .. $name .. " " .. (if $m.snapshots[$name].run == $run then "recorded" else "matched" end) .. " hashing_ms=" .. to_string(round($now.hashing_ms, 3)))
+  return {manifest: $m, cache: $sample.cache}
+end
+
+fn tools_identity($entry)
+  -- The hub can execute an archived trusted recipe outside the candidate.
+  -- Pin its actual bytes as well as the candidate's tracked tools objects.
+  $base = dirname($entry)
+  $files = []
+  for $path in sort(glob($base .. "/ci*"))
+    if is_file($path) then
+      push($files, $path)
+    elif is_dir($path) then
+      $files = concat($files, filter(glob($path .. "/**/*"), fn($p) = is_file($p)))
+    end
+  end
+  $hashes = file_identities($files)
+  return hash_sha256(json_encode(map(sort($files), fn($p) = {path: substr($p, len($base) + 1), sha256: $hashes[$p]})))
+end
+
+fn pins($recipe, $mix = "")
+  if not run_argv(["git", "diff", "--quiet", "HEAD", "--"]).ok then refuse("candidate has tracked changes") end
+  $environment = {}
+  $names = concat(map(load_data("etc/env.conf.mix").vars, fn($v) = $v.name),
+    ["PATH", "RUSTFLAGS", "RUSTDOCFLAGS", "RUSTFMT", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTUP_TOOLCHAIN", "CARGO_BUILD_JOBS", "TEST_POOL_JOBS", "RUST_TEST_THREADS", "GITHUB_ACTIONS", "TEST_POOL_RETRY_REPORT", "TEST_POOL_CHANGED_PATHS_FILE", "TMPDIR"])
+  -- Include newly introduced build controls too; pinning a fixed short list
+  -- would miss CARGO_PROFILE_*, target linkers and compiler wrappers.
+  for $kv in split(read_file("/proc/self/environ"), chr(0))
+    $pair = split_once($kv, "=")
+    if $pair != nil and re_match($pair[0], "^(CARGO_|RUST|CC($|_)|CXX($|_)|AR($|_)|LD($|_)|CFLAGS|CPPFLAGS|CXXFLAGS|LDFLAGS|LIBRARY_PATH|LD_LIBRARY_PATH|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|PKG_CONFIG|BINDGEN_|RING_|SQLITE_)") then push($names, $pair[0]) end
+  end
+  for $name in sort(unique($names))
+    $environment[$name] = hash_sha256(env($name, ""))
+  end
+  $paths = env("TEST_POOL_CHANGED_PATHS_FILE", "")
+  $environment.changed_paths = file_identity($paths)
+  $tool_tree = run_argv_must(["git", "ls-tree", "-r", "HEAD", "--", "tools"])
+  $tools = join(filter(lines($tool_tree), fn($line) = contains($line, "\ttools/ci")), "\n")
+  $programs = ["rustc", "cargo"]
+  for $name in ["RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFMT", "CC", "CXX", "AR", "LD"]
+    if env($name, "") != "" then push($programs, env($name)) end
+  end
+  $executables = file_identities(map($programs, fn($p) = which($p) ?? $p))
+  $fixture_sources = fixture_sources($mix)
+  return {candidate: trim(run_argv_must(["git", "rev-parse", "HEAD"])), tree: trim(run_argv_must(["git", "rev-parse", "HEAD^{tree}"])),
+    tools: {candidate: hash_sha256($tools), executing: tools_identity(script_path())},
+    toolchain: {rustc: run_argv_must(["rustc", "-vV"]), cargo: run_argv_must(["cargo", "-vV"]), mix: file_identity(realpath("/proc/self/exe")), executables: $executables},
+    features: map($recipe, fn($s) = {name: $s.name, command: $s.argv}), fixtures: fixture_hashes($fixture_sources), fixture_sources: $fixture_sources, environment: $environment,
+    worker: {hostname: trim(run_argv_must(["hostname"])), cwd: realpath(".")}, recipe: $recipe,
+    retry_budget: file_identity(env("TEST_POOL_RETRY_REPORT", ""))}
+end
+
+{save: save, locked: locked, check_manifest: check_manifest, assert_pins: assert_pins, fresh: fresh, resume: resume,
+ passed: passed, merge_entry: merge_entry, entry: entry, record_step: record_step, pool_plan: pool_plan, binary: binary,
+ pins: pins, fixtures: fixtures, fixture_sources: fixture_sources, fixture_hashes: fixture_hashes, snapshot: snapshot, target_snapshot: target_snapshot, target_paths: target_paths, reset_targets: reset_targets, file_identity: file_identity, file_identities: file_identities, tools_identity: tools_identity, binary_key: binary_key, recovery_lines: recovery_lines}
