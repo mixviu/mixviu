@@ -34,7 +34,15 @@ fn derived_palette_is_the_derivation_itself() {
     });
     for mode in [&palette.dark, &palette.light] {
         assert_eq!(mode.parity, "exact");
-        assert_eq!(mode.cosmic.theme, derive(&mode.cosmic.builder, Mode::from_name(mode.mode).unwrap(), Contrast::Normal, &Default::default()));
+        assert_eq!(
+            mode.cosmic.theme,
+            derive(
+                &mode.cosmic.builder,
+                Mode::from_name(mode.mode).unwrap(),
+                Contrast::Normal,
+                &Default::default()
+            )
+        );
         assert_eq!(mode.accent, mode.cosmic.theme.accent.base);
         assert_eq!(mode.swatches.len(), 9);
         assert!(mode.flat.values().all(|colour| colour.alpha >= 1.0 - 1e-9));
@@ -56,7 +64,10 @@ fn authored_palette_is_closest_and_reports_the_axis_accent() {
     assert_eq!(palette.dark.swatches["green"].to_hex(), "#92CF9CFF");
     // COSMIC retains its own derived containers; exporter aliases now read
     // semantic roles, rather than feeding those aliases back into the builder.
-    assert_eq!(palette.dark.cosmic.builder.bg_color, Some(palette.dark.cosmic.theme.background.base));
+    assert_eq!(
+        palette.dark.cosmic.builder.bg_color,
+        Some(palette.dark.cosmic.theme.background.base)
+    );
 }
 
 #[test]
@@ -90,7 +101,10 @@ fn flat_composites_translucent_roles_over_their_surface() {
     let roles = BTreeMap::from([
         ("chrome".into(), SrgbColour::from_hex("#000000").unwrap()),
         ("card".into(), SrgbColour::from_hex("#ffffff").unwrap()),
-        ("accent_soft".into(), SrgbColour::from_hex("#ff000080").unwrap()),
+        (
+            "accent_soft".into(),
+            SrgbColour::from_hex("#ff000080").unwrap(),
+        ),
     ]);
     let opaque = flat(&roles);
     assert_eq!(opaque["chrome"].to_hex(), "#000000FF");
@@ -120,28 +134,64 @@ fn geometry_reaches_the_cosmic_values() {
     assert!(square.cosmic.theme.is_high_contrast);
 }
 
-
 #[test]
 fn high_contrast_exports_follow_semantic_role_floors_and_keep_gtkqt_floors() {
     let document = document();
     for scheme in Scheme::REVISION_ONE {
         for mode in Mode::ALL {
-            let high = desktop_palette(&document, &DesignContext {
-                scheme, mode, contrast: Contrast::High, ..Default::default()
-            }, &Default::default(), &Default::default()).unwrap();
-            for (name, floor) in [("text", 7.0), ("text_dim", 7.0), ("text_faint", 4.5), ("icon", 7.0)] {
-                let got = crate::roles::ratio(high.flat[name].to_linear(), high.flat["chrome"].to_linear());
+            let high = desktop_palette(
+                &document,
+                &DesignContext {
+                    scheme,
+                    mode,
+                    contrast: Contrast::High,
+                    ..Default::default()
+                },
+                &Default::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            for (name, floor) in [
+                ("text", 7.0),
+                ("text_dim", 7.0),
+                ("text_faint", 4.5),
+                ("icon", 7.0),
+            ] {
+                let got = crate::roles::ratio(
+                    high.flat[name].to_linear(),
+                    high.flat["chrome"].to_linear(),
+                );
                 assert!(got >= floor, "{scheme:?}/{mode:?} {name}/surface: {got}");
             }
             // The S7a selected-ink ruling explicitly retains two anchors
             // that cannot reach 7.0. They remain readable above 4.5.
-            let selected_floor = if mode == Mode::Dark && matches!(scheme, Scheme::Stone | Scheme::Mono) {4.5} else {7.0};
-            assert!(crate::roles::ratio(high.flat["accent_text"].to_linear(), high.flat["accent_soft"].to_linear()) >= selected_floor);
-            let ratio = |fg: SrgbColour, bg: SrgbColour| crate::roles::ratio(fg.to_linear(), bg.to_linear());
-            for (fg, bg) in [("window_fg_color", "window_bg_color"), ("view_fg_color", "view_bg_color"), ("card_fg_color", "card_bg_color")] {
+            let selected_floor =
+                if mode == Mode::Dark && matches!(scheme, Scheme::Stone | Scheme::Mono) {
+                    4.5
+                } else {
+                    7.0
+                };
+            assert!(
+                crate::roles::ratio(
+                    high.flat["accent_text"].to_linear(),
+                    high.flat["accent_soft"].to_linear()
+                ) >= selected_floor
+            );
+            let ratio = |fg: SrgbColour, bg: SrgbColour| {
+                crate::roles::ratio(fg.to_linear(), bg.to_linear())
+            };
+            for (fg, bg) in [
+                ("window_fg_color", "window_bg_color"),
+                ("view_fg_color", "view_bg_color"),
+                ("card_fg_color", "card_bg_color"),
+            ] {
                 assert!(ratio(high.toolkit.gtk[fg], high.toolkit.gtk[bg]) >= 7.0);
             }
-            for group in [high.toolkit.qt.active, high.toolkit.qt.inactive, high.toolkit.qt.disabled] {
+            for group in [
+                high.toolkit.qt.active,
+                high.toolkit.qt.inactive,
+                high.toolkit.qt.disabled,
+            ] {
                 for (fg, bg) in [(0, 10), (6, 9), (8, 1), (13, 12), (19, 18), (20, 9)] {
                     assert!(ratio(group[fg], group[bg]) >= 7.0);
                 }
