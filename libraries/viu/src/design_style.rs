@@ -23,6 +23,7 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 #[cfg(test)]
 mod s7_preflight {
     use super::*;
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../toolkit/src/s7_visual_tests.rs"));
 
     #[test]
     fn s7_role_look_equality_preflight() {
@@ -35,6 +36,12 @@ mod s7_preflight {
                     "style": "adwaita",
                 }))
                 .unwrap();
+                let mut snapshot = visual_colours(&current.style.visuals);
+                for (key, value) in &current.colours {
+                    let drawn = if key == "row_selected" { current.style.visuals.panel_fill.blend(*value) } else { *value };
+                    snapshot.insert(format!("palette.{key}"), drawn.to_array());
+                }
+                println!("S7_BEFORE viu {}/{} {}", scheme.name(), mode.name(), serde_json::to_string(&snapshot).unwrap());
                 let theme = toolkit::Theme::for_context(DesignContext {
                     scheme,
                     mode,

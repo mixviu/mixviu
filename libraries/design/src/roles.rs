@@ -452,6 +452,22 @@ impl Roles {
         } else {
             selected.fill
         };
+        // The house selection keeps today's accent-tinted ink wherever it
+        // clears the drawn fill. Repair towards the existing solved accent
+        // ink, taking the first quantised 1/100 gamma step that passes.
+        let selected_ink = if projected {
+            let today = chrome_colour("accent_text")?;
+            let anchor = selected.ink.colour;
+            let floor = if high { 7.0 } else { 4.5 };
+            fixed(
+                (0..=100)
+                    .map(|step| gamma(today, anchor, step as f32 / 100.0))
+                    .find(|colour| ratio(*colour, selected_fill.colour) >= floor)
+                    .unwrap_or(anchor),
+            )
+        } else {
+            selected.ink
+        };
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
@@ -478,7 +494,7 @@ impl Roles {
             ("focus", primary),
             ("selected", selected_fill),
             ("selected.hover", selected.hover),
-            ("selected.ink", selected.ink),
+            ("selected.ink", selected_ink),
             ("selected.border", selected.border),
             ("selected.hover.border", selected.hover_border),
             (

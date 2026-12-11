@@ -708,6 +708,7 @@ fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
 mod tests {
     use super::*;
     use design::{DesignContext, Scheme};
+    include!("s7_visual_tests.rs");
 
     /// S7 preflight: report every sampled mismatch before changing a writer.
     /// This deliberately fails if switching to the corresponding S2 role
@@ -810,6 +811,7 @@ mod tests {
                     }
                 }
                 let v = crate::style::visuals(&theme);
+                println!("S7_BEFORE toolkit {}/{} {}", scheme.name(), mode.name(), serde_json::to_string(&visual_colours(&v)).unwrap());
                 for (slot, before, role) in [
                     ("panel_fill", v.panel_fill, "surface"),
                     ("window_fill", v.window_fill, "surface"),
