@@ -24,34 +24,31 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    pub const ALL: [Self; 12] = [
+    /// Retired built-in dictionaries are compatibility names for Mono.
+    pub const fn current(self) -> Self {
+        match self {
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita => Self::Mono,
+            _ => self,
+        }
+    }
+
+    pub const ALL: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
-        Self::Mixos,
     ];
 
     /// The schemes authored as 31 roles, every scheme but `mixos`.
-    pub const AUTHORED: [Self; 11] = [
+    pub const AUTHORED: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
     ];
 
     /// The scheme is authored as seeds, so the tints have a slot in it.
@@ -97,7 +94,12 @@ impl Scheme {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|scheme| scheme.name() == name)
+        match name {
+            "pro" | "studio" | "classic" | "breeze" | "adwaita" => Some(Self::Mono),
+            // Internal derivation; settings migration still aliases it to Mono.
+            "mixos" => Some(Self::Mixos),
+            _ => Self::ALL.into_iter().find(|scheme| scheme.name() == name),
+        }
     }
 }
 

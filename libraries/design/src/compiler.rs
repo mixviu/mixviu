@@ -103,11 +103,16 @@ fn compile_selected(
     }
 
     let axes = claimed_axes(&document.v1.resolution_order);
-    let reachable = if all_contexts {
+    let mut reachable = if all_contexts {
         reachable_contexts(context.clone(), &axes, &document.v1)
     } else {
         vec![context.clone()]
     };
+    // Internal derivation contexts remain callable without being offered as
+    // a current colour family. A requested context must produce an artifact.
+    if !reachable.iter().any(|point| same_claimed_context(point, &context, &axes)) {
+        reachable.push(context.clone());
+    }
     let reachable_count = reachable.len();
     let mut requested_candidate = None;
     let mut contextual_diagnostics = Vec::new();
@@ -290,65 +295,6 @@ fn compile_flat_source_at(
     let mut completed_source = flattened.source.clone();
     let mut authored_colors = flattened.authored_colours();
     authored_colors.extend(flattened.runtime_colours.iter().cloned());
-    let mut palette_origins = BTreeMap::new();
-    let mut palette_pair_origins = BTreeMap::new();
-    // Only absent, post-freeze scheme bindings take the compatibility
-    // palette. An authored binding keeps its own source colours.
-    if completed_source
-        .families
-        .style
-        .as_ref()
-        .is_none_or(|family| !family.schemes.contains_key(context.scheme.name()))
-    {
-        for (version, entries) in &crate::compat::table().versions {
-            if let Some(crate::compat::Scheme::Palette(palette)) =
-                entries.schemes.get(context.scheme.name())
-            {
-                if let Some(pairs) = palette.pairs.get(context.mode.name()) {
-                    completed_source.semantics.pairs.extend(pairs.clone());
-                    for name in pairs.keys() {
-                        palette_pair_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.pairs.{}.{name}",
-                                    context.scheme.name(),
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-                if let Some(colors) = palette.chrome.get(context.mode.name()) {
-                    let mut colors = colors.clone();
-                    if let Some(primitives) = palette.primitives.get(context.mode.name()) {
-                        colors.extend(primitives.clone());
-                    }
-                    completed_source.primitives.colors.extend(colors.clone());
-                    authored_colors.extend(colors.keys().cloned());
-                    for name in colors.keys() {
-                        palette_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.{}.{}.{name}",
-                                    context.scheme.name(),
-                                    if name.starts_with("chrome.") {
-                                        "chrome"
-                                    } else {
-                                        "primitives"
-                                    },
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-    }
     // The colour axes: the derived scheme's roles, or an authored scheme's
     // chosen semantic accent, as authored primitives.
     let mut derived_origins = crate::seeds::complete_source(
@@ -420,15 +366,6 @@ fn compile_flat_source_at(
 
     let terminal_name = format!("{}.{}", context.scheme.name(), context.mode.name());
     let mut defaulted = crate::family::style::default_provenance(source, crate::compat::table());
-    for (name, (version, _)) in &palette_origins {
-        defaulted.insert(
-            format!("design.v1.primitives.colors.{name}"),
-            version.clone(),
-        );
-    }
-    for (name, (version, _)) in &palette_pair_origins {
-        defaulted.insert(format!("design.v1.semantics.pairs.{name}"), version.clone());
-    }
     let terminal = source
         .families
         .terminal
@@ -463,25 +400,11 @@ fn compile_flat_source_at(
         };
 
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
-    for (name, (_, rule)) in palette_origins {
-        provenance.insert(
-            DesignValueId::ColourPrimitive(name),
-            authored(rule, Vec::new()),
-        );
-    }
     for (name, rule) in derived_origins {
         provenance.insert(
             DesignValueId::ColourPrimitive(name),
             authored(rule, Vec::new()),
         );
-    }
-    for (name, (_, rule)) in palette_pair_origins {
-        let id = DesignValueId::ColourPair(name);
-        if let Some(mut entry) = provenance.value(&id).cloned() {
-            entry.applied_rule = rule.clone();
-            entry.value_origin_rule = rule;
-            provenance.insert(id, entry);
-        }
     }
     provenance.extend(mapping.value.provenance.clone());
     let mut diagnostics = colours.diagnostics;

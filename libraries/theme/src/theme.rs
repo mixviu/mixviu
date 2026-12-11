@@ -647,7 +647,6 @@ impl Theme {
         }
         let mut style = self.style;
         if self.dictionary().style.is_none()
-            && style.widgets == design::family::style::Widgets::Pairs
         {
             // Sources predating style families keep deriving pair geometry
             // from their own design metrics before an overlay is applied.

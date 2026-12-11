@@ -25,6 +25,7 @@ pub fn context(
     document: &crate::DesignSourceDocument,
     mut context: DesignContext,
 ) -> DesignContext {
+    context.scheme = context.scheme.current();
     if is_family(context.scheme) {
         let baseline = crate::compile_design_context(document, context.clone());
         if let crate::DesignCompileResult::Success(compiled) = baseline {
@@ -189,6 +190,10 @@ pub(crate) fn complete(
     context: &DesignContext,
 ) {
     let t = theme(dictionary, context);
+    // The source carries derivations, not authored chrome palettes. Bind the
+    // runtime primitives here so the retained tint (including icon,
+    // menu-highlight, control and selected ink) still supplies the roles.
+    crate::seeds::bind_roles(source);
     for (name, from) in crate::seeds::ROLE_MAP {
         source
             .primitives

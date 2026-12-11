@@ -50,11 +50,7 @@ pub fn roles(theme: &Theme) -> design::roles::Roles {
 /// pair widgets is built on egui's default for the theme's mode by
 /// [`pair_style`].
 pub fn style(theme: &Theme) -> Style {
-    let mut style = if theme.style().widgets == design::family::style::Widgets::Chrome {
-        crate::chrome::style(theme)
-    } else {
-        pair_style(theme)
-    };
+    let mut style = crate::chrome::style(theme);
     let tokens = theme.style();
     style.spacing.scroll = scroll_style(&tokens);
     if theme.overlay().reduced_motion || theme.ui().reduced_motion {

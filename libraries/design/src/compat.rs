@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Append-only defaults for sources written before a token existed.
+//! Defaults for older sources; retired built-in names alias the house form.
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -33,24 +33,12 @@ pub struct Terminal {
 #[serde(untagged)]
 pub enum Scheme {
     Legacy(String),
-    Palette(SchemePalette),
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SchemePalette {
-    pub style: String,
-    /// Mode to primitive name to colour; both modes are explicit.
-    pub chrome: BTreeMap<String, BTreeMap<String, crate::OklchSource>>,
-    pub primitives: BTreeMap<String, BTreeMap<String, crate::OklchSource>>,
-    pub pairs: BTreeMap<String, BTreeMap<String, crate::source::PairSource>>,
 }
 
 impl Scheme {
     pub fn style(&self) -> &str {
         match self {
             Self::Legacy(style) => style,
-            Self::Palette(palette) => &palette.style,
         }
     }
 }
@@ -95,7 +83,7 @@ impl Table {
             {
                 return Err(format!("invalid compatibility version `{version}`"));
             }
-            for (name, scheme) in &entries.schemes {
+            for name in entries.schemes.keys() {
                 if matches!(
                     name.as_str(),
                     "ocean"
@@ -111,80 +99,6 @@ impl Table {
                     return Err(format!(
                         "original scheme `{name}` cannot have a compatibility binding"
                     ));
-                }
-                if let Scheme::Palette(palette) = scheme {
-                    if !table
-                        .versions
-                        .values()
-                        .any(|entries| entries.styles.contains_key(&palette.style))
-                    {
-                        return Err(format!(
-                            "compatibility scheme `{name}` names an unknown style"
-                        ));
-                    }
-                    if palette.pairs.keys().ne(palette.chrome.keys())
-                        || palette
-                            .pairs
-                            .values()
-                            .any(|pairs| pairs.keys().any(|name| name != "muted"))
-                    {
-                        return Err(format!(
-                            "compatibility scheme `{name}` has invalid semantic pairs"
-                        ));
-                    }
-                    if palette
-                        .chrome
-                        .keys()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        != ["dark", "light"]
-                    {
-                        return Err(format!(
-                            "compatibility scheme `{name}` needs exactly dark and light palettes"
-                        ));
-                    }
-                    for colors in palette.chrome.values() {
-                        if colors.len() != crate::family::chrome::ROLES.len()
-                            || crate::family::chrome::ROLES
-                                .iter()
-                                .any(|role| !colors.contains_key(&format!("chrome.{role}")))
-                        {
-                            return Err(format!(
-                                "compatibility scheme `{name}` is missing a chrome role"
-                            ));
-                        }
-                    }
-                    if palette.primitives.keys().ne(palette.chrome.keys())
-                        || palette.primitives.iter().any(|(mode, colors)| {
-                            colors.len() != if mode == "dark" { 13 } else { 10 }
-                                || (mode == "light"
-                                    && colors.keys().any(|name| name.starts_with("status.")))
-                        })
-                        || palette.primitives.values().any(|colors| {
-                            colors.keys().any(|name| {
-                                !matches!(
-                                    name.as_str(),
-                                    "palette.accent.default"
-                                        | "palette.accent.hover"
-                                        | "palette.background.1"
-                                        | "palette.background.2"
-                                        | "palette.background.3"
-                                        | "palette.background.elevated"
-                                        | "palette.background.muted"
-                                        | "palette.foreground.default"
-                                        | "palette.foreground.muted"
-                                        | "palette.foreground.quiet"
-                                        | "status.danger"
-                                        | "status.success"
-                                        | "status.warning"
-                                )
-                            })
-                        })
-                    {
-                        return Err(format!(
-                            "compatibility scheme `{name}` has invalid semantic primitives"
-                        ));
-                    }
                 }
             }
             for (kind, entries) in [
@@ -263,44 +177,14 @@ pub(crate) fn diagnostics(defaulted: &BTreeMap<String, String>) -> Vec<crate::De
 mod tests {
     use super::*;
 
-    #[test]
-    fn modern_palette_entries_are_complete_and_bounded() {
-        for mutation in [
-            SOURCE.replacen("\"style\": \"breeze\"", "\"style\": \"absent\"", 1),
-            SOURCE.replacen("\"chrome.chrome\"", "\"chrome.extra\"", 1),
-            SOURCE.replacen("\"palette.accent.default\"", "\"palette.extra\"", 1),
-        ] {
-            assert_ne!(mutation, SOURCE);
-            assert!(Table::parse(&mutation).is_err());
-        }
-        let mut raw: serde_json::Value = strict::from_str(SOURCE).unwrap();
-        raw["compat"]["v3"]["schemes"]["breeze"]["primitives"]["light"] = serde_json::json!({});
-        assert!(
-            Table::parse(&raw.to_string())
-                .unwrap_err()
-                .contains("invalid semantic primitives")
-        );
-    }
-
-    #[test]
-    fn previous_entries_are_immutable() {
-        for fixture in [
-            include_str!("../tests/fixtures/compat-v2.conf.mix"),
-            include_str!("../tests/fixtures/compat-v3.conf.mix"),
-        ] {
-            let previous = Table::parse(fixture).unwrap();
-            let shipped = table();
-            assert_eq!(shipped.fallback, previous.fallback);
-            assert_eq!(shipped.constraints, previous.constraints);
-            for (version, entries) in previous.versions {
-                assert_eq!(shipped.versions.get(&version), Some(&entries));
-            }
-        }
+    fn source_json() -> String {
+        let value: serde_json::Value = strict::from_str(SOURCE).unwrap();
+        value.to_string()
     }
 
     #[test]
     fn duplicate_names_are_refused_across_versions() {
-        let source = SOURCE.replacen("\"v2\":", "v5: { tokens: { field_height: { all: 24 } }, styles: {}, schemes: {}, terminal: {} }, v2:", 1);
+        let source = source_json().replacen("\"v2\":", "v5: { tokens: { field_height: { all: 24 } }, styles: {}, schemes: {}, terminal: {} }, v2:", 1);
         assert_ne!(source, SOURCE, "the fixture mutation must occur");
         assert!(
             Table::parse(&source)
@@ -313,9 +197,9 @@ mod tests {
     fn fallback_order_includes_custom_names() {
         let table = table();
         for (style, base, scheme, expected) in [
-            ("pro", Some("classic"), "plain", 3.0),
-            ("custom", Some("pro"), "classic", 3.0),
-            ("custom", None, "classic", 0.0),
+            ("pro", Some("classic"), "plain", 4.0),
+            ("custom", Some("pro"), "classic", 4.0),
+            ("custom", None, "classic", 4.0),
             ("custom", None, "absent", 4.0),
         ] {
             assert_eq!(
@@ -327,7 +211,7 @@ mod tests {
 
     #[test]
     fn a_custom_style_named_all_does_not_capture_the_shared_default() {
-        let source = SOURCE.replacen("\"v2\":", "v5: { tokens: { future_token: { all: 2, pro: 7, plain: 3 } }, styles: {}, schemes: {}, terminal: {} }, v2:", 1);
+        let source = source_json().replacen("\"v2\":", "v5: { tokens: { future_token: { all: 2, pro: 7, plain: 3 } }, styles: {}, schemes: {}, terminal: {} }, v2:", 1);
         let table = Table::parse(&source).unwrap();
         for (base, scheme, expected) in [(Some("pro"), "classic", 7.0), (None, "absent", 3.0)] {
             let (value, version) = table.token("future_token", "all", base, scheme).unwrap();
