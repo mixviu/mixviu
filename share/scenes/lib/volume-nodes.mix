@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Canonical nodes, shared by both hosts.
 return {
-root: {"background":"panel.background","enter":"menu","exit":"menu","children":["vh","v_status","v_note","v_out","v_outs","v_in","v_ins","v_apps","v_streams","v_stream"],"fill":true,"gap":10,"padding":16,"scroll":true,"widget":"column"},
+root: {"background":"panel.background","enter":"menu","exit":"menu","children":["vh","v_status","v_note","v_out","v_outs","v_in","v_ins","v_apps","v_streams","v_stream"],"fill":true,"gap":10,"min_height":0,"padding":16,"scroll":true,"widget":"column"},
 vh: {"align":"center","children":["vh_t","vh_fill"],"gap":8,"widget":"row"},
 vh_t: {"bold":true,"color":"panel.foreground","size":18,"text":"= $model.title","widget":"text"},
 vh_fill: {"widget":"spacer"},
