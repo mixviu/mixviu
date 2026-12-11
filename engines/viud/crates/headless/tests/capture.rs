@@ -5199,13 +5199,24 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
         thread::sleep(Duration::from_millis(5));
     }
     let buttons = pattern.state.pointer_buttons;
-    let callbacks = pattern.state.callbacks;
     let refused = bus.call_rc(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
         10,
     );
     assert_eq!(refused["error"], "no_pointer_target");
+    // The trickle timer may have been armed before this observation window.
+    // Fence one actual hidden callback before measuring a fresh request, as
+    // the fractional hidden-window fixtures do. Keep the strict 1 Hz bound.
+    let before_trickle = pattern.state.callbacks;
+    pattern.commit(true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pattern.state.callbacks == before_trickle {
+        pattern.pump();
+        assert!(Instant::now() < deadline, "hidden trickle callback deadline");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let callbacks = pattern.state.callbacks;
     let hidden_commit = Instant::now();
     pattern.commit(true);
     let blank = capture("hidden");

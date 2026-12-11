@@ -20,7 +20,10 @@ print(run_argv_must([which("mix"), path_join(dirname(script_path()), "capture_pl
 $external = $o.opts.engines != nil
 if not $external then
   print(checked(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"]))
-  print(checked(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd", "-p", "viu", "--bins"]))
+  print(checked(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd", "--bins"]))
+  -- Workspace tests enable this through viu's self dev-dependency. The
+  -- standalone lane must also provide the panel-mode echo fixture hooks.
+  print(checked(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support", "--bin", "viu"]))
   print(checked(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"]))
 end
 -- Client fixtures belong to the tested tree even with prebuilt engines.
@@ -73,6 +76,7 @@ $root = trim(run_argv_must(["mktemp", "-d", "/tmp/cap.XXXXXXXX"]))
 -- remain private; execute-only ancestors reveal no directory listings.
 chmod($root, 0o711)
 $failed = []
+$executed = 0
 try
   for $dir in ["tmp", "run", "home", "config", "state", "data", "cache", "etc", "var"]
     mkdir($root .. "/" .. $dir)
@@ -84,14 +88,16 @@ try
   $run_started = monotonic()
   for $name in $selected
     print("CAPTURE_START " .. $name)
+    $executed = $executed + 1
     $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
     print("CAPTURE_FIXTURE " .. json_encode({name: $name, shard: $o.opts.shard ?? "1/1", duration_ms: $r.duration_ms, ok: $r.ok, rc: $r.exit_code, signal: $r.signal, timed_out: $r.timed_out, error: $r.error}))
     if not $r.ok then
       push($failed, $name)
       print("::error::capture fixture failed: " .. $name)
     end
+    if $r.interrupted or $r.signal == 2 or $r.signal == 15 then break end
   end
-  print("CAPTURE_TOTAL " .. json_encode({shard: $o.opts.shard ?? "1/1", fixtures: len($selected), run_seconds: monotonic() - $run_started, total_seconds: monotonic() - $started, failed: $failed}))
+  print("CAPTURE_TOTAL " .. json_encode({shard: $o.opts.shard ?? "1/1", fixtures: len($selected), executed: $executed, run_seconds: monotonic() - $run_started, total_seconds: monotonic() - $started, failed: $failed}))
 finally
   if len($failed) > 0 and env("MIX_TEST_CAPTURE_KEEP_FAILED") == "1" then
     print("CAPTURE_RETAINED " .. $root)
