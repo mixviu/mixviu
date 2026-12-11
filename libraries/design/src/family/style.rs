@@ -1536,7 +1536,9 @@ mod tests {
     #[test]
     fn a_probe_form_changes_geometry_without_changing_colours() {
         let mut document = embedded();
-        let house = compile(&document.v1, Scheme::Crimson, None).unwrap().unwrap();
+        let house = compile(&document.v1, Scheme::Crimson, None)
+            .unwrap()
+            .unwrap();
         let family = document.v1.families.style.as_mut().unwrap();
         let mut probe = crate::form::Form::Mixviu.tokens().clone();
         probe.insert("title_bar_height".into(), StyleValueSource::Number(48.0));
