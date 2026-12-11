@@ -54,9 +54,14 @@ fn grid_columns_accept_numbers_and_auto_in_literals_and_bindings() {
     let mut doc = document(r#"root: {widget: "grid", columns: "= $model.columns", children: []}"#);
     doc.model = Some(json!({"columns":"auto"}));
     let tree = resolve(&doc).unwrap();
+    assert_eq!(tree.nodes["root"].ports["columns"], json!("auto"));
     let bindings = bindings::compile(&doc).unwrap();
-    assert!(bindings::reevaluate(&tree, &bindings, "model.columns", &json!(2)).is_ok());
-    assert!(bindings::reevaluate(&tree, &bindings, "model.columns", &json!("bogus")).is_err());
+    let next = bindings::reevaluate(&tree, &bindings, "model.columns", &json!(2)).unwrap();
+    assert!(next.diagnostics.is_empty());
+    assert_eq!(next.tree.nodes["root"].ports["columns"], json!(2.));
+    let invalid = bindings::reevaluate(&next.tree, &bindings, "model.columns", &json!("bogus")).unwrap();
+    assert!(invalid.diagnostics.iter().any(|d| d.code == "binding-type"));
+    assert_eq!(invalid.tree.nodes["root"].ports["columns"], json!(2.));
 }
 
 #[test]
