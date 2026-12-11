@@ -42,7 +42,9 @@ fn assign($names, $n, $weights)
     push($bins, {names: [], ms: 0})
   end
   $membership = {}
-  $ordered = sort_by(keys($weights), fn($name) = [-$weights[$name], $name])
+  -- sort_by compares list keys as text. Sort names first, then use its
+  -- stable numeric sort so different digit widths retain duration ordering.
+  $ordered = sort_by(sort(keys($weights)), fn($name) = -$weights[$name])
   for $name in $ordered
     $best = 0
     for $i = 1 to $n - 1
