@@ -78,7 +78,7 @@ fn theme_submenu_pro_light() {
     let builder = test_harness::configure(Harness::builder())
         .with_size(egui::vec2(760.0, 520.0))
         .wgpu();
-    let mut h = fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light));
+    let mut h = fixture::harness_legacy_theme_menu(builder, &fixture::theme(Scheme::Pro, Mode::Light));
     h.state_mut().theme = toolkit::theme_menu::Choice {
         scheme: Some(Scheme::Forest),
         ..Default::default()

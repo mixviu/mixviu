@@ -782,12 +782,13 @@ pub(crate) fn retain_legacy(family: &mut StyleFamilySource) {
     // Current sources expose only the house form. Keep the retired bundles
     // behind this compatibility boundary until their palette consumers leave.
     // Historical sources keep their authored tokens and append-only defaults.
-    if family.styles.is_empty() && Scheme::REVISION_ONE
-        .iter()
-        .all(|scheme| family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu"))
+    if family.styles.is_empty()
+        && Scheme::REVISION_ONE
+            .iter()
+            .all(|scheme| family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu"))
     {
         static LEGACY: LazyLock<StyleFamilySource> = LazyLock::new(|| {
-            strict::from_str(include_str!("../defaults/legacy-styles.conf.mix"))
+            strict::from_str(crate::compat::RETIRED_STYLE_SOURCE)
                 .expect("retained style compatibility data parses")
         });
         for (name, tokens) in &LEGACY.styles {
