@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- CBC integration proof: provision named test helpers, then prove that the
 -- explicit-engine lane cannot call a compiler. Not part of ci.mix all.
--- Usage: mix tools/ci/mix_stage_proof.mix [--capture|--capture-only] [--replay-601]
+-- Usage: mix tools/ci/mix_stage_proof.mix [--capture|--capture-only] [--replay-601|--replay-only]
 $mix = realpath("/opt/mix/bin/mix") ?? which("mix")
 $capture = contains(args(), "--capture") or contains(args(), "--capture-only")
 fn command($argv)
@@ -101,8 +101,10 @@ exit($r.exit_code ?? 1)
   chmod($tmp .. "/cargo", 0o755)
   $env = {PATH: $tmp .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1"}
   -- Keep the historical negative proofs independent of later capture faults.
-  if contains(args(), "--replay-601") then replay_601($bin, $env) end
-  if contains(args(), "--capture-only") then
+  if contains(args(), "--replay-601") or contains(args(), "--replay-only") then replay_601($bin, $env) end
+  if contains(args(), "--replay-only") then
+    print("REPLAY_601 PASS both historical specimens")
+  elif contains(args(), "--capture-only") then
     $started = monotonic()
     $capture_env = merge($env, {MIX_TEST_E2E_EXE: $bin .. "/mix", MIX_TEST_MIX_EXE: $bin .. "/mix", MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/ci-capture-viud"})
     for $filter in ["", "review_", "placement_", "moved_window_clip"]

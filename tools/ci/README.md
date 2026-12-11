@@ -42,6 +42,7 @@ on the build service. Outside contributors can use their local toolchain.
 `mix tools/ci/mix_stage_proof.mix --capture` provisions the helpers and runs
 the supplied-engine stage under a Cargo guard that rejects compilation.
 Add `--replay-601` to check the historical symlink and stale-test specimens.
+Use `--replay-only` to run those negative proofs independently of the full tier.
 
 `all` retains its existing stage selection and order. The new entry points
 do not enable new merge, deployment or hub requirements.
