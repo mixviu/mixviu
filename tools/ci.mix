@@ -278,6 +278,7 @@ fn stage_mix($mix)
   stage_smoke($bin)
   run_step([$mix, "tools/ci/preflight_test.mix"], $test_env)
   $without_capture = monotonic() - $started
+  print("mix before capture: PASS in " .. round($without_capture, 3) .. "s")
   $capture_secs = 0
   if $capture then
     $capture_started = monotonic()
@@ -338,7 +339,9 @@ fn prebuilt_captures($bin)
 end
 
 fn capture_viu($bin)
-  $exe = if is_file($bin .. "/ci-capture-viu") then $bin .. "/ci-capture-viu" else $bin .. "/viu" end
+  -- The OSD fixture identifies its child by the executable basename.
+  $exe = $bin .. "/viu"
+  if basename(realpath($exe) ?? "") != "viu" then raise("ENGINES", $exe .. ": selected capture needs an executable whose real basename is viu") end
   $r = run_argv(["grep", "-a", "-F", "-q", "viu: fixture holds echo", $exe], {timeout: 5})
   if not $r.ok then raise("ENGINES", $exe .. ": selected capture needs viu built with --features test-support") end
   return $exe
