@@ -110,7 +110,11 @@ pub(crate) struct Placed {
 impl Placed {
     /// Document ids retain the list scroll keys; instances need a unique key.
     pub fn scroll_id(&self) -> &str {
-        if self.source == Source::Tree { &self.id } else { &self.key }
+        if self.source == Source::Tree {
+            &self.id
+        } else {
+            &self.key
+        }
     }
 
     /// Apply every enclosing offset and intersect their viewport clips.
@@ -568,16 +572,7 @@ impl<'a> Builder<'a> {
                 let inner = Parent { main };
                 let kids: Vec<NodeId> = children(node)
                     .filter_map(|child| {
-                        self.element(
-                            nodes,
-                            child,
-                            inner,
-                            Origin {
-                                source,
-                                key: &key,
-                            },
-                            depth + 1,
-                        )
+                        self.element(nodes, child, inner, Origin { source, key: &key }, depth + 1)
                     })
                     .collect();
                 let created = self.tree.new_with_children(style, &kids).ok()?;
@@ -1083,7 +1078,12 @@ fn collect(
                 .scrollable_overflow_rect
                 .bottom
                 .max(layout.size.height);
-            let id = out.placed.last().expect("just placed").scroll_id().to_owned();
+            let id = out
+                .placed
+                .last()
+                .expect("just placed")
+                .scroll_id()
+                .to_owned();
             descendants.push(id.clone());
             out.lists.insert(
                 id,

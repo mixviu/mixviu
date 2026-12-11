@@ -267,7 +267,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             let id = item.scroll_id();
             let area = &lists[id];
             let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-            *offset = (*offset - wheel).clamp(0.0, (area.content_height - area.rect.height()).max(0.0));
+            *offset =
+                (*offset - wheel).clamp(0.0, (area.content_height - area.rect.height()).max(0.0));
         }
     }
     let styles = scene.text_styles();
@@ -781,10 +782,13 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         for item in &placed {
             if let Some(area) = scene.layout.lists.get(item.scroll_id()) {
                 let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-                if let Some(thumb) = scroll_thumb(rect, area.content_height, scene.scrolled(item.scroll_id())) {
-                    let painter = ui.ctx().layer_painter(
-                        layers.get(&item.key).copied().unwrap_or(ui.layer_id()),
-                    ).with_clip_rect(clip.intersect(ui.clip_rect()));
+                if let Some(thumb) =
+                    scroll_thumb(rect, area.content_height, scene.scrolled(item.scroll_id()))
+                {
+                    let painter = ui
+                        .ctx()
+                        .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+                        .with_clip_rect(clip.intersect(ui.clip_rect()));
                     painter.rect_filled(thumb, 3.0, thumb_colour);
                 }
             }
@@ -811,7 +815,10 @@ fn scroll_thumb(rect: Rect, content_height: f32, offset: f32) -> Option<Rect> {
     }
     let thumb = toolkit::canvas::thumb(rect.height(), rect.height(), content_height, offset);
     Some(Rect::from_min_size(
-        pos2((rect.right() - 6.0).max(rect.left()), rect.top() + thumb.start),
+        pos2(
+            (rect.right() - 6.0).max(rect.left()),
+            rect.top() + thumb.start,
+        ),
         vec2(rect.width().min(6.0), thumb.length),
     ))
 }
