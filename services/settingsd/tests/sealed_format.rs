@@ -81,10 +81,12 @@ const PINNED_SOURCE: &str = include_str!("fixtures/2026-12-07-before-s4.theme.co
 const BEFORE_470_SOURCE: &str = include_str!("fixtures/2026-12-10-before-470.theme.conf.mix");
 const BEFORE_470_SOURCE_DIGEST: &str =
     "059203db2dbcd778d083017cce4d6990ac2fbd111c3722615e2c9afa10cf623a";
-const BEFORE_610_SOURCE: &str = include_str!("fixtures/2026-12-11-before-610-scroll.theme.conf.mix");
+const BEFORE_610_SOURCE: &str =
+    include_str!("fixtures/2026-12-11-before-610-scroll.theme.conf.mix");
 const BEFORE_610_SOURCE_DIGEST: &str =
     "b249849a13301f12361c61c28f086368a407f4e5034508fc8e6c063ddb6f3523";
-const SHIPPED_SOURCE_DIGEST: &str = "pending";
+const SHIPPED_SOURCE_DIGEST: &str =
+    "e306f9f2345e350a319c19c6fa3cbebdaaea2b3b6aae38e14e58effe805a22ad";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -340,7 +342,10 @@ fn shipped_default_bytes_match_the_term_470_pins() {
 #[test]
 fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
     assert_eq!(source_digest(BEFORE_610_SOURCE), BEFORE_610_SOURCE_DIGEST);
-    assert_eq!(source_digest(EMBEDDED_DEFAULT_SOURCE), SHIPPED_SOURCE_DIGEST);
+    assert_eq!(
+        source_digest(EMBEDDED_DEFAULT_SOURCE),
+        SHIPPED_SOURCE_DIGEST
+    );
     let before: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
     let mut after: serde_json::Value = strict::from_str(EMBEDDED_DEFAULT_SOURCE).unwrap();
     let path = "/design/v1/families/style/styles/adwaita";
@@ -412,7 +417,11 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
                     tokens.scroll_track_alpha_hot = old_style.scroll_track_alpha_hot;
                     tokens.scroll_track_alpha_active = old_style.scroll_track_alpha_active;
                 }
-                assert_eq!(&dictionary, old.dictionary(), "{scheme:?}/{mode:?}/{style:?}");
+                assert_eq!(
+                    &dictionary,
+                    old.dictionary(),
+                    "{scheme:?}/{mode:?}/{style:?}"
+                );
             }
         }
     }
@@ -430,8 +439,8 @@ fn shipped_default_bytes_match_the_quiet_scroll_pins() {
         ),
         (
             SHIPPED_SOURCE_DIGEST.into(),
-            "pending".into(),
-            "pending".into(),
+            "54ff8f3c924dcff25af737b3b85e951910b12623636d9a0004253ada8e2a3351".into(),
+            "988aa502ebb9aa403401734cdde4368ab69302d22ce4d0125543cb15aa8297e3".into(),
             SNAPSHOT_JSON_LEN_PINNED,
         )
     );

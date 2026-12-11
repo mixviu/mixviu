@@ -1625,7 +1625,8 @@ mod tests {
 
     /// A design saved before the style axis (its styles still author the
     /// retired `base` token) compiles in every scheme and mode, with the
-    /// same styles as today's design, and takes the style axis.
+    /// same styles apart from deliberate typography and house scroll changes,
+    /// and takes the style axis.
     #[test]
     #[ignore = "slow: nightly"]
     fn slow_nightly_a_design_from_before_the_axes_still_compiles() {
@@ -1675,14 +1676,29 @@ mod tests {
                         new.candidate
                             .dictionary()
                             .style
-                            .map(|resolved| before_font_resize(
+                            .map(|mut resolved| {
+                                if style.is_none()
+                                    && matches!(scheme, Scheme::Adwaita | Scheme::Mixos)
+                                {
+                                    // Compatibility keeps the old scroll defaults;
+                                    // only the shipped house style was quieted.
+                                    resolved.scroll_bars = ScrollBars::Thin;
+                                    resolved.scroll_handle_alpha_rest = 0.6;
+                                    resolved.scroll_handle_alpha_hot = 1.0;
+                                    resolved.scroll_handle_alpha_active = 0.6;
+                                    resolved.scroll_track_alpha_rest = 0.0;
+                                    resolved.scroll_track_alpha_hot = 0.4;
+                                    resolved.scroll_track_alpha_active = 0.0;
+                                }
+                                before_font_resize(
                                 resolved,
                                 if style.is_none() && scheme == Scheme::Pro {
                                     12.0
                                 } else {
                                     12.5
                                 },
-                            )),
+                                )
+                            }),
                         "{scheme:?}/{mode:?}/{style:?}"
                     );
                 }
