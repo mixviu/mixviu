@@ -60,7 +60,8 @@ try
   write_file($root .. "/services/demo/content.rs", join([
     'let repeated = [0.125; 4];',
     'let embedded = "background:\"#f0e1d2\"";',
-    'let url = "https://example.test"; let ink = "#aa7711";'
+    'let url = "https://example.test"; let ink = "#aa7711";',
+    'let property = payload.get("text");'
   ], "\n") .. "\n")
   write_file($root .. "/apps/demo/scene.mix", join([
     '-- background:"#badbad" is a comment',
@@ -80,6 +81,8 @@ try
   expect_inventory(has_record($records, "services/demo/content.rs", "literal", "0.125; 4"), "repeated RGBA missing")
   expect_inventory(has_record($records, "services/demo/content.rs", "literal", "#f0e1d2"), "escaped hex missing")
   expect_inventory(has_record($records, "services/demo/content.rs", "literal", "#aa7711"), "URL hid subsequent colour")
+  expect_inventory(has_record($records, "services/demo/content.rs", "lookup-candidate", 'get("text"'), "generic property lookup was called a colour read")
+  expect_inventory(not has_record($records, "services/demo/content.rs", "role", 'get("text"'), "generic property lookup inflated role usage")
   expect_inventory(has_record($records, $path, "constructed-colour", "r, g, b, a"), "adapter not distinguished")
   expect_inventory(not has_record($records, $path, "literal", "99, 98, 97"), "comment counted")
   expect_inventory(not has_record($records, "libraries/design/src/allowed.rs", "literal", "19, 29, 39"), "design not exempt")

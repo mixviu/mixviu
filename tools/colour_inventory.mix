@@ -172,7 +172,8 @@ for $rule in $rules
       $test_modules = re_find($source, '#\[cfg\(test\)\]\s*(?:#\[[^\]]+\]\s*)*mod\s+[a-zA-Z_]+\s*\{')
       $test_pos = if length($test_modules) > 0 then $test_modules[0].start else -1 end
       $test_line = if $test_pos >= 0 then count_of(substr($source, 0, $test_pos), "\n") + 1 else 0 end
-      $cache[$path] = {source_lines: lines($source), test_line: $test_line}
+      $colour_get = re_match($source, 'let\s+get\s*=\s*\|[^|]*\|[^;]{0,400}(?:editor_colour|roles|chrome|colour)')
+      $cache[$path] = {source_lines: lines($source), test_line: $test_line, colour_get: $colour_get}
     end
     $source_lines = $cache[$path].source_lines
     $test_line = $cache[$path].test_line
@@ -204,6 +205,13 @@ for $rule in $rules
         elif $chrome[$role] != nil then $role = "chrome." .. $role
         elif not re_match($role, '^(palette|chrome|panel|status)\.') and not re_match($value, '^(colour|editor_colour|scene_colour|legacy_colour)\s*\(') then continue end
         $kind = "role"
+        -- Generic JSON/property get("text") is not evidence of a colour read.
+        -- Retain ambiguous gets separately; accept colour-bound closures and
+        -- explicit colour-dictionary receivers as reads.
+        if re_match($value, '^get\s*\(') and not $cache[$path].colour_get and not re_match($lead, '(?:chrome(?:\.palette)?|primitives|non_text|values|colours)\s*\.\s*$') then
+          $kind = "lookup-candidate"
+          $resolved = nil
+        end
       elif $kind == "member" then
         if not ends_with($path, ".rs") then continue end
         $name = after_last(re_replace($value, '\s+', ''), ".")
@@ -300,7 +308,7 @@ for $name in ["top bar/menus", "scroll bars", "rows/lists", "fields", "buttons",
   $families[$name] = {roles: sort(keys($names)), reads: length(filter($items, fn($r) = $r.kind == "role")), literals: length(filter($items, fn($r) = $r.kind == "literal")), multipliers: length(filter($items, fn($r) = $r.kind == "multiplier"))}
 end
 $summary = {canonical_roles: length($canonical), chrome_keys: length($chrome), reads: length(filter($records, fn($r) = $r.kind == "role")), literals: length(filter($records, fn($r) = $r.kind == "literal")), multipliers: length(filter($records, fn($r) = $r.kind == "multiplier")), visuals_writes: length(filter($records, fn($r) = $r.kind == "visuals")), dynamic: length(filter($records, fn($r) = $r.kind == "dynamic")), alpha_tokens: length(filter($records, fn($r) = $r.kind == "alpha-token"))}
-$todos = ["Day 1b: evaluate equality of quantised resolved roles across all six schemes x two modes (and both contrasts), using the existing design::roles test contexts. No existing cargo-run-free role dump found; settings.palette currently exposes legacy palettes, not Roles::values. No Rust changes or builds in this inventory.", "Static candidates are not runtime tracing: follow dynamic lookups, macro expansions and indirect palette flow before deleting an apparently unread role."]
+$todos = ["Day 1b: evaluate equality of quantised resolved roles across all six schemes x two modes (and both contrasts), using the existing design::roles test contexts. No existing cargo-run-free role dump found; settings.palette currently exposes legacy palettes, not Roles::values. No Rust changes or builds in this inventory.", "Generic get() calls without a colour-bound receiver/closure are lookup-candidate records, not proven reads. Static candidates are not runtime tracing: follow dynamic lookups, macro expansions and indirect palette flow before deleting an apparently unread role."]
 $report = {schema: 1, roots: $roots, canonical_roles: sort(keys($canonical)), chrome_keys: sort(keys($chrome)), aliases: $aliases, summary: $summary, families: $families, no_static_production_read: $unread, todos: $todos, records: $records}
 if $json then
   $text = json_encode($report, true) .. "\n"
@@ -332,7 +340,7 @@ else
   for $todo in $todos
     push($out, "- " .. $todo)
   end
-  for $section in ["role", "literal", "multiplier", "visuals", "dynamic", "constructed-colour", "alpha-token"]
+  for $section in ["role", "literal", "multiplier", "visuals", "dynamic", "lookup-candidate", "constructed-colour", "alpha-token"]
     push($out, "\n## " .. $section .. " occurrences\n\n| Role/value | File:line:column | Scope | Widget families | Source part/state |\n|---|---|---|---|---|")
     $items = filter($records, fn($r) = $r.kind == $section)
     if $section == "role" then $items = sort_by($items, fn($r) = $r.role .. $r.path .. lpad(to_string($r.line), 8, "0")) end
