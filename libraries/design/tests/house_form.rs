@@ -33,10 +33,17 @@ fn house_form_dump_is_byte_equal_except_610_scroll_tokens() {
                     else {
                         panic!("{scheme:?}/{mode:?}/{contrast:?} must compile");
                     };
-                    result.candidate.dictionary().clone()
+                    (
+                        result.candidate.dictionary().clone(),
+                        format!(
+                            "{:#?}\n{:#?}",
+                            result.candidate.tables(),
+                            result.candidate.typography()
+                        ),
+                    )
                 };
-                let mut old = resolve(&before, Style::Adwaita);
-                let new = resolve(&after, design::form::Form::Mixviu.style());
+                let (mut old, old_tables) = resolve(&before, Style::Adwaita);
+                let (new, new_tables) = resolve(&after, design::form::Form::Mixviu.style());
                 let (old_style, new_style) = (old.style.as_mut().unwrap(), new.style.unwrap());
                 let changes: Vec<_> = old_style
                     .values()
@@ -78,8 +85,8 @@ fn house_form_dump_is_byte_equal_except_610_scroll_tokens() {
                 old_style.scroll_track_alpha_rest = new_style.scroll_track_alpha_rest;
                 old_style.scroll_track_alpha_hot = new_style.scroll_track_alpha_hot;
                 old_style.scroll_track_alpha_active = new_style.scroll_track_alpha_active;
-                let old_dump = format!("{old:#?}").into_bytes();
-                let new_dump = format!("{new:#?}").into_bytes();
+                let old_dump = format!("{old:#?}\n{old_tables}").into_bytes();
+                let new_dump = format!("{new:#?}\n{new_tables}").into_bytes();
                 assert_eq!(old_dump, new_dump, "{scheme:?}/{mode:?}/{contrast:?}");
                 println!(
                     "HOUSE_FORM_DUMP {scheme:?}/{mode:?}/{contrast:?} bytes={} sha256={}",
