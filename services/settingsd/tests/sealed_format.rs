@@ -90,8 +90,7 @@ const SHIPPED_SOURCE_DIGEST: &str =
 // Freeze #610's authored layout before S8a moves retired styles into
 // compatibility data. Its historical delta proof remains unchanged.
 const AFTER_610_SOURCE: &str = include_str!("fixtures/2026-12-12-before-s8a.theme.conf.mix");
-const S8A_SOURCE_DIGEST: &str =
-    "2f418c18f1a60d00564357a669922a08432b686258b763f1ee7c74160c05d330";
+const S8A_SOURCE_DIGEST: &str = "2f418c18f1a60d00564357a669922a08432b686258b763f1ee7c74160c05d330";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -347,10 +346,7 @@ fn shipped_default_bytes_match_the_term_470_pins() {
 #[test]
 fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
     assert_eq!(source_digest(BEFORE_610_SOURCE), BEFORE_610_SOURCE_DIGEST);
-    assert_eq!(
-        source_digest(AFTER_610_SOURCE),
-        SHIPPED_SOURCE_DIGEST
-    );
+    assert_eq!(source_digest(AFTER_610_SOURCE), SHIPPED_SOURCE_DIGEST);
     let before: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
     let mut after: serde_json::Value = strict::from_str(AFTER_610_SOURCE).unwrap();
     let path = "/design/v1/families/style/styles/adwaita";
