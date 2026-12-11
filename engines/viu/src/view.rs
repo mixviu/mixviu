@@ -309,7 +309,10 @@ pub fn list_height(node: &Node) -> f32 {
 
 /// Lists scroll by default; an explicit false expands them into their parent.
 fn list_scrolls(node: &Node) -> bool {
-    node.ports.get("scroll").and_then(Value::as_bool).unwrap_or(true)
+    node.ports
+        .get("scroll")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
 }
 
 /// Where a node's ports are read from: the document, or one list row's
