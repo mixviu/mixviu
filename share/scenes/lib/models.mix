@@ -755,7 +755,9 @@ fn vol_bar($level, $muted)
     $pct = $i * $VOL_STEP
     $on = $pct <= $level
     push($bar, {id: "v" .. to_string($pct), cells: [], pct: $pct, w: $w,
-      background: $on ? ($muted ? $C.faint : $C.accent) : $C.task_bg})
+      -- Solid fill, dark holes: panel.selected is only the hover tint in
+      -- neutral schemes (Mono), and the card itself is panel.raised.
+      background: $on ? ($muted ? "panel.muted" : "panel.accent") : "panel.background"})
   end
   return $bar
 end
