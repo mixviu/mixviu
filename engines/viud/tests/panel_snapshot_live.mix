@@ -695,7 +695,10 @@ fn mode_case()
     return
   end
   for $edge in ["bottom","left","right"]
-    write_file($root.."/panel-corner-click",$edge)
+    -- The compositor polls this file each frame. Publish the whole command
+    -- atomically so it cannot consume an empty file between create and write.
+    write_file($root.."/panel-corner-click.next",$edge)
+    rename($root.."/panel-corner-click.next",$root.."/panel-corner-click")
     mode_wait($edge,"pinned")
     -- Wait for the confirming settings snapshot, then check the echo did not
     -- toggle again. Restart is deliberately the first persistence oracle:
