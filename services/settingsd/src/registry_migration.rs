@@ -421,7 +421,10 @@ mod tests {
                 old_tokens.remove(token);
                 new_tokens.remove(token);
             }
-            assert_eq!(new_tokens, old_tokens, "only #610's scroll tokens may change");
+            assert_eq!(
+                new_tokens, old_tokens,
+                "only #610's scroll tokens may change"
+            );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).
             assert_eq!(
