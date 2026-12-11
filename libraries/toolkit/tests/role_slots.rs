@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Every tuned role forwards only to its declared renderer slots.
 
 fn write_slot(v: &mut egui::Visuals, name: &str, colour: egui::Color32) {

@@ -801,11 +801,11 @@ fn complete_family(
     let mut family = family.clone();
     // Retired built-in names are aliases, never authored token sets. Preserve
     // explicit custom-source styles while supplying the one complete form.
-    family.styles.entry(crate::form::Form::Mixviu.name().into())
-        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone());
+    let house = family.styles.entry(crate::form::Form::Mixviu.name().into())
+        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone()).clone();
     for style in Style::ALL {
         family.styles.entry(style.name().into())
-            .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone());
+            .or_insert_with(|| house.clone());
     }
     for scheme in Scheme::ALL {
         family.schemes.entry(scheme.name().into())

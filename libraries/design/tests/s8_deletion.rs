@@ -3,7 +3,7 @@
 use design::{DesignCompileResult, DesignContext, Mode, Scheme, Style};
 
 fn compile(doc: &design::DesignSourceDocument, context: DesignContext) -> design::UnstampedResolvedDesign {
-    match design::compile_design(doc, context) {
+    match design::compile_design_context(doc, context) {
         DesignCompileResult::Success(s) => s.candidate,
         DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
     }

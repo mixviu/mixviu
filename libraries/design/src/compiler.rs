@@ -290,65 +290,8 @@ fn compile_flat_source_at(
     let mut completed_source = flattened.source.clone();
     let mut authored_colors = flattened.authored_colours();
     authored_colors.extend(flattened.runtime_colours.iter().cloned());
-    let mut palette_origins = BTreeMap::new();
-    let mut palette_pair_origins = BTreeMap::new();
-    // Only absent, post-freeze scheme bindings take the compatibility
-    // palette. An authored binding keeps its own source colours.
-    if completed_source
-        .families
-        .style
-        .as_ref()
-        .is_none_or(|family| !family.schemes.contains_key(context.scheme.name()))
-    {
-        for (version, entries) in &crate::compat::table().versions {
-            if let Some(crate::compat::Scheme::Palette(palette)) =
-                entries.schemes.get(context.scheme.name())
-            {
-                if let Some(pairs) = palette.pairs.get(context.mode.name()) {
-                    completed_source.semantics.pairs.extend(pairs.clone());
-                    for name in pairs.keys() {
-                        palette_pair_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.pairs.{}.{name}",
-                                    context.scheme.name(),
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-                if let Some(colors) = palette.chrome.get(context.mode.name()) {
-                    let mut colors = colors.clone();
-                    if let Some(primitives) = palette.primitives.get(context.mode.name()) {
-                        colors.extend(primitives.clone());
-                    }
-                    completed_source.primitives.colors.extend(colors.clone());
-                    authored_colors.extend(colors.keys().cloned());
-                    for name in colors.keys() {
-                        palette_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.{}.{}.{name}",
-                                    context.scheme.name(),
-                                    if name.starts_with("chrome.") {
-                                        "chrome"
-                                    } else {
-                                        "primitives"
-                                    },
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    let palette_origins = BTreeMap::new();
+    let palette_pair_origins = BTreeMap::new();
     // The colour axes: the derived scheme's roles, or an authored scheme's
     // chosen semantic accent, as authored primitives.
     let mut derived_origins = crate::seeds::complete_source(
