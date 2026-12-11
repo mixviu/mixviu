@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- CBC integration proof: provision named test helpers, then prove that the
 -- explicit-engine lane cannot call a compiler. Not part of ci.mix all.
--- Usage: mix tools/ci/mix_stage_proof.mix [--capture]
+-- Usage: mix tools/ci/mix_stage_proof.mix [--capture] [--replay-601]
 $mix = realpath("/opt/mix/bin/mix") ?? which("mix")
 $capture = contains(args(), "--capture")
 fn command($argv)
@@ -22,6 +22,47 @@ fn prepare_test($selection, $target, $dest)
     end
   end
   if not $found then raise("PROOF", "cargo named no " .. $target .. " executable") end
+end
+
+fn replay_601($bin, $env)
+  $root = realpath(".")
+  $work = trim(run_argv_must(["mktemp", "-d"]))
+  try
+    for $commit in ["6eeb3b2645e72f4e2f6fb8f1dce9342c749a4277", "53fd7d70aabefb7e63a7725367d3f8027f1713a3"]
+      run_argv_must(["git", "fetch", "-q", "origin", $commit], {timeout: 120})
+      $fixture = $work .. "/" .. substr($commit, 0, 8)
+      run_argv_must(["git", "worktree", "add", "--detach", $fixture, $commit], {timeout: 60})
+      try
+        -- New entry points against the historical app/scene specimen.
+        run_argv_must(["cp", "-a", $root .. "/tools/.", $fixture .. "/tools/"])
+        if starts_with($commit, "6eeb3b26") then
+          $r = run_argv([$mix, "tools/ci.mix", "preflight"], {cwd: $fixture, env: $env, timeout: 60, max_output: 1000000})
+          print($r.stdout .. $r.stderr)
+          if $r.ok or not contains($r.stdout, "apps/volume-lab/lib/pipewire.mix") or not contains($r.stdout, "symlink") then
+            raise("REPLAY_601", "symlink state did not fail at the changed path")
+          end
+        else
+          $r = run_argv([$mix, "tools/ci.mix", "mix", "--engines", $bin, "--base", "HEAD"], {cwd: $fixture, env: $env, timeout: 3600, max_output: 64000000})
+          print($r.stdout .. $r.stderr)
+          $failed = []
+          for $line in lines($r.stdout)
+            if starts_with($line, "SERVICE_TEST ") then
+              $row = json_parse(substr($line, len("SERVICE_TEST ")))
+              if $row.rc != 0 then push($failed, $row.case) end
+            end
+          end
+          for $case in ["engines/viud/tests/scene_template_test.mix", "engines/viud/tests/volume_behaviour_test.mix"]
+            if $r.ok or not contains($failed, $case) then raise("REPLAY_601", "stale test was not exposed: " .. $case) end
+          end
+        end
+        print("REPLAY_601 PASS " .. substr($commit, 0, 8))
+      finally
+        run_argv_must(["git", "worktree", "remove", "--force", $fixture], {timeout: 60})
+      end
+    end
+  finally
+    remove_dir($work)
+  end
 end
 
 command(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
@@ -55,6 +96,7 @@ exit($r.exit_code ?? 1)
   $r = run_argv(concat([$mix, "tools/ci.mix", "mix", "--engines", $bin], $base_args), {env: $env, timeout: 7200, stdout: "inherit", stderr: "inherit"})
   if not $r.ok then raise("PROOF", "Mix lane failed: rc " .. $r.exit_code) end
   print("CI_PROOF_DURATION_MS=" .. $r.duration_ms)
+  if contains(args(), "--replay-601") then replay_601($bin, $env) end
 finally
   remove_dir($tmp)
 end

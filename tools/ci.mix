@@ -220,7 +220,11 @@ fn stage_mix_services($mix, $bin = nil)
       exit(1)
     end
   end
-  run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+  if $stage == "mix" then
+    run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin, "--keep-going"])
+  else
+    run_step([$mix, "tools/mix_services_test.mix", "--mix", realpath($mix), "--bin", $bin])
+  end
 end
 
 -- The Mix lane uses the same standalone functions as all. Native Rust
