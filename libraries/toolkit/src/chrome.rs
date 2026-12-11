@@ -765,11 +765,14 @@ mod tests {
                         }
                     }
                     // Named muted-to-ink clamps from #614's MUTED_CLAMPS.
-                    if mode == Mode::Light && legacy == "text_dim"
+                    if mode == Mode::Light
+                        && legacy == "text_dim"
                         && let Some((_, old, new)) = [
                             (Scheme::Crimson, "#2B1312FF", "#321A18FF"),
                             (Scheme::Sunset, "#2E0D00FF", "#4D1E04FF"),
-                        ].into_iter().find(|(s, _, _)| *s == scheme)
+                        ]
+                        .into_iter()
+                        .find(|(s, _, _)| *s == scheme)
                     {
                         assert_eq!(hex(before), old);
                         assert_eq!(hex(after), new);

@@ -75,11 +75,14 @@ mod s7_preflight {
                         }
                     }
                     // Named muted-to-ink clamps from #614's MUTED_CLAMPS.
-                    if mode == Mode::Light && legacy == "text_dim"
+                    if mode == Mode::Light
+                        && legacy == "text_dim"
                         && let Some((_, old, new)) = [
                             (Scheme::Crimson, [43, 19, 18, 255], [50, 26, 24, 255]),
                             (Scheme::Sunset, [46, 13, 0, 255], [77, 30, 4, 255]),
-                        ].into_iter().find(|(s, _, _)| *s == scheme)
+                        ]
+                        .into_iter()
+                        .find(|(s, _, _)| *s == scheme)
                     {
                         assert_eq!(before.to_array(), old);
                         assert_eq!(after.to_array(), new);
