@@ -339,6 +339,7 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
 
 #[test]
 fn furniture_ink_is_readable_on_every_shared_surface() {
+    let mut failures = Vec::new();
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -388,10 +389,14 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
                     "panel.danger",
                     "panel.success",
                 ] {
-                    assert!(
-                        reference::contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
-                        "{scheme:?} {mode:?} {surface} {ink}"
-                    );
+                    let fg = scene_colour(&theme, ink).unwrap();
+                    let ratio = reference::contrast(bg, fg);
+                    if ratio < 4.5 {
+                        failures.push(format!(
+                            "{scheme:?}/{mode:?} {surface} {:?} {ink} {:?}: {ratio:.9} < 4.5",
+                            bg.to_array(), fg.to_array()
+                        ));
+                    }
                 }
             }
             assert_ne!(
@@ -403,6 +408,7 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
             assert!(design::roles::ratio(bytes("panel.background"), bytes("panel.border")) >= 1.3);
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
