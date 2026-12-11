@@ -1522,6 +1522,34 @@ fn volume_scroll_reproduction() {
         rt.tick();
         eprintln!("volume {target} after: {:?}", rt.program.scroll);
     }
+    for size in [13.0, 18.0, 24.0, 32.0] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.font_size = Some(size);
+        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let mut scene = SceneUi::with_look(volume_content(), look);
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        let raw = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0 / 1.25, 800.0 / 1.25))),
+            focused: false,
+            events,
+            ..Default::default()
+        };
+        let draw = |scene: &mut SceneUi, ui: &mut egui::Ui| {
+            let (rect, _) = crate::panels::inner_edge("right", ui.max_rect());
+            let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            inner.set_clip_rect(ui.clip_rect().intersect(rect));
+            scene.show(&mut inner, &mut Vec::new());
+        };
+        ctx.run_ui(raw(vec![]), |ui| draw(&mut scene, ui)).drop_without_applying_deltas();
+        eprintln!("edge unfocused font={size}: {:?}", scene.layout.lists);
+        let pos = scene.layout.nodes["v_outs"].center();
+        ctx.run_ui(raw(vec![egui::Event::PointerMoved(pos), egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -100.0),
+            modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel, phase: egui::TouchPhase::Move,
+        }]), |ui| draw(&mut scene, ui)).drop_without_applying_deltas();
+        eprintln!("edge unfocused font={size} after: {:?}", scene.scroll);
+    }
 }
 
 #[test]
