@@ -1,6 +1,18 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run only through CBC; return the scoped formatting diff and clean our job.
 try
+  if $1 == "snapshots" then
+    for $cmd in [
+      ["cargo", "test", "--locked", "-p", "toolkit", "--lib", "macros::tests::macro_empty_menu_right_edge_snapshot"],
+      ["cargo", "test", "--locked", "-p", "toolkit", "--lib", "macros::tests::macro_title_field_snapshot"],
+      ["cargo", "test", "--locked", "-p", "toolkit", "--test", "titlebar", "title_band_layouts_and_hosted_actions"]
+    ]
+      print(run_argv_must($cmd, {env:{UPDATE_SNAPSHOTS:"1"}, timeout:600, stderr:"stdout"}))
+    end
+    print("CAPTION_SNAPSHOTS_BEGIN")
+    print(run_argv_must(["git", "diff", "--binary", "--", "libraries/toolkit/tests/snapshots"]))
+    print("CAPTION_SNAPSHOTS_END")
+  end
   print(run_argv_must(["cargo", "fmt", "-p", "toolkit", "-p", "lib-viu", "-p", "viu"]))
   print("CAPTION_FMT_BEGIN")
   print(run_argv_must(["git", "diff"]))

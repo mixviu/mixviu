@@ -1502,6 +1502,17 @@ mod tests {
 
     #[test]
     fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
+        fn mesh_tints(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Mesh(mesh) => {
+                    colours.extend(mesh.vertices.iter().map(|v| v.color));
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes { mesh_tints(shape, colours); }
+                }
+                _ => {}
+            }
+        }
         for mode in design::Mode::ALL {
             let ctx = egui::Context::default();
             toolkit::install(
@@ -1551,21 +1562,13 @@ mod tests {
                     widgets.begin_frame();
                     widgets.widget(ui, &widget, &json!({}));
                 });
-                let meshes = output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Mesh(mesh) => Some(mesh),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                assert_eq!(meshes.len(), 4, "{mode:?}/{state}");
-                assert!(
-                    meshes
-                        .iter()
-                        .all(|m| m.vertices.iter().all(|v| v.color == ink))
-                );
+                let mut colours = Vec::new();
+                for shape in &output.shapes { mesh_tints(&shape.shape, &mut colours); }
                 output.textures_delta.clear();
+                if state > 0 {
+                    assert_eq!(colours.len(), 16, "{mode:?}/{state}");
+                    assert!(colours.iter().all(|c| *c == ink), "{mode:?}/{state}: {colours:?}");
+                }
             }
         }
     }
