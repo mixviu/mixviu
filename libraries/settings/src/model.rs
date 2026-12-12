@@ -2,7 +2,9 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub(crate) fn no_tint(value: &f64) -> bool { *value == 0.0 }
+pub(crate) fn no_tint(value: &f64) -> bool {
+    *value == 0.0
+}
 
 /// JSON/Mix integers must retain precision beyond 2^53. Numeric input refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

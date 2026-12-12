@@ -158,7 +158,12 @@ pub fn resolve_with_embedded_and_accents(
         }
         bounded(desktop.ui.density, 0.5, 2.0, "ui.density")?;
         bounded(desktop.appearance.ink_tint, 0.0, 1.0, "appearance.ink_tint")?;
-        bounded(desktop.appearance.border_tint, 0.0, 1.0, "appearance.border_tint")?;
+        bounded(
+            desktop.appearance.border_tint,
+            0.0,
+            1.0,
+            "appearance.border_tint",
+        )?;
         bounded(desktop.ui.text_scale, 0.5, 3.0, "ui.text_scale")?;
         if desktop.shell.panels.len() > 16
             || desktop.shell.page_order.len() > 64
@@ -376,8 +381,11 @@ pub fn resolve_with_embedded_and_accents(
         }
         let selection = || -> Result<design::DesignContext, Diagnostic> {
             Ok(design::DesignContext {
-                role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)
-                    .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
+                role_tints: design::role_tint::Controls::new(
+                    appearance.ink_tint,
+                    appearance.border_tint,
+                )
+                .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
                 scheme: design::Scheme::from_name(&appearance.scheme)
                     .ok_or_else(|| error("appearance.scheme", "Unknown scheme"))?,
                 mode: design::Mode::from_name(&appearance.mode)

@@ -294,7 +294,7 @@ fn compile(source: &str) -> Option<UnstampedResolvedDesign> {
         app: None,
         accent: design::AccentChoice::Auto,
         tints: design::Tints::default(),
-            role_tints: design::role_tint::Controls::ZERO,
+        role_tints: design::role_tint::Controls::ZERO,
     };
     match design::compile_design(&document, context) {
         DesignCompileResult::Success(success) => Some(success.candidate),
@@ -566,7 +566,7 @@ mod tests {
                         app: None,
                         accent: design::AccentChoice::Auto,
                         tints: design::Tints::default(),
-            role_tints: design::role_tint::Controls::ZERO,
+                        role_tints: design::role_tint::Controls::ZERO,
                     },
                 ) else {
                     panic!("embedded design compiles")

@@ -22,21 +22,36 @@ mod s7_preflight {
     fn live_tint_inputs_match_toolkit_roles_without_restarting() {
         use settings::view::View;
         let values = std::collections::BTreeMap::from([
-            ("appearance.scheme".into(),serde_json::json!("crimson")),
-            ("appearance.ink_tint".into(),serde_json::json!(0.8)),
-            ("appearance.border_tint".into(),serde_json::json!(0.8)),
+            ("appearance.scheme".into(), serde_json::json!("crimson")),
+            ("appearance.ink_tint".into(), serde_json::json!(0.8)),
+            ("appearance.border_tint".into(), serde_json::json!(0.8)),
         ]);
         let look = settings::view::Look::of(&values);
-        let theme = toolkit::session_look::look(&look,None).unwrap();
+        let theme = toolkit::session_look::look(&look, None).unwrap();
         let roles = toolkit::style::roles(&theme);
         let current = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita","ink_tint":0.8,"border_tint":0.8})).unwrap();
-        assert_eq!(current.colours["surface.foreground"],colour(roles.colour("ink").unwrap()));
-        assert_eq!(current.colours["control.border"],colour(roles.colour("border.strong").unwrap()));
+        assert_eq!(
+            current.colours["surface.foreground"],
+            colour(roles.colour("ink").unwrap())
+        );
+        assert_eq!(
+            current.colours["control.border"],
+            colour(roles.colour("border.strong").unwrap())
+        );
         let reset = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita","ink_tint":0,"border_tint":0})).unwrap();
-        let default = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita"})).unwrap();
-        assert_eq!(reset.colours,default.colours);
-        assert_ne!(current.colours["surface.foreground"],default.colours["surface.foreground"]);
-        for value in [serde_json::json!(-0.1),serde_json::json!(1.1),serde_json::json!("0.5")] {
+        let default =
+            resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita"}))
+                .unwrap();
+        assert_eq!(reset.colours, default.colours);
+        assert_ne!(
+            current.colours["surface.foreground"],
+            default.colours["surface.foreground"]
+        );
+        for value in [
+            serde_json::json!(-0.1),
+            serde_json::json!(1.1),
+            serde_json::json!("0.5"),
+        ] {
             assert!(resolve(&serde_json::json!({"ink_tint":value})).is_err());
         }
     }
@@ -74,9 +89,16 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     }
     let mut context = DesignContext {
         role_tints: design::role_tint::Controls::new(
-            value.get("ink_tint").map_or(Some(0.0), Value::as_f64).ok_or("ink_tint must be a number")?,
-            value.get("border_tint").map_or(Some(0.0), Value::as_f64).ok_or("border_tint must be a number")?,
-        ).ok_or("tint must be finite and in 0..1")?,
+            value
+                .get("ink_tint")
+                .map_or(Some(0.0), Value::as_f64)
+                .ok_or("ink_tint must be a number")?,
+            value
+                .get("border_tint")
+                .map_or(Some(0.0), Value::as_f64)
+                .ok_or("border_tint must be a number")?,
+        )
+        .ok_or("tint must be finite and in 0..1")?,
         scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("mono"))
             .ok_or("unknown design scheme")?,
         mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))
