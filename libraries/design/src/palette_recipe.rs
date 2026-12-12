@@ -142,8 +142,12 @@ pub(crate) fn expand(source: &mut DesignV1Source) -> Result<(), String> {
         }
     }
     // Declare the vocabulary in the base for the compiler's overlay validator.
-    let first = palette.bases.get_key_value("ocean").map(|(name, _)| name)
-        .or_else(|| palette.bases.keys().next()).ok_or("palette has no bases")?;
+    let first = palette
+        .bases
+        .get_key_value("ocean")
+        .map(|(name, _)| name)
+        .or_else(|| palette.bases.keys().next())
+        .ok_or("palette has no bases")?;
     source
         .primitives
         .colors
