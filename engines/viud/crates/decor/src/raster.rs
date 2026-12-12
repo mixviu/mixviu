@@ -16,7 +16,7 @@ use crate::layout::{
 use crate::state::ChromeState;
 use crate::text::TextMask;
 
-type IconKey = (icons::Icon, u32, [u8; 4], u32);
+type IconKey = (icons::Icon, u32, [u8; 4], u32, u32);
 thread_local! {
     static ICONS: std::cell::RefCell<std::collections::HashMap<IconKey, std::rc::Rc<Image>>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -24,18 +24,20 @@ thread_local! {
 pub fn icon_image(
     icon: icons::Icon,
     size: u32,
+    logical_size: f32,
     colour: Srgba,
     stroke: f32,
 ) -> Option<std::rc::Rc<Image>> {
+    let logical_size = icons::logical_size(logical_size);
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba = [q(colour.r), q(colour.g), q(colour.b), q(colour.a)];
-    let key = (icon, size, rgba, stroke.to_bits());
+    let key = (icon, size, rgba, stroke.to_bits(), logical_size.to_bits());
     ICONS.with_borrow_mut(|cache| {
         cache.retain(|key, _| key.3 == stroke.to_bits());
         if let Some(image) = cache.get(&key) {
             return Some(image.clone());
         }
-        let svg = icons::render(icon, stroke, icons::Paint::Solid(rgba));
+        let svg = icons::render_sized(icon, stroke, logical_size, icons::Paint::Solid(rgba));
         let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
         let transform = resvg::tiny_skia::Transform::from_scale(
@@ -346,8 +348,13 @@ pub fn titlebar(
         } else {
             theme::icons::DEFAULT_STROKE
         };
-        let Some(icon) = icon_image(icon, (size * scale).round().max(1.0) as u32, tint, stroke)
-        else {
+        let Some(icon) = icon_image(
+            icon,
+            (size * scale).round().max(1.0) as u32,
+            size,
+            tint,
+            stroke,
+        ) else {
             continue;
         };
         let (ox, oy) = (
@@ -481,6 +488,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bad_logical_sizes_use_the_shared_adapter_policy() {
+        let colour = Srgba::new(1.0, 1.0, 1.0, 1.0);
+        for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+            let actual = icon_image(icons::Icon::Bell, 40, size, colour, 1.5).unwrap();
+            let expected = icon_image(
+                icons::Icon::Bell,
+                40,
+                icons::logical_size(size),
+                colour,
+                1.5,
+            )
+            .unwrap();
+            assert!(std::rc::Rc::ptr_eq(&actual, &expected));
+        }
+    }
+
+    #[test]
     fn caption_default_pixels_are_unchanged_and_heavier_stroke_repaints() {
         let theme = mac();
         let mut s = state();
@@ -509,8 +533,7 @@ mod tests {
             icons::Icon::X,
         ] {
             for stroke in [1.5, 2.5] {
-                let svg = icons::render(icon, stroke, icons::Paint::Mask);
-                assert!(svg.contains(&format!("stroke-width=\"{stroke}\"")));
+                let svg = icons::render_sized(icon, stroke, 24.0, icons::Paint::Mask);
                 let tree =
                     resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
                 let mut pixels = resvg::tiny_skia::Pixmap::new(24, 24).unwrap();
@@ -519,7 +542,8 @@ mod tests {
                     resvg::tiny_skia::Transform::identity(),
                     &mut pixels.as_mut(),
                 );
-                let actual = icon_image(icon, 24, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
+                let actual =
+                    icon_image(icon, 24, 24.0, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
                 for (a, b) in actual.pixels.iter().zip(pixels.data().chunks_exact(4)) {
                     for (a, b) in a.iter().zip(b) {
                         assert!((*a - f32::from(*b) / 255.0).abs() < 0.0001);
@@ -532,16 +556,27 @@ mod tests {
     #[test]
     fn lucide_rasters_are_tinted_premultiplied_and_cached() {
         let colour = Srgba::new(0.8, 0.2, 0.1, 0.5);
-        let a = icon_image(icons::Icon::Sun, 20, colour, 1.5).unwrap();
-        let b = icon_image(icons::Icon::Sun, 20, colour, 1.5).unwrap();
+        let a = icon_image(icons::Icon::Sun, 20, 20.0, colour, 1.5).unwrap();
+        let b = icon_image(icons::Icon::Sun, 20, 20.0, colour, 1.5).unwrap();
         assert!(std::rc::Rc::ptr_eq(&a, &b));
         let pixel = a.pixels.iter().find(|p| p[3] > 0.1).unwrap();
         assert!(pixel[0] > pixel[1] && pixel[1] >= pixel[2]);
         assert!(a.pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
         assert!(!std::rc::Rc::ptr_eq(
             &a,
-            &icon_image(icons::Icon::Sun, 20, Srgba::new(0.1, 0.2, 0.8, 1.0), 1.5).unwrap()
+            &icon_image(
+                icons::Icon::Sun,
+                20,
+                20.0,
+                Srgba::new(0.1, 0.2, 0.8, 1.0),
+                1.5
+            )
+            .unwrap()
         ));
+        let same_pixels_other_logical_size =
+            icon_image(icons::Icon::Sun, 20, 16.0, colour, 1.5).unwrap();
+        assert!(!std::rc::Rc::ptr_eq(&a, &same_pixels_other_logical_size));
+        assert_ne!(a.pixels, same_pixels_other_logical_size.pixels);
     }
     use crate::layout::{ChromeStyle, Mode, Scheme, presets, vec2};
 
