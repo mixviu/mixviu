@@ -340,13 +340,16 @@ mod tests {
             );
             assert_ne!(before.palette.window_border, after.palette.window_border);
             if before.deco.colors.border_focused.a > 0.0 {
-                assert_ne!(before.deco.colors.border_focused, after.deco.colors.border_focused);
+                assert_ne!(
+                    before.deco.colors.border_focused,
+                    after.deco.colors.border_focused
+                );
             } else {
                 assert_eq!(after.deco.colors.border_focused.a, 0.0);
             }
             assert_eq!(
                 after.deco.colors.title_text_focused,
-                after.palette.primary.foreground
+                after.palette.base.foreground
             );
         }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
