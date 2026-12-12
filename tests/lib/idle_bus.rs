@@ -13,8 +13,10 @@ use std::{
 
 // Positive readiness waits observe events. This deadline only catches a stuck
 // fixture; elapsed wall time on a shared builder is not a behaviour assertion.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub async fn ready<T>(description: &str, event: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(30), event)
+    tokio::time::timeout(READY_TIMEOUT, event)
         .await
         .unwrap_or_else(|_| panic!("fixture did not become ready: {description}"))
 }
@@ -198,7 +200,7 @@ impl Service {
     }
     pub async fn wait(&self, command: &str, count: usize) {
         let mut changes = self.changes.clone();
-        ready(&format!("{command} count {count}"), async {
+        tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 changes.borrow_and_update();
                 if self.count(command) >= count {
@@ -207,7 +209,13 @@ impl Service {
                 changes.changed().await.expect("fixture service stopped");
             }
         })
-        .await;
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "fixture did not become ready: {command} count {count}; calls: {:?}",
+                self.calls.lock().unwrap()
+            )
+        });
     }
     // Test-only worker command, acknowledged after queued recovery has applied.
     // Counting a request in the stub observes its start, not its completion.
