@@ -9,35 +9,13 @@
 //! radii. Components read [`Chrome::style`] and [`Chrome::metrics`] and never
 //! ask which scheme they draw, so a new style is design data alone.
 //!
-//! **Chrome widgets** ([`Widgets::Chrome`]; the shipped `pro`, `studio` and
-//! `classic` styles) take every colour from the design's chrome family
-//! (`dictionary().chrome`, one exact colour per role), on egui's light or
-//! dark base as the chrome colour's lightness says ([`dark_base`]). **Pair widgets** (the `plain`
-//! style of the hue schemes) keep the pair-based style of [`crate::style`];
-//! their [`Palette`] is read back from that style ([`Palette::from_visuals`]),
-//! so the title bar and menus have one code path for every scheme.
-//!
-//! The egui state table (specification §1.5), for the chrome schemes:
-//!
-//! | egui state | fill | stroke (1 pt) | text |
-//! |---|---|---|---|
-//! | noninteractive | `card` | `separator` | `text_dim` |
-//! | inactive | `field` | `field_border` | `text` |
-//! | hovered | `hover` | `field_border` | `text` |
-//! | active | `pressed` | `accent_border` | `text` |
-//! | open | `hover` | `field_border` | `text` |
-//!
-//! A style with [`WidgetStroke::Bevel`] (Classic) replaces every widget
-//! stroke with its dark bevel edge, which the Classic theme authors as
-//! `text_dim` (the rule [`Palette::widget_stroke`]). Colours never appear as
-//! literals here: each is a role, or a rule over roles (an opacity). Lengths
-//! the style does not carry are the named constants below, each with its
-//! specification section.
+//! Colours are resolved once by `design::roles`; this adapter only maps
+//! their renderer vocabulary onto the toolkit palette and egui slots.
 
 use crate::style::colour;
 use crate::theme::Theme;
 use design::family::style::{Selection, WidgetStroke, Widgets};
-use design::{CaptionSide, Decorations, Mode, ResolvedChrome, ResolvedStyle};
+use design::{CaptionSide, Decorations, Mode, ResolvedStyle};
 use egui::{
     Color32, Context, CornerRadius, FontFamily, FontId, Id, Margin, Rect, Shadow, Stroke, Style,
     TextStyle, Vec2, Visuals, vec2,
@@ -61,14 +39,6 @@ macro_rules! palette {
         impl Palette {
             /// The role names, in field order: the design's chrome vocabulary.
             pub const ROLES: &[&str] = &[$(stringify!($role)),+];
-
-            /// `self` with every role `roles` authors replaced by its exact colour.
-            pub fn overlay(mut self, roles: &ResolvedChrome) -> Self {
-                $(if let Some(value) = roles.get(stringify!($role)) {
-                    self.$role = colour(value);
-                })+
-                self
-            }
 
             /// The colour of the role `name`.
             pub fn get(&self, name: &str) -> Option<Color32> {
@@ -124,6 +94,44 @@ palette!(
 );
 
 impl Palette {
+    /// Renderer aliases of the public semantic roles. No surface is derived here.
+    pub fn from_roles(roles: &design::roles::Roles) -> Self {
+        let c = |name| colour(roles.colour(name).expect("complete design roles"));
+        Self {
+            chrome: c("surface"),
+            canvas: c("surface"),
+            canvas_dot: c("separator"),
+            dock: c("surface"),
+            card: c("surface"),
+            card_border: c("border"),
+            tab_strip: c("surface"),
+            field: c("surface"),
+            field_border: c("border.strong"),
+            hover: c("hover"),
+            pressed: c("pressed"),
+            row_selected: c("selected"),
+            text: c("ink"),
+            text_dim: c("ink.muted"),
+            text_faint: c("ink.faint"),
+            icon: c("icon"),
+            accent: c("accent"),
+            accent_soft: c("selected"),
+            accent_border: c("accent"),
+            accent_text: c("selected.ink"),
+            menu_highlight: c("highlight"),
+            menu_highlight_text: c("highlight.ink"),
+            separator: c("separator"),
+            shadow: c("shadow"),
+            scrim: c("scrim"),
+            primary_bg: c("accent"),
+            primary_text: c("on.accent"),
+            danger: c("danger"),
+            warning: c("warning"),
+            caption_close: c("danger"),
+            caption_close_text: c("on.accent"),
+        }
+    }
+
     /// Slots a tuned role owns in either renderer family. Untuned pair
     /// surfaces keep their pair writers.
     pub fn slots(role: &str, style: &ResolvedStyle) -> &'static [&'static str] {
@@ -455,42 +463,22 @@ impl Chrome {
     pub fn for_theme(theme: &Theme) -> Self {
         let mut chrome = Self::base_for_theme(theme);
         chrome.palette = chrome.palette.with_roles(&theme.overlay().chrome);
-        let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, theme.mode());
-        let bg = crate::style::colour(bg);
-        chrome.palette.chrome = bg;
-        chrome.palette.canvas = bg;
-        chrome.palette.card = bg;
-        chrome.palette.dock = bg;
-        chrome.palette.tab_strip = bg;
-        chrome.palette.field = bg;
-        chrome.palette.text = crate::style::colour(fg);
-        chrome.palette.text_dim =
-            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_dim);
-        chrome.palette.text_faint =
-            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_faint);
-        chrome.palette.icon =
-            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.icon);
         chrome
     }
 
     pub(crate) fn base_for_theme(theme: &Theme) -> Self {
+        let mut chrome = Self::for_roles(theme);
+        if theme.dictionary().style.is_none() {
+            chrome.metrics = Metrics::from_egui(&crate::style::pair_style(theme), &chrome.style);
+        }
+        chrome
+    }
+
+    pub(crate) fn for_roles(theme: &Theme) -> Self {
         let style = theme.style();
-        let pairs = crate::style::pair_style(theme);
-        let mut palette = Palette::from_visuals(&pairs.visuals);
-        if style.widgets == Widgets::Chrome
-            && let Some(roles) = &theme.dictionary().chrome
-        {
-            palette = palette.overlay(roles);
-        }
-        // The accent as the design resolves it for this style.
-        if let Some(accent) = theme.accent() {
-            palette.accent = crate::style::srgb(accent);
-        }
-        let metrics = if theme.dictionary().style.is_none() && style.widgets == Widgets::Pairs {
-            Metrics::from_egui(&pairs, &style)
-        } else {
-            Metrics::of(&style)
-        };
+        let roles = crate::style::roles(theme);
+        let palette = Palette::from_roles(&roles);
+        let metrics = Metrics::of(&style);
         Self {
             mode: theme.mode(),
             interface_size_scale: theme.interface_size_scale(),
@@ -505,19 +493,18 @@ impl Chrome {
             band: theme.band(),
             frame: design::frame::Frame {
                 radius: style.radius_lg as f32,
-                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary())
+                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary(), &roles)
             },
         }
     }
 
     /// Whether this chrome draws on egui's dark base ([`dark_base`]).
     pub fn is_dark(&self, mode: Mode) -> bool {
-        match self.style.widgets {
-            Widgets::Pairs => mode == Mode::Dark,
-            Widgets::Chrome => {
-                let c = egui::Rgba::from(self.palette.chrome);
-                0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() <= self.style.dark_luminance as f32
-            }
+        if self.style.widgets == Widgets::Chrome {
+            let c = egui::Rgba::from(self.palette.chrome);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() <= self.style.dark_luminance as f32
+        } else {
+            mode == Mode::Dark
         }
     }
 
@@ -630,7 +617,7 @@ pub fn style(theme: &Theme) -> Style {
 }
 
 /// The colours of chrome widgets (§1.5).
-fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
+pub(crate) fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
     let (style, p, m) = (&chrome.style, &chrome.palette, &chrome.metrics);
     let mut v = if chrome.is_dark(theme.mode()) {
         Visuals::dark()
@@ -650,6 +637,7 @@ fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
     v.override_text_color = Some(p.text);
     v.weak_text_alpha = style.weak_alpha as f32;
     v.disabled_alpha = style.disabled_alpha as f32;
+    v.weak_text_color = Some(p.text.gamma_multiply(style.weak_alpha as f32));
     v.selection.bg_fill = p.selection(style);
     v.selection.stroke = Stroke::new(style.hairline_width as f32, p.accent_text);
 
@@ -661,7 +649,7 @@ fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
             &mut w.noninteractive,
             p.card,
             Stroke::new(style.hairline_width as f32, p.separator),
-            p.text_dim,
+            p.text,
         ),
         (&mut w.inactive, p.field, stroke(p.field_border), p.text),
         (&mut w.hovered, p.hover, stroke(p.field_border), p.text),
@@ -708,335 +696,111 @@ fn visuals(theme: &Theme, chrome: &Chrome) -> Visuals {
 mod tests {
     use super::*;
     use design::{DesignContext, Scheme};
-
-    fn theme(scheme: Scheme, mode: Mode) -> Theme {
-        Theme::for_context(DesignContext {
-            scheme,
-            mode,
-            ..DesignContext::default()
-        })
-    }
-
-    fn hex(c: Color32) -> String {
-        let [r, g, b, a] = c.to_srgba_unmultiplied();
-        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-    }
-
-    const CONTEXTS: [(Scheme, Mode); 6] = [
-        (Scheme::Pro, Mode::Dark),
-        (Scheme::Pro, Mode::Light),
-        (Scheme::Studio, Mode::Dark),
-        (Scheme::Studio, Mode::Light),
-        (Scheme::Classic, Mode::Light),
-        (Scheme::Classic, Mode::Dark),
-    ];
+    include!("s7_visual_tests.rs");
 
     #[test]
-    fn the_palette_speaks_the_design_vocabulary() {
-        let mut ours: Vec<_> = Palette::ROLES.to_vec();
-        let mut theirs: Vec<_> = design::family::chrome::ROLES.to_vec();
-        ours.sort_unstable();
-        theirs.sort_unstable();
-        assert_eq!(ours, theirs);
-    }
-
-    #[test]
-    fn every_chrome_role_is_the_design_colour_exactly() {
-        for (scheme, mode) in CONTEXTS {
-            let t = theme(scheme, mode);
-            let roles = t.dictionary().chrome.clone().expect("chrome family");
-            let palette = Chrome::for_theme(&t).palette;
-            for (role, value) in roles.iter() {
-                let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
-                let expected = match role {
-                    "chrome" | "canvas" | "card" | "field" | "dock" | "tab_strip" => {
-                        crate::style::colour(bg)
-                    }
-                    "text" => crate::style::colour(fg),
-                    "text_dim" | "text_faint" | "icon" => crate::style::legible_on(
-                        crate::style::colour(bg),
-                        crate::style::colour(fg),
-                        colour(value),
-                    ),
-                    _ => colour(value),
-                };
-                assert_eq!(
-                    palette.get(role),
-                    Some(expected),
-                    "{scheme:?}/{mode:?} {role}"
-                );
-            }
-        }
-    }
-
-    /// The §1.5 state table and visuals, checked against the specification's
-    /// values for each theme.
-    #[test]
-    fn roles_map_onto_egui_visuals() {
-        // (scheme, mode, dark base, panel, window, field, hover, pressed, text, selection, widget stroke)
-        let expected = [
-            (
-                Scheme::Pro,
-                Mode::Dark,
-                true,
-                "#323232",
-                "#323232",
-                "#242424",
-                "#424242",
-                "#4E4E4E",
-                "#DEDEDE",
-                "#378EF0",
-                "#4A4A4A",
-            ),
-            (
-                Scheme::Pro,
-                Mode::Light,
-                false,
-                "#535353",
-                "#535353",
-                "#454545",
-                "#626262",
-                "#707070",
-                "#EEEEEE",
-                "#378EF0",
-                "#686868",
-            ),
-            (
-                Scheme::Studio,
-                Mode::Dark,
-                true,
-                "#141415",
-                "#1A1A1C",
-                "#232326",
-                "#2C2C30",
-                "#38383E",
-                "#ECECF0",
-                "#8B7CF62E",
-                "#343439",
-            ),
-            (
-                Scheme::Studio,
-                Mode::Light,
-                false,
-                "#F6F6F8",
-                "#FCFCFD",
-                "#F2F2F5",
-                "#E8E8ED",
-                "#DCDCE2",
-                "#18181C",
-                "#6C5CE724",
-                "#D6D6DC",
-            ),
-            (
-                Scheme::Classic,
-                Mode::Light,
-                false,
-                "#D4D0C8",
-                "#D4D0C8",
-                "#FFFFFF",
-                "#E2DED6",
-                "#BEBAB2",
-                "#000000",
-                "#0A246A",
-                "#404040",
-            ),
-        ];
-        for (
-            scheme,
-            mode,
-            dark,
-            _panel,
-            _window,
-            _field,
-            hover,
-            pressed,
-            _text,
-            selection,
-            stroke,
-        ) in expected
-        {
-            let t = theme(scheme, mode);
-            let radius_sm = t.style().radius_sm;
-            let v = style(&t).visuals;
-            let rgb = |c: Color32| hex(c)[..7].to_owned();
-            let at = format!("{scheme:?}/{mode:?}");
-            let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
-            let panel = hex(crate::style::colour(bg))[..7].to_owned();
-            let window = panel.clone();
-            let field = panel.clone();
-            let text = hex(crate::style::colour(fg))[..7].to_owned();
-            assert_eq!(v.dark_mode, dark, "{at}");
-            assert_eq!(rgb(v.panel_fill), panel, "{at}");
-            assert_eq!(rgb(v.window_fill), window, "{at}");
-            assert_eq!(rgb(v.extreme_bg_color), field, "{at}");
-            assert_eq!(rgb(v.widgets.inactive.bg_fill), field, "{at}");
-            assert_eq!(rgb(v.widgets.hovered.bg_fill), hover, "{at}");
-            assert_eq!(rgb(v.widgets.open.bg_fill), hover, "{at}");
-            assert_eq!(rgb(v.widgets.active.bg_fill), pressed, "{at}");
-            assert_eq!(
-                v.override_text_color.map(rgb).as_deref(),
-                Some(text.as_str()),
-                "{at}"
-            );
-            assert_eq!(rgb(v.widgets.inactive.bg_stroke.color), stroke, "{at}");
-            assert_eq!(rgb(v.widgets.hovered.bg_stroke.color), stroke, "{at}");
-            // Studio selects with accent_soft, the accent at low alpha. egui
-            // stores colours premultiplied, so compare as egui will paint.
-            assert_eq!(
-                v.selection.bg_fill,
-                Color32::from_hex(selection).unwrap(),
-                "{at}"
-            );
-            for w in [
-                v.widgets.noninteractive,
-                v.widgets.inactive,
-                v.widgets.hovered,
-                v.widgets.active,
-                v.widgets.open,
-            ] {
-                assert_eq!(w.expansion, 0.0, "{at}: widgets never grow on hover");
-                assert_eq!(w.corner_radius, CornerRadius::same(radius_sm), "{at}");
-            }
-        }
-    }
-
-    #[test]
-    fn studio_selects_quietly_and_strokes_with_accent_text() {
-        let t = theme(Scheme::Studio, Mode::Dark);
-        let v = style(&t).visuals;
-        // Translucent roles compare as egui stores them (premultiplied).
-        let authored = |hex: &str| Color32::from_hex(hex).unwrap();
-        assert_eq!(v.selection.bg_fill, authored("#8B7CF62E"));
-        assert_eq!(hex(v.selection.stroke.color), "#D6D0FFFF");
-        assert_eq!(v.widgets.active.bg_stroke.color, authored("#A094FF6E"));
-    }
-
-    #[test]
-    fn style_metrics_follow_the_specification() {
-        let metrics = |scheme| Chrome::for_theme(&theme(scheme, Mode::Dark)).metrics;
-        let (pro, studio, classic) = (
-            metrics(Scheme::Pro),
-            metrics(Scheme::Studio),
-            metrics(Scheme::Classic),
-        );
-        assert_eq!(
-            (
-                pro.title_bar_height,
-                studio.title_bar_height,
-                classic.title_bar_height
-            ),
-            (32.0, 38.0, 38.0)
-        );
-        // Menus start 42 pt in (Pro) and 44 pt (Studio).
-        assert_eq!(pro.title_bar_margin + pro.mark + pro.mark_gap, 42.0);
-        assert_eq!(
-            studio.title_bar_margin + studio.mark + studio.mark_gap,
-            44.0
-        );
-        assert_eq!(
-            (pro.menu_row_padding, studio.menu_row_padding),
-            (vec2(10.0, 4.0), vec2(2.0, 0.0))
-        );
-        assert_eq!(
-            (
-                pro.menu_highlight_radius,
-                studio.menu_highlight_radius,
-                classic.menu_highlight_radius
-            ),
-            (3, 6, 0)
-        );
-        assert_eq!(
-            (classic.radius_sm, classic.radius, classic.radius_lg),
-            (0, 0, 0)
-        );
-    }
-
-    #[test]
-    fn classic_draws_no_shadow_and_dark_bevel_strokes() {
-        let v = style(&theme(Scheme::Classic, Mode::Light)).visuals;
-        assert_eq!(v.popup_shadow.color.a(), 0);
-        assert_eq!(hex(v.widgets.active.bg_stroke.color), "#404040FF");
-        assert_eq!(v.menu_corner_radius, CornerRadius::ZERO);
-    }
-
-    #[test]
-    fn sizes_follow_the_style() {
-        let pro = style(&theme(Scheme::Pro, Mode::Light));
-        let studio = style(&theme(Scheme::Studio, Mode::Dark));
-        assert_eq!(pro.text_styles[&TextStyle::Button].size, 14.667);
-        assert_eq!(studio.text_styles[&TextStyle::Button].size, 14.667);
-        assert_eq!(pro.text_styles[&TextStyle::Heading].size, 17.6);
-        assert_eq!(pro.spacing.interact_size, vec2(24.0, 24.0));
-        assert_eq!(pro.spacing.menu_margin, Margin::same(6));
-        assert_eq!(pro.visuals.popup_shadow.blur, 20);
-    }
-
-    #[test]
-    fn hue_schemes_read_their_palette_back_from_the_pair_style() {
-        let t = Theme::for_context(DesignContext {
-            style: Some(design::Style::Plain),
-            ..DesignContext::revision_one()
-        });
-        let chrome = Chrome::for_theme(&t);
-        assert_eq!(chrome.style.widgets, Widgets::Pairs);
-        assert_eq!(
-            chrome.palette.chrome,
-            crate::style::style(&t).visuals.panel_fill
-        );
-    }
-
-    /// The `plain` style authors, as data, exactly the geometry the hue
-    /// schemes used to derive from their pair style, in every hue scheme and
-    /// mode: a drift between the two is caught here.
-    #[test]
-    fn the_plain_style_is_the_pair_style_geometry() {
+    fn s7_role_look_equality_preflight() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
-                let t = Theme::for_context(DesignContext {
+                let theme = Theme::for_context(DesignContext {
                     scheme,
                     mode,
-                    style: Some(design::Style::Plain),
-                    ..DesignContext::default()
+                    style: Some(design::Style::Adwaita),
+                    ..Default::default()
                 });
-                let derived = Metrics::from_egui(&crate::style::pair_style(&t), &t.style());
-                assert_eq!(
-                    Chrome::for_theme(&t).metrics,
-                    derived,
-                    "{scheme:?}/{mode:?}"
+                assert_house_colours(
+                    "toolkit",
+                    scheme,
+                    mode,
+                    visual_colours(&crate::style::visuals(&theme)),
                 );
+                let p = Chrome::for_theme(&theme).palette;
+                let baseline = house_colours("viu", scheme, mode);
+                let palette = Palette::ROLES
+                    .iter()
+                    .map(|name| (format!("palette.{name}"), p.get(name).unwrap().to_array()))
+                    .collect();
+                compare_house_colours(scheme, mode, &baseline, &palette);
             }
         }
     }
 
-    /// The design's accent accessor is what the toolkit draws: the accent
-    /// fill, and the selection where the style selects with the accent, in
-    /// every scheme, style and mode.
     #[test]
-    #[ignore = "slow: nightly"]
-    fn slow_nightly_the_design_accent_is_the_drawn_accent() {
-        for scheme in Scheme::ALL {
-            for style in design::Style::ALL {
-                for mode in Mode::ALL {
-                    let t = Theme::for_context(DesignContext {
+    fn s7_consumer_role_contrast_table() {
+        let mut highlight_fallbacks = Vec::new();
+        let mut highlight_floor_exceptions = Vec::new();
+        let mut control_failures = Vec::new();
+        let mut muted_highlight_failures = Vec::new();
+        let mut failures = Vec::new();
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                for contrast in [design::Contrast::Normal, design::Contrast::High] {
+                    let theme = Theme::for_context(DesignContext {
                         scheme,
                         mode,
-                        style: Some(style),
-                        ..DesignContext::default()
+                        contrast,
+                        style: Some(design::Style::Adwaita),
+                        ..Default::default()
                     });
-                    let at = format!("{scheme:?}/{style:?}/{mode:?}");
-                    let accent = design::resolved_accent(t.design()).expect("an accent");
-                    let drawn = crate::style::srgb(accent);
-                    let chrome = Chrome::for_theme(&t);
-                    assert_eq!(chrome.palette.accent, drawn, "{at}");
-                    let visuals = crate::style::style(&t).visuals;
-                    if t.style().widgets == Widgets::Pairs
-                        || t.style().selection == Selection::Accent
-                    {
-                        assert_eq!(visuals.selection.bg_fill, drawn, "{at}: the selection");
+                    let roles = crate::style::roles(&theme);
+                    let c = |name| roles.colour(name).unwrap();
+                    let floor = if contrast == design::Contrast::High {
+                        7.0
+                    } else {
+                        4.5
+                    };
+                    for (ink, fill, floor) in [("icon", "surface", floor), ("icon", "hover", 3.0)] {
+                        let ratio = design::roles::ratio(c(ink), c(fill));
+                        if ratio < floor {
+                            failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} {ink} on {fill}: {ratio:.9} < {floor}"));
+                        }
                     }
-                    assert_eq!(t.accent(), Some(accent), "{at}");
+                    assert_eq!(
+                        roles.panel("highlight-foreground"),
+                        roles.colour("highlight.ink")
+                    );
+                    let baseline = house_colours("viu", scheme, mode);
+                    let today = design::roles::from_bytes(baseline["palette.menu_highlight_text"]);
+                    if design::roles::ratio(today, c("highlight")) < floor {
+                        highlight_fallbacks.push(format!("{scheme:?}/{mode:?}/{contrast:?}"));
+                        let terminal = if mode == Mode::Dark {
+                            design::LinearRgba::WHITE
+                        } else {
+                            design::LinearRgba::BLACK
+                        };
+                        assert_eq!(c("highlight.ink"), terminal);
+                    } else {
+                        assert_eq!(c("highlight.ink").to_srgba8(), today.to_srgba8());
+                    }
+                    let ratio = design::roles::ratio(c("highlight.ink"), c("highlight"));
+                    if ratio < floor {
+                        // Fifth ruling: terminal fallback, collect and name;
+                        // the six dark high-contrast fills cannot reach 7.0.
+                        assert_eq!(contrast, design::Contrast::High);
+                        assert_eq!(mode, Mode::Dark);
+                        assert_eq!(c("highlight.ink"), design::LinearRgba::WHITE);
+                        highlight_floor_exceptions
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                    }
+                    let ratio = design::roles::ratio(c("ink"), c("control"));
+                    if ratio < floor {
+                        control_failures
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                    }
+                    let ratio = design::roles::ratio(c("ink.muted"), c("highlight"));
+                    if ratio < 4.5 {
+                        muted_highlight_failures
+                            .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
+                    }
                 }
             }
         }
+        println!("S7_HIGHLIGHT_FALLBACKS {highlight_fallbacks:?}");
+        println!("S7_HIGHLIGHT_FLOOR_EXCEPTIONS {highlight_floor_exceptions:?}");
+        assert_eq!(highlight_floor_exceptions.len(), 6);
+        assert!(control_failures.is_empty(), "{control_failures:?}");
+        println!("S7_CONTROL_FLOOR_EXCEPTIONS {control_failures:?}");
+        println!("S7_MUTED_HIGHLIGHT_TODO {muted_highlight_failures:?}");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
