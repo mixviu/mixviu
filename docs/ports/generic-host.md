@@ -51,7 +51,7 @@ surface. Window/UI facilities and generic UI endpoints are excluded; macros
 and debug remain available when enabled. Existing Bus ingress, evaluator,
 jobs, terminal changes and one-shot timers drive the owner. Idle waits block
 on native completions or the next timer; final close waits for admitted reply
-delivery. The Term startup/headless derivation is awaiting CBC and matched
+delivery. The Term startup/headless derivation is awaiting CI and matched
 native acceptance; these contracts are not an acceptance claim.
 
 The shared host owns native Bus ingress, SceneView, typed native input,
