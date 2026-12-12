@@ -270,76 +270,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
         }
     }
-    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
-    let mut bars = std::collections::BTreeMap::new();
-    for item in &placed {
-        let id = item.scroll_id();
-        let Some(area) = scene
-            .layout
-            .lists
-            .get(id)
-            .filter(|area| area.max_scroll() > 0.0)
-        else {
-            continue;
-        };
-        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-        if !rect.is_positive() {
-            continue;
-        }
-        // Floating bars expand only when the pointer reaches the bar.
-        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
-        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
-        let response_id = Id::unique(("scene-scroll", id));
-        let response = ui.interact(
-            hot_rect.intersect(clip),
-            response_id,
-            Sense::click_and_drag(),
-        );
-        let active = response.is_pointer_button_down_on();
-        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-        let mut bar = scroll_bar(
-            rect,
-            area.content_height,
-            *offset,
-            &scroll_style,
-            (hot, active),
-            ink,
-        );
-        if response.drag_started() {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(response_id, *offset));
-        }
-        if response.dragged() {
-            let from = ui
-                .ctx()
-                .data(|data| data.get_temp::<f32>(response_id))
-                .unwrap_or(*offset);
-            let travel = rect.height() - bar.thumb.height();
-            if travel > 0.0 {
-                *offset = (from + response.drag_delta().y * area.max_scroll() / travel)
-                    .clamp(0.0, area.max_scroll());
-            }
-        } else if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
-            && !bar.thumb.contains(at)
-        {
-            let travel = rect.height() - bar.thumb.height();
-            if travel > 0.0 {
-                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
-                    / travel)
-                    .clamp(0.0, area.max_scroll());
-            }
-        }
-        bar = scroll_bar(
-            rect,
-            area.content_height,
-            *offset,
-            &scroll_style,
-            (hot, active),
-            ink,
-        );
-        bars.insert(id.to_owned(), bar);
-    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -605,7 +535,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 "text" => {
                     let mono = flag(&node, "mono");
                     let style = if mono { styles.mono } else { styles.ui };
-                    let size = style.size(number(&node, "size"));
+                    let size = style.node_size(&node);
                     let font = font(size, mono, flag(&node, "bold"));
                     let role = port_text(&node, "color");
                     let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
@@ -864,17 +794,82 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    // The foreground at the design's alpha blends into the surface beneath it.
+    // Register overlay bars after content so they own presses over clickable rows.
+    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
     for item in &placed {
-        if let Some(bar) = bars.get(item.scroll_id()) {
-            let (_, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-            let painter = ui
-                .ctx()
-                .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
-                .with_clip_rect(clip.intersect(ui.clip_rect()));
-            painter.rect_filled(bar.track, bar.radius, bar.track_colour);
-            painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
+        let id = item.scroll_id();
+        let Some(area) = scene
+            .layout
+            .lists
+            .get(id)
+            .filter(|area| area.max_scroll() > 0.0)
+        else {
+            continue;
+        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+        if !rect.is_positive() {
+            continue;
         }
+        // Floating bars expand only when the pointer reaches the bar.
+        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
+        let response_id = Id::unique(("scene-scroll", id));
+        let response = ui.interact(
+            hot_rect.intersect(clip),
+            response_id,
+            Sense::click_and_drag(),
+        );
+        let active = response.is_pointer_button_down_on();
+        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+        let mut bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        if response.drag_started() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(response_id, *offset));
+        }
+        if response.dragged() {
+            let from = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(response_id))
+                .unwrap_or(*offset);
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = (from
+                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
+                        / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && !bar.thumb.contains(at)
+        {
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
+                    / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        }
+        bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        let painter = ui
+            .ctx()
+            .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+            .with_clip_rect(clip.intersect(ui.clip_rect()));
+        painter.rect_filled(bar.track, bar.radius, bar.track_colour);
+        painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
     }
     motion.end(ui);
     scene.motion = motion;
@@ -1039,7 +1034,18 @@ fn paint_image(
     node: &Node,
     rect: Rect,
     ink: Color32,
-) -> Option<(u64, u32, u32)> {
+) -> Option<(u64, u32, u32, u32)> {
+    // Bad layout geometry must not reach the SVG renderer or request an
+    // effectively infinite texture. Keep valid placements exactly as laid out.
+    let rect = if rect.is_finite() {
+        rect
+    } else {
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        Rect::from_min_size(
+            pos2(finite(rect.min.x), finite(rect.min.y)),
+            vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
+        )
+    };
     let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -1048,21 +1054,19 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = number(node, "w")
-            .unwrap_or(16.0)
-            .min(number(node, "h").unwrap_or(16.0));
+        let size = viu::icons::logical_size(
+            number(node, "w")
+                .unwrap_or(16.0)
+                .min(number(node, "h").unwrap_or(16.0)),
+        );
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
     };
     let ppp = ui.ctx().pixels_per_point();
-    let (pw, ph) = (
-        (rect.width() * ppp).ceil().max(1.0) as u32,
-        (rect.height() * ppp).ceil().max(1.0) as u32,
-    );
     let (cache, texture, tint) = match &asset {
         crate::images::Asset::Raster(raster) => {
-            let cache = (raster.id, 0, 0);
+            let cache = (raster.id, 0, 0, 0);
             let texture = scene.textures.entry(cache).or_insert_with(|| {
                 let image = egui::ColorImage::from_rgba_unmultiplied(raster.size, &raster.rgba);
                 ui.ctx().load_texture(
@@ -1074,11 +1078,27 @@ fn paint_image(
             (cache, texture.id(), Color32::WHITE)
         }
         crate::images::Asset::Svg(svg) => {
-            let cache = (svg.id, pw, ph);
+            // Catalogue sizes share the adapters' bounded half-point buckets.
+            // Quantise raster dimensions too, so they cannot defeat the logical
+            // cache key during animation. Foreign artwork keeps its draw size.
+            let (width, height) = if svg.catalogue.is_some() {
+                (
+                    viu::icons::logical_size(rect.width()),
+                    viu::icons::logical_size(rect.height()),
+                )
+            } else {
+                (rect.width(), rect.height())
+            };
+            let (pw, ph) = (
+                (width * ppp).ceil().max(1.0) as u32,
+                (height * ppp).ceil().max(1.0) as u32,
+            );
+            let logical_size = viu::icons::logical_size(width.min(height));
+            let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
                 None => {
-                    let image = crate::images::rasterise(svg, pw, ph)?;
+                    let image = crate::images::rasterise_at(svg, pw, ph, logical_size)?;
                     let handle = ui.ctx().load_texture(
                         format!("scene-svg-{}-{pw}x{ph}", svg.id),
                         image,
@@ -1100,4 +1120,78 @@ fn paint_image(
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture, rect, uv, tint);
     Some(cache)
+}
+
+#[cfg(test)]
+mod image_size_tests {
+    use super::*;
+
+    #[test]
+    fn placed_images_accept_bad_sizes_and_bound_animated_texture_variants() {
+        let document = scene::parse(
+            "---\nscene: 1\nname: icons\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 24, h: 24}\n```\n",
+        ).unwrap();
+        let tree = scene::resolve(&document).unwrap();
+        let node = tree.nodes["root"].clone();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::new(Arc::new(super::super::Content {
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.5);
+        scene.setup(&ctx);
+        let mut placed = Placed {
+            parent: None,
+            key: "root".into(),
+            id: "root".into(),
+            source: Source::Tree,
+            rect: Rect::ZERO,
+            cell: false,
+            scroll_ancestors: Vec::new(),
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                let cache = paint_image(
+                    &mut scene,
+                    ui,
+                    ui.painter(),
+                    &placed,
+                    &node,
+                    placed.rect,
+                    Color32::WHITE,
+                )
+                .unwrap();
+                let expected = viu::icons::logical_size(size);
+                assert_eq!(cache.3, expected.to_bits());
+                assert_eq!(cache.1, (expected * 2.5).ceil() as u32);
+                assert_eq!(cache.2, cache.1);
+            }
+            // Accumulate deliberately, bypassing the pass's normal eviction:
+            // thousands of fractional placements still need only 113 textures.
+            for step in 0..8_001 {
+                let size = step as f32 / 100.0;
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                assert!(
+                    paint_image(
+                        &mut scene,
+                        ui,
+                        ui.painter(),
+                        &placed,
+                        &node,
+                        placed.rect,
+                        Color32::WHITE
+                    )
+                    .is_some()
+                );
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(scene.textures.len(), 113);
+        assert_eq!(ctx.pixels_per_point(), 2.5);
+    }
 }

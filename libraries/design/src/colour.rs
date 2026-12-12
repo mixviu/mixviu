@@ -644,6 +644,7 @@ mod tests {
             })
             .collect();
         DesignV1Source {
+            palette: None,
             kind: SourceKind::Base,
             resolution_order: Vec::new(),
             modifiers: Vec::new(),
