@@ -52,6 +52,26 @@ for $open in [nil,"calendar","launcher"]
  check(json_parse(read_file($path)).open==($open==nil ? nil : "launcher"))
 end
 print("PASS hover/press both orderings, click-repeat, leave and keyboard toggle")
+$model={apps:{},clock:{},notes:{},network:{}}
+-- A configured popup name is the inventory key, not its logical alias.
+$POPUPS.launcher="custom-launcher"
+for $pair in [{key:"apps",name:"custom-launcher"},{key:"clock",name:"calendar"},{key:"notes",name:"notes"},{key:"network",name:"network"}]
+ check(apply_popup_inventory({scenes:[{name:$pair.name,open:true},{name:"unrelated",open:true}]}))
+ $paint=popup_selection($model)
+ for $key in keys($model)
+  check($paint[$key].background==($key==$pair.key ? "panel.selected" : nil))
+  if $key==$pair.key then check($paint[$key].color=="panel.selected-foreground") end
+ end
+ check(not apply_popup_inventory({scenes:nil}))
+ check(popup_selection($model)[$pair.key].background=="panel.selected")
+ check(apply_popup_inventory({scenes:[{name:$pair.name,open:false}]}))
+ $paint=popup_selection($model)
+ for $key in keys($model)
+  check($paint[$key].background==nil)
+  check($paint[$key].color==(contains(["notes","network"],$key) ? "panel.muted" : "panel.foreground"))
+ end
+end
+print("PASS popup selection follows inventory, configured names, external closes and paired ink")
 '
 try
  $source=read_file($root.."/share/scenes/topbar/behaviour.mix")
