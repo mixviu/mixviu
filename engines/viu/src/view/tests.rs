@@ -407,6 +407,14 @@ fn design_axis_padding_resolves_before_layout_in_both_renderers() {
         json!({"scroll":true,"padding_x":"design.tool_margin","padding_y":"design.tool_margin"}),
         json!({"widget":"text","text":"X"}),
     );
+    let resolved = SceneUi::new(content(&token, None, false));
+    for axis in ["padding_x", "padding_y"] {
+        assert!(scene::is_length_port(axis));
+        assert_eq!(
+            resolved.content.tree.nodes["root"].ports[axis],
+            json!(inset)
+        );
+    }
     let numeric = padding_scene(
         "column",
         json!({"scroll":true,"padding_x":inset,"padding_y":inset}),
