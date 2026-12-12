@@ -1493,11 +1493,11 @@ impl SceneView {
                             .corner_radius(num(node, "radius").unwrap_or(0.0));
                         let mut response = padded_frame(frame, ui, node, |ui| {
                                 if let Some(width)=frame_width {
-                                    let inner=(width-node_padding(node,"padding_left")-node_padding(node,"padding_right")).max(0.);
+                                    let inner=(width-scene_padding(node,"padding_left")-scene_padding(node,"padding_right")).max(0.);
                                     ui.set_min_width(inner);
                                 }
                                 if let Some(width)=bound_width {
-                                    let inner=(width-node_padding(node,"padding_left")-node_padding(node,"padding_right")).max(0.);
+                                    let inner=(width-scene_padding(node,"padding_left")-scene_padding(node,"padding_right")).max(0.);
                                     ui.set_max_width(inner);
 
                                 }
@@ -1759,7 +1759,7 @@ impl SceneView {
                                     // Remove real layout growth introduced by the assigned last childs justify.
                                     let content=(content-last_layout_growth).max(0.);
                                     if let Some(cache)=last_key {let measured=(bounded_layout(content,1e6),last_natural);if previous_last.is_none_or(|p|(p.0-measured.0).abs()>0.01 || (p.1-measured.1).abs()>0.01){measure_put(ui,cache,measured);ui.ctx().request_discard("last child natural height");}}
-                                    self.natural_heights.insert(id.into(),content+node_padding(node,"padding_top")+node_padding(node,"padding_bottom"));
+                                    self.natural_heights.insert(id.into(),content+scene_padding(node,"padding_top")+scene_padding(node,"padding_bottom"));
                                     ui.spacing_mut().item_spacing.y=old_gap;
                                     if centre {
                                         let changed=ui.ctx().data_mut(|d| {
@@ -3302,7 +3302,7 @@ fn column_inner_height(node: &Node, assigned: Option<f32>) -> Option<f32> {
     num(node, "height")
         .or_else(|| {
             assigned.map(|h| {
-                (h - node_padding(node, "padding_top") - node_padding(node, "padding_bottom"))
+                (h - scene_padding(node, "padding_top") - scene_padding(node, "padding_bottom"))
                     .max(0.)
             })
         })
@@ -3751,14 +3751,23 @@ fn intrinsic_text_width(
     } else {
         widths.into_iter().fold(0.0_f32, f32::max)
     };
-    (content + node_padding(node, "padding_left") + node_padding(node, "padding_right"))
+    (content + scene_padding(node, "padding_left") + scene_padding(node, "padding_right"))
         .max(num(node, "min_width").unwrap_or(0.))
         .min(num(node, "max_width").unwrap_or(1e6))
 }
 
-fn node_padding(node: &Node, side: &str) -> f32 {
-    num(node, side)
-        .or(num(node, "padding"))
+/// Resolve a scene inset for layout, measurement and paint in both renderers.
+/// A side overrides its axis, which overrides the all-sides padding.
+/// Length tokens must already be resolved by `Lengths` before layout.
+pub fn scene_padding(node: &Node, side: &str) -> f32 {
+    let axis = match side {
+        "padding_left" | "padding_right" => "padding_x",
+        "padding_top" | "padding_bottom" => "padding_y",
+        _ => return 0.0,
+    };
+    [side, axis, "padding"]
+        .into_iter()
+        .find_map(|port| num(node, port))
         .unwrap_or(0.0)
         .clamp(0.0, 1024.0)
 }
@@ -3777,7 +3786,7 @@ fn padded_frame<R>(
         "padding_top",
         "padding_bottom",
     ]
-    .map(|side| node_padding(node, side));
+    .map(|side| scene_padding(node, side));
     // Preserve native frame layout and IDs for the existing integral range.
     if [left, right, top, bottom]
         .iter()
@@ -3796,13 +3805,13 @@ fn padded_frame<R>(
         let outer = ui.available_rect_before_wrap();
         let start = outer.min
             + egui::vec2(
-                node_padding(node, "padding_left"),
-                node_padding(node, "padding_top"),
+                scene_padding(node, "padding_left"),
+                scene_padding(node, "padding_top"),
             );
         let end = outer.max
             - egui::vec2(
-                node_padding(node, "padding_right"),
-                node_padding(node, "padding_bottom"),
+                scene_padding(node, "padding_right"),
+                scene_padding(node, "padding_bottom"),
             );
         let inner = egui::Rect::from_min_max(start, end.max(start));
         let result = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), contents);
@@ -3810,8 +3819,8 @@ fn padded_frame<R>(
             outer.min,
             result.response.rect.max
                 + egui::vec2(
-                    node_padding(node, "padding_right"),
-                    node_padding(node, "padding_bottom"),
+                    scene_padding(node, "padding_right"),
+                    scene_padding(node, "padding_bottom"),
                 ),
         );
         ui.allocate_rect(used, egui::Sense::hover());
@@ -4276,6 +4285,32 @@ mod round7_tests {
                 assert_eq!(child.left() - root.left(), padding, "{family}");
             }
         }
+    }
+
+    #[test]
+    fn axis_padding_is_shared_by_intrinsic_width_and_assigned_height() {
+        let source = "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",padding:2,padding_x:10,padding_y:4,padding_left:0,padding_bottom:1,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\"}\n```\n";
+        let view = SceneView::new(source).unwrap();
+        let nodes: BTreeMap<_, _> = view.tree.nodes.clone().into_iter().collect();
+        let node = &nodes["root"];
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(column_inner_height(node, Some(60.)), Some(55.));
+            let mut numbers = Default::default();
+            let width =
+                intrinsic_text_width(ui, node, &nodes, &view.tree.model, &mut numbers, false, 0);
+            let child = intrinsic_text_width(
+                ui,
+                &nodes["child"],
+                &nodes,
+                &view.tree.model,
+                &mut numbers,
+                false,
+                0,
+            );
+            assert_eq!(width, child + 10.);
+        })
+        .drop_without_applying_deltas();
     }
 }
 
