@@ -80,6 +80,8 @@ end
 if $g.opts.service != nil and $g.opts.service != "scenes" then exit(0) end
 for $case in [
   "engines/viud/scripts/lib/restore-test.mix",
+  "engines/viud/tests/apps_last_used_test.mix",
+  "engines/viud/tests/apps_last_used_bus_test.mix",
   "engines/viud/tests/apps_bus_test.mix",
   "engines/viud/tests/apps_open_test.mix",
   "engines/viud/tests/editor_app_test.mix",
