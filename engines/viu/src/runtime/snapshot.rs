@@ -275,11 +275,22 @@ mod tests {
         let mut moving = baseline.clone();
         moving["panels"]["bottom"]["fraction"] = json!(0.5);
         moving["panels"]["bottom"]["reserved_px"] = json!(24.0);
-        assert_eq!(discrete_snapshot(moving.clone()), discrete_snapshot(baseline.clone()));
-        for (field, value) in [("gap_px", json!(8)), ("presented_px", json!(56)), ("mode", json!("pinned"))] {
+        assert_eq!(
+            discrete_snapshot(moving.clone()),
+            discrete_snapshot(baseline.clone())
+        );
+        for (field, value) in [
+            ("gap_px", json!(8)),
+            ("presented_px", json!(56)),
+            ("mode", json!("pinned")),
+        ] {
             let mut changed = moving.clone();
             changed["panels"]["bottom"][field] = value;
-            assert_ne!(discrete_snapshot(changed), discrete_snapshot(baseline.clone()), "{field}");
+            assert_ne!(
+                discrete_snapshot(changed),
+                discrete_snapshot(baseline.clone()),
+                "{field}"
+            );
         }
     }
 
