@@ -56,13 +56,21 @@ pub(crate) enum Asset {
 
 /// Rasterise `svg` to `width` x `height` pixels (premultiplied in egui's
 /// form). A symbolic icon comes out white with its alpha, to be tinted.
+#[cfg(test)]
 pub(crate) fn rasterise(svg: &Svg, width: u32, height: u32) -> Option<egui::ColorImage> {
     rasterise_at(svg, width, height, 16.0)
 }
 
 /// Use the final layout size, before output scaling, for catalogue strokes.
-pub(crate) fn rasterise_at(svg: &Svg, width: u32, height: u32, logical_size: f32) -> Option<egui::ColorImage> {
-    let sized = svg.catalogue.map(|(icon, stroke)| viu::icons::source_sized(icon, stroke, logical_size));
+pub(crate) fn rasterise_at(
+    svg: &Svg,
+    width: u32,
+    height: u32,
+    logical_size: f32,
+) -> Option<egui::ColorImage> {
+    let sized = svg
+        .catalogue
+        .map(|(icon, stroke)| viu::icons::source_sized(icon, stroke, logical_size));
     let bytes = sized.as_ref().map_or(svg.bytes.as_ref(), |s| s.as_bytes());
     let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width.max(1), height.max(1))?;

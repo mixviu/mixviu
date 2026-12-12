@@ -1120,7 +1120,9 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
             let actual = &uploaded[&texture.id()];
             let reference = crate::images::Svg {
                 id: 0,
-                bytes: viu::icons::source_sized(icon, resolved, 24.0).into_bytes().into(),
+                bytes: viu::icons::source_sized(icon, resolved, 24.0)
+                    .into_bytes()
+                    .into(),
                 symbolic: true,
                 catalogue: None,
             };
@@ -1163,12 +1165,20 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
         for stroke in [1.5, 2.5] {
             let mut widths = Vec::new();
             for (source, side) in [
-                (include_str!("../../../../share/scenes/topbar/scene.mix"), 16.0),
-                (include_str!("../../../../share/scenes/panel/scene.mix"), 24.0),
+                (
+                    include_str!("../../../../share/scenes/topbar/scene.mix"),
+                    16.0,
+                ),
+                (
+                    include_str!("../../../../share/scenes/panel/scene.mix"),
+                    24.0,
+                ),
             ] {
                 let mut desktop = settings::Desktop::default();
                 desktop.appearance.icon_stroke = Some(stroke);
-                let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+                let look = Arc::new(
+                    crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap(),
+                );
                 let mut document = scene::parse(source).unwrap();
                 let model = document.model.as_mut().unwrap();
                 for (role, icon) in [("notes", "bell"), ("network", "ethernet-port")] {
@@ -1177,18 +1187,31 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                 }
                 let tree = scene::resolve(&document).unwrap();
                 let lists = crate::templates::validate_templates(&tree).unwrap();
-                let mut scene = SceneUi::with_look(Arc::new(Content {
-                    tree, lists, revision: 1, frame: None, dialog: false,
-                }), look);
+                let mut scene = SceneUi::with_look(
+                    Arc::new(Content {
+                        tree,
+                        lists,
+                        revision: 1,
+                        frame: None,
+                        dialog: false,
+                    }),
+                    look,
+                );
                 let ctx = egui::Context::default();
                 ctx.set_pixels_per_point(scale);
                 scene.setup(&ctx);
                 let mut uploaded = BTreeMap::new();
                 for _ in 0..2 {
-                    let mut output = ctx.run_ui(egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1536.0, 52.0))),
-                        ..Default::default()
-                    }, |ui| scene.show(ui, &mut Vec::new()));
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1536.0, 52.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| scene.show(ui, &mut Vec::new()),
+                    );
                     assert_eq!(ctx.pixels_per_point(), scale);
                     for (id, deltas) in &output.textures_delta.set {
                         for delta in deltas {
@@ -1202,7 +1225,11 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                 for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 4.0)] {
                     let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
                     assert_eq!(placed.rect.size(), egui::Vec2::splat(side));
-                    let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key(id, None)] else { panic!("SVG") };
+                    let crate::images::Asset::Svg(svg) =
+                        &scene.images[&crate::images::key(id, None)]
+                    else {
+                        panic!("SVG")
+                    };
                     let physical = (side * scale).ceil() as u32;
                     let texture = &scene.textures[&(svg.id, physical, physical, side.to_bits())];
                     let image = &uploaded[&texture.id()];
@@ -1210,14 +1237,22 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                     assert!(width > 0.5, "must measure a painted line");
                     // Original 16 pt appearance: stroke * 16 / 24 logical px.
                     let expected = stroke as f32 * 16.0 / 24.0 * scale;
-                    assert!((width - expected).abs() <= 1.0, "{id} side={side} scale={scale} stroke={stroke}: {width}, expected {expected}");
-                    println!("MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}");
+                    assert!(
+                        (width - expected).abs() <= 1.0,
+                        "{id} side={side} scale={scale} stroke={stroke}: {width}, expected {expected}"
+                    );
+                    println!(
+                        "MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}"
+                    );
                     measured.push(width);
                 }
                 widths.push(measured);
             }
             for (top, panel) in widths[0].iter().zip(&widths[1]) {
-                assert!((top - panel).abs() <= 1.0, "scale={scale} stroke={stroke}: top={top}, panel={panel}");
+                assert!(
+                    (top - panel).abs() <= 1.0,
+                    "scale={scale} stroke={stroke}: top={top}, panel={panel}"
+                );
             }
         }
     }

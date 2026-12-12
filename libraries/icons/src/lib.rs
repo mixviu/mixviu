@@ -101,8 +101,14 @@ mod tests {
     fn sized_stroke_preserves_the_reference_and_compensates_larger_icons() {
         for icon in Icon::ALL {
             for stroke in [1.5, 2.5] {
-                assert_eq!(render_sized(*icon, stroke, REFERENCE_SIZE, Paint::Mask), render(*icon, stroke, Paint::Mask));
-                assert_eq!(render_sized(*icon, stroke, 24.0, Paint::Mask), render(*icon, stroke * 2.0 / 3.0, Paint::Mask));
+                assert_eq!(
+                    render_sized(*icon, stroke, REFERENCE_SIZE, Paint::Mask),
+                    render(*icon, stroke, Paint::Mask)
+                );
+                assert_eq!(
+                    render_sized(*icon, stroke, 24.0, Paint::Mask),
+                    render(*icon, stroke * 2.0 / 3.0, Paint::Mask)
+                );
             }
         }
     }

@@ -57,7 +57,10 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
     );
     let bytes = source_sized(icon, stroke, size);
     let [r, g, b, a] = icons::tint(colour.to_array(), mask);
-    let uri = format!("bytes://viu-lucide/{}@{stroke}@{size}@{mask_key}.svg", icon.name());
+    let uri = format!(
+        "bytes://viu-lucide/{}@{stroke}@{size}@{mask_key}.svg",
+        icon.name()
+    );
     toolkit::icons::track_uri(ctx, "viu.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),

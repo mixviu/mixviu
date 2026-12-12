@@ -496,7 +496,7 @@ impl SceneUi {
                     crate::images::Asset::Raster(raster) => raster.id,
                 })
                 .collect();
-            self.textures.retain(|(id, _, _), _| live.contains(id));
+            self.textures.retain(|(id, ..), _| live.contains(id));
         }
         self.look = Some(look);
         self.installed = None;

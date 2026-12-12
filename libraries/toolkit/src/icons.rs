@@ -6,8 +6,8 @@
 //! **Stroke weight is a token.** Lucide draws every icon on a 24 px grid with
 //! `stroke-width="2"`. [`stroke_width`] reads the design metric
 //! `icon.stroke_width` and falls back to [`DEFAULT_STROKE`]; each icon's
-//! stroke is normalised to the logical draw size when the image is built, so a lighter icon set
-//! (for a light type profile) is a design change, not an asset change.
+//! stroke is normalised to the logical draw size when the image is built.
+//! A lighter icon set is a design change, not an asset change.
 //!
 //! **Colour comes from the theme.** Upstream SVGs stroke in `currentColor`.
 //! The loader has no current colour, so the stroke is rendered as a white
