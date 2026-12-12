@@ -1,0 +1,81 @@
+-- Run the shipped functions/handlers with recorded owner boundaries. No live
+-- desktop or broker is involved; release transport alone is substituted.
+fn handler($source, $name)
+  $tail = after($source, "on " .. $name .. "\n")
+  if $tail == nil then $tail = after($source, "on " .. $name .. " async\n") end
+  if $tail == nil then raise("APPLICATIONS_TEST", "Missing handler " .. $name) end
+  return "fn ui_" .. replace($name, ".", "_") .. "($event)\n" .. before($tail, "\nend\n") .. "\nend\n"
+end
+
+fn probe_source($root)
+  $s = read_file($root .. "/share/scenes/launcher/behaviour.mix")
+  $body = "$state = " .. before(after($s, "$state = "), "\non refresh async")
+  $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
+  $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
+  for $h in ["pick", "details", "filter", "view", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed"]
+    $body = $body .. handler($s, $h)
+  end
+  $body = replace($body, "reply(", "record_reply(")
+  return "$p = require(" .. json_encode($root .. "/share/scenes/lib/data.mix") .. ")\n" .. '
+$ctx = {name:"launcher"}
+$APPS = "fixture-apps"
+$REL = "fixture-releases"
+$prefix = "/opt/example"
+$calls = {rows:[],models:[],release_rc:0,last:nil}
+$registry = [
+  {id:"native-z",name:"Zebra",path:"/opt/example/share/applications/z.desktop",icon:"z",generic_name:"Native tool"},
+  {id:"native-a",name:"Alpha",path:"/opt/example/share/applications/a.desktop",icon:"a"},
+  {id:"foreign-f",name:"Firefox",path:"/usr/share/applications/f.desktop",exec:"firefox",comment:"Web browser"},
+  {id:"craft-p",name:"PhotoCraft",path:"/home/user/.local/share/applications/p.desktop",exec:"/home/user/opt/photocraft/current/bin/photocraft",icon:"photo"},
+  {id:"foreign-t",name:"Thunderbird",path:"/usr/share/applications/t.desktop",exec:"thunderbird"}
+]
+$catalogue = [
+  {app:"photocraft",title:"PhotoCraft",category:"creative",installed:"1.0",latest:"2.0",status:"update",missing_libs:["libExample.so"]},
+  {app:"vectorcraft",title:"VectorCraft",category:"creative",installed:nil,latest:"3.0",repo:"example/vectorcraft"},
+  {app:"server",category:"mixos-server",installed:nil,repo:"example/server"}
+]
+fn check($ok, $message)
+  if not $ok then raise("APPLICATIONS_TEST", $message) end
+end
+fn rpc($target,$command,$args)
+  $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$args}])
+  $value = if $command=="apps.list" then $registry elif $command=="releases.list" then $catalogue elif $command=="apps.running" then [{id:"craft-p"}] elif $command=="apps.icon" then {path:"/icons/" .. $args.name .. ".svg"} else {} end
+  return {ok:true,rc:0,value:$value}
+end
+fn published($context,$m)
+  $calls.models = concat($calls.models,[$m])
+  return {ok:true,rc:0,value:$m}
+end
+fn response($out)
+  $calls.last = $out
+  return $out
+end
+fn record_reply($rc,$body)
+  $calls.last = {ok:$rc==0,rc:$rc,value:json_parse($body)}
+end
+fn closed($ctx,$op)
+  return rpc("scenes","scenes." .. $op,{name:$ctx.name})
+end
+fn release_call($target,$command,$payload)
+  $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$payload}])
+  ui_releases_progress({args:{app:$payload.app ?? $payload.apps[0],phase:"extracting"}})
+  return {rc:$calls.release_rc,body:{message:"fixture failure"}}
+end
+$r = {call:fn($t,$c,$a)=rpc($t,$c,$a),publish_model:fn($c,$m)=published($c,$m),
+  failure:fn($c,$m)={ok:false,rc:10,value:{error_code:$c,message:$m}},
+  ensure_ready:fn($c,$r)=false,popup:fn($c,$op)=closed($c,$op),respond:fn($out)=response($out),
+  event_args:fn($event)=$event.args ?? {},item_id:fn($event)=$event.args.item.id}
+' .. $body
+end
+
+fn run_case($root, $body)
+  $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/applications-test.XXXXXXXX"]))
+  try
+    write_file($tmp .. "/probe.mix", probe_source($root) .. "\n" .. $body)
+    $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
+    print($out.stdout .. $out.stderr)
+    if not $out.ok then raise("APPLICATIONS_TEST", "shipped behaviour probe failed") end
+  finally
+    remove_dir($tmp)
+  end
+end

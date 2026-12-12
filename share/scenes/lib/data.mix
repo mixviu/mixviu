@@ -107,8 +107,9 @@ fn short_title($title, $limit)
   return slice($s, 0, $limit - 1) .. "…"
 end
 
--- "Pinned" is not a freedesktop category: it is the launcher's default view,
--- the MixViu apps plus $PINNED_APPS (pinned() below), and never reaches apps.list.
+-- "Pinned" is not a freedesktop category. Legacy model captures and the
+-- volume lab still use this helper; the live launcher has three app tabs.
+-- Pinned never reaches apps.list.
 $CATEGORY_LABELS = {"": "All", Pinned: "Pinned", Network: "Internet", Office: "Office",
   Development: "Development", Graphics: "Graphics", AudioVideo: "Media", Game: "Games",
   System: "System", Utility: "Utilities", Settings: "Settings"}
@@ -167,4 +168,48 @@ fn category_from_node($node)
     if lower($cat) == $key then return $cat end
   end
   return ""
+end
+
+-- Classification belongs here, once per registry/catalogue snapshot. Craft
+-- desktop files run releasesd's <root>/opt/<app>/current/bin/... entry point.
+fn craft_entry($apps, $name)
+  for $a in $apps
+    if contains($a.exec ?? "", "/opt/" .. $name .. "/current/") then return $a end
+  end
+  return nil
+end
+
+fn application_entries($apps, $releases, $prefix, $running = [])
+  $entries = []
+  $craft_ids = []
+  for $row in $releases
+    if $row.category != "creative" then continue end
+    $e = craft_entry($apps, $row.app)
+    if $e != nil then push($craft_ids, $e.id) end
+    $installed = $e != nil and $row.installed != nil
+    $update = $installed and $row.status == "update" ? $row.latest : nil
+    push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $row.title ?? $row.app, name: $row.title ?? $row.app,
+      last_used: $installed ? $e.last_used : nil,
+      sub: "Craft app · " .. ($installed ? $row.installed : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
+      icon: $e != nil ? ($e.icon ?? "") : "icon:package",
+      badge: $installed and contains($running, $e.id) ? "Running" : ($update != nil ? "Update" : ""),
+      installed: $installed, launch_id: $installed ? $e.id : nil, app: $row.app, update: $update, libs: $row.missing_libs ?? []})
+  end
+  for $a in $apps
+    $native = starts_with($a.path ?? "", $prefix .. "/share/applications/")
+    if not $native and contains($craft_ids, $a.id) then continue end
+    $sub = $a.generic_name ?? ""
+    if $sub == "" then $sub = $a.comment ?? "" end
+    $kind = $native ? "mixviu" : "other"
+    push($entries, {key: $kind .. ":" .. $a.id, kind: $kind, title: $a.name ?? $a.id, name: $a.name ?? $a.id, last_used: $a.last_used, sub: $sub,
+      icon: $a.icon ?? "", badge: contains($running, $a.id) ? "Running" : "", installed: true,
+      launch_id: $a.id, app: nil, update: nil, libs: []})
+  end
+  return by_recent($entries)
+end
+
+fn application_matches($entry, $tab, $view, $query)
+  $q = lower($query)
+  return ($entry.kind == $tab and ($tab != "craft" or $entry.installed == ($view == "installed")) and
+    ($q == "" or contains(lower($entry.title), $q) or contains(lower($entry.sub), $q)))
 end
