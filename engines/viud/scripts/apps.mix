@@ -50,6 +50,8 @@ $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIXOS")
 $icon_ctx = $a.icon_ctx()
 $icon_theme = $a.default_theme()
 $terminal_cmd = "mix:prefix/bin/term --"
+$last_used_path = mix_path("var", "apps/last-used.json", {tier: "user"})
+$last_used = $a.last_used_load($last_used_path)
 
 fn event_args()
   -- Structured args when the caller sent a JSON map body, else an empty map.
@@ -100,7 +102,7 @@ on "apps.list" desc "list visible applications sorted by name (category, query o
       -- NoDisplay entries stay launchable (apps.get/apps.launch) but are
       -- hidden from the menu listing.
       if not $e.no_display and ($category == "" or contains($e.categories, $category)) and $a.match_query($e, $query) then
-        $out = concat($out, [$a.project_list($e)])
+        $out = concat($out, [$a.project_list($e, $last_used[$e.id])])
       end
     end
     reply(0, json_encode($out))
@@ -184,6 +186,7 @@ end
 fn start_app($request, $activation_token = nil)
   global $serial
   global $live
+  global $last_used
   $bad = $a.request_error("invalid_request")
   if not $a.start_valid($request) then return $bad end
   -- Bus native_session/bootstrap.rs SessionError::rc maps both Forbidden
@@ -246,6 +249,11 @@ fn start_app($request, $activation_token = nil)
   $body = {handle: $handle, id: $id, pid: $pid, argv: $argv, started_utc: utc_now()}
   if $placement_status != nil then $body.place = $placement_status end
   $live[$handle] = merge($body, {name: $name, since: monotonic(), state: "running", reason: "exit", timers: []})
+  -- State on the successful spawn, before the first Bus boundary. Use the
+  -- resolved desktop id so compatibility aliases share the listed entry.
+  if $id != nil then
+    $last_used = $a.last_used_record($last_used_path, $last_used, $entry.id, floor(time()))
+  end
   -- Commit before publishing: an exit or another request may be dispatched
   -- at any Bus boundary. Only the caller's reply contains argument values.
   publish(serve_name() .. ".started", json_encode({handle: $handle, id: $id, pid: $pid, executable: $argv[0], argc: len($argv), started_utc: $body.started_utc}), {command: "apps.started"})
