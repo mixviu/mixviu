@@ -23,6 +23,18 @@ fn ordered_page_ids(mut pages: Vec<(u64, String, String)>) -> Vec<String> {
         .collect()
 }
 
+// Animation is readable in snapshots without publishing a notice every frame.
+// Mode, thickness, gap and preference inputs still revise the discrete state.
+fn discrete_snapshot(mut snapshot: Value) -> Value {
+    snapshot.as_object_mut().unwrap().remove("generation");
+    snapshot.as_object_mut().unwrap().remove("revision");
+    for row in snapshot["panels"].as_object_mut().unwrap().values_mut() {
+        row.as_object_mut().unwrap().remove("fraction");
+        row.as_object_mut().unwrap().remove("reserved_px");
+    }
+    snapshot
+}
+
 fn parse_contract(source: &str) -> Value {
     let data = source
         .trim()
@@ -148,7 +160,7 @@ impl State {
     }
 
     // Compare discrete state at each mutation boundary, not at publication.
-    // Fraction is intentionally excluded. Presentation calls this after tick,
+    // Animated values are excluded. Presentation calls this after tick,
     // so the final mapped transition wakes an otherwise idle Bus worker.
     pub(super) fn observe_panels(&mut self) {
         let lost: Vec<_> = self
@@ -174,12 +186,7 @@ impl State {
             if self.outputs[&id]["name"].as_str().is_none() {
                 continue;
             }
-            let mut snapshot = self.panel_snapshot(&id);
-            snapshot.as_object_mut().unwrap().remove("generation");
-            snapshot.as_object_mut().unwrap().remove("revision");
-            for row in snapshot["panels"].as_object_mut().unwrap().values_mut() {
-                row.as_object_mut().unwrap().remove("fraction");
-            }
+            let mut snapshot = discrete_snapshot(self.panel_snapshot(&id));
             snapshot["default"] = self.outputs[&id]["default"].clone();
             all.insert(id, snapshot);
         }
@@ -261,6 +268,20 @@ pub(super) fn valid(value: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+
+    #[test]
+    fn animated_reservations_do_not_publish_per_frame_but_gap_changes_do() {
+        let baseline = state().panel_snapshot("o_z");
+        let mut moving = baseline.clone();
+        moving["panels"]["bottom"]["fraction"] = json!(0.5);
+        moving["panels"]["bottom"]["reserved_px"] = json!(24.0);
+        assert_eq!(discrete_snapshot(moving.clone()), discrete_snapshot(baseline.clone()));
+        for (field, value) in [("gap_px", json!(8)), ("presented_px", json!(56)), ("mode", json!("pinned"))] {
+            let mut changed = moving.clone();
+            changed["panels"]["bottom"][field] = value;
+            assert_ne!(discrete_snapshot(changed), discrete_snapshot(baseline.clone()), "{field}");
+        }
+    }
 
     #[tokio::test]
     async fn holds_never_write_settings_and_user_mode_still_does() {
