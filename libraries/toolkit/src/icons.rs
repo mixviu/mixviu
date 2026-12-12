@@ -144,6 +144,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn logical_sizes_have_distinct_loader_identity_and_reuse_their_textures() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut identities = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [16.0, 24.0, 16.0] {
+                let glyph = image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE);
+                let explicit = image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE);
+                assert_eq!(glyph.uri(), explicit.uri());
+                assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(size)).is_ok());
+                identities.push((glyph.uri().unwrap().to_owned(), ctx.tex_manager().read().num_allocated()));
+            }
+        });
+        output.textures_delta.clear();
+        assert_ne!(identities[0].0, identities[1].0);
+        assert_eq!(identities[0].0, identities[2].0);
+        assert_eq!(identities[1].1, identities[2].1);
+    }
+
+    #[test]
     fn mask_change_same_stroke_releases_old_uris_and_textures() {
         let ctx = egui::Context::default();
         egui_extras::install_image_loaders(&ctx);

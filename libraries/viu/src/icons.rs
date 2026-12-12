@@ -97,6 +97,26 @@ pub fn button(
 mod tests {
     use super::*;
     #[test]
+    fn logical_sizes_keep_separate_loader_textures() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        install_style(&ctx, 1.5, [255; 4]);
+        let mut identities = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [16.0, 24.0, 16.0] {
+                let glyph = image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE);
+                assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(size)).is_ok());
+                identities.push((glyph.uri().unwrap().to_owned(), ctx.tex_manager().read().num_allocated()));
+            }
+        });
+        output.textures_delta.clear();
+        assert_ne!(identities[0].0, identities[1].0);
+        assert_eq!(identities[0].0, identities[2].0);
+        assert_eq!(identities[1].1, identities[2].1);
+        assert_ne!(image(Icon::Bell, 16.0, Color32::WHITE).uri(), image(Icon::Bell, 24.0, Color32::WHITE).uri());
+    }
+
+    #[test]
     fn golden_consumer_sources_share_stroke_and_default_bytes() {
         for icon in [Icon::Bell, Icon::Volume2, Icon::Globe, Icon::X] {
             for stroke in [1.5, 2.5] {
