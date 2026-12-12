@@ -464,7 +464,9 @@ fn shipped_default_bytes_match_the_quiet_scroll_pins() {
 #[test]
 fn s8a_changes_only_the_shipped_source_identity() {
     // S8 deletes current authored palettes; keep S8a's historical bytes pinned.
-    let mut snapshot = snapshot_with_source(include_str!("fixtures/2026-12-13-before-s8-deletion.theme.conf.mix"));
+    let mut snapshot = snapshot_with_source(include_str!(
+        "fixtures/2026-12-13-before-s8-deletion.theme.conf.mix"
+    ));
     assert_eq!(
         (
             snapshot.source_digest.clone(),
