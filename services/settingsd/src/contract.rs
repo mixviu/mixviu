@@ -172,7 +172,9 @@ impl Authority {
     /// mirror answers from its cache with the same code, so no palette
     /// crosses the wire between them.
     pub fn palette(&mut self, request: &settings::PaletteRequest) -> Result<Value, Value> {
-        self.palette_with(request, settings::resolve::values::palette)
+        self.palette_with(request, |values, source, mode| {
+            settings::resolve::values::palette_with_detail(values, source, mode, request.detail)
+        })
     }
 
     fn palette_with(
@@ -202,7 +204,12 @@ impl Authority {
             if mode.is_some_and(|mode| mode != each) {
                 continue;
             }
-            if !self.palettes.contains_key(each.name()) {
+            let cache_key = if request.detail {
+                format!("detail.{}", each.name())
+            } else {
+                each.name().into()
+            };
+            if !self.palettes.contains_key(&cache_key) {
                 let mut resolved = resolve(
                     &self.accepted.values,
                     &self.accepted.embedded_source,
@@ -214,9 +221,9 @@ impl Authority {
                 })?;
                 // Keep the completed work before the service sends the reply.
                 // Client-side timeouts do not cancel this blocking dispatch.
-                self.palettes.insert(each.name().into(), value);
+                self.palettes.insert(cache_key.clone(), value);
             }
-            palette.insert(each.name().into(), self.palettes[each.name()].clone());
+            palette.insert(each.name().into(), self.palettes[&cache_key].clone());
         }
         Ok(json!({
             "status": "current",
@@ -288,6 +295,7 @@ mod tests {
         let mut request = settings::PaletteRequest {
             binding: binding.clone(),
             mode: None,
+            detail: false,
         };
         let before = authority.palette_with(&request, &mut resolve).unwrap();
         assert_eq!(calls.get(), 2, "both modes compiled once");
@@ -341,6 +349,7 @@ mod tests {
         let request = settings::PaletteRequest {
             binding,
             mode: Some("dark".into()),
+            detail: false,
         };
         assert!(
             authority
@@ -377,6 +386,7 @@ mod tests {
         let request = settings::PaletteRequest {
             binding,
             mode: Some("dark".into()),
+            detail: false,
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
