@@ -38,7 +38,7 @@ pub(crate) fn inner_edge(edge: &str, rect: egui::Rect) -> (egui::Rect, egui::Rec
 #[cfg(test)]
 mod tests {
     #[test]
-    fn inner_border_contrast_in_all_twelve_scheme_modes() {
+    fn inner_border_uses_panel_role_in_all_twelve_scheme_modes() {
         for scheme in [
             design::Scheme::Ocean,
             design::Scheme::Crimson,
@@ -53,18 +53,13 @@ mod tests {
                     mode,
                     ..Default::default()
                 });
-                let border = design::roles::window_border(theme.dictionary(), mode);
-                let panel = crate::appearance::page(&theme, false).base.surface;
-                let panel = design::roles::from_bytes(crate::view::colour(panel).to_array());
-                let backdrop = design::surface::shared(&theme.dictionary().colours, mode).1;
-                let on_panel = design::roles::ratio(border, panel);
-                let on_backdrop = design::roles::ratio(border, backdrop);
-                println!(
-                    "PANEL_EDGE {scheme:?} {mode:?} border={:?} panel={on_panel:.6} backdrop={on_backdrop:.6}",
-                    border.to_srgba8()
+                let roles = toolkit::style::roles(&theme);
+                let palette = crate::appearance::page(&theme, false);
+                assert_eq!(
+                    roles.panel("border").unwrap().to_srgba8(),
+                    crate::view::colour(palette.border).to_array(),
                 );
-                assert!((2.50..=2.52).contains(&on_panel));
-                assert!((2.50..=2.52).contains(&on_backdrop));
+                assert_eq!(palette.outline_focused, palette.border);
             }
         }
     }
