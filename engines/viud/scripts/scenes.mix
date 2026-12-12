@@ -580,7 +580,7 @@ on window.placement_requested
   $a = $event.args ?? {}
   if type($a.id) != "number" or $a.id < 1 or floor($a.id) != $a.id then return end
   $placement_entry = $state.scenes.placement ?? {}
-  if $placement_entry.ready == true then return end
+  if $placement_entry.enabled == true and $placement_entry.mounted == true and $placement_entry.ready == true then return end
   $placement_pending = $a
   if $state.scenes.placement == nil then
     $state = $loader.request($state, "install", {template:"placement",enable:false})
