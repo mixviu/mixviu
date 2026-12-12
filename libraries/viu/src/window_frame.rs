@@ -536,6 +536,8 @@ impl WindowFrame {
         }
     }
     pub fn edges(&mut self, ui: &mut Ui) {
+        // Resize hit zones only. toolkit's native frame hook paints the whole
+        // outline using design::roles::Roles::window_outline, as viud does.
         if !self.client
             || ui.input(|i| {
                 i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)

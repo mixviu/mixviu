@@ -97,6 +97,34 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_outline_request_uses_panel_border_and_quarter_step_after_focus_changes() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = crate::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                }).framed(design::Decorations::Client, design::CaptionSide::Auto);
+                let ctx = Context::default();
+                crate::install(&ctx, &theme);
+                let roles = crate::style::roles(&theme);
+                let border = roles.panel("border").unwrap();
+                for focused in [true, false, true] {
+                    let mut input = egui::RawInput::default();
+                    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().focused = Some(focused);
+                    let output = ctx.run_ui(input, |_| {});
+                    output.drop_without_applying_deltas();
+                    let key = Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT));
+                    let request = ctx.data(|d| d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(key)).unwrap();
+                    let expected = if focused { border } else {
+                        design::roles::gamma(roles.colour("surface").unwrap(), border, 0.25)
+                    };
+                    assert_eq!(request.2.map(|v| (v * 255.0).round() as u8), expected.to_srgba8());
+                }
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn independent_viewports_keep_independent_corner_owners() {

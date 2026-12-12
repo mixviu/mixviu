@@ -178,8 +178,8 @@ fn inventory(chrome: &ChromeTheme) -> Vec<(String, Srgba)> {
     for (name, c) in [
         ("border", p.border),
         ("ring", p.ring),
-        ("window_border", p.window_border),
-        ("window_border_inactive", p.window_border_inactive),
+        ("outline_focused", p.outline_focused),
+        ("outline_unfocused", p.outline_unfocused),
     ] {
         out.push((format!("palette.{name}"), c));
     }
