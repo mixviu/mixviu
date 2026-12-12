@@ -15,7 +15,10 @@ fn floating_panels_inset_each_screen_edge_and_reserve_the_inset_once() {
     panel.tick(Duration::from_millis(100)).unwrap();
     let entering = panel_layout(Edge::Bottom, &panel.snapshot(), 8, true);
     assert!(entering.reserved_px > 0.0 && entering.reserved_px < 48.0);
-    assert_eq!(entering.reserved_px, (entering.exclusive_zone + entering.margin.2) as f32);
+    assert_eq!(
+        entering.reserved_px,
+        (entering.exclusive_zone + entering.margin.2) as f32
+    );
     panel.tick(Duration::from_secs(1)).unwrap();
     let shown = panel.snapshot();
     for (edge, margin) in [

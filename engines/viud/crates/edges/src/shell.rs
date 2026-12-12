@@ -110,7 +110,11 @@ pub fn panel_layout(edge: Edge, panel: &PanelSnapshot, gap: u32, active: bool) -
     PanelLayout {
         margin,
         exclusive_zone: zone.round() as i32,
-        reserved_px: if zone > 0.0 { (zone.round() + anchored_margin as f32).max(0.0) } else { 0.0 },
+        reserved_px: if zone > 0.0 {
+            (zone.round() + anchored_margin as f32).max(0.0)
+        } else {
+            0.0
+        },
     }
 }
 
