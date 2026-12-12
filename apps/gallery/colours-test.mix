@@ -45,5 +45,5 @@ check(contains($nodes["motion-pages"].definition.properties.choices,"Colours"),"
 check(contains($nodes.root.children,"colours-page"),"page shares gallery inset")
 check($nodes["colours-swatch"].background=='= $item.hex',"resolved swatch")
 check($nodes["colours-badges"].text=='= $item.badges',"pair badges bound to row")
-check($nodes["colours-list"].scroll,"every canonical role is reachable by scrolling")
+check($nodes.root.scroll and $nodes["colours-list"].scroll==false,"the page scrolls all measured role rows without a capped inner list")
 print("Colours: grouping, values, badges, event state, stale reads and failures PASS")
