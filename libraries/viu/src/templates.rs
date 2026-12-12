@@ -215,7 +215,10 @@ mod tests {
         let source = "---\nscene: 1\nname: controls\ncitizen: c\n---\n```mix\nroot: {widget: \"list\", row: \"tile\", row_height: 30, rows: [{id: \"a\", cells: [], name: \"copy\"}]}\ntile: {widget: \"control\", definition: \"= {id: 'tile', kind: 'button', label: $item.name, initial: '', properties: {style: 'icon', icon: $item.name}}\"}\n```\n";
         let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
         let lists = validate_templates(&tree).unwrap();
-        assert_eq!(lists["root"].instances["a"]["tile"].ports["definition"]["label"], "copy");
+        assert_eq!(
+            lists["root"].instances["a"]["tile"].ports["definition"]["label"],
+            "copy"
+        );
         assert!(crate::view::SceneView::new(source).is_ok());
         let invalid = source.replace("name: \"copy\"", "name: \"unknown-icon\"");
         let tree = scene::resolve(&scene::parse(&invalid).unwrap()).unwrap();

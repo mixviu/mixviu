@@ -148,9 +148,13 @@ fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
     let tree = scene::resolve(&document).unwrap();
     let prepared = viu::templates::validate_templates(&tree).unwrap();
     for name in &names {
-        let definition = &prepared["icons-grid"].instances[*name]["icons-button"].ports["definition"];
+        let definition =
+            &prepared["icons-grid"].instances[*name]["icons-button"].ports["definition"];
         assert_eq!(definition["properties"]["icon"], *name);
-        assert_eq!(rows.iter().find(|row| row["name"] == *name).unwrap()["tooltip"], *name);
+        assert_eq!(
+            rows.iter().find(|row| row["name"] == *name).unwrap()["tooltip"],
+            *name
+        );
         assert_eq!(definition["label"], *name);
         assert_eq!(definition["properties"]["style"], "icon");
     }
