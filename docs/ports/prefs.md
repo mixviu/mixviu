@@ -40,7 +40,7 @@ libraries and the executable in every final run belong to that tested code.
 | Gold Prefs 0.1.2, built 2026-11-04T19:10:04Z | `18590ca486b4b417b9de5a762f2dcf31b6b13d2351bb3eddd46d66e783fe3c55` |
 | Final candidate release executable | `eb6145fe3b07d8c81eb83c7bc445f0b8a0d7e66599732550d29464713e834a16` |
 
-Heavy CBC **`20261107-082023-f8cb0b05-a1`** ran
+Heavy CI ran
 `mix apps/prefs/gate.mix --release` at the exact code above: **BUILD_RC=0**,
 no worker diff. The complete saved 127,670-character log was read, including
 format/check, all Viu and Viu-engine tests, clippy, debug build, 64 toolkit
@@ -162,7 +162,7 @@ process. Service binaries/scripts, fixture inputs, API/package files and
 catalogue readbacks are hashed in the private record. No production install
 or desktop/VT change was made.
 
-The earlier release `f015520` passed CBC but exposed a real search caret reset:
+The earlier release `f015520` passed CI but exposed a real search caret reset:
 `den` then `sity` became `sityden`. Both failed captures and transcripts are
 retained. The final release produces `density` on both sides and matches the
 focused search image exactly. This repairs a port defect and introduces no
@@ -220,9 +220,9 @@ content gap and displaced title/actions; page headings, preview/card sizes,
 palette chips and disabled controls differ. These are unresolved differences,
 not accepted anti-aliasing differences. Whole-app verdict remains **FAIL**.
 
-Recent CBC evidence: `20261107-024331-ac8cf226-a1` passed the scoped
+Recent CI passed the scoped
 fmt/check/test/clippy/build sequence with a returned formatting diff;
-`20261107-030733-1696f3b7-a1` passed six focused Prefs/deferred-request tests.
+A subsequent gate passed six focused Prefs/deferred-request tests.
 Worker formatting and lock patches were applied locally. The final
 exact-source gate, native functional/Bus/Prefs matrix and further matched
 captures remain required under `parity-method.md`.
@@ -300,11 +300,9 @@ All remaining page figures are retained under `diff-<page>`.
 The next repair source `e476df87b84fc90c3a5233e84dc2c1af2c98b39a`
 matches gold's authored theme-install trigger, live/empty Wi-Fi controls,
 radio alignment, empty ordered-list separators, searchable append drawers,
-child-link alignment and native Software/Email composition. CBC jobs
-`20261107-044205-93245db2-a1`, `20261107-045001-4c23a9e7-a1` and
-`20261107-045438-a29b5928-a1` passed all 15 scoped widget/Prefs tests and
+child-link alignment and native Software/Email composition. CI jobs passed all 15 scoped widget/Prefs tests and
 the native build, returning formatting now applied. Complete saved logs
-were read. The typo checkout queue job `20261107-044157-09b52b69` did not
+were read. The typo checkout queue job did not
 run (rc75); it was requeued correctly, not counted as a failed test.
 The full exact-source app gate remains required. No deviation is proposed.
 
@@ -314,8 +312,8 @@ Merged the advanced shared frame at `8c52cd1`, including logic-only native
 Bus polling, hosted chrome, single-instance activation and native key bindings.
 Prefs retains owned menu IDs, its request queue, explicit HELP and optional
 status. The merge's private toolkit-string call was corrected at `4d736a8`.
-CBC `20261107-050018-d95872b5-a1` caught that compile issue;
-`20261107-050310-4e784986-a1` then passed the complete scoped checks,
+CI caught that compile issue;
+the next gate then passed the complete scoped checks,
 clippy, tests, native build and 64 menu tests. Its sole formatting patch is
 applied. Complete saved logs were read. This is preparation, not the final
 exact-source gate after the subsequent repairs.
@@ -362,12 +360,10 @@ About and shortcut dialogs now use the existing native toolkit dialog and
 gold strings. Full mutation, topic, native-input, populated Software/Email,
 drawer and variant visual acceptance remain open. No deviation is proposed.
 
-CBC `20261107-045438-a29b5928-a1`, `20261107-051345-3457782c-a1` and
-`20261107-052000-ee775a89-a1` passed all 15 scoped widget/Prefs tests and
-build, with formatting applied. `20261107-050905-9b06833f-a1` caught a
-gallery popup call error; `20261107-051013-204dc482-a1` passed at the tested
-capture source with no worker diff. New exact-source repair job
-`20261107-052621-6dd8b9e9` is pending. Overall acceptance remains **OPEN**.
+CI passed all 15 scoped widget/Prefs tests and
+build, with formatting applied. A gate caught a
+gallery popup call error; the next gate passed at the tested
+capture source with no worker diff. A new exact-source repair job is pending. Overall acceptance remains **OPEN**.
 
 ## Prefs round four checkpoint: admission and exact refusal replies
 
@@ -416,16 +412,14 @@ enabled. The harness now tolerates gold's DISABLED while writing. Recovery
 must still be verified. Both failed authority runs retained all captures and
 confirmed all seven processes stopped. No deviation is proposed or approved.
 
-CBC `20261107-053534-6bd3db64-a1` passed the complete scoped app gate at
+CI gate passed the complete scoped app gate at
 `55e404cd2032da1dde26f038c04006b6cf350c24` with no worker diff, including
 all Viu/engine tests, check, clippy/build and 64 native menu tests. Complete
-saved log read. Repair jobs `20261107-053304-929180a3-a1`,
-`20261107-053725-ddcd0572-a1` and `20261107-054123-1ae3f7d6-a1` passed
-15 tests/build and returned formatting, now applied. Job
-`20261107-054452-bc7007ff-a1` caught an initial nil-look access, corrected
-without test changes; `20261107-054605-8c5bf1b0-a1` passed 15 tests/build
+saved log read. Repair jobs passed
+15 tests/build and returned formatting, now applied. A job caught an initial nil-look access, corrected
+without test changes; the next job passed 15 tests/build
 with no diff at `6d4b6c7bebaf95255f1c3daeea8bd5d05760eeb4`.
-Full gate `20261107-054646-be78c922` is in progress at code head
+The full gate is in progress at code head
 `2dd337a9719e7bc53a4e7c00b84afb91a14a2ded`. Overall **OPEN**: final
 baseline/live variant acceptance, authority recovery and the outstanding
 full mutation/topic/native-input/populated-service matrix.
@@ -478,16 +472,12 @@ accepted window settings. This repair awaits final paired verification.
 Native input exposed a further search-result gap: gold presents matching
 sections with live controls rather than a button list. Mix now authors grouped
 results, rendered through reusable browser cards with page-scoped admission.
-The native clear button is reused too. CBC's fifteen focused tests/build pass;
+The native clear button is reused too. CI's fifteen focused tests/build pass;
 rendered-search and in-place edit verification are in progress.
 
 Full exact-source scoped app gates passed with no worker diff at
-`55e404c`, `2dd337a`, `9353aaf` and `49d9f6a` (jobs
-`20261107-053534-6bd3db64-a1`, `20261107-054646-be78c922-a1`,
-`20261107-055202-a9165bdb-a1`, `20261107-055711-a793ea55-a1`). Complete
-saved logs were read. Subsequent repair jobs `20261107-055936-61cb9c95-a1`,
-`20261107-060927-c44a0f83-a1`, `20261107-061124-012794a9-a1` and
-`20261107-061354-a8769509-a1` passed fifteen tests/build and returned
+`55e404c`, `2dd337a`, `9353aaf` and `49d9f6a`. Complete
+saved logs were read. Subsequent repair jobs passed fifteen tests/build and returned
 formatting, now applied at code head
 `ff82bf2165570dc896b08629aa1d5650a4bd23a4`.
 
@@ -547,13 +537,10 @@ and second launch checks remain pending. Macro mutation probes follow gold's
 per-app/global namespace rules; moving to global removes it from Prefs' own
 catalogue and belongs to Workshop thereafter.
 
-CBC `20261107-062527-a1aac21b-a1` passed 15 tests/build with formatting
-applied. `20261107-063252-b15af459-a1` caught a missing menu-helper argument;
-`20261107-063430-56c4de16-a1` caught an egui API call; both were fixed without
-test changes. `20261107-063654-21e3e59d-a1` and
-`20261107-064033-96555226-a1` passed all **17** focused tests/build, with
-formatting applied. Complete saved logs read. Repair job
-`20261107-064358-480a8017` tests code `5329cebc40d9a4eca47427dd4793e604b2ca025f`.
+CI gate passed 15 tests/build with formatting
+applied. Subsequent gates caught a missing menu-helper argument and
+an egui API call; both were fixed without test changes. Later gates passed all **17** focused tests/build, with
+formatting applied. Complete saved logs read. The repair job tests code `5329cebc40d9a4eca47427dd4793e604b2ca025f`.
 
 Overall **OPEN**: fresh final baseline/gate, populated-service visuals and
 mutations, drawers/pickers, remaining native callbacks/topics and launcher
@@ -564,8 +551,7 @@ the work.
 
 ## Prefs round five: release witness and native search correction
 
-Exact source `f015520ceca5449a60b35c77284cca750c53993a` passed heavy CBC
-`20261107-074849-cf5ada53-a1` on cbc2, command `mix apps/prefs/gate.mix
+Exact source `f015520ceca5449a60b35c77284cca750c53993a` passed heavy CI, command `mix apps/prefs/gate.mix
 --release`, with no worker diff. The complete saved log was read. Release
 SHA256 is `877737ce2fcaf015206f04df9ea59b311abcc5ea3e5ea6e95db757a0d4e21d73`.
 Its nine private release runs and 91 regional comparison sets are retained
@@ -583,12 +569,12 @@ candidate `sityden` in `pair.qqHr5f`. The shared browser now retains pending
 text until owner acknowledgement, consumes repeated values in order, and
 discards a draft on explicit navigation. The private reset token is absent
 from the public Prefs state. Native repaired witness `pair.MTCmDB` produces
-`density` on both sides. CBC `20261107-081753-981fcde5` passed 18 focused
+`density` on both sides. CI gate passed 18 focused
 checks/build; its formatting patch is applied. The regression includes
 delayed/partial replies, edit/undo cycles and numeric reset tokens.
 
 Code `249f9a3483b13a9b9ac0d26b878942d5d78191b1` is queued for heavy
-release gate `20261107-082023-f8cb0b05`. Acceptance remains OPEN until that
+release gate. Acceptance remains OPEN until that
 gate and the ten-group release-byte rerun, including native continued
 typing, finish. Spacious retains only the previously inspected Macros icon
 anti-aliasing edge. No deviation from gold or Fable decision is proposed.
@@ -619,7 +605,7 @@ GTK and Qt exports receive strengthened surface/text pairs too. Normal
 contrast keeps authored palettes. The palette test measures delivered 8-bit
 colours across every scheme and mode: body text at least 7:1, edges at least
 3:1, and no weaker main body or edge pairs than normal. Hover, pressed and
-selection fills retain distinct shades with the same text floor. The scoped CBC entry is
+selection fills retain distinct shades with the same text floor. The scoped CI entry is
 tools/prefs_panel_check.mix. Desktop visual acceptance remains separate.
 
 ### Panel authority and accessibility policy (review follow-up)
@@ -655,7 +641,7 @@ and disabled shading for readability; disabled controls still refuse input.
 The numerical edge guarantee covers native chrome roles; toolkit export
 tests cover their named text/surface pairs, not every toolkit border.
 
-The scoped CBC checker refuses formatting drift after printing and reverting
+The scoped CI checker refuses formatting drift after printing and reverting
 the worker patch. It also tests settingsd retired-key refusal, common panel
 admission with host bindings, burst coalescing and rollback failures.
 
