@@ -21,7 +21,7 @@ fn http($method, $url, $body, $headers, $opts)
           {type: "m.room.message", sender: "@person:example.org", event_id: "$message", origin_server_ts: 1000, content: {body: "hello"}},
           {type: "m.room.message", sender: "@agent:example.org", event_id: "$echo", origin_server_ts: 1001, content: {body: "our echo"}}
         ]}},
-        "!encrypted:example.org": {state: {events: [{type: "m.room.encryption", content: {algorithm: "m.megolm.v1.aes-sha2"}}]}, timeline: {events: [
+        "!encrypted:example.org": {timeline: {events: [
           {type: "m.room.encrypted", sender: "@person:example.org", event_id: "$encrypted", origin_server_ts: 1002, content: {ciphertext: "never expose"}}
         ]}}
       }}}

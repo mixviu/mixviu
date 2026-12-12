@@ -144,7 +144,7 @@ fn batch($s, $b, $user, $announce)
     $meta.membership = "join"
     $events = concat(($r.state ?? {}).events ?? [], ($r.timeline ?? {}).events ?? [])
     for $e in $events
-      if $e.type == "m.room.encryption" then $meta.encrypted = true end
+      if $e.type == "m.room.encryption" or $e.type == "m.room.encrypted" then $meta.encrypted = true end
       if $e.type == "m.room.name" and type(($e.content ?? {}).name) == "string" then $meta.name = $e.content.name end
     end
     $s.rooms[$id] = $meta
@@ -168,14 +168,13 @@ fn batch($s, $b, $user, $announce)
     end
   end
   for $id in keys(($b.rooms ?? {}).invite ?? {})
+    $was_invited = ($s.rooms[$id] ?? {}).membership == "invite"
     $s.rooms[$id] = merge($s.rooms[$id] ?? {}, {name: $id, membership: "invite", encrypted: false})
     for $e in ($b.rooms.invite[$id].invite_state ?? {}).events ?? []
-      if $e.type == "m.room.member" and $e.state_key == $user and ($e.content ?? {}).membership == "invite" then
-        $key = "invite:" .. $id .. ":" .. to_string($e.event_id ?? $e.sender)
-        if not contains($s.seen, $key) then
-          $announce("matrix.invite", {room: $id, sender: $e.sender})
-          $s.seen = slice(concat($s.seen, [$key]), -512)
-        end
+      if not $was_invited and $e.type == "m.room.member" and $e.state_key == $user and ($e.content ?? {}).membership == "invite" then
+        -- Stripped invite state has no event_id. Membership transitions let
+        -- a leave followed by a new invite from the same sender publish again.
+        $announce("matrix.invite", {room: $id, sender: $e.sender})
       end
     end
   end

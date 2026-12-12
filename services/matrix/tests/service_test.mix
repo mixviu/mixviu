@@ -11,6 +11,7 @@ $started = monotonic()
 $pids = []
 $bus = nil
 $checks = 0
+$notice_count = 0
 $previous_account = env("MIX_BROKER_ACCOUNT")
 -- The private broker runs as this test's UID. Name that account explicitly
 -- so the driver's calls use the verified Unix lane, like a node operator.
@@ -21,6 +22,10 @@ fn check($name, $ok)
   if not $ok then raise("TEST", $name) end
   $checks = $checks + 1
   print("PASS " .. $name)
+end
+fn notice($command, $body)
+  global $notice_count
+  $notice_count = $notice_count + 1
 end
 fn call($command, $body = {})
   send matrix $command body=$body timeout=0.5
@@ -56,6 +61,18 @@ end
 mkdir($tmp .. "/config/mix", {parents: true})
 mkdir($tmp .. "/state", {parents: true})
 try
+  $inv = {next_batch: "invited", rooms: {invite: {"!again:example.org": {invite_state: {events: [
+    {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}
+  ]}}}}}
+  $s = $client.batch($client.initial(), $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("repeated stripped invite state is suppressed", $notice_count == 1)
+  $s = $client.batch($s, {next_batch: "left", rooms: {leave: {"!again:example.org": {}}}}, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("new invitation after leaving is published again", $notice_count == 2)
+  $s.pending_direct = {"@person:example.org": ["!pending:example.org"]}
+  $s = $client.batch($s, {next_batch: "old-account-data", account_data: {events: [{type: "m.direct", content: {}}]}}, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("older account data preserves an unconfirmed DM", $s.direct["@person:example.org"][0] == "!pending:example.org")
   write_file($tmp .. "/token", "fixture-token-never-log-this\n")
   chmod($tmp .. "/token", 0o600)
   $raw = {homeserver: "https://matrix.example.org", user_id: "@agent:example.org", token_file: $tmp .. "/token", rooms: {community: "!room:example.org"}}
