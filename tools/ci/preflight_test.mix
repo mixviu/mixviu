@@ -45,8 +45,9 @@ try
   verify($counts["a.mix"]["MIX-E1201"] == 1 and $counts["a.mix"]["MIX-W2304"] == 1, "warnings and errors both count")
   mkdir($tmp .. "/share")
   run_argv_must(["cp", "-a", "share/scenes", $tmp .. "/share/scenes"])
-  $installer = $tmp .. "/share/scenes/install.mix"
-  write_file($installer, replace(read_file($installer), '"hostd.mix", ', ""))
+  -- Remove the module itself (not a list entry): the installer derives its set
+  -- from catalogue.mix since #603, and a missing file fails either way.
+  remove($tmp .. "/share/scenes/lib/hostd.mix")
   $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $r = $p.scene_smoke(' .. json_encode($mix) .. '); print($r.stderr); exit($r.ok ? 0 : 1)'], {cwd: $tmp, timeout: 20})
   verify(not $r.ok and contains($r.stdout, "hostd.mix"), "missing installed module fails without source-tree fallback")
   print("preflight controls: " .. $checks .. " passed")
