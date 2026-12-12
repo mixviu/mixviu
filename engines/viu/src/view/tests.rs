@@ -1616,7 +1616,7 @@ fn a_list_shows_at_most_max_rows_before_it_scrolls() {
 }
 
 #[test]
-fn gallery_colours_scrolls_every_real_role_into_view() {
+fn gallery_colours_expands_every_real_role_into_the_page_scroll() {
     use std::{sync::mpsc, time::Duration};
     use viu::runtime::{Program, Runtime};
 
@@ -1706,8 +1706,9 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
         let list = native
             .layout
             .lists
-            .get("colours-list")
-            .expect("Colours list must scroll");
+            .get("root")
+            .expect("Gallery page must scroll");
+        assert!(!native.layout.lists.contains_key("colours-list"));
         assert!(list.max_scroll() > 0.);
         let last = native.layout.placed.iter().find(|p| {
             p.id == "colours-name" && matches!(&p.source, flex::Source::Row { list, item } if list == "colours-list" && item == &last_name)
@@ -1725,7 +1726,7 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
         }
         native
             .scroll
-            .insert("colours-list".into(), list.max_scroll());
+            .insert("root".into(), list.max_scroll());
         output.drop_without_applying_deltas();
     }
     assert!(

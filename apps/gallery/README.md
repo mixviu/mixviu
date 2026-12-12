@@ -171,7 +171,9 @@ through `gallery.execute {id:"colours.page.show"}` or the page tabs. Each
 canonical role has a swatch, hex, OKLCH L/C/H, alpha, origin and pair badges.
 Exact RGBA duplicates appear together with an Identical label. FAIL badges
 retain the declared floor; the page never repairs a value.
-The role list scrolls so every canonical role remains reachable.
+The role list expands at its measured row heights inside the gallery's page
+scroll. It must use `scroll:false`: a second scroll area caps the list at
+280 logical pixels in the app renderer and leaves the rest of the page empty.
 
 The design pair matrix ratchets the known default misses in
 `libraries/design/tests/fixtures/colour-pair-misses.json`. Each entry records
@@ -188,5 +190,7 @@ There are no polling timers, sliders or settings writes. Errors stay visible.
 `mix apps/gallery/colours-test.mix` checks grouping, values, failed badges,
 event state, Follow mode, stale replies and empty/error replies without a live
 settings service. The same test runs with host bindings under lib-viu app_mix.
-The native renderer test uses all resolved roles through the real Mix row
-projection and checks that the final role is laid out and painted after scrolling.
+The app renderer test uses all 33 crimson roles through the real Mix row
+projection. It checks mixed row heights, increasing row tops, contained text
+and fully painted headings, names, LCH values and badges while scrolling.
+The furniture renderer separately checks the final role after page scrolling.

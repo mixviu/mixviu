@@ -170,6 +170,145 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
     );
 }
 #[test]
+fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
+    use viu::runtime::Program;
+
+    let document = design::parse_design_source(
+        design::SourceIdentity::new("gallery-colours-layout"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let palette = design::palette::detail_palette(
+        &document,
+        &design::DesignContext {
+            scheme: design::Scheme::Crimson,
+            mode: design::Mode::Dark,
+            ..Default::default()
+        },
+        &design::geometry::Geometry::default(),
+        &design::derive::FrostedGlass::default(),
+        true,
+    )
+    .unwrap();
+    let detail = palette.detail.unwrap();
+    assert_eq!(detail.roles.len(), 33);
+    let (mut runtime, wakes) = gallery();
+    let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
+        .reply
+        .unwrap()
+        .body;
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gallery");
+    runtime
+        .load(Program {
+            path: root.join("colours-layout-probe.mix"),
+            scene: "colours-layout".into(),
+            citizen: "colours-layout".into(),
+            source: "$c=require(\"colours.mix\")\non probe\nreply(0,json_encode($c.rows($event.args)))\nend\n".into(),
+        })
+        .unwrap();
+    done(&runtime, &wakes);
+    let rows = call(
+        &mut runtime,
+        &wakes,
+        "probe",
+        serde_json::to_value(detail).unwrap(),
+    )
+    .reply
+    .unwrap()
+    .body;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 33);
+    model["values"]["motion-pages"] = json!("Colours");
+    model["colours"]["rows"] = json!(rows);
+    model["colours"]["status"] = json!("crimson / dark / normal · 33 roles · read only");
+    // This is the app host's SceneView, rather than the furniture renderer.
+    let mut view =
+        viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model)
+            .unwrap();
+    let ctx = egui::Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.);
+    let size = egui::vec2(740., 720.); // The captured desk window at logical scale.
+    let mut reached = std::collections::BTreeSet::new();
+    let mut row_heights = std::collections::BTreeSet::new();
+    for frame in 0..100 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(frame as f64),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                events: if frame < 3 {
+                    Vec::new()
+                } else {
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(size.x / 2., size.y - 40.)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: egui::vec2(0., -100.),
+                            modifiers: Default::default(),
+                        },
+                    ]
+                },
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        if frame >= 2 {
+            let list = view.geometry["colours-list"];
+            assert!(
+                list.height() > size.y,
+                "33 multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
+            );
+            let mut previous_bottom = f32::NEG_INFINITY;
+            for row in rows {
+                let id = row["id"].as_str().unwrap();
+                let rect = view.geometry[&format!("{id}#colours-row")];
+                assert!(rect.top() > previous_bottom, "overlapping role {id}: {rect:?}");
+                previous_bottom = rect.bottom();
+                row_heights.insert(rect.height().round() as i32);
+                for part in ["group", "name", "lch", "badges"] {
+                    let text = row[part].as_str().unwrap();
+                    let field = view.geometry[&format!("{id}#colours-{part}")];
+                    assert!(
+                        rect.expand(0.1).contains_rect(field),
+                        "{id}/{part} escapes its measured row: {field:?} in {rect:?}"
+                    );
+                    if !text.is_empty()
+                        && output.shapes.iter().any(|shape| {
+                            matches!(&shape.shape, egui::Shape::Text(t)
+                                if t.galley.text() == text
+                                && shape.clip_rect.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))
+                        })
+                    {
+                        reached.insert((id.to_owned(), part));
+                    }
+                }
+            }
+        }
+        output.drop_without_applying_deltas();
+        if rows.iter().all(|row| {
+            ["group", "name", "lch", "badges"].iter().all(|part| {
+                row[part].as_str().unwrap().is_empty()
+                    || reached.contains(&(row["id"].as_str().unwrap().to_owned(), *part))
+            })
+        }) {
+            break;
+        }
+    }
+    assert!(row_heights.len() >= 3, "exercise mixed measured heights: {row_heights:?}");
+    for row in rows {
+        for part in ["group", "name", "lch", "badges"] {
+            assert!(
+                row[part].as_str().unwrap().is_empty()
+                    || reached.contains(&(row["id"].as_str().unwrap().to_owned(), part)),
+                "{} / {part} was never painted fully inside its clip after scrolling",
+                row["id"]
+            );
+        }
+    }
+}
+
+#[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
     let (mut runtime, wakes) = gallery();
     let describe = call(&mut runtime, &wakes, "app.describe", json!({}))
