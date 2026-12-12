@@ -20,13 +20,17 @@ fn current_six_colours_resolve_with_the_house_form_and_their_own_accent() {
             assert_eq!(desktop.scheme, scheme);
             assert_eq!(desktop.mode, mode);
             assert_eq!(desktop.style.as_deref(), Some("adwaita"));
+            assert_eq!(
+                Look::of(&values).appearance.style.as_deref(),
+                Some("mixviu")
+            );
             let doc = parsed(design::EMBEDDED_DEFAULT_SOURCE).unwrap();
             let design::DesignCompileResult::Success(result) = design::compile_design(
                 &doc,
                 design::DesignContext {
                     scheme: design::Scheme::from_name(scheme).unwrap(),
                     mode: design::Mode::from_name(mode).unwrap(),
-                    style: Some(design::Style::Adwaita),
+                    style: Some(design::form::Form::Mixviu.style()),
                     ..Default::default()
                 },
             ) else {

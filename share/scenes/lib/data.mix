@@ -147,6 +147,13 @@ fn pinned($apps)
   return $out
 end
 
+-- Stable passes: name breaks timestamp ties; never-used apps follow even
+-- an epoch-zero launch. Copies leave the caller's list and entries intact.
+fn by_recent($apps)
+  $named = sort_by($apps, fn($app) = lower($app.name))
+  return sort_by($named, fn($app) = 0 - ($app.last_used ?? -1))
+end
+
 fn category_label($cat)
   return $CATEGORY_LABELS[$cat] ?? $cat
 end

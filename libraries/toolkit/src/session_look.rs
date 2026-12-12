@@ -139,8 +139,7 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
         Some(name) if appearance.contrast != "high" => name,
         _ => &appearance.contrast,
     };
-    // mixviu's v1 form is the Adwaita token bundle in the legacy compiler.
-    let style = Some(Style::Adwaita);
+    let style = Some(design::form::Form::from_name(&appearance.form)?.style());
     // Step 2: resolve the family, then compile its live tint in for_context.
     // Retired wire tint/accent fields cannot override the family's seeds.
     let context = DesignContext {

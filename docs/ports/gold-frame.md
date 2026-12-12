@@ -43,7 +43,7 @@ deviation has been accepted. Normalised SSIM distortion is 0.0957189; details
 are in `parity-method.md`. Performance-page composition and the remaining
 applications still require their own gold-first captures and acceptance.
 
-Run `tools/gold_parity_gate.mix` through CBC for the scoped Viu library/engine
+Run `tools/gold_parity_gate.mix` through CI for the scoped Viu library/engine
 fmt, locked check, tests, clippy and build. `--frame-only` is a focused repair
 check, not the full checkpoint gate. `--prepare` returns worker formatting as
 a patch; any worker diff refuses exact-source acceptance. This scoped gate

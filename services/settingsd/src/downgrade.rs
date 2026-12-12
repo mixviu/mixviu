@@ -259,8 +259,9 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
     });
     trim_legacy_receipts(&mut receipts);
     // Pre-S4 compilers require every scheme binding to name an authored
-    // style. The built-in house form is the same Adwaita token set. Project
-    // only our shipped pin; an authored appearance.source remains opaque.
+    // style. Materialise the retained bundles before projecting the built-in
+    // form to the older spelling. Project only our shipped pin; an authored
+    // appearance.source remains opaque.
     let embedded_source = if source.embedded_source == settings::EMBEDDED_DEFAULT_SOURCE {
         let mut document: serde_json::Value = strict::from_str(&source.embedded_source)?;
         let family = &mut document["design"]["v1"]["families"]["style"];
