@@ -1413,6 +1413,7 @@ impl SceneView {
                     }
                     "list" => {
                         let horizontal = text(node, "flow") == "horizontal";
+                        let wrapping = text(node, "flow") == "wrap";
                         let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
                         let list_rows = rows(node);
                         let mut draw = |ui: &mut egui::Ui| {
@@ -1420,18 +1421,28 @@ impl SceneView {
                                 if let Some(instance) =
                                     item["id"].as_str().and_then(|id| data.instances.get(id))
                                 {
-                                    self.node(
-                                        ui,
-                                        text(node, "row"),
-                                        instance,
-                                        Some((id, node, item)),
-                                        depth + 1,
-                                        events,
-                                    );
+                                    if wrapping {
+                                        let template = text(node, "row");
+                                        let width = intrinsic_text_width(ui, &instance[template], instance, &self.tree.model, &mut self.numbers, false, 0);
+                                        // Reserve the compound tile before drawing its subtree,
+                                        // so the outer placer can wrap at the viewport edge.
+                                        ui.allocate_ui_with_layout(Vec2::new(width, num(node, "row_height").unwrap_or(0.)), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                            self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
+                                        });
+                                    } else {
+                                        self.node(
+                                            ui,
+                                            text(node, "row"),
+                                            instance,
+                                            Some((id, node, item)),
+                                            depth + 1,
+                                            events,
+                                        );
+                                    }
                                 }
                             }
                         };
-                        if text(node, "flow") == "wrap" {
+                        if wrapping {
                             let gap = num(node, "gap").unwrap_or(0.);
                             ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
