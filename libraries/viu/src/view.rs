@@ -3902,8 +3902,10 @@ fn prepare_measurements(
     alive: &mut BTreeSet<String>,
 ) {
     for (id, node) in nodes.iter_mut() {
-        if node.family == "control" {
-            let key = node.ports["definition"]["id"].as_str().unwrap_or(id);
+        if node.family == "control"
+            && let Some(definition) = node.ports.get("definition")
+        {
+            let key = definition["id"].as_str().unwrap_or(id);
             let value = model["values"].get(key).cloned().unwrap_or(Value::Null);
             node.ports.insert("__measure_value".into(), value);
         }
