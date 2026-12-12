@@ -1,6 +1,23 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Exact occurrence/value exemptions only; never a whole file.
 {allow:[
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"window\"],\"w\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/editor","value":880},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"root\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":10},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"root\"],\"padding\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":16},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"rooms\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":6},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"room_row\"],\"padding\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":12},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"room_row\"],\"radius\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":10},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"room_row\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":10},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"room_name\"],\"size\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":14},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"room_flags\"],\"size\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":12},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"timeline\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":6},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"message\"],\"padding\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":12},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"message\"],\"radius\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":10},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"message\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":10},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"message_head\"],\"gap\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":8},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"sender\"],\"size\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":14},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"time\"],\"size\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":12},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"message_text\"],\"size\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":14},
 {"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"left\"],\"min_width\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":380},
 {"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"left\"],\"max_width\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":380},
 {"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"rooms\"],\"row_height\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/apps","value":52},

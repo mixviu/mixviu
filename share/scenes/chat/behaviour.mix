@@ -22,8 +22,7 @@ fn model()
   for $row in $state.rows
     push($rows, {id: $row.event_id, cells: [$row.sender_name ?? $row.sender,
       date_format($row.ts / 1000, "%H:%M"), $row.text],
-      background: $row.own ? "panel.selected" : "panel.raised",
-      color: $row.own ? "panel.selected-foreground" : "panel.foreground"})
+      color: $row.own ? "panel.accent" : "panel.foreground"})
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
   return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? "Select a room" : "") : "Matrix is not configured on this desk",
