@@ -40,7 +40,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Distro and kernel, and whether this is a Proxmox container, a VM or bare metal. Live desktop sessions have only been exercised in Proxmox containers (README, "Platform support"); bare-metal desktop reports are welcome but untested ground.
+      description: Distro and kernel, and whether this is a Proxmox container, a VM or bare metal. If you picked Other under How installed, say how you installed here too. Live desktop sessions have only been exercised in Proxmox containers (README, "Platform support"); bare-metal desktop reports are welcome but untested ground.
       placeholder: Arch Linux, kernel 6.12, Proxmox LXC container
     validations:
       required: true
