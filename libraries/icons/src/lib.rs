@@ -13,15 +13,20 @@ pub enum Paint {
 /// Stroke tokens retain their existing appearance at this size.
 pub const REFERENCE_SIZE: f32 = 16.0;
 
-/// Size policy for UI adapters and their texture identities. Half-point steps
-/// bound animated sizes to 113 variants; non-finite input uses the baseline.
-/// Keep the same value for rendering and cache keys.
-pub fn logical_size(size: f32) -> f32 {
+/// Finite UI draw size, preserving layout dimensions within the adapter range.
+pub fn draw_size(size: f32) -> f32 {
     if size.is_finite() {
-        (size.clamp(8.0, 64.0) * 2.0).round() / 2.0
+        size.clamp(8.0, 64.0)
     } else {
         REFERENCE_SIZE
     }
+}
+
+/// Size policy for UI raster sources and their texture identities. Half-point steps
+/// bound animated sizes to 113 variants; non-finite input uses the baseline.
+/// Keep the same value for rendering and cache keys.
+pub fn logical_size(size: f32) -> f32 {
+    (draw_size(size) * 2.0).round() / 2.0
 }
 
 /// Render at a logical draw size, keeping line thickness independent of size.
@@ -118,6 +123,7 @@ mod tests {
         assert_eq!(logical_size(f32::MAX), 64.0);
         assert_eq!(logical_size(16.24), 16.0);
         assert_eq!(logical_size(16.26), 16.5);
+        assert_eq!(draw_size(16.26), 16.26);
         let sizes: std::collections::BTreeSet<_> = (0..100_000)
             .map(|step| logical_size(step as f32 / 1000.0).to_bits())
             .collect();

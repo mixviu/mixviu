@@ -28,12 +28,13 @@ pub fn source_sized(icon: Icon, stroke: f32, size: f32) -> String {
 /// Cache identity includes logical size because it changes the SVG stroke.
 /// DPI is handled by the loader; tint is applied by the GPU.
 pub fn image(icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let draw_size = icons::draw_size(size);
     let size = icons::logical_size(size);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(format!("bytes://viu-lucide/{}@{size}.svg", icon.name())),
         bytes: source_sized(icon, 2.0, size).into_bytes().into(),
     })
-    .fit_to_exact_size(Vec2::splat(size))
+    .fit_to_exact_size(Vec2::splat(draw_size))
     .tint(colour)
 }
 
@@ -47,11 +48,12 @@ pub fn install_style(ctx: &egui::Context, stroke: f32, mask: [u8; 4]) {
 /// Theme-aware native icon adapter. Contexts without an installed design keep
 /// the existing catalogue's two-unit Lucide stroke and opaque white mask.
 pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let draw_size = icons::draw_size(size);
     let size = icons::logical_size(size);
     let Some((stroke, mask)) =
         ctx.data(|d| d.get_temp::<(f32, [u8; 4])>(egui::Id::unique("viu-icon-style")))
     else {
-        return image(icon, size, colour);
+        return image(icon, draw_size, colour);
     };
     let mask_key = format!(
         "{:02x}{:02x}{:02x}{:02x}",
@@ -68,7 +70,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         uri: Cow::Owned(uri),
         bytes: bytes.into_bytes().into(),
     })
-    .fit_to_exact_size(Vec2::splat(size))
+    .fit_to_exact_size(Vec2::splat(draw_size))
     .tint(Color32::from_rgba_premultiplied(r, g, b, a))
 }
 

@@ -89,6 +89,7 @@ pub fn source(icon: Icon, stroke: f32) -> String {
 /// `icon` as an egui image `size` points square, stroked at `stroke` and
 /// tinted `colour`.
 pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'static> {
+    let draw_size = icons::draw_size(size);
     let size = icons::logical_size(size);
     let mask = mask_string(crate::style::default_tokens().icon_mask);
     let uri = format!(
@@ -101,7 +102,7 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
     })
-    .fit_to_exact_size(Vec2::splat(size))
+    .fit_to_exact_size(Vec2::splat(draw_size))
     .tint(mask_tint(
         colour,
         crate::style::default_tokens().icon_mask.0,
@@ -110,6 +111,7 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
 
 /// The installed stroke and mask, resolved for the context being drawn.
 pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let draw_size = icons::draw_size(size);
     let size = icons::logical_size(size);
     let stroke = stroke_of(ctx);
     let mask = mask_string(crate::chrome::Chrome::of(ctx).style.icon_mask);
@@ -124,7 +126,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
     })
-    .fit_to_exact_size(Vec2::splat(size))
+    .fit_to_exact_size(Vec2::splat(draw_size))
     .tint(mask_tint(
         colour,
         crate::chrome::Chrome::of(ctx).style.icon_mask.0,
