@@ -226,7 +226,81 @@ impl Db {
                 DELETE FROM smtp_delivery WHERE submission_id IS NULL
                     AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=smtp_delivery.queue_id);
                 CREATE INDEX IF NOT EXISTS idx_delivery_updated ON smtp_delivery(updated_at);
+                CREATE TABLE IF NOT EXISTS smtp_queue_audit (
+                    id INTEGER PRIMARY KEY, queue_id INTEGER NOT NULL,
+                    actor TEXT NOT NULL, action TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                CREATE INDEX IF NOT EXISTS idx_smtp_queue_audit_queue ON smtp_queue_audit(queue_id);
+                CREATE TABLE IF NOT EXISTS smtp_cancel_payload (
+                    audit_id INTEGER PRIMARY KEY REFERENCES smtp_queue_audit(id),
+                    blob_hash TEXT, blob_id TEXT, cas_path TEXT,
+                    done INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_smtp_cancel_hash ON smtp_cancel_payload(blob_hash);
             "#)?;
+            if let Err(e) = conn.execute("ALTER TABLE smtp_cancel_payload ADD COLUMN last_attempt INTEGER NOT NULL DEFAULT 0",[])
+                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_cancel_pending_attempt ON smtp_cancel_payload(done,last_attempt,audit_id)")?;
+            if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
+                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            let obsolete_cap = conn.prepare("PRAGMA table_info(smtp_delivery)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "ndr_failures");
+            if obsolete_cap {
+                // Workspace rusqlite uses bundled SQLite, which guarantees DROP
+                // COLUMN support. No index, view or trigger references this
+                // obsolete draft-only ndr_failures column.
+                conn.execute("ALTER TABLE smtp_delivery DROP COLUMN ndr_failures", [])?;
+            }
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_ndr_intent (id INTEGER PRIMARY KEY,queue_id INTEGER NOT NULL,recipient TEXT NOT NULL,from_addr TEXT NOT NULL,error TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,last_error TEXT,next_retry TEXT NOT NULL DEFAULT (datetime('now')),UNIQUE(queue_id,recipient)); CREATE INDEX IF NOT EXISTS idx_ndr_ready ON smtp_ndr_intent(done,next_retry)")?;
+            // An upgraded empty plain-rowid queue may still have retained
+            // receipts/intents. Preserve their high-water mark as well.
+            let historic_max: i64 = conn.query_row(
+                "SELECT MAX(COALESCE((SELECT MAX(id) FROM smtp_queue),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_delivery),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_queue_audit),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_ndr_intent),0))",
+                [], |r| r.get(0),
+            )?;
+            conn.execute(
+                "INSERT INTO sqlite_sequence(name,seq) SELECT 'smtp_queue',?1 \
+                 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='smtp_queue')",
+                [historic_max],
+            )?;
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq=MAX(COALESCE(seq,0),?1) WHERE name='smtp_queue'",
+                [historic_max],
+            )?;
+            let tx = conn.transaction()?;
+            let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
+            if !migrated {
+                // Collect each page before updating, in the marker transaction.
+                let mut after = 0i64;
+                loop {
+                    let recipients = tx.prepare(
+                        "SELECT rowid,recipient FROM smtp_delivery WHERE rowid>?1 \
+                         AND status IN ('queued','deferred') ORDER BY rowid LIMIT 256",
+                    )?
+                        .query_map([after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    if recipients.is_empty() {
+                        break;
+                    }
+                    for (id, recipient) in recipients {
+                        after = id;
+                        let domain = crate::smtp::queue::recipient_domain(&recipient);
+                        tx.execute(
+                            "UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",
+                            rusqlite::params![id, domain],
+                        )?;
+                    }
+                }
+                tx.execute("INSERT INTO smtp_queue_migrations(name) VALUES('pending_domains_v2')", [])?;
+            }
+            tx.commit()?;
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
@@ -589,3 +663,38 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id);
 "#;
+
+#[cfg(test)]
+mod queue_migration_tests {
+    #[tokio::test]
+    async fn populated_main_schema_gets_audit_and_index() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            // SCHEMA is byte-identical to main 11231135c6e8. The audit and
+            // cleanup tables are additive migrations outside that base schema.
+            conn.execute_batch(super::SCHEMA)?;
+            conn.execute_batch("INSERT INTO smtp_queue(id,from_addr,to_addrs) VALUES(42,'sender@example.org','[\"remote@example.net\"]'); PRAGMA user_version=999;")?;
+        }
+        db.migrate().await?;
+        db.conn.lock().unwrap().execute("INSERT INTO smtp_delivery(queue_id,recipient,target,status) VALUES(42,'pending@example.net','','queued')",[])?;
+        db.conn.lock().unwrap().execute_batch("CREATE TRIGGER no_repeat_domain_backfill BEFORE UPDATE OF recipient_domain ON smtp_delivery BEGIN SELECT RAISE(ABORT,'backfill repeated'); END;")?;
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            conn.query_row("SELECT id FROM smtp_queue", [], |r| r.get::<_, i64>(0))?,
+            42
+        );
+        conn.execute(
+            "INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(42,'test','cancel')",
+            [],
+        )?;
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_smtp_queue_audit_queue'",[],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+}

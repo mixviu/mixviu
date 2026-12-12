@@ -228,9 +228,14 @@ async fn create_submission(
     let hash = record.blob_hash;
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
         let bytes = ms.read_blob(hash)?;
-        ms.put_blob(&crate::sieve::delivery::strip_headers(&bytes, |n| {
+        let stripped = crate::sieve::delivery::strip_headers(&bytes, |n| {
             n.eq_ignore_ascii_case("Bcc") || n.eq_ignore_ascii_case("Resent-Bcc")
-        }))
+        });
+        if stripped == bytes {
+            Ok(hash)
+        } else {
+            ms.put_blob(&stripped)
+        }
     })
     .await??;
     let submission_id = Uuid::new_v4();

@@ -332,6 +332,12 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
             false,
         ),
         CommandDescriptor::new(
+            "maild.queue.cancel",
+            &["id"],
+            "Cancel a queued message with an audit row",
+            false,
+        ),
+        CommandDescriptor::new(
             "maild.sieve.list",
             &["account"],
             "List account Sieve scripts",
@@ -779,6 +785,8 @@ async fn dispatch_loop(
         };
         let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(&cmd, &db).await
+        } else if cmd.command == "maild.queue.cancel" {
+            cancel_queue(&cmd, &db, &mailstore).await
         } else if cmd.command == "maild.submit" {
             submission::dispatch(&cmd, &db, &mailstore, &aliases_runtime, max_message_size).await
         } else if cmd.command == "maild.submission.status" {
@@ -870,6 +878,40 @@ async fn dispatch_attachment(
     attachments::dispatch(&cmd.command, args, db, ms, &lane, client).await
 }
 
+#[derive(serde::Deserialize)]
+pub struct QueueCancelRequest {
+    pub id: i64,
+}
+
+async fn cancel_queue(
+    cmd: &IncomingCommand,
+    db: &crate::db::Db,
+    mailstore: &Arc<SqliteMailStore>,
+) -> (u8, String) {
+    let result = async {
+        anyhow::ensure!(
+            cmd.from.is_empty(),
+            "queue cancellation requires an administrative CLI peer"
+        );
+        let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
+        let request: QueueCancelRequest = match cmd.header("id") {
+            Some(value) => QueueCancelRequest { id: value.parse()? },
+            None => serde_json::from_value(args)?,
+        };
+        // The broker strips `from` on anonymous administrative CLI calls.
+        let actor = "anonymous-bus-peer";
+        crate::smtp::queue::cancel(db, mailstore, request.id, actor).await
+    }
+    .await;
+    match result {
+        Ok(cancelled) => (0, serde_json::json!({"cancelled":cancelled}).to_string()),
+        Err(error) => (
+            10,
+            serde_json::json!({"error":error.to_string()}).to_string(),
+        ),
+    }
+}
+
 /// Bridge an [`IncomingCommand`] into the [`PropsRouter`]'s
 /// [`BusMessage`] + [`PeerIdentity`] dispatch surface and project the
 /// returned [`::props::bus::PropsResponse`] to the `(rc, body)`
@@ -909,6 +951,54 @@ fn unknown_action_body(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queue_cancel_uses_broker_actor_and_validates_id() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        db.migrate().await?;
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
+            tmp.path().join("mds"),
+        )?)));
+        let id = crate::smtp::queue::enqueue(
+            &db.conn,
+            "sender@example.org",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+        )
+        .await?;
+        let mut cmd = IncomingCommand {
+            generation: 0,
+            command: "maild.queue.cancel".into(),
+            from: "operator".into(),
+            id: None,
+            args: serde_json::json!({"id":id,"actor":"forged"}),
+            body: String::new(),
+            headers: Default::default(),
+        };
+        cmd.headers.insert("id".into(), "invalid".into());
+        assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 10);
+        assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
+        cmd.headers.clear();
+        assert_eq!(
+            cancel_queue(&cmd, &db, &mailstore).await.0,
+            10,
+            "registered non-admin peer must not cancel"
+        );
+        cmd.from.clear();
+        assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 0);
+        let actor: String = db.conn.lock().unwrap().query_row(
+            "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(actor, "anonymous-bus-peer");
+        Ok(())
+    }
 
     #[test]
     fn attachment_manifest_and_transfer_admission_match_the_wire_contract() {
