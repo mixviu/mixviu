@@ -5,6 +5,67 @@ use crate::registry::tests::{concrete, sample_batch};
 use crate::registry::{KeyDef, keys};
 
 #[test]
+fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
+    use serde_json::json;
+    for (density, pixels, gap) in [
+        ("compact", 0, false),
+        ("comfortable", 0, false),
+        ("spacious", 8, true),
+    ] {
+        let values = registry::apply(
+            &Values::new(),
+            &Values::from([("appearance.density".into(), json!(density))]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(Window::of(&values).gaps, pixels);
+        for id in ["bottom", "left", "right"] {
+            let p = Panels::of(&values);
+            assert_eq!(p.get(id).unwrap().gap, gap);
+        }
+        assert!(!Panels::of(&values).top.gap);
+        for (window, panel) in [(0, false), (4, true), (16, false)] {
+            let changes = Values::from([
+                ("window.gaps".into(), json!(window)),
+                ("shell.panels.bottom.gap".into(), json!(panel)),
+            ]);
+            let authored = registry::apply(&values, &changes, &[]).unwrap();
+            assert_eq!(authored["window.gaps"], json!(window));
+            assert_eq!(authored["shell.panels.bottom.gap"], json!(panel));
+            assert_eq!(Window::of(&authored).gaps, window);
+            assert_eq!(Panels::of(&authored).bottom.gap, panel);
+            assert_eq!(
+                Panels::of(&authored).bottom.gap_px,
+                if panel {
+                    if window == 0 { 8 } else { window }
+                } else {
+                    0
+                }
+            );
+            let reset = registry::apply(
+                &authored,
+                &Values::new(),
+                &["window.gaps".into(), "shell.panels.bottom.gap".into()],
+            )
+            .unwrap();
+            assert_eq!(reset, values);
+            assert_eq!(Window::of(&reset).gaps, pixels);
+            assert_eq!(Panels::of(&reset).bottom.gap, gap);
+        }
+    }
+    for bad in [json!(-1), json!(501), json!(1.5), json!(true)] {
+        assert!(
+            registry::apply(
+                &Values::new(),
+                &Values::from([("window.gaps".into(), bad)]),
+                &[]
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn an_old_profile_with_every_removed_key_still_decodes_the_fixed_form() {
     let mut values = Values::new();
     for key in registry::theming::REMOVED {
@@ -116,7 +177,11 @@ fn every_key_is_read_by_exactly_one_view() {
             );
             continue;
         }
-        assert_eq!(readers.len(), 1, "{path}: read by {readers:?}");
+        if path == "appearance.density" {
+            assert_eq!(readers, ["Appearance", "Window", "Panels"]);
+        } else {
+            assert_eq!(readers.len(), 1, "{path}: read by {readers:?}");
+        }
         // The companions of a constrained sample are other keys; only the
         // reader of this one, and of those, may decode differently.
         let companions: BTreeSet<&str> = values
