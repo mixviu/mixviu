@@ -19,19 +19,27 @@ fn has_record($records, $path, $kind, $fragment)
 end
 
 $script = realpath("tools/colour_inventory.mix")
--- The scanner spawns rg, which the CBC workers do not have yet. Skip loudly
--- until rg is provisioned there (provision before you require); a missing
--- tool must not read as a scanner failure with an empty message.
-if which("rg") == nil then
-  print("::warning::SKIP colour inventory contract tests: rg is not on PATH")
-  exit(0)
-end
 $temp = run_argv_must(["mktemp", "-d", "/var/tmp/colour-inventory-test.XXXXXXXX"])
 $root = trim($temp)
 try
   for $dir in ["libraries/design/src", "libraries/toolkit/src", "engines/viu/src", "apps/demo", "services/demo"]
     mkdir($root .. "/" .. $dir)
   end
+  run_argv_must(["git", "init", "--quiet", $root])
+  write_file($root .. "/.gitignore", "ignored.rs\n/engines/viu/src/build/\n")
+  mkdir($root .. "/engines/viu/src/.hidden")
+  mkdir($root .. "/engines/viu/src/build")
+  $excluded = ["engines/viu/src/.hidden/colour.rs", "engines/viu/src/.colour.rs", "engines/viu/src/build/colour.rs", "apps/demo/ignored.rs", "services/demo/ignored.rs"]
+  for $path in $excluded
+    write_file($root .. "/" .. $path, "let excluded = Color32::from_rgb(91, 92, 93);\n")
+  end
+  -- rg honours ignore rules even for tracked files. Ordinary untracked
+  -- files, including sample.rs below, must still be scanned.
+  run_argv_must(["git", "-C", $root, "add", "--force", "apps/demo/ignored.rs"])
+  write_file($root .. "/services/demo/binary.dat", string_to_bytes("let binary = Color32::RED;\u{0}"))
+  push($excluded, "services/demo/binary.dat")
+  run_argv_must(["ln", "-s", "ignored.rs", $root .. "/services/demo/linked.rs"])
+  push($excluded, "services/demo/linked.rs")
   copy("libraries/design/src/roles.rs", $root .. "/libraries/design/src/roles.rs")
   copy("libraries/toolkit/src/chrome.rs", $root .. "/libraries/toolkit/src/chrome.rs")
   write_file($root .. "/libraries/design/src/allowed.rs", 'const ALLOWED: Color32 = Color32::from_rgb(19, 29, 39);' .. "\n")
@@ -83,6 +91,9 @@ try
   expect_inventory($r.exit_code == 0, "scan failed: " .. $r.stderr)
   $data = json_parse($r.stdout)
   $records = $data.records
+  for $excluded_path in $excluded
+    expect_inventory(length(filter($records, fn($r) = $r.path == $excluded_path)) == 0, "excluded file scanned: " .. $excluded_path)
+  end
   expect_inventory(has_record($records, $path, "literal", "12, 34, 56"), "multiline RGB missing")
   expect_inventory(has_record($records, $path, "literal", "0x123456"), "Srgba hex missing")
   expect_inventory(has_record($records, $path, "literal", "r: 0.1"), "Srgba struct missing")

@@ -1,21 +1,51 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Static colour map. Only rg is spawned, with argv (never a shell).
+-- Static colour map. Mix walks and matches; git supplies ignore decisions.
 -- Run from the repository root. See --help for output and ratchet options.
 
-fn rg_matches($pattern, $roots)
-  $argv = ["rg", "--json", "--multiline", "--only-matching", "--sort", "path", "--color", "never", "--", $pattern]
+fn scan_paths($roots)
+  $paths = []
   for $root in $roots
-    push($argv, $root)
+    for $path in walk($root, {strict: true})
+      -- Like rg's default traversal: no hidden entries or symlinks.
+      if re_match($path, '(^|/)\.') or stat($path, {follow_symlinks: false}).is_symlink then continue end
+      push($paths, $path)
+    end
   end
-  $r = run_argv($argv, {timeout: 25, max_output: 64000000})
-  if $r.exit_code != 0 and $r.exit_code != 1 then die("rg failed: " .. $r.stderr) end
-  if $r.stdout_truncated or $r.stderr_truncated then die("rg output truncated") end
-  $found = []
-  for $line in lines($r.stdout)
-    $event = json_parse($line)
-    if $event.type == "match" then push($found, $event.data) end
+  -- --no-index also excludes ignored tracked files, as rg does. Outside a
+  -- Git checkout rg does not apply .gitignore; disposable fixtures work too.
+  $ignored = {}
+  if exists(".git") and length($paths) > 0 then
+    $r = run_argv(["git", "check-ignore", "--no-index", "-z", "--stdin"], {stdin: join($paths, "\u{0}") .. "\u{0}", max_output: 64000000})
+    if $r.exit_code != 0 and $r.exit_code != 1 then die("git check-ignore failed: " .. $r.stderr) end
+    if $r.stdout_truncated or $r.stderr_truncated then die("git check-ignore output truncated") end
+    for $path in split($r.stdout, "\u{0}")
+      $ignored[$path] = true
+    end
   end
-  return $found
+  return sort(filter($paths, fn($p) = $ignored[$p] == nil))
+end
+
+-- Codepoint offset of each line's first character; split keeps a CR, so
+-- every line's length plus its newline is exact.
+fn line_starts($source)
+  $starts = [0]
+  $offset = 0
+  for $text in split($source, "\n")
+    $offset = $offset + length($text) + 1
+    push($starts, $offset)
+  end
+  return $starts
+end
+
+-- Index of the last line start at or before $position (binary search).
+fn line_index($starts, $position)
+  $low = 0
+  $high = length($starts) - 1
+  while $low < $high
+    $middle = floor(($low + $high + 1) / 2)
+    if $starts[$middle] <= $position then $low = $middle else $high = $middle - 1 end
+  end
+  return $low
 end
 
 fn family_tags($path, $source)
@@ -162,28 +192,30 @@ $rules = [
   {kind: "visuals-read", pattern: '\b(?:v|visuals|style\.visuals|w)\.[a-z_][a-z0-9_.]*(?:\(\))?'}
 ]
 $records = []
-$cache = {}
 $seen = {}
-for $rule in $rules
-  for $hit in rg_matches($rule.pattern, $roots)
-    $path = $hit.path.text
-    if $cache[$path] == nil then
-      $source = read_file($path)
-      $test_modules = re_find($source, '#\[cfg\(test\)\]\s*(?:#\[[^\]]+\]\s*)*mod\s+[a-zA-Z_]+\s*\{')
-      $test_pos = if length($test_modules) > 0 then $test_modules[0].start else -1 end
-      $test_line = if $test_pos >= 0 then count_of(substr($source, 0, $test_pos), "\n") + 1 else 0 end
-      $colour_get = re_match($source, 'let\s+get\s*=\s*\|[^|]*\|[^;]{0,400}(?:editor_colour|roles|chrome|colour)')
-      $cache[$path] = {source_lines: lines($source), test_line: $test_line, colour_get: $colour_get}
-    end
-    $source_lines = $cache[$path].source_lines
-    $test_line = $cache[$path].test_line
-    for $match in $hit.submatches
-      $value = $match.match.text
-      -- rg offsets are bytes. Decode a UTF-8 prefix through its actual text,
-      -- avoiding byte/codepoint confusion for lines containing non-ASCII.
-      $prefix = bytes_to_string(slice(string_to_bytes($hit.lines.text), 0, $match.start))
-      $line = $hit.line_number + count_of($prefix, "\n")
-      $column = length(after_last($prefix, "\n") ?? $prefix) + 1
+for $path in scan_paths($roots)
+  -- Check NUL bytes before read_file's strict UTF-8 decoding. Binary assets
+  -- are not source, even when an ASCII colour token occurs before the NUL.
+  if contains(read_file_bytes($path), 0) then continue end
+  $source = read_file($path)
+  $test_modules = re_find($source, '#\[cfg\(test\)\]\s*(?:#\[[^\]]+\]\s*)*mod\s+[a-zA-Z_]+\s*\{')
+  $test_pos = if length($test_modules) > 0 then $test_modules[0].start else -1 end
+  $test_line = if $test_pos >= 0 then count_of(substr($source, 0, $test_pos), "\n") + 1 else 0 end
+  -- The bounded closure pattern costs about 1 ms per call whatever the input;
+  -- its literal head is cheap and must match first, so test that alone first.
+  $colour_get = re_match($source, 'let\s+get\s*=\s*\|') and re_match($source, 'let\s+get\s*=\s*\|[^|]*\|[^;]{0,400}(?:editor_colour|roles|chrome|colour)')
+  $source_lines = lines($source)
+  $starts = nil
+  for $rule in $rules
+    -- re_find matches the whole file, including newlines, with codepoint
+    -- offsets. substr is O(offset), so map an offset to line/column through
+    -- a per-file table of line starts, built on the file's first match.
+    for $match in re_find($source, $rule.pattern)
+      $value = $match.match
+      if $starts == nil then $starts = line_starts($source) end
+      $index = line_index($starts, $match.start)
+      $line = $index + 1
+      $column = $match.start - $starts[$index] + 1
       $snippet = $source_lines[$line - 1] ?? ""
       $lead = substr($snippet, 0, $column - 1)
       if re_match(trim($snippet), '^(//|/\*|\*|--|#\s)') or re_match($lead, '(^|\s)//') then continue end
@@ -208,7 +240,7 @@ for $rule in $rules
         -- Generic JSON/property get("text") is not evidence of a colour read.
         -- Retain ambiguous gets separately; accept colour-bound closures and
         -- explicit colour-dictionary receivers as reads.
-        if re_match($value, '^get\s*\(') and not $cache[$path].colour_get and not re_match($lead, '(?:chrome(?:\.palette)?|primitives|non_text|values|colours)\s*\.\s*$') then
+        if re_match($value, '^get\s*\(') and not $colour_get and not re_match($lead, '(?:chrome(?:\.palette)?|primitives|non_text|values|colours)\s*\.\s*$') then
           $kind = "lookup-candidate"
           $resolved = nil
         end
