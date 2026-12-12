@@ -457,7 +457,66 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             pn("padding_left", false, None),
         ]);
     }
+    for port in &mut ports {
+        if port.ty == "number" && is_length_port(port.name) {
+            port.ty = "length";
+        }
+    }
     Some(ports)
+}
+
+/// Scalar geometry ports, in logical pixels. Counts, ratios and times are
+/// deliberately excluded. Keep schema typing and host resolution on this list.
+pub fn is_length_port(name: &str) -> bool {
+    matches!(
+        name,
+        "height"
+            | "width"
+            | "w"
+            | "h"
+            | "padding"
+            | "gap"
+            | "radius"
+            | "size"
+            | "max_width"
+            | "min_width"
+            | "icon_size"
+            | "spacing"
+            | "margin"
+            | "min_height"
+            | "max_height"
+            | "row_height"
+            | "padding_x"
+            | "padding_y"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "margin_x"
+            | "margin_y"
+            | "margin_top"
+            | "margin_right"
+            | "margin_bottom"
+            | "margin_left"
+            | "column_gap"
+            | "row_gap"
+            | "min_column_width"
+            | "outline_width"
+            | "basis"
+            | "reserve_height"
+            | "divider"
+            | "compact_below"
+            | "narrow_below"
+            | "clip_below"
+            | "letter_spacing"
+            | "line_height"
+    )
+}
+
+pub(crate) fn length_token(value: &JsonValue) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| s.strip_prefix("design.").is_some_and(|s| !s.is_empty()))
 }
 
 /// The ports of family `f` for an editor or an agent, or `None` for an
@@ -553,7 +612,10 @@ pub(crate) fn check_port_value(
             ));
         }
     }
-    if k == "letter_spacing" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.) {
+    if k == "letter_spacing"
+        && !length_token(v)
+        && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.)
+    {
         out.push(Diagnostic::error(
             "port-range",
             line,
@@ -809,16 +871,8 @@ fn type_matches(v: &JsonValue, t: &str) -> bool {
     match t {
         "string" => v.is_string(),
         "number" => v.is_number(),
+        "length" => v.as_f64().is_some_and(f64::is_finite) || length_token(v),
         "number|string" => v.is_number() || v.is_string(),
-        "length" => {
-            v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
-                || v.as_str().is_some_and(|s| {
-                    matches!(
-                        s,
-                        "design.bar_inset" | "design.bar_padding_y" | "design.tool_margin"
-                    )
-                })
-        }
         "bool" => v.is_boolean(),
         "list" => v.is_array(),
         "object" => v.is_object(),
