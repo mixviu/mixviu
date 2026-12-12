@@ -208,39 +208,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "temporary fit evidence"]
-    fn day2_fit_probe() {
-        let doc = document();
-        let mut palettes = BTreeMap::new();
-        for scheme in Scheme::REVISION_ONE {
-            for mode in Mode::ALL {
-                let key = format!("{}/{}", scheme.name(), mode.name());
-                let result = crate::palette::desktop_palette(
-                    &doc,
-                    &DesignContext {
-                        scheme,
-                        mode,
-                        style: Some(crate::Style::Adwaita),
-                        ..Default::default()
-                    },
-                    &Default::default(),
-                    &Default::default(),
-                );
-                match result {
-                    Ok(palette) => {
-                        palettes.insert(key, serde_json::to_value(palette).unwrap());
-                    }
-                    Err(error) => println!("PROBE_ERROR {key} {error:?}"),
-                }
-            }
-        }
-        println!(
-            "DAY2_PALETTES {}",
-            serde_json::to_string(&palettes).unwrap()
-        );
-    }
-
-    #[test]
     fn regenerates_all_120_primitives_and_ratchets_exceptions() {
         let doc = document();
         let palette = doc.v1.palette.as_ref().unwrap();

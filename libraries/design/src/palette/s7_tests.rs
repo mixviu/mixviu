@@ -9,6 +9,8 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
         serde_json::from_str(include_str!("../../tests/fixtures/s7-export-before.json")).unwrap();
     let changes: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/s7-export-changes.json")).unwrap();
+    let fitted: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/day2-export-changes.json")).unwrap();
     let document = crate::parse_design_source(
         crate::SourceIdentity::new("embedded"),
         crate::EMBEDDED_DEFAULT_SOURCE,
@@ -30,6 +32,16 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
             )
             .unwrap();
             let after = serde_json::to_value(after).unwrap();
+            // Keep the S7 discovery specimen immutable. The separate day-2
+            // ledger pins only the listed fitted-primitive consequences.
+            let mut after = after;
+            if let Some(entries) = fitted[&key].as_object() {
+                for (pointer, values) in entries {
+                    let actual = after.pointer_mut(pointer).expect("fitted export field");
+                    assert_eq!(*actual, values[1], "{key}{pointer} fitted");
+                    *actual = values[0].clone();
+                }
+            }
             // These exporters still use the same retained COSMIC derivation.
             assert_eq!(before[&key]["toolkit"], after["toolkit"], "{key} GTK/Qt");
             let old = before[&key]["flat"].as_object().unwrap();

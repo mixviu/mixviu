@@ -698,17 +698,6 @@ mod tests {
     include!("s7_visual_tests.rs");
 
     #[test]
-    #[ignore = "temporary fit evidence"]
-    fn day2_look_capture() {
-        for scheme in Scheme::REVISION_ONE {
-            for mode in Mode::ALL {
-                let theme = Theme::for_context(DesignContext { scheme, mode, style: Some(design::Style::Adwaita), ..Default::default() });
-                println!("DAY2_HOUSE {}", serde_json::json!({"key":format!("toolkit/{}/{}",scheme.name(),mode.name()),"colours":visual_colours(&crate::style::visuals(&theme))}));
-            }
-        }
-    }
-
-    #[test]
     fn s7_role_look_equality_preflight() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
@@ -730,7 +719,7 @@ mod tests {
                     .iter()
                     .map(|name| (format!("palette.{name}"), p.get(name).unwrap().to_array()))
                     .collect();
-                compare_house_colours(scheme, mode, &baseline, &palette);
+                compare_house_colours("viu", scheme, mode, &baseline, &palette);
             }
         }
     }

@@ -1,0 +1,394 @@
+{
+  "crimson/light": {
+    "/flat/accent": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/flat/accent_border": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/flat/accent_soft": [
+      "#ECADCFFF",
+      "#EFAED1FF"
+    ],
+    "/flat/accent_text": [
+      "#960C62FF",
+      "#961364FF"
+    ],
+    "/flat/primary_bg": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/flat/row_selected": [
+      "#ECADCFFF",
+      "#EFAED1FF"
+    ],
+    "/toolkit/gtk/accent_bg_color": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/gtk/accent_color": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/active/12": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/active/14": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/active/15": [
+      "#B1307FFF",
+      "#BB3587FF"
+    ],
+    "/toolkit/qt/active/16": [
+      "#FACCE2FF",
+      "#FBCCE2FF"
+    ],
+    "/toolkit/qt/disabled/12": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/disabled/14": [
+      "#A26889FF",
+      "#A56A8BFF"
+    ],
+    "/toolkit/qt/disabled/15": [
+      "#B27B99FF",
+      "#B57D9BFF"
+    ],
+    "/toolkit/qt/disabled/16": [
+      "#FACCE2FF",
+      "#FBCCE2FF"
+    ],
+    "/toolkit/qt/disabled/2": [
+      "#C690ACFF",
+      "#C690ADFF"
+    ],
+    "/toolkit/qt/disabled/5": [
+      "#C691ACFF",
+      "#C691ADFF"
+    ],
+    "/toolkit/qt/inactive/12": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/inactive/14": [
+      "#A10A69FF",
+      "#AE1173FF"
+    ],
+    "/toolkit/qt/inactive/15": [
+      "#B1307FFF",
+      "#BB3587FF"
+    ],
+    "/toolkit/qt/inactive/16": [
+      "#FACCE2FF",
+      "#FBCCE2FF"
+    ]
+  },
+  "forest/light": {
+    "/flat/accent": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/flat/accent_border": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/flat/accent_soft": [
+      "#BBDEC2FF",
+      "#BCDFC3FF"
+    ],
+    "/flat/accent_text": [
+      "#1A6A34FF",
+      "#1D6B36FF"
+    ],
+    "/flat/primary_bg": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/flat/row_selected": [
+      "#BBDEC2FF",
+      "#BCDFC3FF"
+    ],
+    "/toolkit/gtk/accent_bg_color": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/gtk/accent_color": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/active/12": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/active/14": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/active/15": [
+      "#418A58FF",
+      "#448D5AFF"
+    ],
+    "/toolkit/qt/active/16": [
+      "#D8F2DCFF",
+      "#D8F2DDFF"
+    ],
+    "/toolkit/qt/disabled/12": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/disabled/14": [
+      "#72937BFF",
+      "#73947CFF"
+    ],
+    "/toolkit/qt/disabled/15": [
+      "#86A58DFF",
+      "#87A58EFF"
+    ],
+    "/toolkit/qt/disabled/16": [
+      "#D8F2DCFF",
+      "#D8F2DDFF"
+    ],
+    "/toolkit/qt/inactive/12": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/inactive/14": [
+      "#1D7339FF",
+      "#21763CFF"
+    ],
+    "/toolkit/qt/inactive/15": [
+      "#418A58FF",
+      "#448D5AFF"
+    ],
+    "/toolkit/qt/inactive/16": [
+      "#D8F2DCFF",
+      "#D8F2DDFF"
+    ]
+  },
+  "stone/light": {
+    "/flat/menu_highlight_text": [
+      "#0E0602FF",
+      "#0F0501FF"
+    ],
+    "/flat/text": [
+      "#291F18FF",
+      "#2B1F15FF"
+    ],
+    "/flat/text_dim": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/flat/text_faint": [
+      "#766A61FF",
+      "#77695FFF"
+    ],
+    "/toolkit/gtk/card_fg_color": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/gtk/dialog_fg_color": [
+      "#191009FF",
+      "#1A0F06FF"
+    ],
+    "/toolkit/gtk/headerbar_fg_color": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/gtk/popover_fg_color": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/gtk/secondary_sidebar_fg_color": [
+      "#170E07FF",
+      "#180D05FF"
+    ],
+    "/toolkit/gtk/sidebar_fg_color": [
+      "#191009FF",
+      "#1A0F06FF"
+    ],
+    "/toolkit/gtk/thumbnail_fg_color": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/gtk/view_fg_color": [
+      "#191009FF",
+      "#1A0F06FF"
+    ],
+    "/toolkit/gtk/window_fg_color": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/qt/active/0": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/qt/active/11": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/qt/active/19": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/qt/active/20": [
+      "#81746BFF",
+      "#827469FF"
+    ],
+    "/toolkit/qt/active/6": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/qt/active/8": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ],
+    "/toolkit/qt/disabled/0": [
+      "#544941FF",
+      "#55483EFF"
+    ],
+    "/toolkit/qt/disabled/11": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/qt/disabled/19": [
+      "#675B52FF",
+      "#685B50FF"
+    ],
+    "/toolkit/qt/disabled/20": [
+      "#877A71FF",
+      "#887A6FFF"
+    ],
+    "/toolkit/qt/disabled/6": [
+      "#675B52FF",
+      "#685B50FF"
+    ],
+    "/toolkit/qt/disabled/8": [
+      "#675B52FF",
+      "#685B50FF"
+    ],
+    "/toolkit/qt/inactive/0": [
+      "#52463EFF",
+      "#53463CFF"
+    ],
+    "/toolkit/qt/inactive/11": [
+      "#2C221BFF",
+      "#2E2218FF"
+    ],
+    "/toolkit/qt/inactive/19": [
+      "#443932FF",
+      "#45392FFF"
+    ],
+    "/toolkit/qt/inactive/20": [
+      "#81746BFF",
+      "#827469FF"
+    ],
+    "/toolkit/qt/inactive/6": [
+      "#443932FF",
+      "#45392FFF"
+    ],
+    "/toolkit/qt/inactive/8": [
+      "#1B120BFF",
+      "#1D1108FF"
+    ]
+  },
+  "sunset/light": {
+    "/flat/accent": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/flat/accent_border": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/flat/accent_soft": [
+      "#EFBBADFF",
+      "#EDBAADFF"
+    ],
+    "/flat/accent_text": [
+      "#000000FF",
+      "#90351EFF"
+    ],
+    "/flat/primary_bg": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/flat/row_selected": [
+      "#EFBBADFF",
+      "#EDBAADFF"
+    ],
+    "/toolkit/gtk/accent_bg_color": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/gtk/accent_color": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/active/12": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/active/14": [
+      "#000000FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/active/15": [
+      "#2F2826FF",
+      "#B25942FF"
+    ],
+    "/toolkit/qt/active/16": [
+      "#FBD1C7FF",
+      "#FAD1C6FF"
+    ],
+    "/toolkit/qt/active/2": [
+      "#BD8E82FF",
+      "#BC8E82FF"
+    ],
+    "/toolkit/qt/disabled/12": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/disabled/14": [
+      "#796661FF",
+      "#A2766AFF"
+    ],
+    "/toolkit/qt/disabled/15": [
+      "#917A74FF",
+      "#B2867BFF"
+    ],
+    "/toolkit/qt/disabled/16": [
+      "#FBD1C7FF",
+      "#FAD1C6FF"
+    ],
+    "/toolkit/qt/disabled/5": [
+      "#C5968BFF",
+      "#C5978BFF"
+    ],
+    "/toolkit/qt/inactive/12": [
+      "#AD4025FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/inactive/14": [
+      "#000000FF",
+      "#A43D23FF"
+    ],
+    "/toolkit/qt/inactive/15": [
+      "#2F2826FF",
+      "#B25942FF"
+    ],
+    "/toolkit/qt/inactive/16": [
+      "#FBD1C7FF",
+      "#FAD1C6FF"
+    ],
+    "/toolkit/qt/inactive/2": [
+      "#BD8E82FF",
+      "#BC8E82FF"
+    ]
+  }
+}

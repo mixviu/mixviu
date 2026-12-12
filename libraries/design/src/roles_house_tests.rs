@@ -300,6 +300,9 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
 
 #[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
+    let fitted: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/day2-export-changes.json"
+    )).unwrap();
     let doc = crate::parse_design_source(
         SourceIdentity::new("s7-house-equality"),
         crate::EMBEDDED_DEFAULT_SOURCE,
@@ -421,6 +424,20 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                     expected = crate::Colour8::from_hex(new).unwrap().0;
                 }
                 let tolerance = u8::from(role == "selected");
+                let export = match role {
+                    "ink.muted" => "text_dim",
+                    "ink.faint" => "text_faint",
+                    "selected.ink" => "accent_text",
+                    "selected" => "row_selected",
+                    _ => role,
+                };
+                let key = format!("{}/{}", scheme.name(), mode.name());
+                let pointer = format!("/flat/{export}");
+                if let Some(change) = fitted[&key].get(&pointer) {
+                    let old = crate::Colour8::from_hex(change[0].as_str().unwrap()).unwrap().0;
+                    assert!(expected.iter().zip(old).all(|(a,b)| a.abs_diff(b) <= tolerance));
+                    expected = crate::Colour8::from_hex(change[1].as_str().unwrap()).unwrap().0;
+                }
                 if actual
                     .iter()
                     .zip(expected)

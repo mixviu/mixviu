@@ -2,6 +2,29 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[test]
+#[ignore = "temporary fit evidence"]
+fn day2_decor_capture() {
+    let baseline: BTreeMap<_,_> = include_str!("../tests/fixtures/s7-decor-before.csv").lines().map(|line| line.rsplit_once(',').unwrap()).collect();
+    let changes: BTreeMap<_,_> = include_str!("../tests/fixtures/s7-decor-changes.csv").lines().map(|line| line.rsplit_once(',').unwrap()).collect();
+    for scheme in design::Scheme::REVISION_ONE {
+        for mode in design::Mode::ALL {
+            let theme = theme::theme::Theme::for_context(DesignContext {scheme,mode,style:Some(design::Style::Adwaita),..Default::default()});
+            let roles=roles(&theme);
+            for style in ChromeStyle::ALL {
+                let chrome=ChromeTheme::from_read(style,theme.dictionary(),&roles,DecoFontFamily::SystemUi,DecoFontWeight(400),14.0);
+                for (name,colour) in inventory(&chrome) {
+                    let key=format!("{},{},{style:?},{name}",scheme.name(),mode.name());
+                    let [r,g,b,a]=rgba8(colour);
+                    let after=format!("{r:02X}{g:02X}{b:02X}{a:02X}");
+                    let expected=changes.get(key.as_str()).map(|value|value.split_once("->").unwrap().1).unwrap_or(baseline[key.as_str()]);
+                    if expected != after { println!("DAY2_DECOR {key},{expected}->{after}"); }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
     let parse = |text: &str| {
         text.lines()
