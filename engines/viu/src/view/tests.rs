@@ -1150,7 +1150,7 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
 #[test]
 fn topbar_and_panel_upload_equal_physical_line_widths() {
     // Measure coverage perpendicular to isolated straight edges, away from
-    // corners/intersections: bell's baseline (y=17), ethernet's top (y=4).
+    // corners/intersections: bell's baseline (y=17), ethernet's left (x=2).
     // Alpha integration includes antialiasing instead of counting faint pixels.
     let line_width = |image: &egui::ColorImage, edge: f32| -> f32 {
         let size = image.size[0];
@@ -1161,7 +1161,14 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
         // baseline; sample at viewBox x=8 to isolate the straight line.
         let x = if edge == 17.0 { size / 3 } else { size / 2 };
         (y.saturating_sub(radius)..=(y + radius).min(size - 1))
-            .map(|y| f32::from(image.pixels[y * size + x].a()) / 255.0)
+            .map(|coordinate| {
+                let index = if edge == 17.0 {
+                    coordinate * size + x
+                } else {
+                    (size / 2) * size + coordinate
+                };
+                f32::from(image.pixels[index].a()) / 255.0
+            })
             .sum()
     };
     for scale in [1.0, 1.25, 2.5] {
@@ -1225,7 +1232,7 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                     output.textures_delta.clear();
                 }
                 let mut measured = Vec::new();
-                for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 4.0)] {
+                for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 2.0)] {
                     let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
                     assert_eq!(placed.rect.size(), egui::Vec2::splat(side));
                     let crate::images::Asset::Svg(svg) =
@@ -1247,6 +1254,21 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                     println!(
                         "MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}"
                     );
+                    if scale == 2.5 && stroke == 1.5 && side == 24.0 {
+                        let icon = if id == "st_notes_i" {
+                            toolkit::Icon::Bell
+                        } else {
+                            toolkit::Icon::EthernetPort
+                        };
+                        let old = crate::images::Svg {
+                            id: 0,
+                            bytes: toolkit::icons::source(icon, 1.5).into_bytes().into(),
+                            symbolic: true,
+                            catalogue: None,
+                        };
+                        let old = crate::images::rasterise(&old, physical, physical).unwrap();
+                        assert!(line_width(&old, edge) - width > 1.0, "must reject the old size-scaled stroke");
+                    }
                     measured.push(width);
                 }
                 widths.push(measured);
