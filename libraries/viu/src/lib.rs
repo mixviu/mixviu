@@ -61,6 +61,7 @@ mod registry_tests;
 mod sse;
 pub mod svg_image;
 
+pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;
 pub mod runtime;

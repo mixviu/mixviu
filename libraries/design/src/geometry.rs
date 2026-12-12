@@ -393,7 +393,7 @@ mod tests {
         // token of the new scale.
         for (style, resolved) in styles() {
             let preset = match style {
-                Style::Studio | Style::Adwaita => R::Round,
+                Style::Mixviu | Style::Studio | Style::Adwaita => R::Round,
                 Style::Breeze | Style::Pro => R::SlightlyRound,
                 Style::Classic | Style::Plain => R::Square,
             };

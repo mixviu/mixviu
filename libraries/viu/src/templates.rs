@@ -45,6 +45,7 @@ fn nested_list(line: usize) -> Diagnostic {
 }
 
 fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
+    crate::lengths::validate(tree)?;
     let set = BindingSet::from_resolved(tree);
     if tree.templates.is_empty() && !set.bindings.values().any(|binding| binding.reads_item) {
         return Ok(BTreeMap::new());
@@ -119,6 +120,7 @@ fn template_node(
         return Err(nested_list(template.line));
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
+    crate::lengths::defaults().node(id, &mut node.clone())?;
     let port = match node.family.as_str() {
         "text" => Some("text"),
         "image" => Some("src"),

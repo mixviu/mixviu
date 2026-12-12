@@ -1,0 +1,129 @@
+-- The shipped scene catalogue is complete: install.mix copies, into a temp
+-- dir, every file the installed scenes and lib helpers require.
+--
+-- 1. catalogue.mix derives the set (no hand-kept list to drift).
+-- 2. Every require in every installed *.mix resolves inside the install
+--    (static scan: behaviours subscribe to the Bus when loaded, so they are
+--    not run here; the loader checks them when a scene mounts).
+-- 3. Every installed lib file and scene-side module loads with require() in
+--    a fresh mix, from its installed location.
+-- 4. sync.mix's plan repairs an older catalogue (a lib file missing, one
+--    stale) and is empty for a fresh install.
+-- 5. The scan can fail: an install without lib/pipewire.mix is reported.
+-- Standalone, no Bus: mix share/scenes/catalogue-test.mix
+$here = dirname(realpath(script_path()))
+-- The running interpreter (as scenes_io.mix does), so CI checks the tree's mix,
+-- not whatever mix is first on PATH; MIX_TEST_MIX_EXE overrides.
+$mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
+$catalogue = require($here .. "/catalogue.mix")
+
+fn check($ok, $msg)
+  if not $ok then raise("TEST", $msg) end
+end
+
+fn has_file($groups, $dir, $file)
+  for $g in $groups
+    if $g[0] == $dir and contains($g[1], $file) then return true end
+  end
+  return false
+end
+
+-- The require targets in $path that do not exist, resolved the way the
+-- running code resolves them: a bare string against the file's own directory
+-- (Mix resolves a relative require there), $LIB against the catalogue's lib/,
+-- $DIR and $SCENE_DIR against the scene directory. Any other form is
+-- reported, so a new pattern cannot slip past the scan.
+fn missing_requires($root, $path)
+  $out = []
+  $dir = dirname($path)
+  for $line in lines(read_file($path))
+    if starts_with(trim($line), "--") then continue end
+    for $m in re_find($line, "require\\(([^)]*)\\)")
+      $arg = trim($m.groups[0])
+      $target = nil
+      $lit = re_find($arg, "^\"([^\"]+)\"$")
+      $var = re_find($arg, "^\\$(LIB|DIR|SCENE_DIR) \\.\\. \"/([^\"]+)\"$")
+      if len($lit) == 1 then
+        $target = $dir .. "/" .. $lit[0].groups[0]
+      elif len($var) == 1 then
+        $base = $var[0].groups[0] == "LIB" ? $root .. "/lib" : $dir
+        $target = $base .. "/" .. $var[0].groups[1]
+      else
+        push($out, $path .. ": unrecognised require form " .. $m.match)
+        continue
+      end
+      if not is_file($target) then
+        push($out, $path .. ": " .. $m.match .. " -> missing " .. $target)
+      end
+    end
+  end
+  return $out
+end
+
+fn scan($root)
+  $out = []
+  for $g in $catalogue.catalogue_groups($root)
+    for $f in $g[1]
+      $out = concat($out, missing_requires($root, $root .. "/" .. $g[0] .. "/" .. $f))
+    end
+  end
+  return $out
+end
+
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scene-catalogue-test.XXXXXXXX"]))
+try
+  -- 1. The derived set carries the helpers the hand lists missed.
+  $groups = $catalogue.catalogue_groups($here)
+  for $f in ["audio.mix", "pipewire.mix", "popup-menu.mix", "volume-view.mix", "volume-nodes.mix"]
+    check(has_file($groups, "lib", $f), "lib/" .. $f .. " is in the catalogue")
+  end
+  check(has_file($groups, "settings", "state.mix"), "settings/state.mix is in the catalogue")
+  check(has_file($groups, "editor", "lib.mix"), "editor/lib.mix is in the catalogue")
+  check(has_file($groups, "panel", "settings.conf.mix"), "panel/settings.conf.mix is in the catalogue")
+  check(not has_file($groups, "lib", "popup-menu-test.mix"), "lib tests stay out of the catalogue")
+  check(not has_file($groups, "panel", "status-test.mix"), "scene tests stay out of the catalogue")
+  $dirs = map($groups, fn($g) = $g[0])
+  for $d in ["apps", "editor", "panel", "settings", "topbar", "volume"]
+    check(contains($dirs, $d), $d .. " is a catalogue scene")
+  end
+
+  -- 2. Install, then every require resolves inside the install.
+  $cat = $tmp .. "/catalogue"
+  run_argv_must([$mix, $here .. "/install.mix", $cat])
+  for $g in $groups
+    for $f in $g[1]
+      check(is_file($cat .. "/" .. $g[0] .. "/" .. $f), "installed " .. $g[0] .. "/" .. $f)
+    end
+  end
+  $missing = scan($cat)
+  check(len($missing) == 0, "unresolved requires in the install:\n" .. join($missing, "\n"))
+
+  -- 3. Each installed module loads from where it was installed.
+  for $g in $groups
+    $dir = $cat .. "/" .. $g[0]
+    for $f in $g[1]
+      if $g[0] != "lib" and ($f == "scene.mix" or $f == "behaviour.mix" or ends_with($f, ".conf.mix")) then continue end
+      $r = run_argv([$mix, "-c", "$m = require(" .. json_encode($dir .. "/" .. $f) .. ")"],
+        {cwd: $dir, env: {SCENE_DIR: $dir, SCENES_LIB: $cat .. "/lib"}, timeout: 20})
+      check($r.exit_code == 0, "require " .. $g[0] .. "/" .. $f .. " failed: " .. trim($r.stderr))
+    end
+  end
+
+  -- 4. sync.mix's plan: empty for a fresh install, repairs an older one.
+  check(len($catalogue.sync_plan($here, $cat)) == 0, "a fresh install needs no sync")
+  $old = $tmp .. "/old"
+  run_argv_must([$mix, $here .. "/install.mix", $old])
+  remove($old .. "/lib/pipewire.mix")
+  write_file($old .. "/lib/audio.mix", "-- stale\n")
+  $plan = map($catalogue.sync_plan($here, $old), fn($c) = $c[0] .. "/" .. $c[1])
+  check(deep_eq(sort($plan), ["lib/audio.mix", "lib/pipewire.mix"]), "sync plan for an older catalogue: " .. json_encode($plan))
+
+  -- 5. The scan reports a missing helper (the #544 install shape).
+  remove($cat .. "/lib/pipewire.mix")
+  $broken = scan($cat)
+  check(len($broken) == 1 and contains($broken[0], "lib/audio.mix") and contains($broken[0], "pipewire.mix"),
+    "scan reports the missing pipewire.mix: " .. json_encode($broken))
+finally
+  remove_dir($tmp)
+end
+print("catalogue-test: ok")
