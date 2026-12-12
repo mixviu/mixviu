@@ -950,9 +950,10 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
             p.caption_close_text,
         ),
         Caption::Close if hovered => (Some(p.caption_close), p.caption_close_text),
-        _ if pressed => (Some(p.pressed), p.icon),
-        _ if hovered => (Some(p.hover), p.icon),
-        _ => (None, p.icon),
+        // Captions share the menu titles' ink, rather than action-icon ink.
+        _ if pressed => (Some(p.pressed), p.text),
+        _ if hovered => (Some(p.hover), p.text),
+        _ => (None, p.text),
     };
     let painter = ui.painter();
     if let Some(fill) = fill {

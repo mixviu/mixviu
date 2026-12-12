@@ -293,7 +293,10 @@ fn prepare_with(
             source.to_owned(),
             size,
             app.map(str::to_owned),
-            (source.starts_with("icon:") || owned.is_some()).then(|| stroke.to_bits()),
+            (source.starts_with("icon:")
+                || owned.is_some()
+                || path.as_deref().is_some_and(crate::icons::is_svg))
+            .then(|| stroke.to_bits()),
         );
         if (source.starts_with("icon:") || source == "brand:cyclops" || owned.is_some())
             && let Some(asset) = cache.lock().ok().and_then(|mut cache| {
@@ -355,10 +358,21 @@ fn prepare_with(
             let asset = if crate::icons::is_svg(&path) {
                 // Keep bytes and identity alive through layout/page switches.
                 std::fs::read(&path).ok().map(|bytes| {
+                    // Raw catalogue files (including renamed copies) bypass the
+                    // installed alias path. Identify exact shipped artwork,
+                    // then use the same renderer as icon: sources. Never infer
+                    // ownership from a foreign SVG's name or stroke attributes.
+                    let icon = viu::icons::Icon::ALL
+                        .iter()
+                        .copied()
+                        .find(|icon| icon.svg().as_bytes() == bytes);
                     Asset::Svg(Svg {
                         id: next_id(),
-                        bytes: bytes.into(),
-                        symbolic: theme_glyph(&path),
+                        bytes: icon.map_or_else(
+                            || bytes.into(),
+                            |icon| viu::icons::source_at(icon, stroke).into_bytes().into(),
+                        ),
+                        symbolic: icon.is_some() || theme_glyph(&path),
                     })
                 })
             } else {
@@ -581,6 +595,74 @@ mod tests {
         assert_ne!(light, prepare(2.0));
         assert_ne!(light, prepare(1.5));
         assert_eq!(cache.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn panel_status_and_tray_sources_share_stroke_without_changing_foreign_artwork() {
+        let root = tempfile::tempdir().unwrap();
+        let raw = root.path().join("renamed.svg");
+        let foreign = root.path().join("bell.svg");
+        let alias = root
+            .path()
+            .join("icons/mixos/scalable/status/notifications-symbolic.svg");
+        let pixmap = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/icon.png");
+        let bell = viu::icons::Icon::Bell;
+        std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        std::fs::write(&alias, bell.svg()).unwrap();
+        std::fs::write(&raw, bell.svg()).unwrap();
+        let foreign_bytes = bell.svg().replace("<svg", "<!-- foreign artwork -->\n<svg");
+        std::fs::write(&foreign, &foreign_bytes).unwrap();
+
+        let mut document =
+            scene::parse(include_str!("../../../share/scenes/panel/scene.mix")).unwrap();
+        let model = document.model.as_mut().unwrap();
+        model["notes"]["icon"] = serde_json::json!(raw);
+        model["network"]["icon"] = serde_json::json!(alias);
+        model["volume"]["icon"] = serde_json::json!("icon:bell");
+        model["tray_empty"] = false.into();
+        model["tray"] = serde_json::json!([
+            {"id": "raw", "has_icon": true, "icon": raw},
+            {"id": "uri", "has_icon": true, "icon": format!("file://{}", raw.display())},
+            {"id": "alias", "has_icon": true, "icon": alias},
+            {"id": "token", "has_icon": true, "icon": "icon:bell"},
+            {"id": "foreign", "has_icon": true, "icon": foreign},
+            {"id": "pixmap", "has_icon": true, "icon": pixmap}
+        ]);
+        let tree = scene::resolve(&document).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let cache = Mutex::new(AssetCache::new());
+        let mut previous = None;
+        let mut pixmap_id = None;
+        // Include repeated and restored weights to exercise the file cache.
+        for stroke in [toolkit::icons::stroke_width(&toolkit::Theme::embedded()), 1.5, 2.5, 1.5] {
+            let images = prepare_with(&tree, &lists, &cache, stroke, |source, _, _| {
+                Some(PathBuf::from(source))
+            });
+            let mut keys = ["st_notes_i", "st_net_i", "st_vol_i"]
+                .map(|id| key(id, None))
+                .to_vec();
+            keys.extend(["raw", "uri", "alias", "token"].map(|id| {
+                ("tray".into(), id.into(), "tray_icon".into())
+            }));
+            for key in keys {
+                let Asset::Svg(svg) = &images[&key] else { panic!("SVG: {key:?}") };
+                assert!(svg.symbolic, "{key:?}");
+                assert_eq!(svg.bytes.as_ref(), viu::icons::source_at(bell, stroke).as_bytes(), "{key:?}");
+                assert!(rasterise(svg, 24, 24).is_some());
+            }
+            let Asset::Svg(svg) = &images[&key("st_notes_i", None)] else { unreachable!() };
+            if let Some((old_stroke, old_id)) = previous {
+                assert_eq!(svg.id == old_id, stroke == old_stroke);
+            }
+            previous = Some((stroke, svg.id));
+            let Asset::Svg(svg) = &images[&("tray".into(), "foreign".into(), "tray_icon".into())] else { panic!("foreign SVG") };
+            assert_eq!(svg.bytes.as_ref(), foreign_bytes.as_bytes());
+            assert!(!svg.symbolic);
+            let Asset::Raster(raster) = &images[&("tray".into(), "pixmap".into(), "tray_icon".into())] else { panic!("tray pixmap") };
+            let expected = image::open(&pixmap).unwrap().into_rgba8();
+            assert_eq!(raster.rgba.as_ref(), expected.as_raw());
+            assert_eq!(*pixmap_id.get_or_insert(raster.id), raster.id);
+        }
     }
 
     #[test]
