@@ -1219,7 +1219,11 @@ pub fn parse_window_command(
                 .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
             let on = object
                 .get("on")
-                .map(|value| value.as_bool().ok_or_else(|| invalid_argument("on", "bool", "true|false")))
+                .map(|value| {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| invalid_argument("on", "bool", "true|false"))
+                })
                 .transpose()?;
             Ok(WindowCommand::Op(WindowOp::PlacementFlag {
                 id,

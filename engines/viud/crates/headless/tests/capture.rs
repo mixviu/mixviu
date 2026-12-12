@@ -5331,10 +5331,13 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     dialog.solid_buffer(0xff765432);
     dialog.commit(true);
     let dr = bus.window_for("placement-dialog", &mut [&mut a, &mut b, &mut dialog]);
-    bus.call("comp.window.place", place_args(&dr,json!({"x":130,"y":130})));
-    bus.call("comp.window.raise",target(&br));
-    pump_patterns(&mut [&mut a,&mut b,&mut dialog]);
-    assert_eq!(at(170,170,"above-dialog"),vec![0x76,0x54,0x32]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b, &mut dialog]);
+    assert_eq!(at(170, 170, "above-dialog"), vec![0x76, 0x54, 0x32]);
     drop(dialog);
     b.allow_resize();
     bus.call("comp.window.fullscreen", target(&br));
