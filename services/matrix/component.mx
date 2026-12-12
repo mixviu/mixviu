@@ -1,0 +1,2 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+{schema: 1, name: "matrix", component: "matrix", kind: "service", layer: "edge", contract: "public", version: "0.1.0", program: "scripts/matrix.mix"}
