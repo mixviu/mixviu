@@ -133,8 +133,8 @@ fn batch($s, $b, $user, $announce)
       $s.direct = $e.content
       -- A room created locally remains reusable while its account-data PUT
       -- is pending, including across a restart and an older sync response.
-      for $user in keys($s.pending_direct)
-        $s.direct[$user] = unique(concat($s.direct[$user] ?? [], $s.pending_direct[$user]))
+      for $direct_user in keys($s.pending_direct)
+        $s.direct[$direct_user] = unique(concat($s.direct[$direct_user] ?? [], $s.pending_direct[$direct_user]))
       end
     end
   end

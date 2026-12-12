@@ -33,7 +33,7 @@ the direct verbs use the same validation and implementation:
 History returns `{rows, end}` from `/rooms/{id}/messages`, newest first.
 Each row has `ts_utc, node, source, seq, kind, class, ref, data`; it contains
 event references and encryption metadata, never message bodies. History is
-restricted to the broker-stamped local operator path, like `apps.history`.
+restricted to broker-stamped local callers, like `apps.history`.
 `end` is the Matrix pagination cursor; paging beyond one batch is not exposed
 in M2a. `app.describe` also states these limits. Errors return rc 10 with
 `{error_code, message}`; remote error bodies and transport diagnostics are
