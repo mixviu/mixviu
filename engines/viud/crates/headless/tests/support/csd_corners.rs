@@ -161,12 +161,15 @@ fn session_csd_outline_matches_panel_edge_pixels() {
             .spawn()
             .unwrap(),
     );
-    let ready = helper("ready", &bus.root, &["shell"], Some(&bus.url));
-    assert!(
-        ready.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ready.stderr)
-    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let ready = helper("call", &bus.root, &["shell.ping", "{}", "shell"], Some(&bus.url));
+        if serde_json::from_slice::<Value>(&ready.stdout).is_ok_and(|r| r["rc"] == 0) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "panel host did not register");
+        thread::sleep(Duration::from_millis(20));
+    }
     service_request(
         &bus,
         "shell",
