@@ -100,6 +100,113 @@ fn motion_page_resolves_and_renders_from_the_real_mix_model() {
 }
 
 #[test]
+fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
+    let (mut runtime, wakes) = gallery();
+    let actions = call(&mut runtime, &wakes, "gallery.actions", json!({}))
+        .reply
+        .unwrap()
+        .body;
+    for id in [
+        "motion.page.widgets",
+        "motion.page.show",
+        "colours.page.show",
+        "icons.page.show",
+    ] {
+        assert!(
+            actions["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == id)
+        );
+    }
+    let opened = call(
+        &mut runtime,
+        &wakes,
+        "gallery.execute",
+        json!({"id":"icons.page.show"}),
+    );
+    assert_eq!(opened.reply.unwrap().rc, 0);
+    let model = opened.model.unwrap();
+    assert_eq!(model["values"]["motion-pages"], "Icons");
+    assert_eq!(model["icons"]["count"], icons::Icon::ALL.len());
+    let rows = model["icons"]["rows"].as_array().unwrap();
+    let mut names: Vec<_> = icons::Icon::ALL.iter().map(|icon| icon.name()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        names
+    );
+    assert_eq!(
+        model["icons"]["heading"],
+        format!("Icons · {} in the shared catalogue", names.len())
+    );
+    let mut document = scene::parse(include_str!("../../../apps/gallery/scene.mix")).unwrap();
+    document.model = Some(model.clone());
+    let tree = scene::resolve(&document).unwrap();
+    let prepared = viu::templates::validate_templates(&tree).unwrap();
+    for name in &names {
+        let definition =
+            &prepared["icons-grid"].instances[*name]["icons-button"].ports["definition"];
+        assert_eq!(definition["properties"]["icon"], *name);
+        assert_eq!(
+            rows.iter().find(|row| row["name"] == *name).unwrap()["tooltip"],
+            *name
+        );
+        assert_eq!(definition["label"], *name);
+        assert_eq!(definition["properties"]["style"], "icon");
+    }
+    let mut heights = Vec::new();
+    for width in [340., 740.] {
+        let mut view = viu::view::SceneView::with_model(
+            include_str!("../../../apps/gallery/scene.mix"),
+            model.clone(),
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 820.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let mut previous = egui::Rect::NOTHING;
+        let mut lines = 0;
+        for name in &names {
+            let tile = view.geometry[&format!("{name}#icons-tile")];
+            assert!(tile.is_positive(), "missing {name}: {tile:?}");
+            assert!(
+                tile.right() <= width,
+                "tile outside viewport: {name}: {tile:?}"
+            );
+            if tile.top() > previous.top() + 1. {
+                lines += 1;
+            }
+            previous = tile;
+        }
+        assert!(lines > 1, "the catalogue must wrap");
+        heights.push(view.geometry["icons-grid"].height());
+    }
+    assert!(
+        heights[0] > heights[1],
+        "narrow windows need more tile rows: {heights:?}"
+    );
+}
+
+#[test]
 fn colours_page_accepts_resolved_rows_and_renders_swatches() {
     fn swatch(shape: &egui::Shape) -> bool {
         match shape {
