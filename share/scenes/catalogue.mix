@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- One shipped file set for installation and catalogue synchronisation.
+fn shipped_groups()
+  $out = [["lib", ["audio.mix", "data.mix", "hostd.mix", "models.mix", "network.mix", "pipewire.mix", "runtime.mix", "taskbar.mix"]]]
+  for $name in ["panel", "topbar", "workspace-rename", "placement", "toast", "launcher", "calendar", "notes", "network", "volume", "settings", "apps", "editor"]
+    $files = ["scene.mix", "behaviour.mix", "template.conf.mix"]
+    if $name == "panel" then push($files,"settings.conf.mix") end
+    if $name == "editor" then push($files,"lib.mix") end
+    push($out,[$name,$files])
+  end
+  return $out
+end

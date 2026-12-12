@@ -30,20 +30,7 @@ if $dest == "" then
 end
 
 -- The same shipped set install.mix copies.
-$groups = [
-  ["lib", ["audio.mix", "data.mix", "hostd.mix", "models.mix", "network.mix", "pipewire.mix", "runtime.mix", "taskbar.mix"]],
-  ["panel", ["scene.mix", "behaviour.mix", "template.conf.mix", "settings.conf.mix"]],
-  ["topbar", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["workspace-rename", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["toast", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["launcher", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["calendar", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["notes", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["network", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["volume", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["settings", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["editor", ["scene.mix", "behaviour.mix", "template.conf.mix", "lib.mix"]]
-]
+$groups = require($here .. "/catalogue.mix").shipped_groups()
 
 $changed = []
 for $g in $groups

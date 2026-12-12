@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$source=read_file(dirname(realpath($0)).."/behaviour.mix")
+$policy="fn placement_model("..split_once(split_once($source,"fn placement_model(")[1],"-- End pure policy.")[0]
+$case='$calls=[]
+fn rpc($t,$c,$a)
+ global $calls
+ push($calls,{target:$t,command:$c,args:$a})
+ return {ok:true,rc:0,value:{}}
+end
+for $above in [true,false]
+ $calls=[]
+ $r=placement_choose(fn($t,$c,$a)=rpc($t,$c,$a),"comp","scenes","placement",7,$above)
+ if not $r.ok or len($calls)!=2 or $calls[0].command!=($above ? "comp.window.keep_above" : "comp.window.all_workspaces") or not deep_eq($calls[0].args,{id:7}) or $calls[1].command!="scenes.close" then raise("PLACEMENT_TEST","toggle and close") end
+end
+$calls=[]
+$_=placement_choose(fn($t,$c,$a)=rpc($t,$c,$a),"comp","scenes","placement",nil,true)
+if len($calls)!=0 then raise("PLACEMENT_TEST","no unnamed writes") end
+$model=placement_model({keep_above:true,all_workspaces:false})
+if $model.above!="☑ Keep above" or $model.all!="☐ On all workspaces" then raise("PLACEMENT_TEST","check state") end
+print("PASS placement checks, native toggles and close")
+'
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/placement-test.XXXXXXXX"]))
+try
+ write_file($tmp.."/test.mix",$policy..$case)
+ $r=run_argv([env("MIX_TEST_MIX_EXE","/usr/local/bin/mix"),$tmp.."/test.mix"],{timeout:5})
+ print($r.stdout..$r.stderr)
+ if not $r.ok then raise("PLACEMENT_TEST","behaviour failed") end
+finally
+ run_argv_must(["rm","-r",$tmp])
+end

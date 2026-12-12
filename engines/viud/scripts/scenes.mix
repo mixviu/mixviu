@@ -20,6 +20,7 @@ mkdir($ROOT)
 if not stat($ROOT, {follow_symlinks:false}).is_dir then raise("SCENES_FILES", "scene root must be a real directory", {}) end
 if not flock($ROOT .. "/.loader.lock") then raise("SCENES_LOCKED", "another loader owns this scenes directory", {}) end
 $state = $loader.initial($ROOT, $TEMPLATES, $HOST, $ME, $io)
+$placement_pending = nil
 $state.editor_app = env("SCENES_EDITOR_APP", "1") != "0"
 $state.editor_frontend = require("lib/editor_app.mix")
 $state.legacy = env("SCENES_LEGACY_SERVICE", "quoin-panel")
@@ -560,9 +561,32 @@ on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete
 end
 
 on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
+  global $placement_pending
   $state = $loader.request($state, "confirm", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
   if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  $state = panel_progress($state)
+  if $state.rc == 0 and $event.args.name == "placement" and $placement_pending != nil then
+    emit scene-placement placement.open body=json_encode($placement_pending)
+    $placement_pending = nil
+  end
+end
+
+-- Bootstrap the scene on its first compositor request. Once ready it receives
+-- the compositor topic itself; only the startup event needs forwarding.
+on window.placement_requested
+  global $placement_pending
+  if $event.headers.topic != env("COMP_SERVICE", "comp") .. ".window.placement_requested" then return end
+  $a = $event.args ?? {}
+  if type($a.id) != "number" or $a.id < 1 or floor($a.id) != $a.id then return end
+  if $state.scenes.placement.ready == true then return end
+  $placement_pending = $a
+  if $state.scenes.placement == nil then
+    $state = $loader.request($state, "install", {template:"placement",enable:false})
+    if $state.rc != 0 then eprint("placement install: " .. json_encode($state.response)); return end
+  end
+  $state = $loader.request($state, "enable", {name:"placement"})
+  if $state.rc != 0 then eprint("placement enable: " .. json_encode($state.response)) end
   $state = panel_progress($state)
 end
 
@@ -640,6 +664,7 @@ end
 subscribe("noded.props.changed")
 subscribe($HOST .. ".panel.changed")
 subscribe($HOST .. ".scene.changed")
+subscribe(env("COMP_SERVICE", "comp") .. ".window.placement_requested")
 if is_reload_candidate() then
   -- Passive handover preparation: read and validate only — no mounts, no
   -- behaviour starts, no persisted writes, no recovery-record mutation, no

@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- viud requests; this scene decides the menu and invokes the native verbs.
+$LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
+$r = require($LIB .. "/runtime.mix")
+$ctx = $r.scene_context("placement")
+$COMP = env("COMP_SERVICE", "comp")
+$state = {ready:false, id:nil}
+
+-- Pure menu policy and injected RPC keep the behaviour test below five seconds.
+fn placement_model($a)
+  return {above:($a.keep_above == true ? "☑ " : "☐ ") .. "Keep above",
+    all:($a.all_workspaces == true ? "☑ " : "☐ ") .. "On all workspaces"}
+end
+
+fn placement_choose($call, $comp, $loader, $name, $id, $above)
+  if type($id) != "number" or $id < 1 or floor($id) != $id then return {ok:false,rc:10,value:{error_code:"not_open"}} end
+  $result = $call($comp, $above ? "comp.window.keep_above" : "comp.window.all_workspaces", {id:$id})
+  if not $result.ok then return $result end
+  return $call($loader, "scenes.close", {name:$name})
+end
+-- End pure policy.
+
+fn placement_open($a)
+  if type($a.id) != "number" or $a.id < 1 or floor($a.id) != $a.id then return $r.failure("invalid_args", "id must name a window") end
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  $state.id = $a.id
+  $model = $r.publish_model($ctx, placement_model($a))
+  if not $model.ok then return $model end
+  -- The loader currently places edge popups only. Pin to the requested output;
+  -- this top-edge popup starts at its top-left, rather than pretending to use x/y.
+  $args = {name:$ctx.name}
+  if type($a.anchor) == "map" and type($a.anchor.output) == "string" then $args.output = $a.anchor.output end
+  return $r.call($ctx.loader, "scenes.open", $args)
+end
+
+on window.placement_requested
+  if $event.headers.topic != $COMP .. ".window.placement_requested" then return end
+  $out = placement_open($r.event_args($event))
+  if not $out.ok then eprint("placement: " .. json_encode($out.value)) end
+end
+
+-- The loader forwards the first event after starting this behaviour on demand.
+on placement.open
+  $r.respond(placement_open($r.event_args($event)))
+end
+
+on placement.above
+  $r.respond(placement_choose(fn($t,$c,$a)=$r.call($t,$c,$a), $COMP, $ctx.loader, $ctx.name, $state.id, true))
+end
+on placement.all
+  $r.respond(placement_choose(fn($t,$c,$a)=$r.call($t,$c,$a), $COMP, $ctx.loader, $ctx.name, $state.id, false))
+end
+on placement.close
+  $r.respond($r.popup($ctx,"close"))
+end
+on bus.connected
+  if len(keys($event.headers)) != 0 then return end
+  $state.ready = $r.ready($ctx).ok
+end
+subscribe($COMP .. ".window.placement_requested")
+$state.ready = $r.ready($ctx).ok
