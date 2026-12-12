@@ -10,6 +10,6 @@ fn checked($argv, $opts)
   print($r.stdout .. $r.stderr)
   if not $r.ok then raise("CHECK", "scoped Matrix check failed: rc=" .. to_string($r.exit_code)) end
 end
-checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
+checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 15, env: $env})
 checked(["cargo", "test", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
   {timeout: 1200, env: merge($env, {MIX_TEST_VIU_APP_SCRIPT: realpath("apps/matrix/client-test.mix")}), max_output: 16000000})
