@@ -1,4 +1,3 @@
--- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Adapted from pinned preferences::{navigation,nav,pages}; see provenance.md.
@@ -59,15 +58,7 @@ end
 fn described_choices($s,$key)
   if contains(["window.gaps","shell.panels.bottom.gap"],$key) then
     $values=merge(merge($s.values ?? {},$s.inflight_changes ?? {}),$s.queue_changes ?? {})
-    $window=$key=="window.gaps"
-    -- Auto is resolved without this row's override; the density table is native.
-    $auto=viu_settings("gaps",delete($values,$key))
-    $resolved=if $window then to_string($auto.window) elif $auto.panel then "On" else "Off" end
-    $out=[{value:nil,label:"Auto ("..$resolved..")"}]
-    for $value in if $window then [0,4,8,12,16] else [false,true] end
-      push($out,{value:$value,label:if $window then to_string($value) elif $value then "On" else "Off" end})
-    end
-    return $out
+    return $look.gap_choices($values,$key)
   end
   $meta=choice_definition($s,$key);$out=[]
   for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? ($meta.domain ?? {}).enum ?? ($meta.domain ?? {}).names ?? []

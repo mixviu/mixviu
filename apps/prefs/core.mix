@@ -37,6 +37,10 @@ end
 fn key_info($s,$key)
   $found=filter($s.catalog,fn($k)=$k.path==$key)
   if len($found)==0 and $panel.supports($key) then return $panel.definition($key) end
+  if len($found)==0 and contains($look.panel_gap_keys,$key) then
+    $meta=$catalog.definition($s,$key)
+    if $meta.path==$key and $meta.kind=="bool" then return $meta end
+  end
   if len($found)!=1 then raise("KEY","Key is not in the described exact-key catalogue") end
   return $found[0]
 end
@@ -77,8 +81,7 @@ fn admitted($s,$key,$value)
   if $value==nil then push($reset,$key) else $changes[$key]=$value end
   -- The Look row controls the three settings-owned panels in one transaction.
   if $s.nav.page=="appearance" and $key=="shell.panels.bottom.gap" then
-    for $side in ["left","right"]
-      $path="shell.panels."..$side..".gap"
+    for $path in slice($look.panel_gap_keys,1)
       if $value==nil then push($reset,$path) else $changes[$path]=$value end
     end
   end
