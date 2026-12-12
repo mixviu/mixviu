@@ -7,7 +7,7 @@
 
 An acceptance record covers behaviour, appearance, ABP compatibility and live
 Prefs response. Passing one does not substitute for another. Use the pinned
-gold original at `8779f33284b7d3f1178c3d57a699efb9b0867b22` and the exact CBC
+gold original at `8779f33284b7d3f1178c3d57a699efb9b0867b22` and the exact CI
 artifact for the candidate. Record both source revisions and binary hashes.
 Do not use a dirty source checkout as the oracle.
 
@@ -122,7 +122,7 @@ PID stayed unchanged. Compare framing, geometry and typography with gold.
 Also test invalid/refused changes, absent/restarted settings authority and
 recovery, retaining the last accepted look where the gold contract does.
 
-Rust checks/builds run only through CBC. Apply returned formatting/lock
+Rust checks/builds run only through CI. Apply returned formatting/lock
 patches, commit/push, then rerun the exact-source gate with no worker diff.
 Read the saved complete log. A focused widget test is a repair check; it is
 not the final app or full integration gate.
@@ -132,7 +132,7 @@ not the final app or full integration gate.
 Each checkpoint records:
 
 - Branch, tested source SHA, receipt commit, gold revision and binary hashes.
-- CBC job IDs, commands, result and log locations.
+- CI commands and results.
 - Fixture/service revisions and hashes; size, state, theme and scale.
 - Capture filenames, native readback receipts, tool version and diff figures.
 - Whole-image and region metrics with inspected differences listed by region.
@@ -142,10 +142,10 @@ Each checkpoint records:
 - Explicit overall verdict and process-cleanup receipt.
 
 Update `last.md` at the checkpoint. Its final line carries branch, head SHA,
-frame state, Monitor evidence and CBC job IDs. A receipt-only documentation
+frame state, Monitor evidence and CI results. A receipt-only documentation
 commit must identify the exact tested code SHA separately.
 
-Save the exact accepted release executable under `/build/es-artifacts/<sha>/`
+Save the exact accepted release executable with its source SHA
 with its SHA256 and source/profile receipt. Fetch and verify that hash before
 running the final native evidence suite. Debug witnesses do not attest the
 release bytes. `tools/gold_parity_gate.mix` performs the scoped checks and
@@ -167,7 +167,7 @@ below remain historical evidence, not the current verdict.
 Tested code: `bb950a59f82ef5c400fe89eaf1175a42bef6f93c`; pinned gold as
 above. Candidate binary SHA256:
 `2044c741983b90bdc48ae2bc6ce7c07f461f779341a13dd8df9044ef6659ce51`.
-CBC `20261107-012348-cc3a95cf-a1` passed the scoped Viu/viu-engine gate
+CI gate passed the scoped Viu/viu-engine gate
 with no worker diff; the four-engine integration gate was not rerun.
 
 Both captures are 1040×680, scale 1, paused Processes with the same six-row
