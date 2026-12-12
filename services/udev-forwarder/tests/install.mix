@@ -2,7 +2,7 @@
 -- version: 0.1.0
 -- Run with the CBC-built Mix. All writes and pct/chmod commands are lab-only.
 $root = dirname(dirname(dirname(dirname(script_path()))))
-$bin = $root .. "/target/debug/mix"
+$bin = env("MIX_TEST_MIX_EXE", $root .. "/target/debug/mix")
 $here = dirname(script_path())
 $lab = trim(run_argv_must(["mktemp", "-d"]))
 try
