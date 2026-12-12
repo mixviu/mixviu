@@ -172,7 +172,9 @@ impl Authority {
     /// mirror answers from its cache with the same code, so no palette
     /// crosses the wire between them.
     pub fn palette(&mut self, request: &settings::PaletteRequest) -> Result<Value, Value> {
-        self.palette_with(request, settings::resolve::values::palette)
+        self.palette_with(request, |values, source, mode| {
+            settings::resolve::values::palette_with_detail(values, source, mode, request.detail)
+        })
     }
 
     fn palette_with(
@@ -202,7 +204,12 @@ impl Authority {
             if mode.is_some_and(|mode| mode != each) {
                 continue;
             }
-            if !self.palettes.contains_key(each.name()) {
+            let cache_key = if request.detail {
+                format!("detail.{}", each.name())
+            } else {
+                each.name().into()
+            };
+            if !self.palettes.contains_key(&cache_key) {
                 let mut resolved = resolve(
                     &self.accepted.values,
                     &self.accepted.embedded_source,
@@ -214,9 +221,9 @@ impl Authority {
                 })?;
                 // Keep the completed work before the service sends the reply.
                 // Client-side timeouts do not cancel this blocking dispatch.
-                self.palettes.insert(each.name().into(), value);
+                self.palettes.insert(cache_key.clone(), value);
             }
-            palette.insert(each.name().into(), self.palettes[each.name()].clone());
+            palette.insert(each.name().into(), self.palettes[&cache_key].clone());
         }
         Ok(json!({
             "status": "current",
@@ -264,6 +271,107 @@ mod tests {
     };
 
     #[test]
+    fn tint_writes_validate_invalidate_palette_and_reset_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = settings::Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
+        let values = BTreeMap::from([("appearance.scheme".into(), json!("crimson"))]);
+        let (store, accepted) = Store::create(dir.path(), binding.clone(), values).unwrap();
+        let mut authority = Authority::new(store, accepted).unwrap();
+        let request = settings::PaletteRequest {
+            binding: binding.clone(),
+            mode: Some("dark".into()),
+            detail: true,
+        };
+        let before = authority.palette(&request).unwrap()["palette"].clone();
+        let apply = |authority: &mut Authority,
+                     id: &str,
+                     changes: BTreeMap<String, Value>,
+                     reset: Vec<String>| {
+            authority.apply(settings::ApplyRequest {
+                binding: binding.clone(),
+                expected_incarnation: authority.accepted.incarnation.clone(),
+                expected_revision: authority.accepted.revision,
+                operation_id: id.into(),
+                changes,
+                reset,
+                request_digest: None,
+            })
+        };
+        for (index, value) in [json!(-0.001), json!(1.001), json!("0.5"), json!(true)]
+            .into_iter()
+            .enumerate()
+        {
+            for (field, key) in ["appearance.ink_tint", "appearance.border_tint"]
+                .into_iter()
+                .enumerate()
+            {
+                let revision = authority.accepted.revision;
+                assert!(
+                    apply(
+                        &mut authority,
+                        &format!("invalid-tint-{index}-{field}"),
+                        BTreeMap::from([(key.into(), value.clone())]),
+                        vec![]
+                    )
+                    .is_err()
+                );
+                assert_eq!(authority.accepted.revision, revision);
+            }
+        }
+        apply(
+            &mut authority,
+            "live-tint",
+            BTreeMap::from([
+                ("appearance.ink_tint".into(), json!(1)),
+                ("appearance.border_tint".into(), json!(1)),
+            ]),
+            vec![],
+        )
+        .unwrap();
+        let after = authority.palette(&request).unwrap();
+        let detail = &after["palette"]["dark"]["detail"];
+        for role in ["ink", "border.strong"] {
+            assert_ne!(
+                detail["roles"][role]["hex"],
+                before["dark"]["detail"]["roles"][role]["hex"]
+            );
+            let h = detail["roles"][role]["oklch"][2].as_f64().unwrap();
+            assert!((h - 25.0).abs() <= 2.0);
+            let pair = detail["pairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["foreground"] == role && p["background"] == "surface")
+                .unwrap();
+            assert_eq!(pair["pass"], true);
+        }
+        assert_eq!(detail["ink_tint"], 1.0);
+        assert_eq!(detail["border_tint"], 1.0);
+        assert_eq!(detail["roles"]["ink"]["held"], true);
+        assert!(
+            detail["roles"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|r| r["held"] == true)
+        );
+        apply(
+            &mut authority,
+            "reset-tint",
+            BTreeMap::new(),
+            vec![
+                "appearance.ink_tint".into(),
+                "appearance.border_tint".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(authority.palette(&request).unwrap()["palette"], before);
+    }
+
+    #[test]
     fn palette_reuse_is_per_mode_and_cleared_by_a_new_record() {
         let dir = tempfile::tempdir().unwrap();
         let binding = settings::Binding {
@@ -288,6 +396,7 @@ mod tests {
         let mut request = settings::PaletteRequest {
             binding: binding.clone(),
             mode: None,
+            detail: false,
         };
         let before = authority.palette_with(&request, &mut resolve).unwrap();
         assert_eq!(calls.get(), 2, "both modes compiled once");
@@ -341,6 +450,7 @@ mod tests {
         let request = settings::PaletteRequest {
             binding,
             mode: Some("dark".into()),
+            detail: false,
         };
         assert!(
             authority
@@ -377,6 +487,7 @@ mod tests {
         let request = settings::PaletteRequest {
             binding,
             mode: Some("dark".into()),
+            detail: false,
         };
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();

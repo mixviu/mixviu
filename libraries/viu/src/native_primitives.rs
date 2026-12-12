@@ -7,6 +7,25 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Read-only catalogue names, in catalogue order. Composition and sorting
+/// belong to the Mix caller; there is no gallery-specific native policy.
+pub(crate) fn icon_names() -> mix::evaluator::ExtFn {
+    mix::sync_ext(|args| {
+        if !args.is_empty() {
+            return Err(MixError::RuntimeError {
+                msg: "viu_icons expects no arguments".into(),
+                span: None,
+            });
+        }
+        Ok(Value::list(
+            icons::Icon::ALL
+                .iter()
+                .map(|icon| Value::String(icon.name().into()))
+                .collect(),
+        ))
+    })
+}
+
 /// Numeric metadata for flat JSON envelopes. Mix owns validation and policy;
 /// this keeps serde's integer/float distinction and full decimal precision
 /// alongside the evaluator's ordinary f64 values.

@@ -59,6 +59,10 @@ pub struct CompactSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompactEffective {
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     pub scheme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -146,6 +150,8 @@ pub fn encode(snapshot: &Snapshot) -> Result<CompactSnapshot, serde_json::Error>
         effective.insert(
             context.clone(),
             CompactEffective {
+                ink_tint: e.ink_tint,
+                border_tint: e.border_tint,
                 scheme: e.scheme.clone(),
                 style: e.style.clone(),
                 mode: e.mode.clone(),
@@ -202,6 +208,8 @@ impl CompactSnapshot {
             effective.insert(
                 context,
                 Effective {
+                    ink_tint: e.ink_tint,
+                    border_tint: e.border_tint,
                     scheme: e.scheme,
                     style: e.style,
                     mode: e.mode,
@@ -388,11 +396,9 @@ mod tests {
     #[test]
     fn with_no_design_shared_the_overhead_stays_bounded() {
         let mut desktop = Desktop::default();
-        let schemes = [
-            "ocean", "crimson", "stone", "forest", "sunset", "mono", "pro", "studio", "classic",
-            "breeze", "adwaita",
-        ];
-        for i in 0..16 {
+        let schemes = ["ocean", "crimson", "stone", "forest", "sunset", "mono"];
+        // Eleven distinct app contexts plus the desktop's Mono dark context.
+        for i in 0..11 {
             desktop.apps.insert(
                 format!("app{i:02}"),
                 crate::AppOverride {
@@ -406,7 +412,7 @@ mod tests {
         let compact = encode(&full).unwrap();
         let full_len = serde_json::to_vec(&full).unwrap().len();
         let compact_len = serde_json::to_vec(&compact).unwrap().len();
-        assert!(compact.designs.len() >= 17, "{}", compact.designs.len());
+        assert_eq!(compact.designs.len(), 12);
         assert!(
             compact_len <= full_len + MAX_OVERHEAD_BYTES,
             "{compact_len} vs {full_len}"

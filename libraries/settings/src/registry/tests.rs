@@ -320,7 +320,7 @@ fn the_counts_match_the_design() {
     let expected = BTreeMap::from([
         ("accessibility", (16, 0)),
         ("agent_seat", (3, 0)),
-        ("appearance", (16, 0)),
+        ("appearance", (18, 0)),
         ("apps", (4, 0)),
         ("apps_default+", (8, 0)),
         ("ced", (4, 0)),
@@ -351,10 +351,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 167);
+    assert_eq!(desktop.len(), 169);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 152);
-    assert_eq!(keys().len(), 206);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
+    assert_eq!(keys().len(), 208);
 }
 
 #[test]
@@ -880,7 +880,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 16);
+    assert_eq!(paths.len(), 18);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);

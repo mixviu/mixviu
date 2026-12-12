@@ -116,11 +116,19 @@ fn compile_selected_using(
     }
 
     let axes = claimed_axes(&document.v1.resolution_order);
-    let reachable = if all_contexts {
+    let mut reachable = if all_contexts {
         reachable_contexts(context.clone(), &axes, &document.v1)
     } else {
         vec![context.clone()]
     };
+    // Internal derivation contexts remain callable without being offered as
+    // a current colour family. A requested context must produce an artifact.
+    if !reachable
+        .iter()
+        .any(|point| same_claimed_context(point, &context, &axes))
+    {
+        reachable.push(context.clone());
+    }
     let reachable_count = reachable.len();
     let mut requested_candidate = None;
     let mut contextual_diagnostics = Vec::new();
@@ -135,6 +143,7 @@ fn compile_selected_using(
             DesignContext {
                 accent: crate::AccentChoice::Auto,
                 tints: crate::Tints::default(),
+                role_tints: crate::role_tint::Controls::ZERO,
                 ..reachable
             }
         };
@@ -208,7 +217,7 @@ mod context_validation_tests {
             .find(|m| {
                 m.when
                     .get(&ModifierAxis::Scheme)
-                    .is_some_and(|v| v == "studio")
+                    .is_some_and(|v| v == "crimson")
                     && m.when
                         .get(&ModifierAxis::Mode)
                         .is_some_and(|v| v == "light")
@@ -236,7 +245,7 @@ mod context_validation_tests {
                 compile_design_context(
                     &document,
                     DesignContext {
-                        scheme: crate::Scheme::Studio,
+                        scheme: crate::Scheme::Crimson,
                         mode: Mode::Light,
                         ..Default::default()
                     }
@@ -318,65 +327,6 @@ fn compile_flat_source_at(
     let mut completed_source = flattened.source.clone();
     let mut authored_colors = flattened.authored_colours();
     authored_colors.extend(flattened.runtime_colours.iter().cloned());
-    let mut palette_origins = BTreeMap::new();
-    let mut palette_pair_origins = BTreeMap::new();
-    // Only absent, post-freeze scheme bindings take the compatibility
-    // palette. An authored binding keeps its own source colours.
-    if completed_source
-        .families
-        .style
-        .as_ref()
-        .is_none_or(|family| !family.schemes.contains_key(context.scheme.name()))
-    {
-        for (version, entries) in &crate::compat::table().versions {
-            if let Some(crate::compat::Scheme::Palette(palette)) =
-                entries.schemes.get(context.scheme.name())
-            {
-                if let Some(pairs) = palette.pairs.get(context.mode.name()) {
-                    completed_source.semantics.pairs.extend(pairs.clone());
-                    for name in pairs.keys() {
-                        palette_pair_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.pairs.{}.{name}",
-                                    context.scheme.name(),
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-                if let Some(colors) = palette.chrome.get(context.mode.name()) {
-                    let mut colors = colors.clone();
-                    if let Some(primitives) = palette.primitives.get(context.mode.name()) {
-                        colors.extend(primitives.clone());
-                    }
-                    completed_source.primitives.colors.extend(colors.clone());
-                    authored_colors.extend(colors.keys().cloned());
-                    for name in colors.keys() {
-                        palette_origins.insert(
-                            name.clone(),
-                            (
-                                version.clone(),
-                                format!(
-                                    "compat.{version}.schemes.{}.{}.{}.{name}",
-                                    context.scheme.name(),
-                                    if name.starts_with("chrome.") {
-                                        "chrome"
-                                    } else {
-                                        "primitives"
-                                    },
-                                    context.mode.name()
-                                ),
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-    }
     // The colour axes: the derived scheme's roles, or an authored scheme's
     // chosen semantic accent, as authored primitives.
     let mut derived_origins = crate::seeds::complete_source(
@@ -448,15 +398,6 @@ fn compile_flat_source_at(
 
     let terminal_name = format!("{}.{}", context.scheme.name(), context.mode.name());
     let mut defaulted = crate::family::style::default_provenance(source, crate::compat::table());
-    for (name, (version, _)) in &palette_origins {
-        defaulted.insert(
-            format!("design.v1.primitives.colors.{name}"),
-            version.clone(),
-        );
-    }
-    for (name, (version, _)) in &palette_pair_origins {
-        defaulted.insert(format!("design.v1.semantics.pairs.{name}"), version.clone());
-    }
     let terminal = source
         .families
         .terminal
@@ -477,6 +418,7 @@ fn compile_flat_source_at(
         });
     let compatibility_diagnostics = crate::compat::diagnostics(&defaulted);
 
+    let role_tint = crate::role_tint::Recipe::for_context(source, &context, &colours.value);
     let mapping =
         match crate::mapping::compile_button_mapping_artifacts(source, &colours.value, context) {
             Ok(success) => success,
@@ -491,25 +433,11 @@ fn compile_flat_source_at(
         };
 
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
-    for (name, (_, rule)) in palette_origins {
-        provenance.insert(
-            DesignValueId::ColourPrimitive(name),
-            authored(rule, Vec::new()),
-        );
-    }
     for (name, rule) in derived_origins {
         provenance.insert(
             DesignValueId::ColourPrimitive(name),
             authored(rule, Vec::new()),
         );
-    }
-    for (name, (_, rule)) in palette_pair_origins {
-        let id = DesignValueId::ColourPair(name);
-        if let Some(mut entry) = provenance.value(&id).cloned() {
-            entry.applied_rule = rule.clone();
-            entry.value_origin_rule = rule;
-            provenance.insert(id, entry);
-        }
     }
     provenance.extend(mapping.value.provenance.clone());
     let mut diagnostics = colours.diagnostics;
@@ -523,6 +451,7 @@ fn compile_flat_source_at(
                 button: mapping.value.table,
             },
             ResolvedDictionary {
+                role_tint,
                 defaulted,
                 terminal,
                 colours: colours.value,
@@ -677,7 +606,7 @@ fn validate_modifiers(source: &DesignV1Source) -> Vec<DesignDiagnostic> {
             }
             validate_modifier_value(axis, value, &selector_path, &mut diagnostics);
         }
-        if !selectors.insert(block.when.clone()) {
+        if !selectors.insert((block.palette_generated, block.when.clone())) {
             diagnostics.push(DesignDiagnostic::error(
                 "modifier-block-duplicate",
                 format!("{path}.when"),
@@ -822,7 +751,9 @@ fn validate_modifier_conflicts(source: &DesignV1Source, diagnostics: &mut Vec<De
         };
         let left_paths = modifier_token_paths(left);
         for (right_index, right) in source.modifiers.iter().enumerate().skip(left_index + 1) {
-            if selectable_modifier_specificity(right, &source.resolution_order) != Some(left_key)
+            if left.palette_generated != right.palette_generated
+                || selectable_modifier_specificity(right, &source.resolution_order)
+                    != Some(left_key)
                 || !modifiers_are_compatible(left, right)
             {
                 continue;
@@ -1260,6 +1191,7 @@ fn flatten_source(source: &DesignV1Source, context: DesignContext) -> FlattenedS
         .collect::<Vec<_>>();
     selected_blocks.sort_by_key(|(index, block)| {
         (
+            !block.palette_generated,
             modifier_specificity(block, &source.resolution_order)
                 .expect("validated modifier selectors have a specificity key"),
             *index,
@@ -1810,6 +1742,7 @@ mod tests {
 
     fn block(axis: ModifierAxis, value: &str) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: [(axis, value.into())].into_iter().collect(),
             primitives: PrimitiveSource::default(),
             semantics: SemanticSource::default(),
@@ -1829,6 +1762,7 @@ mod tests {
             app: None,
             accent: crate::AccentChoice::Auto,
             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
         };
         let flattened = flatten_source(&document.v1, context.clone());
         let colours = compile_colour_tokens(&flattened.source, context.clone())
@@ -1919,6 +1853,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let flattened = flatten_source(&document.v1, context.clone());
                 let result = compile_flat_source(&document.identity, &flattened, context);
@@ -2189,6 +2124,7 @@ mod tests {
 
     fn compound_block(when: &[(ModifierAxis, &str)]) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: when
                 .iter()
                 .map(|(axis, value)| (*axis, (*value).into()))
@@ -3449,6 +3385,7 @@ mod tests {
                         app: None,
                         accent: crate::AccentChoice::Auto,
                         tints: crate::Tints::default(),
+                        role_tints: crate::role_tint::Controls::ZERO,
                     };
                     for axis in [
                         ModifierAxis::Scheme,
@@ -3600,6 +3537,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 },
             );
             let DesignCompileResult::Success(success) = result else {
@@ -3669,6 +3607,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let original_result = compile_design(&original, context.clone());
                 let reordered_result = compile_design(&reordered, context);
@@ -3953,6 +3892,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let result = compile_design(&document, context);
                 let DesignCompileResult::Success(success) = result else {

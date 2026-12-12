@@ -1,0 +1,18 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+on job.run
+  try
+    $body=$event.args
+    send "settingsd" "settings.palette" body=$body timeout=10
+    -- Follow the same single wrong-target correction as Prefs. Do not
+    -- guess another instance or profile, and never turn it into a write.
+    if $rc!=0 and type($reply)=="map" and $reply.status=="wrong_target" and type($reply.binding)=="map" and $reply.binding.profile=="default" then
+      $body.binding=$reply.binding
+      send "settingsd" "settings.palette" body=$body timeout=10
+    end
+    reply(if $rc==0 then 0 else 10 end,json_encode($reply ?? {rc:$rc,message:"settings.palette rc "..to_string($rc)..": "..to_string($result)}))
+  catch $message
+    reply(20,json_encode({message:$message}))
+  end
+end

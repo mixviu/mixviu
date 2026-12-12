@@ -26,9 +26,9 @@ $POPUPS = {launcher: env("PANEL_LAUNCHER_SCENE", "launcher"),
   calendar: env("PANEL_CALENDAR_SCENE", "calendar"), notes: env("PANEL_NOTES_SCENE", "notes"),
   network: env("PANEL_NETWORK_SCENE", "network"), volume: env("PANEL_VOLUME_SCENE", "volume"),
   settings: env("PANEL_SETTINGS_SCENE", "quoin-settings"),
-  apps_panel: env("PANEL_APPS_SCENE", "quoin-apps")}
+  apps_panel: env("PANEL_LAUNCHER_SCENE", "launcher")}
 $POPUP_TEMPLATES = {launcher: "launcher", calendar: "calendar", notes: "notes",
-  network: "network", volume: "volume", settings: "settings", apps_panel: "apps"}
+  network: "network", volume: "volume", settings: "settings", apps_panel: "launcher"}
 
 -- The panel's own settings, beside its scene (SCENE_DIR, the user copy on a
 -- live desktop), canonicalised because inotify reports canonical paths.
@@ -403,6 +403,10 @@ fn apply_scenes($inventory)
     for each $key, $scene in $POPUPS
       if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
     end
+    if type($row) == "map" and $row.name == $POPUPS.apps_panel and $row.open == true and $row.ready == true and ($state.craft_pending ?? false) then
+      $tab = $r.call("scene-" .. $POPUPS.apps_panel, "launcher.tab", {tab: "craft"})
+      if $tab.ok then $state.craft_pending = false end
+    end
   end
   $state.open = $open
   return true
@@ -707,7 +711,11 @@ fn toggle_popup($key, $event)
   $args = {name: $POPUPS[$key]}
   $output = $r.event_args($event).output
   if $output != nil then $args.output = $output end
-  $out = $r.call($ctx.loader, "scenes.toggle", $args)
+  -- The grid opens Craft even when Applications is already showing another
+  -- tab. Both launcher logos retain the last tab through the usual toggle.
+  $command = $key == "apps_panel" ? "scenes.open" : "scenes.toggle"
+  $state.craft_pending = $key == "apps_panel"
+  $out = $r.call($ctx.loader, $command, $args)
   -- A shipped popup that was never installed (a desktop set up before it
   -- shipped) is installed and enabled on its first click. A disabled one
   -- (SCENES_DISABLED) stays off: that was the user's choice. Output/transport
@@ -717,7 +725,17 @@ fn toggle_popup($key, $event)
     $add = $r.call($ctx.loader, "scenes.install", {template: $POPUP_TEMPLATES[$key], name: $POPUPS[$key], enable: true})
     -- Two quick clicks both install; the second finds it there (COLLISION).
     if not $add.ok and loader_error($add) != "SCENES_COLLISION" then return $add end
-    $out = $r.call($ctx.loader, "scenes.toggle", $args)
+    $out = $r.call($ctx.loader, $command, $args)
+  end
+  if $out.ok and $key == "apps_panel" then
+    $tab = $r.call("scene-" .. $POPUPS[$key], "launcher.tab", {tab: "craft"})
+    if $tab.ok then
+      $state.craft_pending = false
+    elif not ($tab.absent ?? false) then
+      return $tab
+    end
+    -- A first install may still be starting its citizen. scenes.changed
+    -- retries the tab once it reports ready; no timer or Bus polling.
   end
   if $out.ok and type($out.value) == "map" then
     -- The loader keeps one popup open at a time.

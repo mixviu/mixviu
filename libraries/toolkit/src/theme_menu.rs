@@ -329,13 +329,6 @@ mod tests {
                 Some("Sunset"),
                 Some("Mono"),
                 None,
-                Some("Pro"),
-                Some("Studio"),
-                Some("Classic"),
-                Some("Breeze"),
-                Some("Adwaita"),
-                Some("MixViu"),
-                None,
                 Some("Session theme"),
                 None,
                 Some("Light"),
@@ -535,16 +528,19 @@ mod tests {
         let strings = Strings::new("menu-view = View\n");
         let app = App {
             choice: Choice {
-                scheme: Some(Scheme::Pro),
+                scheme: Some(Scheme::Mono),
                 mode: Some(Mode::Light),
                 ..Choice::default()
             },
         };
         let described = r.describe(&app, &strings);
-        let pro = described.iter().find(|d| d.id == "view.theme.pro").unwrap();
+        let pro = described
+            .iter()
+            .find(|d| d.id == "view.theme.mono")
+            .unwrap();
         assert_eq!(
             (pro.label.as_str(), pro.checked, pro.menu.as_deref()),
-            ("Pro", Some(true), Some("View"))
+            ("Mono", Some(true), Some("View"))
         );
         assert_eq!(
             described
@@ -559,7 +555,7 @@ mod tests {
             .iter()
             .map(|c| c.id)
             .collect();
-        assert_eq!(found, ["view.theme.studio", "view.style.studio"]);
+        assert_eq!(found, ["view.style.studio"]);
         let model = r.model(&egui::Context::default(), &app, &strings);
         let results = crate::menu::matching(&model, "forest");
         assert_eq!(results[0].label, "View › Theme › Forest");

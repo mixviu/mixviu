@@ -163,3 +163,57 @@ gallery.widget.toolbar.activate {value:"save"}; disabled Trash refuses.
 Native subwidget IDs include toolbar.copy, toolbar.save and toolbar.trash.
 gallery.describe includes the complete icon name catalogue. The gallery uses
 icons on buttons, menu choices, context actions and virtual list/table/tree rows.
+
+## Colours
+
+The visible Colours tab reads `settings.palette` with `detail:true`. Open it
+through `gallery.execute {id:"colours.page.show"}` or the page tabs. Each
+canonical role has a swatch, hex, OKLCH L/C/H, alpha, origin and pair badges.
+Exact RGBA duplicates appear together with an Identical label. FAIL badges
+retain the declared floor; the page never repairs a value.
+The role list expands at its measured row heights inside the gallery's page
+scroll. It must use `scroll:false`: a second scroll area caps the list at
+280 logical pixels in the app renderer and leaves the rest of the page empty.
+
+The design pair matrix ratchets the known default misses in
+`libraries/design/tests/fixtures/colour-pair-misses.json`. Each entry records
+the context, roles, measured value, floor and S7 reason. New misses, changed
+values or floors, and entries whose pair now passes fail the test. Remove
+fixed entries from the baseline; the page always shows the real pair result.
+
+The existing `viu.theme.changed` event stores the effective theme and requests
+one fresh detail read while Colours is visible. Changes during a read are
+coalesced; stale replies are discarded. Local Light/Dark/Follow session choices
+use the same path. Reads run in a native job, keeping the controller responsive.
+Two unit sliders write `appearance.ink_tint` and `appearance.border_tint`
+through settingsd. Zero retains today's look; one requests the recipe's
+maximum chroma at the base hue. Reset removes both explicit keys. A fixed
+100 ms window coalesces continuous drags, with one write in flight and the
+latest queued value retained per control. Each native job reads the current
+identity then calls `settings.apply`; uncertain writes are shown and never
+automatically retried. There is no palette polling. Errors stay visible.
+
+`HELD` badges identify roles whose requested tint needed a lightness move or
+less chroma to satisfy contrast/gamut limits. Pair badges keep their real
+floors. Mono stays achromatic.
+
+`mix apps/gallery/colours-test.mix` checks grouping, values, failed badges,
+event state, Follow mode, stale replies and empty/error replies without a live
+settings service. The same test runs with host bindings under lib-viu app_mix.
+`mix apps/gallery/tint-test.mix` checks drag coalescing, edits during writes,
+reset ordering, refusal, uncertain outcomes and held badges without sleeps.
+The app renderer test uses a 33-row crimson specimen and every current role
+through the real Mix row projection. It checks mixed row heights, increasing
+row tops, contained text and fully painted headings, names, LCH values and
+badges while scrolling.
+The furniture renderer separately checks the final role after page scrolling.
+
+### Icons
+
+The fourth page reads `viu_icons()` from the host: the names in the shared
+`icons::Icon::ALL` catalogue. Mix sorts the names and computes the heading
+count; every wrapping tile uses its exact catalogue name as its tooltip.
+The native IconButton uses `design.icon_button` and normal ink; tile gaps use
+`design.space_md`. Widgets, Motion, Colours and Icons share the root inset
+`design.space_lg` on both axes. Open it with `icons.page.show` through
+`gallery.execute`, or select the Icons tab.

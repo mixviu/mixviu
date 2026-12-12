@@ -107,6 +107,7 @@ pub(crate) fn validate_crosswalk_shape(
             app: None,
             accent: crate::AccentChoice::Auto,
             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
         }),
         _ if document.legacy.scheme.is_some() && document.legacy.mode.is_some() => {
             diagnostics.push(DesignDiagnostic::error(
@@ -499,6 +500,7 @@ mod tests {
 
     fn modifier(axis: ModifierAxis, value: &str, colour: OklchSource) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: [(axis, value.to_owned())].into_iter().collect(),
             primitives: PrimitiveSource {
                 colors: [("status.success".to_owned(), colour)]

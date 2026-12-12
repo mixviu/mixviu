@@ -2,6 +2,9 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub(crate) fn no_tint(value: &f64) -> bool {
+    *value == 0.0
+}
 
 /// JSON/Mix integers must retain precision beyond 2^53. Numeric input refused.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,6 +60,10 @@ impl Binding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
+    #[serde(default, skip_serializing_if = "no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "no_tint")]
+    pub border_tint: f64,
     pub scheme: String,
     /// None takes the scheme's own style; Some names one of the four.
     ///
@@ -127,6 +134,8 @@ pub const ICON_STROKE_STEP: f64 = 0.25;
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            ink_tint: 0.0,
+            border_tint: 0.0,
             scheme: "studio".into(),
             style: None,
             mode: "dark".into(),
@@ -305,6 +314,9 @@ pub struct PaletteRequest {
     pub binding: Binding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Include canonical role values, pair checks and exact duplicates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -347,6 +359,10 @@ pub struct Receipt {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Effective {
+    #[serde(default, skip_serializing_if = "no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "no_tint")]
+    pub border_tint: f64,
     pub scheme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,

@@ -144,7 +144,7 @@ pub fn panel_palette_preview(
 }
 
 /// What one surface draws: an accepted revision and its prepared rows.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Content {
     pub tree: ResolvedScene,
     pub lists: crate::templates::PreparedLists,
@@ -397,6 +397,7 @@ fn embedded(dialog: bool) -> Arc<Theme> {
 pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
+    authored: Arc<Content>,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -405,8 +406,9 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
-    /// Uploaded icons by (asset, pixel width, pixel height).
-    textures: BTreeMap<(u64, u32, u32), egui::TextureHandle>,
+    /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
+    /// Catalogue sizes use the shared bounded half-point buckets.
+    textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
     /// The latest pass's layout, as drawn.
     layout: SceneLayout,
     /// Each scrolling list's offset (points from its top).
@@ -421,7 +423,7 @@ pub struct SceneUi {
 
 impl SceneUi {
     pub fn new(content: Arc<Content>) -> SceneUi {
-        SceneUi {
+        let mut ui = SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
             images: crate::images::prepare(
@@ -429,6 +431,7 @@ impl SceneUi {
                 &content.lists,
                 toolkit::icons::DEFAULT_STROKE,
             ),
+            authored: content.clone(),
             content,
             look: None,
             fallback_theme: None,
@@ -439,7 +442,9 @@ impl SceneUi {
             scroll: BTreeMap::new(),
             installed: None,
             focused: None,
-        }
+        };
+        ui.resolve_lengths();
+        ui
     }
 
     #[cfg(test)]
@@ -452,6 +457,7 @@ impl SceneUi {
     pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
         let mut ui = Self::new(content);
         ui.fallback_theme = Some(theme);
+        ui.resolve_lengths();
         ui
     }
 
@@ -481,6 +487,8 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
+        self.look = Some(look.clone());
+        self.resolve_lengths();
         // Theme precedence can change while stroke and scene content stay fixed.
         {
             self.images = crate::images::prepare(
@@ -496,10 +504,41 @@ impl SceneUi {
                     crate::images::Asset::Raster(raster) => raster.id,
                 })
                 .collect();
-            self.textures.retain(|(id, _, _), _| live.contains(id));
+            self.textures.retain(|(id, ..), _| live.contains(id));
         }
-        self.look = Some(look);
         self.installed = None;
+    }
+
+    fn resolve_lengths(&mut self) {
+        let style = self
+            .look
+            .as_ref()
+            .map_or_else(|| self.theme().style(), |look| look.length_style);
+        let lengths = viu::lengths::Lengths::new(&style);
+        let mut content = (*self.authored).clone();
+        let result = lengths.scene(&mut content.tree).and_then(|()| {
+            for list in content.lists.values_mut() {
+                for nodes in list.instances.values_mut() {
+                    for (id, node) in nodes {
+                        lengths.node(id, node)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                if self.content.as_ref() != &content {
+                    self.content = Arc::new(content);
+                }
+                self.images = crate::images::prepare(
+                    &self.content.tree,
+                    &self.content.lists,
+                    toolkit::icons::stroke_width(&self.theme()),
+                );
+            }
+            Err(error) => tracing::error!(?error, "scene length validation failed"),
+        }
     }
 
     /// The text metrics layout and paint use: the design's ui and mono roles
@@ -651,7 +690,8 @@ impl SceneUi {
                 if self.content.dialog != content.dialog {
                     self.installed = None;
                 }
-                self.content = content;
+                self.authored = content;
+                self.resolve_lengths();
             }
             SceneMessage::Appearance(look) => self.apply_appearance(look),
             SceneMessage::Input(_, key, value) => {

@@ -182,6 +182,8 @@ fn font_key(record: &ReadType) -> impl PartialEq + '_ {
 }
 fn view(effective: &Effective) -> &DesignReadProjection {
     let Effective {
+        ink_tint: _,
+        border_tint: _,
         scheme: _,
         style: _,
         mode: _,
@@ -281,6 +283,8 @@ fn compare(old: &Effective, new: &Effective) -> ChangePlan {
         || band_actions_align
         || menus;
     let paint = band_actions_place
+        || old.ink_tint != new.ink_tint
+        || old.border_tint != new.border_tint
         || band_actions_align
         || band_title_align
         || window_style

@@ -51,7 +51,7 @@ fn described_terminal_focus_defaults_match_the_profile() {
 }
 
 fn describe_base() -> Value {
-    json!({"version": CONTRACT_VERSION, "schema": SCHEMA,
+    let mut described = json!({"version": CONTRACT_VERSION, "schema": SCHEMA,
         "implementation": "headless authority; renderer integrations pending",
         "revision_encoding": "canonical decimal u64 string", "max_receipts": MAX_RECEIPTS,
         "receipt_expiry": "missing receipts are unknown; no ordering of opaque operation IDs",
@@ -87,7 +87,11 @@ fn describe_base() -> Value {
         "defaults": Desktop::default(), "native_apps": APPS,
         "snapshot_schemas": {"1":"every context carries its design projection (default)",
             "2":"each distinct design projection once, by digest"},
-        "deferred":["renderer application","output overrides","font registration","artifacts","preview","replication","compatibility","policy"]})
+        "deferred":["renderer application","output overrides","font registration","artifacts","preview","replication","compatibility","policy"]});
+    for key in ["appearance.ink_tint", "appearance.border_tint"] {
+        described["fields"][key] = json!({"type":"number", "minimum":0, "maximum":1, "default":0});
+    }
+    described
 }
 
 fn bounded(value: f64, min: f64, max: f64, path: &str) -> Result<(), Diagnostic> {
@@ -153,6 +157,13 @@ pub fn resolve_with_embedded_and_accents(
             }
         }
         bounded(desktop.ui.density, 0.5, 2.0, "ui.density")?;
+        bounded(desktop.appearance.ink_tint, 0.0, 1.0, "appearance.ink_tint")?;
+        bounded(
+            desktop.appearance.border_tint,
+            0.0,
+            1.0,
+            "appearance.border_tint",
+        )?;
         bounded(desktop.ui.text_scale, 0.5, 3.0, "ui.text_scale")?;
         if desktop.shell.panels.len() > 16
             || desktop.shell.page_order.len() > 64
@@ -370,6 +381,11 @@ pub fn resolve_with_embedded_and_accents(
         }
         let selection = || -> Result<design::DesignContext, Diagnostic> {
             Ok(design::DesignContext {
+                role_tints: design::role_tint::Controls::new(
+                    appearance.ink_tint,
+                    appearance.border_tint,
+                )
+                .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
                 scheme: design::Scheme::from_name(&appearance.scheme)
                     .ok_or_else(|| error("appearance.scheme", "Unknown scheme"))?,
                 mode: design::Mode::from_name(&appearance.mode)
@@ -389,7 +405,13 @@ pub fn resolve_with_embedded_and_accents(
                 tints: design::Tints::default(),
             })
         };
-        let selected = selection().map_err(|e| vec![e])?;
+        let mut selected = selection().map_err(|e| vec![e])?;
+        // Retired names in saved format-four settings select the current house
+        // scheme only against the current embedded source. Historical and
+        // authored sources keep their original axes for seal verification.
+        if source == design::EMBEDDED_DEFAULT_SOURCE {
+            selected.scheme = selected.scheme.current();
+        }
         let (projection, accent) = compile_context(&doc, selected, app_axis, &mut compiled)
             .map_err(|diagnostics| {
                 diagnostics
@@ -405,6 +427,8 @@ pub fn resolve_with_embedded_and_accents(
         result.insert(
             context.clone(),
             Effective {
+                ink_tint: appearance.ink_tint,
+                border_tint: appearance.border_tint,
                 scheme: appearance.scheme,
                 style: appearance.style,
                 mode: appearance.mode,
@@ -463,6 +487,12 @@ fn typed<T: serde::de::DeserializeOwned>(path: &str, value: Value) -> Result<T, 
 fn set(desktop: &mut Desktop, path: &str, value: Option<Value>) -> Result<(), Diagnostic> {
     let defaults = Desktop::default();
     match path {
+        "appearance.ink_tint" => {
+            desktop.appearance.ink_tint = typed(path, value.unwrap_or(json!(0.0)))?
+        }
+        "appearance.border_tint" => {
+            desktop.appearance.border_tint = typed(path, value.unwrap_or(json!(0.0)))?
+        }
         "appearance.scheme" => {
             desktop.appearance.scheme =
                 typed(path, value.unwrap_or(json!(defaults.appearance.scheme)))?

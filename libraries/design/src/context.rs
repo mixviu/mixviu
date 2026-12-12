@@ -24,34 +24,31 @@ pub enum Scheme {
 }
 
 impl Scheme {
-    pub const ALL: [Self; 12] = [
+    /// Retired built-in dictionaries are compatibility names for Mono.
+    pub const fn current(self) -> Self {
+        match self {
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita => Self::Mono,
+            _ => self,
+        }
+    }
+
+    pub const ALL: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
-        Self::Mixos,
     ];
 
     /// The schemes authored as 31 roles, every scheme but `mixos`.
-    pub const AUTHORED: [Self; 11] = [
+    pub const AUTHORED: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
     ];
 
     /// The scheme is authored as seeds, so the tints have a slot in it.
@@ -97,7 +94,17 @@ impl Scheme {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|scheme| scheme.name() == name)
+        match name {
+            // Parsing historical design sources preserves their authored axes.
+            // Native desktop selection and S6 settings migration own aliases.
+            "pro" => Some(Self::Pro),
+            "studio" => Some(Self::Studio),
+            "classic" => Some(Self::Classic),
+            "breeze" => Some(Self::Breeze),
+            "adwaita" => Some(Self::Adwaita),
+            "mixos" => Some(Self::Mixos),
+            _ => Self::ALL.into_iter().find(|scheme| scheme.name() == name),
+        }
     }
 }
 
@@ -668,6 +675,8 @@ pub struct DesignContext {
     pub accent: AccentChoice,
     /// The derived scheme's seeds; every authored scheme ignores them.
     pub tints: Tints,
+    /// Live semantic ink and outline chroma, independent of legacy seeds.
+    pub role_tints: crate::role_tint::Controls,
 }
 
 impl DesignContext {
@@ -689,6 +698,7 @@ impl DesignContext {
                 text_tint: None,
                 control_tint: None,
             },
+            role_tints: crate::role_tint::Controls::ZERO,
         }
     }
 }
