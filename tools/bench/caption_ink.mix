@@ -15,7 +15,7 @@ try
   end
   print(run_argv_must(["cargo", "fmt", "-p", "toolkit", "-p", "lib-viu", "-p", "viu"]))
   print("CAPTION_FMT_BEGIN")
-  print(run_argv_must(["git", "diff"]))
+  print(run_argv_must(["git", "diff", "--", "*.rs"]))
   print("CAPTION_FMT_END")
 finally
   run_argv_must(["git", "checkout", "-q", "--", "."])

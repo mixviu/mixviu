@@ -1502,14 +1502,14 @@ mod tests {
 
     #[test]
     fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
-        fn mesh_tints(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
+        fn image_tints(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
             match shape {
-                egui::Shape::Mesh(mesh) => {
-                    colours.extend(mesh.vertices.iter().map(|v| v.color));
+                egui::Shape::Rect(rect) if rect.brush.is_some() => {
+                    colours.push(rect.fill);
                 }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
-                        mesh_tints(shape, colours);
+                        image_tints(shape, colours);
                     }
                 }
                 _ => {}
@@ -1567,11 +1567,11 @@ mod tests {
                 });
                 let mut colours = Vec::new();
                 for shape in &output.shapes {
-                    mesh_tints(&shape.shape, &mut colours);
+                    image_tints(&shape.shape, &mut colours);
                 }
                 output.textures_delta.clear();
                 if state > 0 {
-                    assert_eq!(colours.len(), 16, "{mode:?}/{state}: {:?}; {:?}", output.shapes, widgets.geometry);
+                    assert_eq!(colours.len(), 4, "{mode:?}/{state}");
                     assert!(
                         colours.iter().all(|c| *c == ink),
                         "{mode:?}/{state}: {colours:?}"
