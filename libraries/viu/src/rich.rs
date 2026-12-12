@@ -869,6 +869,7 @@ pub(crate) fn draw(
                         toolkit::button::IconButton::new(
                             crate::icons::Icon::from_name(text(item, "icon")).unwrap(),
                         )
+                        .titlebar()
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );

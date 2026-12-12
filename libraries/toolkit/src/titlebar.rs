@@ -99,7 +99,7 @@ pub fn height(ui: &Ui) -> f32 {
 
 /// What a caption button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Caption {
+pub enum Caption {
     Minimize,
     Maximize,
     Close,
@@ -492,7 +492,9 @@ pub fn show_with<S>(
                     pos2(group(0).left() + i as f32 * caption_width, bar.top()),
                     vec2(caption_width, bar.height()),
                 );
-                caption_button(ui, rect, caption, &chrome);
+                if caption_button(ui, rect, caption, &chrome) {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             let slot = group(3);
             window_title(
@@ -840,7 +842,7 @@ fn right_group<S>(
                 selected,
             } => registry.get(command).map(|c| {
                 let tooltip = crate::tooltip::for_command(ui.ctx(), c, strings);
-                let button = IconButton::new(*icon).selected(*selected).tooltip(tooltip);
+                let button = IconButton::new(*icon).titlebar().selected(*selected).tooltip(tooltip);
                 let response = cell.add_enabled(registry.enabled(c.id, state), button);
                 if c.id == "help.macros" {
                     ui.ctx().data_mut(|d| {
@@ -922,7 +924,9 @@ pub fn window_title(ui: &Ui, chrome: &Chrome, title: &str, bar: Rect, left: f32,
     painter.galley(at, galley, chrome.palette.text_dim);
 }
 
-fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
+/// Paint and operate one native caption. Minimise/maximise send viewport
+/// commands; a clicked close returns true for the owner's close policy.
+pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) -> bool {
     let max = maximized(ui);
     let key = match caption {
         Caption::Minimize => "window-minimize",
@@ -1009,10 +1013,11 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),
-            Caption::Close => ViewportCommand::Close,
+            Caption::Close => return true,
         };
         ui.ctx().send_viewport_cmd(command);
     }
+    false
 }
 
 #[cfg(test)]

@@ -619,123 +619,26 @@ pub fn caption_controls(
     left: bool,
     id: &str,
 ) -> (bool, BTreeMap<String, Rect>) {
-    let metrics = Metrics::of(ui.ctx());
-    let height = area.height();
-    let band = area;
-    let controls = area;
-    let caption_width = if (area.width() - 3.0 * metrics.caption_width).abs() < 0.001 {
-        metrics.caption_width
-    } else {
-        area.width() / 3.0
-    };
-    let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+    use toolkit::titlebar::{Caption, caption_button};
+    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
     let mut close_requested = false;
     let mut geometry = BTreeMap::new();
-    let names = if left {
-        ["close", "minimize", "maximize"]
+    let captions = if left {
+        [("close", Caption::Close), ("minimize", Caption::Minimize), ("maximize", Caption::Maximize)]
     } else {
-        ["minimize", "maximize", "close"]
+        [("minimize", Caption::Minimize), ("maximize", Caption::Maximize), ("close", Caption::Close)]
     };
-    for (i, name) in names.into_iter().enumerate() {
-        let rect = Rect::from_min_size(
-            pos2(controls.left() + i as f32 * caption_width, band.top()),
-            vec2(caption_width, height),
-        );
-        geometry.insert(format!("{id}.caption.{name}"), rect);
-        let r = ui.interact(
-            rect,
-            ui.scope_id().with(("viu-caption", id, name)),
-            egui::Sense::click(),
-        );
-        let label_key = match name {
-            "minimize" => "window-minimize",
-            "maximize" if maximized => "window-restore",
-            "maximize" => "window-maximize",
-            _ => "window-close",
-        };
-        let label = toolkit::action::label_text(&toolkit::Strings::new(""), label_key);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-        let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-        let pressed = r.is_pointer_button_down_on();
-        let hovered = r.hovered() || pressed;
-        let palette = &chrome.palette;
-        let (fill, glyph) = match name {
-            "close" if pressed => (
-                Some(
-                    palette
-                        .caption_close
-                        .gamma_multiply(chrome.style.close_pressed_alpha as f32),
-                ),
-                palette.caption_close_text,
-            ),
-            "close" if hovered => (Some(palette.caption_close), palette.caption_close_text),
-            _ if pressed => (Some(palette.pressed), palette.icon),
-            _ if hovered => (Some(palette.hover), palette.icon),
-            _ => (None, palette.icon),
-        };
-        let painter = ui.painter();
-        if let Some(fill) = fill {
-            painter.rect_filled(rect, chrome.style.square_radius, fill);
+    ui.push_id(("viu-caption", id), |ui| {
+        for (i, (name, caption)) in captions.into_iter().enumerate() {
+            let width = area.width() / 3.0;
+            let rect = Rect::from_min_size(
+                pos2(area.left() + i as f32 * width, area.top()),
+                vec2(width, area.height()),
+            );
+            geometry.insert(format!("{id}.caption.{name}"), rect);
+            close_requested |= caption_button(ui, rect, caption, &chrome);
         }
-        let b = Rect::from_center_size(
-            rect.center(),
-            vec2(metrics.caption_glyph, metrics.caption_glyph),
-        );
-        let line = egui::Stroke::new(
-            toolkit::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
-            glyph,
-        );
-        match name {
-            "minimize" => {
-                painter.line_segment([b.left_center(), b.right_center()], line);
-            }
-            "maximize" if maximized => {
-                let front = Rect::from_min_max(
-                    pos2(b.left(), b.top() + 2.0),
-                    pos2(b.right() - 2.0, b.bottom()),
-                );
-                painter.rect_stroke(
-                    front,
-                    chrome.style.square_radius,
-                    line,
-                    egui::StrokeKind::Middle,
-                );
-                painter.add(egui::Shape::line(
-                    vec![
-                        pos2(front.left() + 2.0, front.top()),
-                        pos2(front.left() + 2.0, b.top()),
-                        b.right_top(),
-                        pos2(b.right(), b.bottom() - 2.0),
-                        pos2(front.right(), b.bottom() - 2.0),
-                    ],
-                    line,
-                ));
-            }
-            "maximize" => {
-                painter.rect_stroke(
-                    b,
-                    chrome.style.square_radius,
-                    line,
-                    egui::StrokeKind::Middle,
-                );
-            }
-            _ => {
-                painter.line_segment([b.left_top(), b.right_bottom()], line);
-                painter.line_segment([b.right_top(), b.left_bottom()], line);
-            }
-        }
-        if r.on_hover_text(&label).clicked() {
-            if name == "close" {
-                close_requested = true;
-            } else {
-                ui.ctx().send_viewport_cmd(if name == "minimize" {
-                    Command::Minimized(true)
-                } else {
-                    Command::Maximized(!maximized)
-                });
-            }
-        }
-    }
+    });
     (close_requested, geometry)
 }
 
