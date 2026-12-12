@@ -56,7 +56,7 @@ Gold's generic `view.mode` action is always unchecked and toggles the local
 choice, falling back to the theme file. The toolbar's explicit mode action
 uses the effective live look. Both paths are preserved and driven separately.
 
-## Exact bytes and CBC
+## Exact bytes and CI
 
 | Component | SHA256 |
 | --- | --- |
@@ -67,11 +67,10 @@ uses the effective live look. Both paths are preserved and driven separately.
 | noded | `004d4e6f31036b52be057106c04caae0fd632a5c1b2e14e9d44668798b30e61c` |
 | Mix launcher | `ad5e6c50a511909e3d600c01a0a3b8d5b76101e257352fc75f97001dc219729a` |
 
-CBC `20261107-083150-1cb4a226-a1`, `cbc3`, **BUILD_RC=0**, ran
+CI passed (**BUILD_RC=0**), running
 `mix apps/screenshot/gate.mix --release`: policy, formatting check, locked
 all-target check, all scene/Viu/viu-engine tests, isolated engine shell-profile
-test, clippy and release build. Worker diff empty; complete saved log read:
-`20261107-083150-cbc3-5c3f3852bdd5-20261107-083150-1cb4a226-a1-d0c7d2c7.log`. This is the complete scoped app/host gate, not an integration claim
+test, clippy and release build. Worker diff empty; complete saved log read. This is the complete scoped app/host gate, not an integration claim
 about other apps or engines. Existing warnings are retained in the full log.
 Six existing environment-specific tests are ignored (installed-icon lookup,
 generic engine GPU snapshots/process gate); Screenshot's native GPU evidence
