@@ -2,7 +2,7 @@
 scene: 1
 name: placement
 citizen: scene-placement
-window: {"chrome":false,"edge":"top","kind":"edge","title":"Window placement"}
+window: {"chrome":false,"edge":"left","kind":"edge","title":"Window placement"}
 model: {"above":"☐ Keep above","all":"☐ On all workspaces"}
 ---
 ```mix

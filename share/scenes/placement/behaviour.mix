@@ -29,7 +29,7 @@ fn placement_open($a)
   $model = $r.publish_model($ctx, placement_model($a))
   if not $model.ok then return $model end
   -- The loader currently places edge popups only. Pin to the requested output;
-  -- this top-edge popup starts at its top-left, rather than pretending to use x/y.
+  -- this left-edge popup starts at its top-left, rather than pretending to use x/y.
   $args = {name:$ctx.name}
   if type($a.anchor) == "map" and type($a.anchor.output) == "string" then $args.output = $a.anchor.output end
   return $r.call($ctx.loader, "scenes.open", $args)
