@@ -180,8 +180,11 @@ mod tests {
                 crate::appearance::install_style(&ctx, &description, appearance);
                 let key = format!("viu/{}/{}", scheme.name(), mode.name());
                 let rgb = |name| {
-                    let values = fitted[&key][name].get(1)
-                        .unwrap_or(&before[&key][name]).as_array().unwrap();
+                    let values = fitted[&key][name]
+                        .get(1)
+                        .unwrap_or(&before[&key][name])
+                        .as_array()
+                        .unwrap();
                     [
                         values[0].as_u64().unwrap() as u8,
                         values[1].as_u64().unwrap() as u8,
