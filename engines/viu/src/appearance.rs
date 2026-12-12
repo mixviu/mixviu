@@ -2,20 +2,28 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use decor::{ChromeStyle, ChromeTheme, Palette};
 use design::TypographyRole;
+use settings::view::View;
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
 use toolkit::theme::Theme;
 #[derive(Clone, Debug)]
 pub struct Look {
     pub theme: Arc<Theme>,
+    /// Scene geometry follows the existing session look's modifiers and tunes.
+    pub length_style: design::ResolvedStyle,
     pub text_scale: f32,
     pub window_style: ChromeStyle,
     native: decor::appearance::Look,
 }
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let native = decor::appearance::build(snapshot)?;
+    let theme: Theme = (*native.theme).clone().into();
+    let length_style =
+        toolkit::session_look::look_or(&settings::view::Look::of(&snapshot.values), None, &theme)
+            .style();
     Ok(Look {
-        theme: Arc::new((*native.theme).clone().into()),
+        theme: Arc::new(theme),
+        length_style,
         text_scale: native.text_scale,
         window_style: native.window_style,
         native,
@@ -38,25 +46,8 @@ pub(crate) fn ui_size(theme: &Theme, text_scale: f32) -> f32 {
     }) * theme.interface_size_scale()
         * text_scale
 }
-pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
-    let mut palette = Palette::from_dictionary(theme.dictionary());
-    if !dialog {
-        palette.base = palette.secondary;
-    }
-    let (_, background, foreground) =
-        design::surface::shared(&theme.dictionary().colours, theme.mode());
-    let srgba = |c: design::LinearRgba| {
-        let [r, g, b, a] = c.to_srgba8();
-        decor::Srgba::new(
-            r as f32 / 255.0,
-            g as f32 / 255.0,
-            b as f32 / 255.0,
-            a as f32 / 255.0,
-        )
-    };
-    palette.base.surface = srgba(background);
-    palette.base.foreground = srgba(foreground);
-    palette
+pub(crate) fn page(theme: &Theme, _dialog: bool) -> Palette {
+    Palette::from_roles(&toolkit::style::roles(theme))
 }
 pub(crate) fn install(ctx: &egui::Context, theme: &Theme, text_scale: f32, dialog: bool) {
     let mut ui = theme.ui().clone();
@@ -109,6 +100,35 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_and_dialogs_use_the_resolved_surface_and_ink_in_every_context() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let roles = toolkit::style::roles(&theme);
+                for dialog in [false, true] {
+                    let palette = page(&theme, dialog);
+                    for (actual, name) in [
+                        (palette.base.surface, "surface"),
+                        (palette.base.foreground, "ink"),
+                        (palette.border, "border"),
+                        (palette.ring, "focus"),
+                    ] {
+                        assert_eq!(
+                            crate::view::colour(actual).to_srgba_unmultiplied(),
+                            roles.colour(name).unwrap().to_srgba8(),
+                            "{scheme:?}/{mode:?}/{dialog}/{name}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn snapshot_colour_family_supplies_the_scene_host_accent() {

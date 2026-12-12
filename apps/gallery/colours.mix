@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure read-side state and presentation. No timers and no settings writes.
+fn initial()
+  return {serial:0,owner:nil,pending:false,mode:nil,rows:[],status:"Open Colours to read the live palette.",identity:nil}
+end
+fn changed($s,$effective,$mode)
+  $s.serial=$s.serial+1
+  -- Follow session is normally nil; also accept the action's session label.
+  $resolved=if $mode=="session" then $effective.mode else $mode ?? $effective.mode end
+  $s.mode=if contains(["dark","light"],$resolved) then $resolved else nil end
+  $s.pending=true;$s.rows=[];$s.identity=nil
+  $s.status="Reading colours…"
+  return $s
+end
+fn request($s,$binding)
+  $body={binding:$binding,detail:true}
+  if $s.mode!=nil then $body.mode=$s.mode end
+  return $body
+end
+fn decimal($n)
+  return to_string(round($n*1000)/1000)
+end
+fn badge($pair)
+  $unit=if $pair.kind=="lightness_delta" then "ΔL " else "ratio " end
+  return $pair.foreground.." / "..$pair.background.." "..$unit..decimal($pair.value).." ≥ "..to_string($pair.floor).." "..if $pair.pass then "PASS" else "FAIL" end
+end
+fn rows($detail)
+  $order=[];$grouped={};$labels={}
+  for $group in $detail.duplicates
+    $labels[$group[0]]="Identical: "..join($group,", ")
+    for $name in $group
+      push($order,$name);$grouped[$name]=true
+    end
+  end
+  for $name in sort(keys($detail.roles))
+    if not ($grouped[$name] ?? false) then push($order,$name) end
+  end
+  $out=[]
+  for $name in $order
+    $role=$detail.roles[$name]
+    $lch=$role.oklch
+    push($out,{id:$name,cells:[],hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:join(map($role.pairs,fn($p)=badge($p)),"   ·   "),failed:any($role.pairs,fn($p)=not $p.pass)})
+  end
+  return $out
+end
+fn complete($s,$owner,$rc,$answer)
+  if $s.owner!=$owner then return $s end
+  $s.owner=nil
+  -- A change during a read invalidates that reply; the caller starts the
+  -- one pending read after completion. No stale colours are published.
+  if $owner!=$s.serial then return $s end
+  if $rc!=0 then
+    $s.status="Colours unavailable: "..to_string($answer.message ?? $answer.status ?? "settingsd read failed")
+    return $s
+  end
+  $mode=$s.mode ?? "dark"
+  $palettes=$answer.palette
+  $palette=if type($palettes)=="map" then $palettes[$mode] else nil end
+  if type($palette)!="map" or type($palette.detail)!="map" then
+    $s.status="Colours unavailable: settingsd has no palette detail."
+    return $s
+  end
+  $s.rows=rows($palette.detail)
+  $s.identity={incarnation:$answer.incarnation,revision:$answer.revision}
+  $s.status=$palette.scheme.." / "..$palette.mode.." / "..$palette.contrast.." · "..to_string(len($s.rows)).." roles · read only"
+  return $s
+end

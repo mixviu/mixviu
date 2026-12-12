@@ -1,11 +1,11 @@
--- Gallery's two pages share one themed content inset.
+-- All four gallery pages share one themed content inset.
 $source=read_file(dirname(script_path()).."/scene.mix")
-$nodes=json_parse(split(split($source,"```mix")[1],"```")[0])
-if $nodes.root.padding_x!="design.tool_margin" or $nodes.root.padding_y!="design.tool_margin" then raise("INSET","Gallery root must use the shared content inset") end
-for $page in ["widget-grid","motion-page"]
+$nodes=data_parse(split(split($source,"```mix")[1],"```")[0])
+if $nodes.root.padding_x!="design.space_lg" or $nodes.root.padding_y!="design.space_lg" then raise("INSET","Gallery root must use the shared content inset") end
+for $page in ["widget-grid","motion-page","colours-page","icons-page"]
   if not contains($nodes.root.children,$page) then raise("INSET","Page is outside the inset root") end
 end
 for $id in ["motion-replay","motion-examples","motion-transition"]
   if not contains($nodes["motion-page"].children,$id) then raise("INSET","Motion content outside inset") end
 end
-print("PASS Gallery Widgets and Motion share design.tool_margin")
+print("PASS Gallery Widgets, Motion, Colours and Icons share design.space_lg")

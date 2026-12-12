@@ -590,11 +590,11 @@ mod tests {
         };
         assert_eq!(
             (
-                height(Scheme::Pro),
-                height(Scheme::Studio),
-                height(Scheme::Classic)
+                height(Scheme::Ocean),
+                height(Scheme::Forest),
+                height(Scheme::Mono)
             ),
-            (28.0, 30.0, 30.0)
+            (30.0, 30.0, 30.0)
         );
     }
 

@@ -237,6 +237,43 @@ pub(super) fn content(source: &str, frame: Option<Frame>, dialog: bool) -> Arc<C
 }
 
 #[test]
+fn length_tokens_relayout_live_density_but_not_colour() {
+    let source = "---\nscene: 1\nname: length-test\ncitizen: test\nwindow: {\"h\":\"design.title_bar_height\"}\n---\n```mix\nroot: {widget: column, children: [list], padding: \"design.space_sm\"}\nlist: {widget: list, rows: [{id: one, cells: []}], row: item, row_height: \"design.field_height\"}\nitem: {widget: row, children: [], height: \"design.field_height\", padding: \"design.space_sm\"}\n```\n";
+    let look = |density, mode: &str| {
+        let mut desktop = settings::Desktop::default();
+        desktop.ui.density = density;
+        desktop.appearance.mode = mode.into();
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap())
+    };
+    let mut rt = UiRuntime::headless(
+        SceneUi::with_look(content(source, None, false), look(1.0, "dark")),
+        (300, 200),
+        1.0,
+    );
+    rt.tick();
+    let original = rt.program.layout.clone();
+    let height = rt.program.content.tree.window.as_ref().unwrap()["h"].clone();
+    rt.program.apply_appearance(look(1.2, "dark"));
+    rt.tick();
+    let dense = rt.program.layout.clone();
+    assert_ne!(original.nodes["list"], dense.nodes["list"]);
+    assert_ne!(
+        height,
+        rt.program.content.tree.window.as_ref().unwrap()["h"]
+    );
+    let list = &rt.program.content.lists["list"].instances["one"]["item"];
+    assert_eq!(
+        list.ports["height"],
+        rt.program.content.tree.nodes["list"].ports["row_height"]
+    );
+    rt.program.apply_appearance(look(1.2, "light"));
+    rt.tick();
+    for (id, node) in &dense.nodes {
+        assert_eq!(*node, rt.program.layout.nodes[id], "{id}");
+    }
+}
+
+#[test]
 fn fallback_only_image_reference_prepares_and_places_the_colour_brand() {
     let source = "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_text\"]}\nlauncher_text: {widget: \"text\", text: \"Apps\"}\nlauncher_icon: {widget: \"image\", src: \"brand:cyclops\", w: 28, h: 28}\n```\n";
     let rt = runtime(source, (200, 52));
@@ -275,6 +312,133 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
     let mut rt = UiRuntime::headless(SceneUi::new(content(source, None, false)), size, 1.0);
     rt.tick();
     rt
+}
+
+fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
+    let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
+    root.as_object_mut()
+        .unwrap()
+        .extend(ports.as_object().unwrap().clone());
+    format!(
+        "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{}\n```\n",
+        json!({"root":root,"child":child})
+    )
+}
+
+#[test]
+fn axis_padding_shrinks_the_flex_content_box_and_sides_override_axes() {
+    for family in ["column", "row"] {
+        for (ports, [left, right, top, bottom]) in [
+            (json!({"padding_x":10,"padding_y":4}), [10., 10., 4., 4.]),
+            (json!({"padding":2,"padding_x":10}), [10., 10., 2., 2.]),
+            (json!({"padding":2,"padding_y":4}), [2., 2., 4., 4.]),
+            (
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"padding_bottom":1}),
+                [0., 10., 4., 1.],
+            ),
+            (
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_right":0,"padding_top":1}),
+                [10., 0., 1., 4.],
+            ),
+        ] {
+            let source = padding_scene(
+                family,
+                ports,
+                json!({"widget":"column","fill":true,"children":[]}),
+            );
+            let rt = runtime(&source, (100, 60));
+            let child = rect_of(&rt, "child");
+            assert_eq!(child.min, egui::pos2(left, top), "{family}: {source}");
+            assert_eq!(
+                child.size(),
+                egui::vec2(100. - left - right, 60. - top - bottom),
+                "{family}: {source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn axis_padding_places_content_in_both_renderers_including_scroll_columns() {
+    for family in ["column", "row"] {
+        for scroll in [false, true] {
+            if scroll && family != "column" {
+                continue;
+            }
+            let source = padding_scene(
+                family,
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"scroll":scroll}),
+                json!({"widget":"text","text":"X"}),
+            );
+            for geometry in layout_in_both_renderers(&source, 100) {
+                let root = geometry["root"];
+                let child = geometry["child"];
+                assert_eq!(child.left() - root.left(), 0., "{family} scroll={scroll}");
+                assert_eq!(child.top() - root.top(), 4., "{family} scroll={scroll}");
+            }
+        }
+    }
+}
+
+#[test]
+fn scroll_column_axis_padding_includes_the_trailing_inset_in_content_height() {
+    let source = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":10,"padding_y":4}),
+        json!({"widget":"column","height":140,"shrink":0,"children":[]}),
+    );
+    let rt = runtime(&source, (100, 60));
+    assert_eq!(
+        rect_of(&rt, "child"),
+        egui::Rect::from_min_size(egui::pos2(10., 4.), egui::vec2(80., 140.))
+    );
+    let scroll = &rt.program.layout.lists["root"];
+    assert_eq!(scroll.content_height, 148.);
+    assert_eq!(scroll.max_scroll(), 88.);
+}
+
+#[test]
+fn design_axis_padding_resolves_before_layout_in_both_renderers() {
+    let ctx = egui::Context::default();
+    let inset = toolkit::chrome::Chrome::of(&ctx).metrics.bars.tool_margin;
+    assert!(inset > 0.);
+    let token = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":"design.tool_margin","padding_y":"design.tool_margin"}),
+        json!({"widget":"text","text":"X"}),
+    );
+    let resolved = SceneUi::new(content(&token, None, false));
+    for axis in ["padding_x", "padding_y"] {
+        assert!(scene::is_length_port(axis));
+        assert_eq!(
+            resolved.content.tree.nodes["root"].ports[axis],
+            json!(inset)
+        );
+    }
+    let numeric = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":inset,"padding_y":inset}),
+        json!({"widget":"text","text":"X"}),
+    );
+    for (token, numeric) in layout_in_both_renderers(&token, 100)
+        .into_iter()
+        .zip(layout_in_both_renderers(&numeric, 100))
+    {
+        assert_eq!(token["child"], numeric["child"]);
+        assert_eq!(
+            token["child"].min - token["root"].min,
+            egui::vec2(inset, inset)
+        );
+    }
+}
+
+#[test]
+fn fixed_height_reduces_axis_padding_after_measuring_nested_padding() {
+    let source = "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"row\",height:30,padding_x:10,padding_y:10,children:[\"nested\"]}\nnested:{widget:\"column\",padding_y:4,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\",line_height:10}\n```\n";
+    let rt = runtime(source, (100, 60));
+    assert_eq!(rect_of(&rt, "nested").top(), 6.);
+    assert_eq!(rect_of(&rt, "child").min, egui::pos2(10., 10.));
+    assert_eq!(rect_of(&rt, "nested").height(), 18.);
 }
 
 fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {
@@ -551,10 +715,13 @@ fn row_of(rt: &UiRuntime<SceneUi>, list: &str, item: &str) -> egui::Rect {
 }
 
 fn long_toast() -> String {
-    include_str!("../../../../share/scenes/toast/scene.mix")
+    let source = include_str!("../../../../share/scenes/toast/scene.mix");
+    let summary = source.lines().find(|s| s.starts_with("t_sum:")).unwrap();
+    source
         // Exercise the original single title too: the behaviour guard must
         // not mask the renderer regression.
-        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"hidden\":\"= not $model.summary_shown[0]\",\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace(summary, "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace("\"summary_shown\":[false,false,false]", "\"summary_shown\":[true,false,false]")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
@@ -1222,6 +1389,26 @@ fn crowded_horizontal_cells_keep_their_floors_and_never_overlap() {
     }
 }
 
+#[test]
+fn wrapping_list_keeps_tile_floors_and_gaps_on_both_axes() {
+    let source = "---\nscene: 1\nname: wrap\ncitizen: c\n---\n```mix\nroot: {widget: \"column\", children: [\"tiles\"]}\ntiles: {widget: \"list\", flow: \"wrap\", scroll: false, fill: true, gap: 8, row: \"tile\", row_height: 30, rows: [{id: \"a\", cells: []}, {id: \"b\", cells: []}, {id: \"c\", cells: []}, {id: \"d\", cells: []}]}\ntile: {widget: \"image\", src: \"icon:copy\", w: 30, h: 30}\n```\n";
+    let narrow = runtime(source, (80, 200));
+    let wide = runtime(source, (200, 200));
+    let a = row_of(&narrow, "tiles", "a");
+    let b = row_of(&narrow, "tiles", "b");
+    let c = row_of(&narrow, "tiles", "c");
+    assert_eq!(a.size(), egui::vec2(30., 30.));
+    assert_eq!(b.left() - a.right(), 8.);
+    assert_eq!(c.top() - a.bottom(), 8.);
+    for id in ["a", "b", "c", "d"] {
+        assert!(row_of(&narrow, "tiles", id).right() <= 80.);
+        assert_eq!(
+            row_of(&wide, "tiles", id).top(),
+            row_of(&wide, "tiles", "a").top()
+        );
+    }
+}
+
 /// `shrink`, `basis` and `align_self` act as their flexbox names say.
 #[test]
 fn shrink_basis_and_align_self_follow_flexbox() {
@@ -1612,6 +1799,124 @@ fn a_list_shows_at_most_max_rows_before_it_scrolls() {
     assert!(
         row_of(&rt, "list", "r11").top() > list.bottom(),
         "past the box, until scrolled"
+    );
+}
+
+#[test]
+fn gallery_colours_expands_every_real_role_into_the_page_scroll() {
+    use std::{sync::mpsc, time::Duration};
+    use viu::runtime::{Program, Runtime};
+
+    let document = design::parse_design_source(
+        design::SourceIdentity::new("gallery-colours-test"),
+        design::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let palette = design::palette::detail_palette(
+        &document,
+        &design::DesignContext::default(),
+        &design::geometry::Geometry::default(),
+        &design::derive::FrostedGlass::default(),
+        true,
+    )
+    .unwrap();
+    let detail = palette.detail.unwrap();
+    assert!(detail.roles.len() >= 28);
+    let (tx, rx) = mpsc::channel();
+    let mut controller = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    let completed = |controller: &Runtime| {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let result = controller.try_completion().unwrap();
+        assert!(result.error.is_none(), "{:?}", result.error);
+        result
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gallery");
+    controller
+        .load(viu::bundle::Bundle::load(&root, &[]).unwrap().program)
+        .unwrap();
+    completed(&controller);
+    controller.event("gallery.state".into(), json!({})).unwrap();
+    let mut model = completed(&controller).reply.unwrap().body;
+    // Exercise the real Mix presentation policy, including duplicate ordering
+    // and the many pair badges on surface, rather than synthetic one-row data.
+    controller.load(Program {
+        path: root.join("colours-render-probe.mix"),
+        scene: "colours-test".into(), citizen: "colours-test".into(),
+        source: "$c=require(\"colours.mix\")\non probe\nreply(0,json_encode($c.rows($event.args)))\nend\n".into(),
+    }).unwrap();
+    completed(&controller);
+    controller
+        .event("probe".into(), serde_json::to_value(&detail).unwrap())
+        .unwrap();
+    let rows = completed(&controller).reply.unwrap().body;
+    assert_eq!(rows.as_array().unwrap().len(), detail.roles.len());
+    let last_name = rows.as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    model["values"]["motion-pages"] = json!("Colours");
+    model["colours"]["rows"] = rows;
+    let mut doc = scene::parse(include_str!("../../../../apps/gallery/scene.mix")).unwrap();
+    doc.model = Some(model);
+    let tree = scene::resolve(&doc).unwrap();
+    let lists = crate::templates::validate_templates(&tree).unwrap();
+    let mut native = SceneUi::new(Arc::new(Content {
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
+    }));
+    let ctx = egui::Context::default();
+    native.setup(&ctx);
+    let mut painted_last = false;
+    for frame in 0..5 {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(frame as f64),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                native.show(ui, &mut Vec::new());
+            },
+        );
+        let list = native
+            .layout
+            .lists
+            .get("root")
+            .expect("Gallery page must scroll");
+        assert!(!native.layout.lists.contains_key("colours-list"));
+        assert!(list.max_scroll() > 0.);
+        let last = native.layout.placed.iter().find(|p| {
+            p.id == "colours-name" && matches!(&p.source, flex::Source::Row { list, item } if list == "colours-list" && item == &last_name)
+        }).expect("last real role is laid out");
+        let (rect, clip) =
+            last.scrolled(&native.layout, &native.scroll, native.layout.nodes["root"]);
+        if frame > 1 {
+            assert!(
+                clip.contains_rect(rect),
+                "last role must be visible after scrolling: {rect:?} in {clip:?}"
+            );
+            painted_last |= output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with(&last_name) && shape.clip_rect.contains_rect(rect))
+            });
+        }
+        native.scroll.insert("root".into(), list.max_scroll());
+        output.drop_without_applying_deltas();
+    }
+    assert!(
+        painted_last,
+        "last canonical role must actually be painted inside its clip"
     );
 }
 
