@@ -3759,7 +3759,8 @@ fn intrinsic_text_width(
 
 /// Resolve a scene inset for layout, measurement and paint in both renderers.
 /// A side overrides its axis, which overrides the all-sides padding.
-pub fn scene_padding(node: &Node, side: &str, ctx: &egui::Context) -> f32 {
+// try roll: #622 resolves design.* lengths before layout, so ports are numbers here.
+pub fn scene_padding(node: &Node, side: &str, _ctx: &egui::Context) -> f32 {
     let axis = match side {
         "padding_left" | "padding_right" => "padding_x",
         "padding_top" | "padding_bottom" => "padding_y",
@@ -3767,9 +3768,7 @@ pub fn scene_padding(node: &Node, side: &str, ctx: &egui::Context) -> f32 {
     };
     [side, axis, "padding"]
         .into_iter()
-        .find_map(|port| {
-            num(node, port).or_else(|| design_length(node.ports.get(port)?, Some(ctx)))
-        })
+        .find_map(|port| num(node, port))
         .unwrap_or(0.0)
         .clamp(0.0, 1024.0)
 }
