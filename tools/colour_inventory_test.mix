@@ -52,6 +52,9 @@ try
   else
     eprint("Colour inventory test: FIFO fixture skipped; mkfifo unavailable or failed")
   end
+  $latin1 = "services/demo/latin1.rs"
+  write_file($root .. "/" .. $latin1, bytes_from(["Color32::RED; // ", 0xe9, 10]))
+  push($excluded, $latin1)
   copy("libraries/design/src/roles.rs", $root .. "/libraries/design/src/roles.rs")
   copy("libraries/toolkit/src/chrome.rs", $root .. "/libraries/toolkit/src/chrome.rs")
   write_file($root .. "/libraries/design/src/allowed.rs", 'const ALLOWED: Color32 = Color32::from_rgb(19, 29, 39);' .. "\n")
@@ -99,10 +102,16 @@ try
     'let not_a_colour = "Issue #483 and panel.mode"',
     '$model.panel["selected-hover"]'
   ], "\n") .. "\n")
+  write_file($root .. "/services/demo/crlf.rs", "Color32::RED;\r\nColor32::BLUE;\r\n")
   $r = invoke($script, $root, ["--json"])
   expect_inventory($r.exit_code == 0, "scan failed: " .. $r.stderr)
+  expect_inventory($r.stderr == "colour_inventory: skipping non-UTF-8 file: " .. json_encode($latin1) .. "\n", "non-UTF-8 skip note missing or unexpected stderr: " .. $r.stderr)
   $data = json_parse($r.stdout)
   $records = $data.records
+  $crlf = filter($records, fn($r) = $r.path == "services/demo/crlf.rs")
+  expect_inventory(length($crlf) == 2, "CRLF literals missing")
+  expect_inventory($crlf[0].line == 1 and $crlf[0].column == 1, "first-byte match location wrong")
+  expect_inventory($crlf[1].line == 2 and $crlf[1].column == 1, "CRLF second-line location wrong")
   for $excluded_path in $excluded
     expect_inventory(length(filter($records, fn($r) = $r.path == $excluded_path)) == 0, "excluded file scanned: " .. $excluded_path)
   end

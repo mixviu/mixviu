@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Static colour map. Mix walks and matches; git supplies ignore decisions.
 -- Run from the repository root. See --help for output and ratchet options.
+-- Non-UTF-8 text is skipped with a one-line stderr note naming the path.
 
 fn scan_regular_file($path)
   $prefix = ""
@@ -206,10 +207,17 @@ $rules = [
 $records = []
 $seen = {}
 for $path in scan_paths($roots)
-  -- Check NUL bytes before read_file's strict UTF-8 decoding. Binary assets
+  -- Check NUL bytes before strict UTF-8 decoding. Binary assets
   -- are not source, even when an ASCII colour token occurs before the NUL.
-  if contains(read_file_bytes($path), 0) then continue end
-  $source = read_file($path)
+  $bytes = read_file_bytes($path)
+  if contains($bytes, 0) then continue end
+  $source = nil
+  try
+    $source = bytes_to_string($bytes)
+  catch $message
+    eprint("colour_inventory: skipping non-UTF-8 file: " .. json_encode($path))
+    continue
+  end
   $test_modules = re_find($source, '#\[cfg\(test\)\]\s*(?:#\[[^\]]+\]\s*)*mod\s+[a-zA-Z_]+\s*\{')
   $test_pos = if length($test_modules) > 0 then $test_modules[0].start else -1 end
   $test_line = if $test_pos >= 0 then count_of(substr($source, 0, $test_pos), "\n") + 1 else 0 end
