@@ -109,6 +109,7 @@ mod tests {
                 .framed(design::Decorations::Client, design::CaptionSide::Auto);
                 let ctx = Context::default();
                 crate::install(&ctx, &theme);
+                install(&ctx);
                 let roles = crate::style::roles(&theme);
                 let border = roles.panel("border").unwrap();
                 for focused in [true, false, true] {
