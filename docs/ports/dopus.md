@@ -45,10 +45,10 @@ Tested implementation: `4bccf5913312900b504054fc3c2d277078071c4a` on
 `lab/parity-dopus`. Subsequent commits contain receipts only. Gold is MixOS
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`, binary SHA256
 `590cfad14856518ba668154e987d0282f85963f5c708bfd53c202e5d48a9e359`.
-The exact CBC release Viu executable has SHA256
+The exact CI release Viu executable has SHA256
 `9e34bf227d469fc858be297e7a6a6af4f0f31c169f15a978cdeed9e7ae5c1689`.
-Its source/profile/hash receipt and executable are saved under
-`/build/es-artifacts/4bccf5913312900b504054fc3c2d277078071c4a/`.
+Its source/profile/hash receipt and executable are saved for
+source `4bccf5913312900b504054fc3c2d277078071c4a`.
 Run that executable with the tested bundle through `viu run apps/dopus`.
 No per-app Rust host remains; `viu-dopus` and its comparator are retired.
 Nothing was installed or merged by this acceptance round.
@@ -56,23 +56,21 @@ Nothing was installed or merged by this acceptance round.
 ### Gate diagnosis and repeat
 
 The round-four command log ending after the empty DOPUS_PATCH block was
-complete, not a failed build. Its own cbc2 worker receipt
-`/build/.cbc-logs/dopus-r4-accept-framing-a1.result` records stage done,
+complete, not a failed build. Its worker receipt records stage done,
 rc/exit_code 0, exact head/commit, no timeout, no signal and untruncated
-output. The native build service independently records rc 0. CBC's saved
+output. The native build service independently records rc 0. CI's saved
 file contains command output; its queue-runner path deliberately suppresses
 the outer `BUILD_RC` print. No application or gate repair was warranted.
 Both worker receipts are retained privately. The private follow-on wrapper
 now supplies explicit long deadlines rather than a short default deadline.
 
-The requested detached repeat, **`dopus-r5-accept-a1` on cbc2**, passed
+The requested detached repeat passed
 `/opt/mixos/bin/mix apps/dopus/gate.mix` at the exact source above:
 72 scene tests, 22 focused tests, 66 library tests, one release bulk profile,
 format check, all-target checks, Clippy and release build. There was no
-worker diff. The complete 2,553-line saved log was read:
-`20261107-175255-cbc2-4bccf5913312-dopus-r5-accept-a1-16988546.log`.
+worker diff. The complete 2,553-line saved log was read.
 Existing Clippy warnings remain warnings. The worker result again proves
-rc 0 with no timeout or signal. Round-four `dopus-r4-accept-framing-a1`
+rc 0 with no timeout or signal. The round-four gate
 also passed; neither job needed an rc 75/143 requeue.
 
 ### Features, Bus and live Prefs
@@ -214,7 +212,7 @@ tree table, save controls, filter/choice fields and replacement dialog. The
 generic host initialises native window framing and honours the chooser's
 explicit client-side frame. No per-app Rust or `viu-dopus` remains.
 
-CBC `20261107-165508-fcc5458e` passed twenty focused tests and the debug host
+CI gate passed twenty focused tests and the debug host
 build with no worker diff; its complete saved log was read. Debug binary
 SHA256: `d3896dd7369d42082347b36ff63774745b5b079624bd63d94d0c8d493d87741f`.
 This is diagnostic evidence, not the required final release receipt.
@@ -257,7 +255,7 @@ one continuing request. A real 65,537-name navigation probe refuses with
 and leaves the request open. Every owned process exited.
 
 Prior-source release `955bd3f2b76bedd3c551317844bc15e57b596ff3` passed
-heavy CBC `dopus-r4-native-final-a1` and all twelve native groups. Its
+heavy CI and all twelve native groups. Its
 61-figure audit exercises all **44 gold descriptors and 33 core actions**;
 the extra diagnostic command and UI actions do not replace those inventories.
 The baseline and search palette match exactly. Main Prefs, authority recovery,
@@ -265,7 +263,7 @@ hosted chrome, native input, headless mutations, operations, macros and
 scan refusal pass there. Those receipts do not attest the final source.
 
 The final source and complete recipe are frozen as
-`accept-4bccf5913312-final`. Heavy CBC `dopus-r4-accept-framing` is detached
+`accept-4bccf5913312-final`. Heavy CI is detached
 and queued. Its owned follow-on verifies the exact release executable's
 source/profile/hash, runs all twelve native groups, repeats the matched
 chooser and chooser budget probe, compares structured replies and generates
@@ -327,7 +325,7 @@ validated (rows 1..65,536; depth 0..64). Exhaustion raises `SCAN_BUDGET`, never
 a truncated successful listing. `dp_request` reduces a copied candidate, so
 failure in the second pane discards the entire navigation request.
 
-CBC `20261107-112139-11c64519-a1` at `c10e6f725a39` passed both scan tests
+CI gate at `c10e6f725a39` passed both scan tests
 and the 2,000-row profile (three tests total). The complete saved log was
 read. Debug callback medians were 328.02 ms sort and 327.90 ms refresh;
 these are debug measurements, not the release performance gate. Bulk
@@ -384,13 +382,11 @@ queries, logs and the all-stopped receipt.
 
 Source `d1b655a` includes native navigation-list, optional status icon,
 generic reply-fenced quit, Mix-owned describe replies, deduplicated explicit
-Bus descriptors and the pinned gold command/action inventories. CBC
-`20261107-114033-a67ba1a0` is queued for formatting preparation, focused
+Bus descriptors and the pinned gold command/action inventories. CI
+gate is queued for formatting preparation, focused
 tests, all-target checks/Clippy, release 2,000-row measurements and release
 host artifact. It must return its formatting patch, followed by a clean
-exact-source gate. Superseded queued jobs `20261107-112707-102d6304`,
-`20261107-112921-92b8ec74`, `20261107-113446-ec29f120` and
-`20261107-113825-38f97644` were explicitly cancelled before execution.
+exact-source gate. Superseded queued jobs were explicitly cancelled before execution.
 
 ## Round two repair checkpoint
 
@@ -414,12 +410,11 @@ commands. Same-column sort toggles direction in the gold core. Targeted
 navigation preserves keyboard focus. Mail uses an owned native reply receipt
 until the Email result arrives, including BUSY attachment fallback.
 
-CBC `20261107-124448-c8da34aa` passed the 65 library tests, 11 focused tests,
+CI gate passed the 65 library tests, 11 focused tests,
 checks, Clippy, release bulk profile and binary build at `0a6b42d69bf6`, with
 no worker diff. This light-worker run is diagnostic; final release acceptance
-and the artifact handoff must use cbc2/cbc3. Subsequent debug repair jobs
-`20261107-124952-1908ef48`, `20261107-130315-f559f07f` and
-`20261107-131012-f398b6e1` passed the 11 focused checks and built the generic
+and the artifact handoff must use the build farm. Three subsequent debug repair jobs
+passed the 11 focused checks and built the generic
 host. The latter two returned formatting patches, which have been applied.
 
 Private paired diagnostics now show pixel-identical header, Places,
@@ -453,7 +448,7 @@ save-files ordering/refusal, independent windows/stale addressing and Escape
 with idempotent cancellation. Launch witnesses passed duplicate headless
 refusal and an actual mapped offline window for both applications.
 
-CBC `dopus-r2-final-ad30f4a-a1` passed on cbc3 with no worker diff:
+CI passed at `ad30f4a` with no worker diff:
 65 library plus 11 focused tests, check, Clippy, release profile and executable.
 Its 21-sample release callback medians were 64.208 ms sort and 64.861 ms
 refresh; p95 65.321/65.949 ms and p99 70.358/66.451 ms. Fresh shared-frame
@@ -481,12 +476,11 @@ the headless core contract unchanged. The mode icon now uses gold's command
 and tooltip; live UI choices also reach the native theme owner. This restores
 function under the standing C1 ruling and needs no Fable question.
 
-The exact-source release gate is detached as `dopus-r3-accept-chrome`.
-Prior cbc3 gates `dopus-r3-final-scene-a1` and
-`dopus-r3-accept-b1315fd-a1`, plus cbc2 `dopus-r3-accept-final-a1`, passed at
-their earlier sources. Superseded modal/headless/hosted queue interests were
+The exact-source release gate is detached.
+Prior gates passed at their earlier sources, including `b1315fd`.
+Superseded modal/headless/hosted queue interests were
 cancelled before execution. The latest scoped modal keyboard regression
-passed; CBC formatting has been applied. The final source bundle and native
+passed; CI formatting has been applied. The final source bundle and native
 recipes are frozen privately with a file-hash manifest.
 
 
@@ -506,4 +500,4 @@ full-window diagnostic captures have save/options SSIM distortions
 markers; the replacement pair also needs settled-animation reinspection.
 These are diagnostic figures, not visual acceptance. The frozen exact-source
 release suite and its region inspection remain required. See the current
-`last.md` checkpoint for source and CBC job IDs.
+`last.md` checkpoint for source and CI results.
