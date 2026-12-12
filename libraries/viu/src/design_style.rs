@@ -19,6 +19,19 @@ mod s7_preflight {
     ));
 
     #[test]
+    #[ignore = "temporary fit evidence"]
+    fn day2_look_capture() {
+        for scheme in Scheme::REVISION_ONE {
+            for mode in Mode::ALL {
+                let current = resolve(&serde_json::json!({"scheme":scheme.name(),"mode":mode.name(),"style":"adwaita"})).unwrap();
+                let mut snapshot = visual_colours(&current.style.visuals);
+                for (key,value) in &current.colours { snapshot.insert(format!("palette.{key}"),value.to_array()); }
+                println!("DAY2_HOUSE {}",serde_json::json!({"key":format!("viu/{}/{}",scheme.name(),mode.name()),"colours":snapshot}));
+            }
+        }
+    }
+
+    #[test]
     fn s7_role_look_equality_preflight() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
