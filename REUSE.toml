@@ -98,7 +98,14 @@ SPDX-License-Identifier = "MIT"
 [[annotations]]
 path = ["vendor/smithay/**"]
 precedence = "override"
-SPDX-FileCopyrightText = ["2017 Victor Berger and Victoria Brekenfeld", "2024 Bartłomiej Maryńczak"]
+SPDX-FileCopyrightText = "2017 Victor Berger and Victoria Brekenfeld"
+SPDX-License-Identifier = "MIT"
+
+# smithay-drm-extras carries its own LICENSE and holder.
+[[annotations]]
+path = ["vendor/smithay/smithay-drm-extras/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2024 Bartłomiej Maryńczak"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
