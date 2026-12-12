@@ -245,9 +245,9 @@ pub fn wire(_loop: &mut Loop, _wayland_socket_name: OsString, event_loop: &mut E
 
     // Server-side chrome (decor): the theme, from the shared design tokens
     // and the `chrome_style` preference, read once at startup.
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&_loop.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
 
     {
         let context = context.clone();
