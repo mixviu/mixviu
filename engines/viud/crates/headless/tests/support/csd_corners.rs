@@ -38,7 +38,10 @@ fn viu_command(bus: &Bus, process: &process::Process, label: &str) -> Command {
         .env("WAYLAND_DISPLAY", "wayland-headless-test")
         .env("XDG_CONFIG_HOME", process.root.join("config"))
         .env("XDG_STATE_HOME", process.root.join("state"))
-        .env("MIX_NODED_URL", format!("unix://{}", bus.root.join("run/noded/bus.sock").display()))
+        .env(
+            "MIX_NODED_URL",
+            format!("unix://{}", bus.root.join("run/noded/bus.sock").display()),
+        )
         .env("MIX_RUN", bus.root.join("run"))
         .env("MIX_ETC", bus.root.join("etc"))
         .env("MIX_VAR", bus.root.join("var"))
@@ -47,7 +50,8 @@ fn viu_command(bus: &Bus, process: &process::Process, label: &str) -> Command {
         .env("MIX_INSTANCE", "headless-test")
         .env("MIX_SETTINGS_INSTANCE", "headless-test")
         .env("WGPU_BACKEND", "vulkan")
-        .stdout(log.try_clone().unwrap()).stderr(log);
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
     command
 }
 
@@ -131,58 +135,135 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     }
     let bus = Bus::start("csd-session-outline");
     let _settings = settings(&bus);
-    apply(&bus, json!({"appearance.scheme":"crimson", "appearance.mode":"dark"}));
-    fs::write(bus.root.join("etc/theme.conf.mix"), "{scheme: \"crimson\", mode: \"dark\"}\n").unwrap();
+    apply(
+        &bus,
+        json!({"appearance.scheme":"crimson", "appearance.mode":"dark"}),
+    );
+    fs::write(
+        bus.root.join("etc/theme.conf.mix"),
+        "{scheme: \"crimson\", mode: \"dark\"}\n",
+    )
+    .unwrap();
     let scale = 2.5;
-    let mut process = process::spawn_native_scaled_size("csd-session-outline", &bus.url, &bus.root, "3840x2160", scale);
+    let mut process = process::spawn_native_scaled_size(
+        "csd-session-outline",
+        &bus.url,
+        &bus.root,
+        "3840x2160",
+        scale,
+    );
     process.extend_watchdog(Duration::from_secs(90));
     drop(connect(&mut process));
     bus.ready();
-    let _host = Child(viu_command(&bus, &process, "panel-outline").arg("--host").spawn().unwrap());
+    let _host = Child(
+        viu_command(&bus, &process, "panel-outline")
+            .arg("--host")
+            .spawn()
+            .unwrap(),
+    );
     let ready = helper("ready", &bus.root, &["shell"], Some(&bus.url));
-    assert!(ready.status.success(), "{}", String::from_utf8_lossy(&ready.stderr));
-    service_request(&bus, "shell", "shell.scene.load", json!({"source":
-        "---\nscene: 1\nname: outline-panel\ncitizen: headless-outline\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"h\":40}\n---\n```mix\nroot: {widget: text, text: 'Panel edge reference'}\n```\n"
-    }));
-    service_request(&bus, "shell", "shell.panel.mode", json!({"edge":"top", "mode":"docked"}));
+    assert!(
+        ready.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ready.stderr)
+    );
+    service_request(
+        &bus,
+        "shell",
+        "shell.scene.load",
+        json!({"source":
+            "---\nscene: 1\nname: outline-panel\ncitizen: headless-outline\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"h\":40}\n---\n```mix\nroot: {widget: text, text: 'Panel edge reference'}\n```\n"
+        }),
+    );
+    service_request(
+        &bus,
+        "shell",
+        "shell.panel.mode",
+        json!({"edge":"top", "mode":"docked"}),
+    );
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/term");
-    let mut viu = Child(viu_command(&bus, &process, "viu-outline")
-        .arg("run").arg(app)
-        .spawn().unwrap());
+    let mut viu = Child(
+        viu_command(&bus, &process, "viu-outline")
+            .arg("run")
+            .arg(app)
+            .spawn()
+            .unwrap(),
+    );
     let row = bus.window_for("mixviu.term", &mut []);
-    bus.call("comp.window.place", place_args(&row, json!({"x":100,"y":100,"width":800,"height":500})));
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"x":100,"y":100,"width":800,"height":500})),
+    );
     bus.call("comp.window.focus", target(&row));
     thread::sleep(Duration::from_millis(1500));
     assert!(viu.0.try_wait().unwrap().is_none());
     let row = bus.window_for("mixviu.term", &mut []);
     let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
-    let surface = surfaces.as_object().unwrap().values().find(|s| s["app_id"] == "mixviu.term").expect("Term surface");
-    assert_eq!(surface["decoration"], "client", "must exercise CSD: {surface}");
+    let surface = surfaces
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|s| s["app_id"] == "mixviu.term")
+        .expect("Term surface");
+    assert_eq!(
+        surface["decoration"], "client",
+        "must exercise CSD: {surface}"
+    );
     let x = (row["window_x"].as_f64().unwrap() * scale).round() as usize;
     let y = (row["window_y"].as_f64().unwrap() * scale).round() as usize;
     let height = (row["window_height"].as_f64().unwrap() * scale).round() as usize;
     for (scheme, mode) in [("crimson", "dark"), ("ocean", "light")] {
         if mode == "light" {
-            apply(&bus, json!({"appearance.scheme":scheme, "appearance.mode":mode}));
+            apply(
+                &bus,
+                json!({"appearance.scheme":scheme, "appearance.mode":mode}),
+            );
         }
         let theme = theme::theme::Theme::for_context(design::DesignContext {
-            scheme: design::Scheme::from_name(scheme).unwrap(), mode: design::Mode::from_name(mode).unwrap(), ..Default::default()
+            scheme: design::Scheme::from_name(scheme).unwrap(),
+            mode: design::Mode::from_name(mode).unwrap(),
+            ..Default::default()
         });
-        let roles = design::roles::Roles::resolve(theme.dictionary(), theme.mode(), theme.contrast(), design::scale::DEFAULT_STRENGTH, theme.accent().unwrap().to_linear()).unwrap();
+        let roles = design::roles::Roles::resolve(
+            theme.dictionary(),
+            theme.mode(),
+            theme.contrast(),
+            design::scale::DEFAULT_STRENGTH,
+            theme.accent().unwrap().to_linear(),
+        )
+        .unwrap();
         let border = roles.panel("border").unwrap().to_srgba8();
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
-            let (w, _, pixels) = ppm(&bus, &process, &format!("session-outline-{scheme}-{mode}"), None);
-            let outline = &pixels[((y+height/2)*w+x)*3..][..3];
+            let (w, _, pixels) = ppm(
+                &bus,
+                &process,
+                &format!("session-outline-{scheme}-{mode}"),
+                None,
+            );
+            let outline = &pixels[((y + height / 2) * w + x) * 3..][..3];
             let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
-            let top = surfaces.as_object().unwrap().values().find(|s| s["role"] == "layer" && s["mapped"] == true && s["y"] == 0 && s["height"].as_f64().is_some_and(|h| h > 10.0 && h < 200.0)).expect("mapped top panel");
+            let top = surfaces
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|s| {
+                    s["role"] == "layer"
+                        && s["mapped"] == true
+                        && s["y"] == 0
+                        && s["height"].as_f64().is_some_and(|h| h > 10.0 && h < 200.0)
+                })
+                .expect("mapped top panel");
             let panel_y = (top["height"].as_f64().unwrap() * scale).round() as usize - 1;
-            let panel = &pixels[(panel_y*w+1000)*3..][..3];
+            let panel = &pixels[(panel_y * w + 1000) * 3..][..3];
             if outline == &border[..3] && panel == outline {
                 eprintln!("SESSION_OUTLINE {scheme}/{mode} outline={outline:?} panel={panel:?}");
                 break;
             }
-            assert!(Instant::now() < deadline, "{scheme}/{mode}: outline={outline:?}, panel={panel:?}, border={border:?}; {row}");
+            assert!(
+                Instant::now() < deadline,
+                "{scheme}/{mode}: outline={outline:?}, panel={panel:?}, border={border:?}; {row}"
+            );
             thread::sleep(Duration::from_millis(50));
         }
     }

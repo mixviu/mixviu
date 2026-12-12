@@ -650,7 +650,13 @@ pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &
 }
 
 #[allow(dead_code)]
-pub fn spawn_native_scaled_size(label: &str, bus: &str, root: &std::path::Path, size: &str, scale: f64) -> Process {
+pub fn spawn_native_scaled_size(
+    label: &str,
+    bus: &str,
+    root: &std::path::Path,
+    size: &str,
+    scale: f64,
+) -> Process {
     spawn_options(Options {
         label,
         bus: Some(bus),
