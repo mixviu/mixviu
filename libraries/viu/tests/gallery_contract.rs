@@ -98,6 +98,77 @@ fn motion_page_resolves_and_renders_from_the_real_mix_model() {
     .unwrap();
     view.apply_model(changed).unwrap();
 }
+
+#[test]
+fn colours_page_accepts_resolved_rows_and_renders_swatches() {
+    fn swatch(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(swatch),
+            egui::Shape::Rect(rect) => {
+                rect.fill == egui::Color32::from_rgb(238, 238, 238)
+                    && (rect.rect.width() - 32.).abs() < 1.
+                    && (rect.rect.height() - 32.).abs() < 1.
+            }
+            _ => false,
+        }
+    }
+    fn paint_witness(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    paint_witness(shape, out);
+                }
+            }
+            egui::Shape::Rect(rect) => out.push(format!("rect {:?} {:?}", rect.fill, rect.rect)),
+            egui::Shape::Text(text) => out.push(format!("text {:?}", text.galley.text())),
+            _ => {}
+        }
+    }
+    let (mut runtime, wakes) = gallery();
+    let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
+        .reply
+        .unwrap()
+        .body;
+    model["values"]["motion-pages"] = json!("Colours");
+    model["colours"]["rows"] = json!([{
+        "id":"ink", "cells":[], "hex":"#eeeeeeff", "name":"ink   #eeeeeeff   derived",
+        "lch":"L 0.9   C 0.01   H 20   α 1", "group":"Identical: ink, ink.muted",
+        "badges":"ink / surface ratio 6.25 ≥ 7 FAIL", "failed":true
+    }]);
+    let mut view =
+        viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model)
+            .unwrap();
+    let ctx = egui::Context::default();
+    let mut painted_swatch = false;
+    let mut witness = Vec::new();
+    for t in [0., 0.2, 1., 2.] {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(t),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        painted_swatch |= output.shapes.iter().any(|shape| swatch(&shape.shape));
+        witness.clear();
+        for shape in &output.shapes {
+            paint_witness(&shape.shape, &mut witness);
+        }
+        output.drop_without_applying_deltas();
+    }
+    assert!(view.geometry.contains_key("colours-list"));
+    assert!(
+        painted_swatch,
+        "resolved swatch pixels must be painted: {witness:?}; rows={:?}",
+        view.model()["colours"]["rows"]
+    );
+}
 #[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
     let (mut runtime, wakes) = gallery();
