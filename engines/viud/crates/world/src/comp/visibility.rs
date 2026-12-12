@@ -21,6 +21,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::ident;
 
 use crate::state::Loop;
+use crate::window::interface::record::window::LoopWindow;
 
 thread_local! {
     /// The CompState revision the last stamp ran at.
@@ -92,18 +93,20 @@ pub fn sync_hidden(lp: &mut Loop) -> bool {
 pub fn sync_tiers(lp: &mut Loop) {
     use crate::order::track::base::{ComponentId, DrawLayer, DRAW_ORDER_MUT};
     let comp = &lp.inner.comp;
+    let fullscreen: std::collections::HashSet<_> = lp.inner.all_world_spaces().into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter(|w| w.is_fullscreen() && ident::surface(w).is_some_and(|s|
+            ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)))
+        .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
+        .collect();
     let updates: Vec<_> = lp.inner.all_world_spaces().into_iter()
         .flat_map(|s| s.state.elements())
         .filter_map(|w| {
-            let id = comp_id(lp, w)?;
+            let id = comp.registry.id_for_handle(&SurfaceHandle::of_window(w)?)?;
             let record = comp.registry.get(id)?;
             let root = comp.registry.placement_root(id);
             let parent = comp.registry.get(root)?;
-            let active_fullscreen = crate::comp::window_for_handle(
-                comp, lp.inner.all_world_spaces(), parent.handle(),
-            ).is_some_and(|window| window.is_fullscreen()
-                && ident::surface(&window).is_some_and(|s|
-                    ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)));
+            let active_fullscreen = fullscreen.contains(&root);
             let above = record.keep_above() || parent.keep_above();
             let layer = if active_fullscreen { DrawLayer::FULLSCREEN }
                 else if above { DrawLayer::ABOVE }

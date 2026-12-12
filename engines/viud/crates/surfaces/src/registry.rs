@@ -504,7 +504,10 @@ impl<H: Clone + Eq + Hash> Registry<H> {
 
     /// User placement inherited by popups and transient dialogs; bound malformed cycles.
     pub fn placement_root(&self, mut id: SurfaceId) -> SurfaceId {
+        let original = id;
+        let mut seen = std::collections::HashSet::new();
         for _ in 0..64 {
+            if !seen.insert(id) { return original; }
             let Some(record) = self.get(id) else { break };
             let parent = record.parent().or_else(|| {
                 record.transient_for().and_then(|handle| self.id_for_handle(handle))
