@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 
-//! JSContact (RFC 9553) → vCard 4.0 (RFC 6350) emit.
-//!
-//! v1 maps the indexed fields (UID, FN, EMAIL, ORG) plus a JSContact
-//! `name.full` fallback for FN. Multi-valued emails/phones and structured
-//! N are a later refinement; the JSContact payload is the authority and is
-//! preserved verbatim in storage. Built by hand (the mapped field set is
-//! small and the escaping is well-defined) rather than pulling a builder
-//! dep; the `vcard4` *parser* arrives with the M3 write path.
+//! JSContact (RFC 9553) ↔ vCard 4.0 (RFC 6350) conversion.
+//! Mapped fields include the structured name; unmapped properties survive
+//! DAV PUTs in the verbatim vCard stash.
 
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
@@ -63,6 +58,9 @@ pub fn contact_to_vcf(
         .or_else(|| jscontact_full_name(data))
         .unwrap_or(uid);
     lines.push(format!("FN:{}", esc(fn_val)));
+    if let Some(name) = structured_name(data) {
+        lines.push(format!("N:{name}"));
+    }
 
     if let Some(e) = email {
         lines.push(format!("EMAIL:{}", esc(e)));
@@ -117,6 +115,88 @@ fn unesc(s: &str) -> String {
     o
 }
 
+const NAME_KINDS: [&str; 5] = ["surname", "given", "given2", "title", "credential"];
+
+// Keep escape pairs intact until both levels of N's grammar have been split.
+fn split_escaped(value: &str, delimiter: char) -> Vec<&str> {
+    let mut start = 0;
+    let mut escaped = false;
+    let mut parts = Vec::new();
+    for (i, c) in value.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == delimiter {
+            parts.push(&value[start..i]);
+            start = i + c.len_utf8();
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
+fn parse_name(value: &str) -> Vec<serde_json::Value> {
+    split_escaped(value, ';')
+        .into_iter()
+        .zip(NAME_KINDS)
+        .flat_map(|(field, kind)| {
+            split_escaped(field, ',')
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .map(move |s| serde_json::json!({"kind": kind, "value": unesc(s)}))
+        })
+        .collect()
+}
+
+fn structured_name(data: &serde_json::Value) -> Option<String> {
+    let components = data["name"]["components"].as_array()?;
+    Some(
+        NAME_KINDS
+            .into_iter()
+            .map(|kind| {
+                components
+                    .iter()
+                    .filter(|c| c["kind"] == kind)
+                    .filter_map(|c| c["value"].as_str())
+                    .map(esc)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join(";"),
+    )
+}
+
+/// Synchronise N after a structured name edit, preserving unrelated properties.
+/// An absent components array removes N; an empty array emits five empty fields.
+pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
+    let name = structured_name(data);
+    let mut out = Vec::new();
+    let mut written = false;
+    for line in unfold(raw).lines() {
+        let line = line.trim_end_matches('\r');
+        let prop = line.split([';', ':']).next().unwrap_or("");
+        if prop.eq_ignore_ascii_case("N") {
+            if !written && let Some(value) = &name {
+                let header = line.split_once(':').map(|(h, _)| h).unwrap_or("N");
+                out.push(format!("{header}:{value}"));
+                written = true;
+            }
+        } else {
+            if prop.eq_ignore_ascii_case("END")
+                && !written
+                && let Some(value) = &name
+            {
+                out.push(format!("N:{value}"));
+                written = true;
+            }
+            out.push(line.to_string());
+        }
+    }
+    out.join("\r\n") + "\r\n"
+}
+
 /// Parse an incoming vCard, extracting UID / FN / EMAIL / ORG (first of
 /// each) and stashing the verbatim body under [`RAW_VCARD_KEY`]. Only the
 /// mapped fields are interpreted; everything else survives via the raw
@@ -128,6 +208,7 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     let mut email = None;
     let mut company = None;
     let mut phone = None;
+    let mut name = None;
 
     for raw_line in unfolded.lines() {
         let line = raw_line.trim_end_matches('\r');
@@ -145,6 +226,7 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
         match prop.as_str() {
             "UID" if uid.is_none() => uid = Some(unesc(value)),
             "FN" if full_name.is_none() => full_name = Some(unesc(value)),
+            "N" if name.is_none() => name = Some(parse_name(value)),
             "EMAIL" if email.is_none() => email = Some(unesc(value)),
             // ORG is `;`-structured (Company;Unit;…); take the first field.
             "ORG" if company.is_none() => {
@@ -166,6 +248,9 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
     }
     if let Some(n) = &full_name {
         data["name"] = serde_json::json!({ "full": n });
+    }
+    if let Some(components) = name {
+        data["name"]["components"] = serde_json::json!(components);
     }
     if let Some(p) = &phone {
         // JSContact phones map, so primary_phone() finds it structurally.
