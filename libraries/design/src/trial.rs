@@ -293,7 +293,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
                 [0.61, 0.04, 45.0],
                 [0.65, 0.04, 45.0],
                 [0.72, 0.14, 45.0],
-                [0.7899999999999999, 0.13333333333333333, 45.0],
+                [0.79, 0.13333333333333333, 45.0],
             ],
         ),
         (
@@ -316,7 +316,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             Scheme::Mono,
             Mode::Dark,
             [
-                [0.12, 0.0, 0.0],
+                [0.10, 0.0, 0.0],
                 [0.16, 0.0, 0.0],
                 [0.22, 0.0, 0.0],
                 [0.26, 0.0, 0.0],

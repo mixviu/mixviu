@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Temporary CBC fixture receipt. Run only inside an owned CBC job.
+$files=["libraries/toolkit/tests/snapshots/components_forestLight.png","libraries/toolkit/tests/snapshots/combo_open_forestLight.png"]
+$before={}
+for $file in $files
+  $before[$file]=hash_file($file,"sha256")
+end
+$r=run_argv(["cargo","test","--locked","-p","toolkit","--test","components_snapshot"],{env:{UPDATE_SNAPSHOTS:"1"},timeout:600,stderr:"stdout"})
+print($r.stdout)
+$changed=filter(split(trim(run_argv_must(["git","diff","--name-only"])),"\n"),fn($file)=$file!="")
+$expected=all($changed,fn($file)=contains($files,$file))
+for $file in $changed
+  if contains($files,$file) then print("DAY2_IMAGE "..json_encode({file:$file,before:$before[$file],after:hash_file($file,"sha256")})) end
+end
+print(run_argv_must(["git","diff","--binary"]))
+print(run_argv_must(["git","checkout","-q","--","."]))
+if not $expected then raise("DAY2_SNAPSHOTS","Unexpected snapshot files changed") end
+exit($r.exit_code)

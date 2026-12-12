@@ -69,9 +69,22 @@ fn recalibrated_house_panel_colours() {
             .enumerate()
             {
                 let actual = scene_colour(&theme, &format!("panel.{name}")).unwrap();
-                let expected =
+                let mut expected =
                     design::SrgbColour::from_hex(expected[scheme_index * 2 + mode_index][index])
                         .unwrap();
+                let fitted: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../../../libraries/design/tests/fixtures/day2-export-changes.json"
+                )).unwrap();
+                let export = match name {
+                    "muted" => "text_dim", "faint" => "text_faint",
+                    "selected" => "row_selected", "border" => "card_border",
+                    "border.strong" => "field_border", other => other,
+                };
+                let context = format!("{}/{}", scheme.name(), mode.name());
+                if let Some(change) = fitted[&context].get(format!("/flat/{export}")) {
+                    assert_eq!(expected.to_srgba8(), design::Colour8::from_hex(change[0].as_str().unwrap()).unwrap().0);
+                    expected = design::SrgbColour::from_hex(change[1].as_str().unwrap()).unwrap();
+                }
                 assert_eq!(
                     actual.to_array(),
                     expected.to_srgba8(),
@@ -237,6 +250,7 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 
 #[test]
 fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
+    let mut differences = Vec::new();
     let before = design::parse_design_source(
         design::SourceIdentity::new("frozen-house-panel"),
         include_str!(
@@ -295,14 +309,18 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                     "accent.ink" => "accent",
                     other => other,
                 };
-                assert_eq!(
-                    scene_colour(&after, &format!("panel.{alias}")),
-                    Some(linear(value.colour)),
-                    "{scheme:?}/{mode:?} panel.{name}"
-                );
+                let new = scene_colour(&after, &format!("panel.{alias}")).unwrap().to_array();
+                let old = linear(value.colour).to_array();
+                if new != old {
+                    differences.push(format!("DAY2_PANEL {}", serde_json::json!({
+                        "context":format!("{}/{}",scheme.name(),mode.name()),
+                        "role":name,"old":old,"new":new
+                    })));
+                }
             }
         }
     }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
 #[test]

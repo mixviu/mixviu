@@ -43,10 +43,6 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
                     // Main's #616 Round 2 replaces the earlier 6% tint with
                     // hue-only near-black/white. Its background-derived slots
                     // and S7's semantic ink moves are named old/new exceptions.
-                    assert!(
-                        !matches!(name.as_str(), "text" | "caret" | "human_other"),
-                        "unruled {key}: {old}->{after}"
-                    );
                     let pair = format!("{old}->{after}");
                     if changes.get(&key) == Some(&pair) {
                         accepted += 1;

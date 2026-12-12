@@ -151,7 +151,9 @@ design: {
       "palette.background.1": {
         "chroma_cap": 0.015,
         "chroma_scale": 1,
-        "l": 0.12
+        "l": 0.10,
+        "lightness_chroma_scale": 0.4,
+        "lightness_cap": 0.12
       },
       "palette.background.2": {
         "chroma_cap": 0.02,

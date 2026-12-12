@@ -27,7 +27,7 @@ Each step names five parameters: `l` (lightness intercept), `lightness_chroma_sc
 | light / palette.foreground.quiet | 0.45 | 0 / 1 | 0.5 / 0.08 |
 | dark / palette.accent.default | 0.8809090909090909 | -1.0909090909090908 / 0.85 | 1 / 0.4 |
 | dark / palette.accent.hover | 0.95 | -1 / 0.92 | 0.8333333333333334 / 0.4 |
-| dark / palette.background.1 | 0.12 | 0 / 1 | 1 / 0.015 |
+| dark / palette.background.1 | 0.1 | 0.4 / 0.12 | 1 / 0.015 |
 | dark / palette.background.2 | 0.16 | 0 / 1 | 1 / 0.02 |
 | dark / palette.background.3 | 0.22 | 0 / 1 | 1 / 0.025 |
 | dark / palette.background.elevated | 0.34 | 0 / 1 | 1 / 0.025 |
