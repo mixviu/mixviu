@@ -114,10 +114,16 @@ mod tests {
             .home_dir()
             .to_path_buf();
         assert_eq!(
-            settings.resolve(&home.join("Projects/mixviu/libraries")).as_deref(),
+            settings
+                .resolve(&home.join("Projects/mixviu/libraries"))
+                .as_deref(),
             Some("mixviu")
         );
-        assert_eq!(settings.map.len(), 1, "defaults name only the public checkout");
+        assert_eq!(
+            settings.map.len(),
+            1,
+            "defaults name only the public checkout"
+        );
         assert_eq!(settings.resolve(&home.join("Projects/mixviu-old")), None);
         assert_eq!(settings.resolve(&home.join(".example/_doc")), None);
     }
