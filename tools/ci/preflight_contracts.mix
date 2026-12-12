@@ -1,0 +1,103 @@
+-- Read trusted main's contract DSL as data, never execute or compile it.
+-- Unknown declaration syntax fails closed: it cannot grant an exemption.
+fn parts($text)
+  $out = []
+  $depth = 0
+  $start = 0
+  $quoted = false
+  for $i in range(0, len($text))
+    $c = substr($text, $i, 1)
+    if $c == '"' then $quoted = not $quoted end
+    if not $quoted then
+      if contains(["(", "{" , "["], $c) then $depth = $depth + 1 end
+      if contains([")", "}", "]"], $c) then $depth = $depth - 1 end
+      if $c == "," and $depth == 0 then
+        push($out, trim(substr($text, $start, $i - $start)))
+        $start = $i + 1
+      end
+    end
+  end
+  if trim(substr($text, $start)) != "" then push($out, trim(substr($text, $start))) end
+  return $out
+end
+
+fn human($shape)
+  if starts_with($shape, "any_of(") then
+    return join(map(parts(substr($shape, 7, len($shape) - 8)), fn($s) = human($s)), " | ")
+  end
+  $named = re_find($shape, '^map\\("([^"\\n]+)"')
+  if len($named) == 1 then return "map<" + $named[0].groups[0] + ">" end
+  return re_replace($shape, "\\(.*", "")
+end
+
+fn return_fields($shape)
+  $m = re_find($shape, '^map\\("[^"\\n]+",\\s*\\{(.*)\\}\\)$')
+  if len($m) != 1 then return [] end
+  return map(parts($m[0].groups[0]), fn($f) = trim(split($f, ":")[0]))
+end
+
+fn source_contracts($source)
+  $out = {}
+  for $m in re_find($source, '(?m)^\\s*\\("([a-zA-Z_][a-zA-Z0-9_]*)", CapabilityClass::[^\\n]*contract!\\(\\((.*)\\) -> ([^;\\n]+)(;[^\\n]*)?\\)\\),?\\s*$')
+    $name = $m.groups[0]
+    $argv = []
+    $valid = true
+    for $arg in parts($m.groups[1])
+      $a = re_find($arg, '^([a-zA-Z_][a-zA-Z0-9_]*)(\\?|\\.\\.\\.)?:\\s*(.+)$')
+      if len($a) != 1 then $valid = false; break end
+      $variadic = starts_with($a[0].groups[2], "...")
+      push($argv, {name: $a[0].groups[0], required: ($a[0].groups[1] ?? "") == "" and not $variadic, variadic: $variadic})
+    end
+    $exact = nil
+    $sets = re_find($m.groups[3] ?? "", 'arities\\[([0-9, ]+)\\]')
+    if len($sets) == 1 then $exact = map(split($sets[0].groups[0], ","), fn($n) = to_number(trim($n))) end
+    if $valid then
+      $out[$name] = {args: $argv, exact: $exact, returns: human($m.groups[2]), fields: return_fields($m.groups[2])}
+    end
+  end
+  return $out
+end
+
+fn skewed($installed, $source)
+  $main = source_contracts($source)
+  $out = {}
+  for $b in $installed
+    $m = $main[$b.name]
+    if $m == nil then continue end
+    $args = map($b.args, fn($a) = {name: $a.name, required: $a.required, variadic: $a.variadic})
+    $ret = split($b.signature, " -> ")[-1]
+    $fields = map(($b.returns.fields ?? []), fn($f) = $f.name)
+    if not deep_eq($args, $m.args) or not deep_eq($b.arity.exact, $m.exact) or $ret != $m.returns or not deep_eq(sort($fields), sort($m.fields)) then
+      $out[$b.name] = $m
+    end
+  end
+  return $out
+end
+
+-- These two diagnostics explicitly carry builtin provenance. Never infer it
+-- merely from a name elsewhere on the line (comments, strings, other calls).
+-- W2304 can be on a later line accessing a proven builtin result variable.
+fn excuse($d, $skew)
+  if starts_with($d.message, "[inside ssh_mix body]") then return nil end
+  if $d.code == "MIX-E1201" then
+    $matches = re_find($d.message, '^([a-zA-Z_][a-zA-Z0-9_]*)\\(\\) called with ([0-9]+) argument\\(s\\); contract is ')
+    if len($matches) == 1 then
+      $name = $matches[0].groups[0]
+      $m = $skew[$name]
+      if $m != nil then
+        $n = to_number($matches[0].groups[1])
+        $min = len(filter($m.args, fn($a) = $a.required))
+        $variadic = len(filter($m.args, fn($a) = $a.variadic)) > 0
+        $accepted = if $m.exact != nil then contains($m.exact, $n) else $n >= $min and ($variadic or $n <= len($m.args)) end
+        if $accepted then return $name end
+      end
+    end
+  elif $d.code == "MIX-W2304" then
+    $matches = re_find($d.message, '^(?:[^()]+ \\(from ([a-zA-Z_][a-zA-Z0-9_]*)\\(\\)\\)|([a-zA-Z_][a-zA-Z0-9_]*)\\(\\) result) has no field \'([^\']+)\'')
+    if len($matches) == 1 then
+      $name = if ($matches[0].groups[0] ?? "") != "" then $matches[0].groups[0] else $matches[0].groups[1] end
+      if $skew[$name] != nil and contains($skew[$name].fields, $matches[0].groups[2]) then return $name end
+    end
+  end
+  return nil
+end
