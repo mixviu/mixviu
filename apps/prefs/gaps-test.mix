@@ -7,7 +7,7 @@ $s.catalog=viu_settings("describe").keys
 $s.catalog_all=$s.catalog
 $s.role="authority";$s.stale=false;$s.incarnation="gaps";$s.revision="1";$s.nav.page="appearance"
 for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",window:"0",panel:"Off"},{density:"spacious",window:"8",panel:"On"}]
-  $s.values={"appearance.density":$case.density}
+  $s.values=viu_settings("apply",{},{"appearance.density":$case.density},[]).values
   $p=$pages.page_view($s,"appearance")
   for $entry in [{id:"window_gaps",key:"window.gaps",auto:$case.window,values:[nil,0,4,8,12,16]},{id:"panel_gaps",key:"shell.panels.bottom.gap",auto:$case.panel,values:[nil,false,true]}]
     $row=filter($p.sections[0].rows,fn($r)=$r.id==$entry.id)[0]
