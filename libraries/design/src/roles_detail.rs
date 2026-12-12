@@ -142,7 +142,10 @@ mod tests {
             };
             // Baseline values are recorded to nine decimals. This tolerance
             // covers decimal rounding only, not a change in quantised colours.
-            if (miss.value - entry.value).abs() > 1e-9 || miss.floor != entry.floor {
+            if !miss.value.is_finite()
+                || (miss.value - entry.value).abs() > 1e-9
+                || miss.floor != entry.floor
+            {
                 errors.push(format!(
                     "changed miss: {} {:.9} < {} (baseline {:.9} < {}; {})",
                     miss.key(), miss.value, miss.floor, entry.value, entry.floor, entry.reason

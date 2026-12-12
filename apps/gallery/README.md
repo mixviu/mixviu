@@ -172,6 +172,12 @@ canonical role has a swatch, hex, OKLCH L/C/H, alpha, origin and pair badges.
 Exact RGBA duplicates appear together with an Identical label. FAIL badges
 retain the declared floor; the page never repairs a value.
 
+The design pair matrix ratchets the known default misses in
+`libraries/design/tests/fixtures/colour-pair-misses.json`. Each entry records
+the context, roles, measured value, floor and S7 reason. New misses, changed
+values or floors, and entries whose pair now passes fail the test. Remove
+fixed entries from the baseline; the page always shows the real pair result.
+
 The existing `viu.theme.changed` event stores the effective theme and requests
 one fresh detail read while Colours is visible. Changes during a read are
 coalesced; stale replies are discarded. Local Light/Dark/Follow session choices
