@@ -406,7 +406,7 @@ checked with <code>indexd.stats</code> at the configured target, including route
 <p>Logical SSH command entries use the <code>mix:</code> scheme and resolve remotely
 with <code>mix_path</code>. Update existing command vectors explicitly when moving
 to MixViu; the adapter does not rewrite configuration files.</p>
-<p>The installed client domain map retains the frozen project/hub mappings and adds MixViu and its private hub. Custom
+<p>The installed client domain map names only <code>~/Projects/mixviu</code> (as <code>mixviu</code>). Custom
 <code>domains.conf.mix</code> maps override these defaults. <code>index_workspace</code> expands
 only a leading <code>~</code> or <code>~/</code>, resolves the workspace to an absolute path, and
 sends absolute file paths and content to indexd.</p>
