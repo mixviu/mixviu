@@ -154,7 +154,10 @@ mod tests {
                 let explicit = image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE);
                 assert_eq!(glyph.uri(), explicit.uri());
                 assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(size)).is_ok());
-                identities.push((glyph.uri().unwrap().to_owned(), ctx.tex_manager().read().num_allocated()));
+                identities.push((
+                    glyph.uri().unwrap().to_owned(),
+                    ctx.tex_manager().read().num_allocated(),
+                ));
             }
         });
         output.textures_delta.clear();

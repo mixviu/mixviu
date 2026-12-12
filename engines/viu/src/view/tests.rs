@@ -1157,8 +1157,11 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
         let centre = edge * size as f32 / 24.0;
         let radius = (size as f32 / 12.0).ceil() as usize + 2;
         let y = centre.round() as usize;
+        // The bell's centre column also intersects its clapper below the
+        // baseline; sample at viewBox x=8 to isolate the straight line.
+        let x = if edge == 17.0 { size / 3 } else { size / 2 };
         (y.saturating_sub(radius)..=(y + radius).min(size - 1))
-            .map(|y| f32::from(image.pixels[y * size + size / 2].a()) / 255.0)
+            .map(|y| f32::from(image.pixels[y * size + x].a()) / 255.0)
             .sum()
     };
     for scale in [1.0, 1.25, 2.5] {

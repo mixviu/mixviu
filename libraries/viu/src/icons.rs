@@ -106,14 +106,20 @@ mod tests {
             for size in [16.0, 24.0, 16.0] {
                 let glyph = image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE);
                 assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(size)).is_ok());
-                identities.push((glyph.uri().unwrap().to_owned(), ctx.tex_manager().read().num_allocated()));
+                identities.push((
+                    glyph.uri().unwrap().to_owned(),
+                    ctx.tex_manager().read().num_allocated(),
+                ));
             }
         });
         output.textures_delta.clear();
         assert_ne!(identities[0].0, identities[1].0);
         assert_eq!(identities[0].0, identities[2].0);
         assert_eq!(identities[1].1, identities[2].1);
-        assert_ne!(image(Icon::Bell, 16.0, Color32::WHITE).uri(), image(Icon::Bell, 24.0, Color32::WHITE).uri());
+        assert_ne!(
+            image(Icon::Bell, 16.0, Color32::WHITE).uri(),
+            image(Icon::Bell, 24.0, Color32::WHITE).uri()
+        );
     }
 
     #[test]
