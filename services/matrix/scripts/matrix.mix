@@ -38,11 +38,14 @@ fn answer($id, $params)
     -- whose origin is stamped by noded, never supplied in the request body.
     if $id == "history" and ($event.headers ?? {}).broker_origin != "local" then raise("FORBIDDEN", "history requires the local operator") end
     if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
+    if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
     $S = $out.state
     if not contains(["status", "rooms", "history"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
       $client.direct_put($C, $S)
+      $S.pending_direct = {}
+      $client.save($STATE, $S)
       if $params.text != nil then
         $sent = $client.perform($C, $S, "send", {room: $out.result.room, text: $params.text})
         $out.result.event_id = $sent.result.event_id
