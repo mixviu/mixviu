@@ -221,8 +221,14 @@ mod tests {
             assert_eq!(generated.len(), 10);
             for (name, before) in expected {
                 let after = generated[&name];
-                assert!((after.l - before.l).abs() <= 0.03 + 1e-12, "{context} {name} L");
-                assert!((after.c - before.c).abs() <= 0.015 + 1e-12, "{context} {name} C");
+                assert!(
+                    (after.l - before.l).abs() <= 0.03 + 1e-12,
+                    "{context} {name} L"
+                );
+                assert!(
+                    (after.c - before.c).abs() <= 0.015 + 1e-12,
+                    "{context} {name} C"
+                );
                 assert_eq!(after.h, before.h, "{context} {name} H");
                 if scheme == "mono" {
                     assert_eq!(after.c, 0.0);
@@ -289,7 +295,8 @@ mod tests {
                     // in the unchanged ratchet may be skipped for a new base.
                     let misses: serde_json::Value = serde_json::from_str(include_str!(
                         "../tests/fixtures/colour-pair-misses.json"
-                    )).unwrap();
+                    ))
+                    .unwrap();
                     let suffix = format!("/{mode:?}/{contrast:?}");
                     let inherited = misses.as_array().unwrap().iter().any(|miss| {
                         miss["context"].as_str().unwrap().ends_with(&suffix)
@@ -297,8 +304,7 @@ mod tests {
                             && miss["background"] == pair.background
                     });
                     assert!(
-                        inherited ||
-                        actual >= pair.floor_at(contrast),
+                        inherited || actual >= pair.floor_at(contrast),
                         "violet {mode:?} {contrast:?} {} / {}: {actual} < {}",
                         pair.foreground,
                         pair.background,

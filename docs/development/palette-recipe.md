@@ -1,39 +1,41 @@
 # Base colours and palette recipe
 
-`design.v1.palette` in the embedded theme is the palette authoring surface.
-Each scheme declares a name, OKLCH hue `h` (degrees, 0 inclusive to 360
-exclusive) and chroma `c` (0 to 0.4). Mono has chroma zero. Adding a base
-generates both modes; the Alpha's settings scheme chooser remains enumerated.
+`design.v1.palette` authors one named OKLCH hue (degrees 0..360) and chroma (0..0.4) per scheme, shared by both modes. Mono has C=0. A new base generates all ten primitives without overrides; the Alpha scheme chooser remains enumerated.
 
-Each mode has the same ten named recipe steps. Every step has three params:
-`l` is absolute OKLCH lightness (0 to 1); `chroma_scale` multiplies base
-chroma; `chroma_cap` limits the resulting chroma. All steps keep the base hue.
-Background steps use absolute caps; foreground and accent steps scale with
-the base. Zero base chroma stays zero. Status hues remain independent.
+Each step names five parameters: `l` (lightness intercept), `lightness_chroma_scale` (lightness slope per unit base C, default 0), `lightness_cap` (upper lightness bound, default 1), `chroma_scale` (base C multiplier), and `chroma_cap` (absolute maximum C). L = clamp(l + base C × lightness_chroma_scale, 0, lightness_cap); C = min(base C × chroma_scale, chroma_cap). Hue is always the base hue. Zero base C remains achromatic. The accent lightness slope fits the brighter dark neutral endpoints and darker light neutral endpoints without separate mode seeds.
 
-| Primitive suffix | Light L | Light scale / cap | Dark L | Dark scale / cap |
-|---|---:|---|---:|---|
-| background.1 | .98 | 1 / .008 | .12 | 1 / .015 |
-| background.2 | .96 | 1 / .012 | .16 | 1 / .02 |
-| background.3 | .92 | 1 / .018 | .22 | 1 / .025 |
-| background.muted | .89 | 1 / .012 | .26 | 1 / .02 |
-| background.elevated | .85 | 1 / .018 | .34 | 1 / .025 |
-| foreground.default | .25 | .5 / .4 | .95 | 1/6 / .4 |
-| foreground.muted | .50 | .5 / .4 | .61 | 1/3 / .4 |
-| foreground.quiet | .45 | .5 / .4 | .65 | 1/3 / .4 |
-| accent.default | .50 | 1 / .4 | .75 | 1 / .4 |
-| accent.hover | .45 | 7/6 / .4 | .85 | 5/6 / .4 |
+| Base | H | C |
+|---|---:|---:|
+| crimson | 25 | 0.23 |
+| forest | 150 | 0.12 |
+| mono | 0 | 0 |
+| ocean | 220 | 0.12 |
+| stone | 60 | 0.05 |
+| sunset | 45 | 0.16 |
 
-The initial fit preserves all 120 historical primitives within dL and dC
-1e-12, hue exactly, and sRGB8 exactly. There are 62 explicit compatibility
-overrides, each with a reason and only the exceptional L/C components. Their
-count may only shrink. Overrides preserve historical choices; new bases
-need none. They are not a scheme-authoring template. The frozen reference
-fixture is test evidence, not a runtime colour table.
+| Mode / primitive | L intercept | L slope / cap | C scale / cap |
+|---|---:|---|---|
+| light / palette.accent.default | 0.26 | 4 / 0.5 | 1 / 0.2 |
+| light / palette.accent.hover | 0.33 | 1 / 0.45 | 1.1666666666666667 / 0.22 |
+| light / palette.background.1 | 0.98 | 0 / 1 | 1 / 0.008 |
+| light / palette.background.2 | 0.96 | 0 / 1 | 1 / 0.012 |
+| light / palette.background.3 | 0.92 | 0 / 1 | 1 / 0.018 |
+| light / palette.background.elevated | 0.85 | 0 / 1 | 1 / 0.018 |
+| light / palette.background.muted | 0.89 | 0 / 1 | 1 / 0.012 |
+| light / palette.foreground.default | 0.25 | 0 / 1 | 0.5 / 0.08 |
+| light / palette.foreground.muted | 0.5 | 0 / 1 | 0.5 / 0.08 |
+| light / palette.foreground.quiet | 0.45 | 0 / 1 | 0.5 / 0.08 |
+| dark / palette.accent.default | 0.85 | -1 / 1 | 1 / 0.4 |
+| dark / palette.accent.hover | 0.95 | -1 / 0.92 | 0.8333333333333334 / 0.4 |
+| dark / palette.background.1 | 0.12 | 0 / 1 | 1 / 0.015 |
+| dark / palette.background.2 | 0.16 | 0 / 1 | 1 / 0.02 |
+| dark / palette.background.3 | 0.22 | 0 / 1 | 1 / 0.025 |
+| dark / palette.background.elevated | 0.34 | 0 / 1 | 1 / 0.025 |
+| dark / palette.background.muted | 0.26 | 0 / 1 | 1 / 0.02 |
+| dark / palette.foreground.default | 0.95 | 0 / 1 | 0.16666666666666669 / 0.02 |
+| dark / palette.foreground.muted | 0.61 | 0 / 1 | 0.33333333333333337 / 0.04 |
+| dark / palette.foreground.quiet | 0.65 | 0 / 1 | 0.33333333333333337 / 0.04 |
 
-Expansion at source admission supplies ordinary compiler primitives and
-modifier blocks. Existing derivation, contrast solves and runtime projections
-remain in charge. The retained terminal ANSI tables are unchanged: deriving
-their arbitrary historical slot colours from status hues would change output.
-ANSI authoring consolidation is a later step; the runtime already derives its
-contrast-safe text hues separately.
+Regeneration covers all 120 historical primitives: absolute dL ≤ 0.03, dC ≤ 0.015, dh = 0 degrees (1e-12 rounding allowance). Nine explicit per-primitive exceptions remain; the count may only shrink. Each stores only the component outside tolerance and a reason. The frozen reference is test evidence, never runtime authoring. Applied deviations and overrides are listed in the PR body.
+
+Source admission expands the recipe before the existing compiler, contrast solver and live family projection. Status hues remain independent. ANSI tables remain unchanged: the arbitrary historical slot colours are not a close fit to status/base hues. ANSI consolidation is a later step. The seventh-base test uses the unchanged known-miss ratchet by mode/contrast and pair, checks every other floor, and admits no new missing pair.

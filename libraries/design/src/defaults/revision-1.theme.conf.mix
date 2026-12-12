@@ -112,7 +112,7 @@ design: {
     "sunset.light": {
       "palette.foreground.default": {
         "l": 0.3,
-        "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
+        "reason": "Historical warm ink lightness is above the common ink ladder tolerance"
       }
     }
   },
