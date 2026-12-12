@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chat
+Comment=Matrix rooms and direct messages
+Exec=/opt/mix/bin/chat
+Icon=dev.mixos.email-symbolic
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=scene-chat

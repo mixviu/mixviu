@@ -30,7 +30,7 @@ fn model()
     rooms: $rooms, rows: $rows, room: $state.room, title: $room.name ?? "Chat", topic: $room.topic ?? "",
     encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
     can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
-    earlier: $state.before != nil and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
+    earlier: $state.before != nil and len($state.rows) < 500 and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
 end
 fn display()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -86,9 +86,10 @@ end
 fn load_page($earlier)
   $selection = $state.selection
   $room = $state.room
-  if $room == nil or ($earlier and $state.before == nil) then return $r.failure("no_room", "Select a joined room") end
+  if $room == nil or ($earlier and not model().earlier) then return $r.failure("no_room", "Select a joined room with earlier messages") end
   if $state.loading then return $r.failure("loading", "A page is already loading") end
   $params = {room: $room}
+  if $earlier then $params.limit = min(30, 500 - len($state.rows)) end
   if $earlier then $params.before = $state.before end
   $state.loading = true
   $out = $r.call("matrix", "matrix.timeline", $params)
@@ -97,7 +98,8 @@ fn load_page($earlier)
   if not $out.ok then
     $state.note = "Could not load messages"
   else
-    $state.encrypted = $out.value.encrypted == true
+    -- A live encryption event can arrive while this page is in flight.
+    $state.encrypted = $state.encrypted or $out.value.encrypted == true
     $state.rows = $state.encrypted ? [] : merged_rows(concat($out.value.rows, $state.rows))
     $state.before = $out.value.before
     $state.note = ""
@@ -148,7 +150,7 @@ on chat.send async
   $out = $r.call("matrix", "matrix.send", {room: $room, text: $value})
   $state.sending = false
   if $out.ok and $selection == $state.selection then
-    $state.rows = merged_rows(concat($state.rows, [{event_id: $out.value.event_id, sender: $state.user, text: $value, ts: time() * 1000, own: true}]))
+    $state.rows = slice(merged_rows(concat($state.rows, [{event_id: $out.value.event_id, sender: $state.user, text: $value, ts: time() * 1000, own: true}])), -500)
     if $state.draft == $value then $state.draft = "" end
     $state.note = ""
   elif not $out.ok then
@@ -191,7 +193,7 @@ on matrix.message async
     if $message.encrypted == true then
       $state.encrypted = true; $state.rows = []; $state.before = nil
     elif not $state.encrypted and type($message.text) == "string" and type($message.ts) == "number" then
-      $state.rows = merged_rows(concat($state.rows, [merge($message, {own: $message.sender == $state.user})]))
+      $state.rows = slice(merged_rows(concat($state.rows, [merge($message, {own: $message.sender == $state.user})])), -500)
       mark_read()
     end
   end
@@ -211,7 +213,10 @@ on bus.connected
   schedule()
 end
 on props.changed
-  if $r.event_args($event).path == "services.registered" then schedule() end
+  $a = $r.event_args($event)
+  -- Unrelated one-shot citizens must not replace live unread counts with an
+  -- older sync snapshot. Registration only recovers the empty startup state.
+  if $event.headers.from == env("MIX_NODED_SERVICE", "noded") and $a.path == "services.registered" and (not $state.configured or not contains($a.new ?? [], "matrix")) then schedule() end
 end
 subscribe("matrix.message")
 subscribe("matrix.invite")

@@ -65,6 +65,15 @@ try
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-fixture"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/fixture.log"}, stderr: "stdout"}))
   check("scene boundary registered", await_service("chat-fixture", "fixture.state"))
+  for $case in [{installed: false, enabled: false, verbs: ["install", "open"]},
+    {installed: true, enabled: false, verbs: ["enable", "open"]},
+    {installed: true, enabled: true, verbs: ["open"]}]
+    $_ = call("chat-fixture", "fixture.launch.reset", $case)
+    $launched = run_argv([$bins.binary("mix"), $root .. "/apps/chat/chat.mix"], {timeout: 2, env: $env})
+    $launches = call("chat-fixture", "fixture.state").value.launches
+    check("launcher preserves existing scene: " .. json_encode($case), $launched.ok and deep_eq(map($launches, fn($v) = $v.verb), $case.verbs))
+    check("launcher opens Chat by name", $launches[len($launches) - 1].args.name == "chat")
+  end
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/../behaviour.mix", "--name", "scene-chat"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/chat.log"}, stderr: "stdout"}))
   check("real Chat behaviour registered", await_service("scene-chat", "chat.state"))
@@ -139,6 +148,10 @@ end
     sleep(0.005)
   end
   check("another room bumps unread", $bumped)
+  $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$other", sender: "@person:example.org", ts: 1200, text: "not displayed"})
+  sleep(0.01)
+  $after_replay = chat_model()
+  check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
   check("encrypted room shows Element note and disables composer", call("scene-chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
   $_ = call("matrix", "fixture.batch", {next_batch: "new-invite", rooms: {invite: {"!new:example.org": {invite_state: {events: [{type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}]}}}}})
   $invited = false

@@ -1,0 +1,26 @@
+#!/opt/mix/bin/mix
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- The scene loader owns installation, enablement and presentation.
+-- Like scenes-cli, register the one-shot caller before sending loader verbs.
+if serve_name() == nil then
+  $out = run_argv(["/proc/" .. to_string(pid()) .. "/exe", "--serve", realpath(script_path()),
+    "--name", "chat-launch-" .. slice(replace(uuid(), "-", ""), 0, 6)],
+    {timeout: 30, stdout: "inherit", stderr: "inherit"})
+  exit($out.ok ? 0 : 1)
+end
+$loader = env("SCENES_SERVICE", "scenes")
+fn request($verb, $body)
+  send $loader $verb body=$body timeout=20
+  if $rc != 0 then raise("CHAT_LAUNCH", "Could not open Chat: " .. to_string($result)) end
+  return type($result) == "string" ? json_parse($result) : $result
+end
+$listed = request("scenes.list", {})
+$installed = filter($listed.scenes ?? [], fn($v) = $v.name == "chat" and $v.installed == true)
+if len($installed) == 0 then
+  $_ = request("scenes.install", {template: "chat", enable: true})
+elif not $installed[0].enabled then
+  $_ = request("scenes.enable", {name: "chat"})
+end
+$_ = request("scenes.open", {name: "chat"})
+exit(0)

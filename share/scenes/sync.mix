@@ -39,6 +39,7 @@ $groups = [
   ["launcher", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
   ["calendar", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
   ["notes", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
+  ["chat", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
   ["network", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
   ["volume", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
   ["settings", ["scene.mix", "behaviour.mix", "template.conf.mix"]],

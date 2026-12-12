@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scoped buildd validation; this helper is never a test-discovery target.
+fn checked($argv, $opts = {})
+  $out = run_argv($argv, merge({timeout: 1200, stderr: "stdout", max_output: 16000000}, $opts))
+  print($out.stdout)
+  if not $out.ok then raise("CHAT_CHECK", "command failed with rc " .. to_string($out.exit_code)) end
+end
+for $package in ["mix", "mixd", "noded"]
+  checked(["cargo", "build", "--locked", "-p", $package])
+end
+$mix = realpath("target/debug/mix")
+$env = {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded")}
+checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
+checked([$mix, "share/scenes/chat/tests/chat_test.mix"], {timeout: 5, env: $env})
+checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
+  {env: merge($env, {MIX_TEST_VIU_APP_SCRIPT: realpath("apps/chat/client-test.mix")})})

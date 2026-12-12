@@ -152,7 +152,7 @@ try
   $room = filter(call("matrix.rooms").v.rooms, fn($r) = $r.room == "!room:example.org")[0]
   check("rooms use sync unread, timestamp and topic", $room.unread == 3 and $room.last_ts == 1001 and $room.topic == "Community topic")
   $timeline = call("matrix.timeline", {room: "community"})
-  check("timeline has message bodies oldest first and own flag", $timeline.rc == 0 and len($timeline.v.rows) == 2 and $timeline.v.rows[0].event_id == "$older-own" and $timeline.v.rows[0].own and not $timeline.v.rows[1].own and $timeline.v.rows[1].text == "history body must not appear")
+  check("timeline has message bodies oldest first and own flag", $timeline.rc == 0 and len($timeline.v.rows) == 2 and $timeline.v.rows[0].event_id == '$older-own' and $timeline.v.rows[0].own and not $timeline.v.rows[1].own and $timeline.v.rows[1].text == "history body must not appear")
   check("timeline projects promised fields and relations", deep_eq(sort(keys($timeline.v)), ["before", "rows"]) and deep_eq(sort(keys($timeline.v.rows[1])), ["event_id", "own", "reply_to", "sender", "text", "thread", "ts"]) and $timeline.v.rows[1].thread == "$root" and $timeline.v.rows[1].reply_to == "$parent")
   check("timeline default limit is 30", any(requests(), fn($r) = ends_with($r.path, "/messages?dir=b&limit=30")))
   $older = call("matrix.execute", {id: "timeline", params: {room: "community", limit: 100, before: "older"}})
