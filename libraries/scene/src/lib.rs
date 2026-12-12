@@ -1071,7 +1071,7 @@ fn check_template(
     if !seen.insert(id.to_owned()) {
         return;
     }
-    if !["row", "column", "text", "spacer", "image", "list"].contains(&n.widget.as_str()) {
+    if !["row", "column", "text", "spacer", "image", "list", "control"].contains(&n.widget.as_str()) {
         o.push(Diagnostic::error(
             "invalid-template",
             n.line,

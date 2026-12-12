@@ -1,11 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$pages={"motion.page.widgets":"Widgets","motion.page.show":"Motion","colours.page.show":"Colours","icons.page.show":"Icons"}
+$_pages={"motion.page.widgets":"Widgets","motion.page.show":"Motion","colours.page.show":"Colours","icons.page.show":"Icons"}
 fn actions()
-  return map(keys($pages),fn($id)={id:$id,label:"Show "..$pages[$id].." page",keys:[],enabled:true})
+  return map(keys($_pages),fn($id)={id:$id,label:"Show "..$_pages[$id].." page",keys:[],enabled:true})
 end
 fn show($state,$id)
-  if $pages[$id]==nil then raise("UNKNOWN_ACTION","Unknown gallery page") end
-  $state.values["motion-pages"]=$pages[$id]
+  if $_pages[$id]==nil then raise("UNKNOWN_ACTION","Unknown gallery page") end
+  $state.values["motion-pages"]=$_pages[$id]
   return $state
 end
-return {actions:actions,show:show}
