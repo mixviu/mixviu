@@ -37,7 +37,7 @@ fn rows($detail)
   for $name in $order
     $role=$detail.roles[$name]
     $lch=$role.oklch
-    push($out,{id:$name,hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:join(map($role.pairs,fn($p)=badge($p)),"   ·   "),failed:any($role.pairs,fn($p)=not $p.pass)})
+    push($out,{id:$name,cells:[],hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:join(map($role.pairs,fn($p)=badge($p)),"   ·   "),failed:any($role.pairs,fn($p)=not $p.pass)})
   end
   return $out
 end

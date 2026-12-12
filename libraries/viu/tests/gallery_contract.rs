@@ -131,7 +131,7 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
         .body;
     model["values"]["motion-pages"] = json!("Colours");
     model["colours"]["rows"] = json!([{
-        "id":"ink", "hex":"#eeeeeeff", "name":"ink   #eeeeeeff   derived",
+        "id":"ink", "cells":[], "hex":"#eeeeeeff", "name":"ink   #eeeeeeff   derived",
         "lch":"L 0.9   C 0.01   H 20   α 1", "group":"Identical: ink, ink.muted",
         "badges":"ink / surface ratio 6.25 ≥ 7 FAIL", "failed":true
     }]);

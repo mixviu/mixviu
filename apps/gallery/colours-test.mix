@@ -13,6 +13,7 @@ check(deep_eq($c.request($s,$binding),{binding:$binding,detail:true,mode:"light"
 $s.owner=$s.serial;$s.pending=false
 $s=$c.complete($s,$s.owner,0,$answer)
 check(len($s.rows)==3 and $s.rows[0].id=="ink" and $s.rows[1].id=="ink.muted","duplicates grouped without dropping a role")
+check(all($s.rows,fn($row)=type($row.cells)=="list"),"native list rows require cells, including named-field templates")
 check(starts_with($s.rows[0].group,"Identical:") and $s.rows[1].group=="","one group label")
 check(contains($s.rows[0].badges,"FAIL") and contains($s.rows[0].badges,"6.25") and $s.rows[0].failed,"failed floor visible, never repaired")
 check(contains($s.rows[0].lch,"C 0.01") and $s.rows[0].hex==$role.hex,"swatch and LCH preserve the read")
