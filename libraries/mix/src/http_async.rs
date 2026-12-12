@@ -2,8 +2,10 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Scoped asynchronous HTTP reads and Class C buffered exchanges. Dropping a
 //! reqwest future closes its response/socket. Ordinary buffered workers own
-//! Rust records only and finish under their configured ureq timeout, even if
-//! the waiting invocation is cancelled.
+//! Rust records only and retain the ureq timeout (30 seconds by default), even
+//! if the waiting invocation is cancelled. Explicit timeout: 0 disables that
+//! deadline, preserving the serial call's contract; cancellation cannot stop
+//! an already-running blocking worker.
 use super::*;
 use crate::evaluator::Evaluator;
 use std::future::Future;

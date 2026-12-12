@@ -732,6 +732,12 @@ callbacks run on the evaluation thread with dispatch admission reacquired.
 Plain scripts, serial handlers and the init body keep their existing HTTP behaviour.
 `http_get_file`, `http_put_file` and `http_post_multipart` remain blocking.
 
+Cancelling a Class C handler drops its idle-timeout or streaming HTTP response
+and closes the socket. An ordinary buffered HTTP worker already running keeps
+going without holding dispatch admission. Its timeout defaults to 30 seconds;
+explicit `timeout: 0` disables the deadline, as for serial calls, and can leave
+the worker waiting indefinitely. Set a positive timeout when that is unwanted.
+
 Never assign a whole pre-wait state copy after an HTTP yield, just as with `send`:
 another handler may have changed shared state while the request was in flight.
 Read current state after the call and update only the fields you own.

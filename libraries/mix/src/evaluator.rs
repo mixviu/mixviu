@@ -2584,7 +2584,7 @@ impl DispatchScheduler {
     /// [`InvocationCtx::class_c_read_permit`] so that
     /// [`Evaluator::await_with_class_c_yield`] (C.7e) can `take()` it
     /// across every handler-body `.await` and reacquire afterwards.
-    /// Released across every yield point (`send`, `sleep_ms`, HTTP, `reply`
+    /// Released across every yield point (`send`, `sleep`, `sleep_ms`, HTTP, `reply`
     /// send, future async builtins) via that helper, and per-entry
     /// transitions are re-acquired in `run_handlers_for` for
     /// subsequent entries. Multiple Class C readers may be admitted
