@@ -161,8 +161,13 @@ impl DrawOrder {
         let children: Vec<_> = v
             .iter()
             .copied()
-            .filter(|(id, layer, _)| self.parents.get(id).is_some_and(|parent|
-                v.iter().any(|(candidate, parent_layer, _)| candidate == parent && parent_layer == layer)))
+            .filter(|(id, layer, _)| {
+                self.parents.get(id).is_some_and(|parent| {
+                    v.iter().any(|(candidate, parent_layer, _)| {
+                        candidate == parent && parent_layer == layer
+                    })
+                })
+            })
             .collect();
         v.retain(|(id, _, _)| !children.iter().any(|(child, _, _)| child == id));
         for child in children.into_iter().rev() {
@@ -210,7 +215,11 @@ mod visual_tests {
         order.set_layer(normal, DrawLayer::CONTENT);
         assert_eq!(ids(&order), vec![normal, above, child, overlay]);
         order.remove(above);
-        assert_eq!(ids(&order), vec![normal, child, overlay], "an orphan never jumps over overlays");
+        assert_eq!(
+            ids(&order),
+            vec![normal, child, overlay],
+            "an orphan never jumps over overlays"
+        );
     }
 
     #[test]
@@ -223,7 +232,14 @@ mod visual_tests {
         order.set_z(a, i32::MIN);
         order.set_z(b, i32::MAX);
         order.raise(a);
-        assert_eq!(order.ordered().iter().map(|(id,_)| *id).collect::<Vec<_>>(),vec![b,a]);
+        assert_eq!(
+            order
+                .ordered()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            vec![b, a]
+        );
     }
 
     #[test]

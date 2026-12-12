@@ -69,12 +69,12 @@ fn transient_placement_walk_is_bounded_and_role_reuse_clears_user_flags() {
     registry.set_transient_for(child, Some(2)).unwrap();
     registry.set_keep_above(dialog, true).unwrap();
     registry.set_all_workspaces(dialog, true).unwrap();
-    assert_eq!(registry.placement_chain(child), vec![child,dialog,root]);
+    assert_eq!(registry.placement_chain(child), vec![child, dialog, root]);
     assert!(registry.on_all_workspaces(child));
     registry.set_transient_for(root, Some(3)).unwrap();
-    assert_eq!(registry.placement_chain(child),vec![child]);
+    assert_eq!(registry.placement_chain(child), vec![child]);
     registry.go_dormant(dialog).unwrap();
-    registry.take_role(2,SurfaceRole::Toplevel,None).unwrap();
+    registry.take_role(2, SurfaceRole::Toplevel, None).unwrap();
     assert!(!registry.get(dialog).unwrap().keep_above());
     assert!(!registry.get(dialog).unwrap().all_workspaces());
 }

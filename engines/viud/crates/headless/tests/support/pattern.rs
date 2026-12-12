@@ -753,6 +753,12 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    pub fn transient_for(&mut self, parent: &Pattern) {
+        self._top.set_parent(Some(&parent._top));
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
     pub fn remap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();

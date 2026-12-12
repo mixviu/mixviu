@@ -115,8 +115,16 @@ pub fn sync_tiers(lp: &mut Loop) {
             let id = comp.registry.id_for_handle(&SurfaceHandle::of_window(w)?)?;
             let record = comp.registry.get(id)?;
             let chain = comp.registry.placement_chain(id);
-            let fullscreen_owner = chain.iter().rev().find(|id| fullscreen.contains(*id)).copied();
-            let above_owner = chain.iter().rev().find(|id| comp.registry.get(**id).is_some_and(|r| r.keep_above())).copied();
+            let fullscreen_owner = chain
+                .iter()
+                .rev()
+                .find(|id| fullscreen.contains(*id))
+                .copied();
+            let above_owner = chain
+                .iter()
+                .rev()
+                .find(|id| comp.registry.get(**id).is_some_and(|r| r.keep_above()))
+                .copied();
             let owner = fullscreen_owner.or(above_owner);
             let active_fullscreen = fullscreen_owner.is_some();
             let above = above_owner.is_some();
@@ -133,7 +141,10 @@ pub fn sync_tiers(lp: &mut Loop) {
                 lp.inner.world_of_window(w)?,
                 ComponentId(record.uuid()?),
                 layer,
-                owner.filter(|owner| *owner != id).and_then(|owner| comp.registry.uuid_for(owner)).map(ComponentId),
+                owner
+                    .filter(|owner| *owner != id)
+                    .and_then(|owner| comp.registry.uuid_for(owner))
+                    .map(ComponentId),
             ))
         })
         .collect();

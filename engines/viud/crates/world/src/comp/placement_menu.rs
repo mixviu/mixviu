@@ -19,10 +19,15 @@ pub fn request(lp: &Loop, id: SurfaceId) -> Option<Value> {
     let size = crate::camera::transform::translate::slot::expected_size(&window)
         .unwrap_or_else(|| window.geometry().size);
     let icon = decor::window::decorated(&window)
-        .then(|| decor::window::layout(&window, decor::layout::vec2(size.w as f32,size.h as f32)))
-        .flatten().and_then(|layout| layout.app_icon);
-    let (x,y) = icon.map_or((loc.x as f32,loc.y as f32), |rect|
-        (loc.x as f32-ext.left+rect.x,loc.y as f32-ext.top+rect.y+rect.h));
+        .then(|| decor::window::layout(&window, decor::layout::vec2(size.w as f32, size.h as f32)))
+        .flatten()
+        .and_then(|layout| layout.app_icon);
+    let (x, y) = icon.map_or((loc.x as f32, loc.y as f32), |rect| {
+        (
+            loc.x as f32 - ext.left + rect.x,
+            loc.y as f32 - ext.top + rect.y + rect.h,
+        )
+    });
     let payload = json!({"id":id.0,"keep_above":record.keep_above(),
         "all_workspaces":record.all_workspaces(),
         "anchor":{"x":x,"y":y,

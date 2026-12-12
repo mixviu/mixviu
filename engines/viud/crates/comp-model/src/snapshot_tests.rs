@@ -19,10 +19,13 @@ fn placement_flags_are_selected_and_observed_on_both_row_families() {
     }
     let mut changes = crate::observation::PendingPropChanges::new();
     crate::diff::collect_snapshot_diff(&old, &new, "comp.window", &mut changes);
-    for (family, keys) in [("surfaces",new.surfaces.keys().collect::<Vec<_>>()),("windows",new.windows.keys().collect::<Vec<_>>())] {
+    for (family, keys) in [
+        ("surfaces", new.surfaces.keys().collect::<Vec<_>>()),
+        ("windows", new.windows.keys().collect::<Vec<_>>()),
+    ] {
         for key in keys {
-            for flag in ["keep_above","all_workspaces"] {
-                assert!(new.select(&[family,key,flag]).unwrap().is_boolean());
+            for flag in ["keep_above", "all_workspaces"] {
+                assert!(new.select(&[family, key, flag]).unwrap().is_boolean());
                 assert!(changes.contains_key(&format!("{family}.{key}.{flag}")));
             }
         }

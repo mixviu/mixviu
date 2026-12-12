@@ -526,7 +526,9 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     }
 
     pub fn on_all_workspaces(&self, id: SurfaceId) -> bool {
-        self.placement_chain(id).iter().any(|id| self.get(*id).is_some_and(|r| r.all_workspaces()))
+        self.placement_chain(id)
+            .iter()
+            .any(|id| self.get(*id).is_some_and(|r| r.all_workspaces()))
     }
 
     pub fn set_title(

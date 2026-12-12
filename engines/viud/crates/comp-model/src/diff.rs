@@ -516,8 +516,16 @@ fn diff_surface_row(
             PropValue::Bool(old.minimized),
             PropValue::Bool(new.minimized),
         ),
-        ("keep_above", PropValue::Bool(old.keep_above), PropValue::Bool(new.keep_above)),
-        ("all_workspaces", PropValue::Bool(old.all_workspaces), PropValue::Bool(new.all_workspaces)),
+        (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
+        ),
         (
             "workspace",
             prop_opt_u32(old.workspace),
@@ -697,8 +705,16 @@ fn diff_window_row(
             PropValue::Bool(old.minimized),
             PropValue::Bool(new.minimized),
         ),
-        ("keep_above", PropValue::Bool(old.keep_above), PropValue::Bool(new.keep_above)),
-        ("all_workspaces", PropValue::Bool(old.all_workspaces), PropValue::Bool(new.all_workspaces)),
+        (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
+        ),
         (
             "output",
             prop_opt_string(old.output.as_deref()),
