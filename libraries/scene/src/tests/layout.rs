@@ -14,6 +14,31 @@ fn document(body: &str) -> SceneDocument {
 }
 
 #[test]
+fn axis_padding_accepts_lengths_and_design_tokens_without_inserting_side_defaults() {
+    for family in ["row", "column"] {
+        for value in [
+            json!(10.5),
+            json!("design.tool_margin"),
+            json!("design.bar_inset"),
+            json!("design.bar_padding_y"),
+        ] {
+            let doc = document(&format!(
+                r#"root: {{widget: "{family}", padding: 2, padding_x: {value}, padding_y: {value}, padding_left: 0, children: []}}"#
+            ));
+            assert!(!lint(&doc).iter().any(|d| d.severity == Severity::Error));
+            let tree = resolve(&doc).unwrap();
+            let ports = &tree.nodes["root"].ports;
+            assert_eq!(ports["padding_x"], value);
+            assert_eq!(ports["padding_y"], value);
+            assert_eq!(ports["padding_left"], json!(0.));
+            assert!(!ports.contains_key("padding_right"));
+            assert!(!ports.contains_key("padding_top"));
+            assert!(!ports.contains_key("padding_bottom"));
+        }
+    }
+}
+
+#[test]
 fn grid_columns_accept_numbers_and_auto_in_literals_and_bindings() {
     let columns = describe("grid")
         .unwrap()
