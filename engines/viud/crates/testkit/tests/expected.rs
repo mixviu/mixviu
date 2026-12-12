@@ -33,6 +33,8 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
             if index == 2 { Some(2) } else { None }
         );
         if index == 2 {
+            let record = h.record(&h.handle_of(&surface)).unwrap();
+            assert!(record.keep_above() && record.all_workspaces());
             let config = h.client.state.toplevel_configures.last().unwrap();
             assert!(config.size.0 > 0 && config.size.0 < 10000);
             assert!(config.size.1 > 0 && config.size.1 < 10000);

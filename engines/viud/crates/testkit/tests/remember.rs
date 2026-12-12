@@ -63,6 +63,8 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
     )
     .unwrap();
     h.wire.inner.comp.registry.set_workspace(id, 3).unwrap();
+    h.wire.inner.comp.registry.set_keep_above(id, true).unwrap();
+    h.wire.inner.comp.registry.set_all_workspaces(id, true).unwrap();
     h.wire.inner.comp.set_placement(
         id,
         &window,
@@ -78,6 +80,8 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
     );
     assert_eq!(final_state["multi"][0]["title"], "final title");
     assert_eq!(final_state["multi"][0]["workspace"], 3);
+    assert_eq!(final_state["multi"][0]["keep_above"], true);
+    assert_eq!(final_state["multi"][0]["all_workspaces"], true);
     assert_eq!(final_state["multi"][0]["placement"], "maximized");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     drop(h); // A lost/killed host cannot overwrite the prior snapshot.
