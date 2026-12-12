@@ -27,23 +27,15 @@ fn gallery(ui: &mut Ui, text: &mut String) {
 }
 
 fn theme() -> Theme {
-    // These snapshots isolate installed style tunables on the authored Plain
-    // palette; the live desktop projection is covered by the panel snapshots.
-    Theme::from_source_in(
-        "historical-tunables",
-        design::EMBEDDED_DEFAULT_SOURCE,
-        design::DesignContext {
-            scheme: design::Scheme::Ocean,
-            style: Some(design::Style::Plain),
-            mode: design::Mode::Dark,
-            ..Default::default()
-        },
-    )
-    .unwrap()
+    Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Ocean,
+        mode: design::Mode::Dark,
+        ..Default::default()
+    })
 }
 
 #[test]
-fn distinct_roles_under_the_pair_renderer() {
+fn distinct_roles_under_the_house_renderer() {
     let mut overlay = toolkit::theme::Overlay::default();
     for (role, value) in [
         ("field", [83, 42, 51, 255]),
@@ -76,7 +68,7 @@ fn distinct_roles_under_the_pair_renderer() {
     assert_eq!(chrome.style.canvas_dot_size, 1.0);
     assert_eq!(chrome.palette.canvas_dot, Color32::from_rgb(50, 185, 132));
     h.run();
-    h.snapshot("distinct_roles_plain");
+    h.snapshot("distinct_roles_house");
 }
 
 #[test]
@@ -240,17 +232,12 @@ fn field_focus_width_is_drawn_from_the_installed_style() {
                 "field_focus_width".into(),
                 design::StyleValueSource::Number(width),
             );
-            let theme = Theme::from_source_in(
-                "historical-focus-width",
-                design::EMBEDDED_DEFAULT_SOURCE,
-                design::DesignContext {
-                    scheme: design::Scheme::Ocean,
-                    style: Some(style),
-                    mode: design::Mode::Light,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
+            let theme = Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Ocean,
+                style: Some(style),
+                mode: design::Mode::Light,
+                ..Default::default()
+            })
             .with_overlay(overlay)
             .unwrap();
             let mut h = test_harness::configure(Harness::builder())

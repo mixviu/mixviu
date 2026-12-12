@@ -159,6 +159,7 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             let mut chrome = ChromeTheme::from_read(
                 style,
                 theme.dictionary(),
+                &crate::theme::roles(&theme),
                 family.clone(),
                 DecoFontWeight(resolved.weight),
                 resolved.size,
@@ -203,15 +204,8 @@ impl Look {
 
 /// [`Look::palette`] for any theme.
 pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
-    let mut palette = Palette::from_dictionary(theme.dictionary());
-    if !dialog {
-        palette.base = palette.secondary;
-    }
-    let (_, background, foreground) =
-        design::surface::shared(&theme.dictionary().colours, theme.mode());
-    palette.base.surface = crate::theme::srgba(background);
-    palette.base.foreground = crate::theme::srgba(foreground);
-    palette
+    let _ = dialog;
+    Palette::from_roles(&crate::theme::roles(theme))
 }
 
 #[cfg(test)]

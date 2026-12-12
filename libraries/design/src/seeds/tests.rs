@@ -28,9 +28,18 @@ fn compile(context: DesignContext) -> UnstampedResolvedDesign {
 }
 
 fn roles8(design: &UnstampedResolvedDesign) -> BTreeMap<String, [u8; 4]> {
-    crate::palette::roles_of(design.dictionary())
+    derived_roles(design.dictionary())
         .into_iter()
         .map(|(role, colour)| (role, colour.to_srgba8()))
+        .collect()
+}
+
+// These tests exercise the retained derivation, not the exporter aliases.
+fn derived_roles(d: &crate::ResolvedDictionary) -> BTreeMap<String, SrgbColour> {
+    d.chrome
+        .iter()
+        .flat_map(|c| c.iter())
+        .map(|(name, colour)| (name.to_owned(), SrgbColour::from_linear(colour)))
         .collect()
 }
 
@@ -108,12 +117,12 @@ fn tints_compile_under_mixos_and_are_ignored_by_authored_schemes() {
     };
     for mode in Mode::ALL {
         let plain = compile(DesignContext {
-            scheme: Scheme::Studio,
+            scheme: Scheme::Ocean,
             mode,
             ..DesignContext::default()
         });
         let tinted = compile(DesignContext {
-            scheme: Scheme::Studio,
+            scheme: Scheme::Ocean,
             mode,
             tints,
             ..DesignContext::default()
@@ -179,7 +188,7 @@ fn a_grey_accent_takes_the_lifted_accent_text() {
     assert_eq!(mixos["accent_text"], [0xb6, 0xb6, 0xb6, 255]);
     // The same rule under an authored scheme, against its own card.
     let studio = roles8(&compile(DesignContext {
-        scheme: Scheme::Studio,
+        scheme: Scheme::Ocean,
         mode: Mode::Dark,
         accent: grey,
         ..DesignContext::default()
@@ -303,7 +312,7 @@ fn slow_nightly_seeds_of_round_trips_mixos_within_one_step() {
 
 /// The roles of `design` as drawn: each composited over its own `chrome`.
 fn drawn(design: &UnstampedResolvedDesign) -> BTreeMap<String, [u8; 4]> {
-    let roles = crate::palette::roles_of(design.dictionary());
+    let roles = derived_roles(design.dictionary());
     let chrome = roles["chrome"];
     roles
         .iter()
@@ -365,7 +374,7 @@ fn slow_nightly_role_distance_report() {
                     entry.2 += 1;
                 }
                 let seed_hue = seeds.accent.map_or(0.0, hue);
-                let drawn_hue = hue(crate::palette::roles_of(derived.dictionary())["accent"]);
+                let drawn_hue = hue(derived_roles(derived.dictionary())["accent"]);
                 let hue_delta = {
                     let d = (seed_hue - drawn_hue).rem_euclid(360.0);
                     d.min(360.0 - d)
@@ -433,7 +442,7 @@ fn slow_nightly_body_text_reads_over_accent_soft_for_every_swatch() {
                     accent: AccentChoice::Swatch(swatch),
                     ..DesignContext::default()
                 });
-                let roles = crate::palette::roles_of(design.dictionary());
+                let roles = derived_roles(design.dictionary());
                 let fill = over(roles["accent_soft"], roles["card"]);
                 let ratio = crate::derive::primitives::contrast(roles["text"], fill);
                 if ratio < 4.5 {

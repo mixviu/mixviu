@@ -18,7 +18,7 @@ use toolkit::menu::{self, Current, Entry, Menu, Row};
 
 fn window() -> Harness<'static, Fixture> {
     let builder = test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 500.0));
-    fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light))
+    fixture::harness(builder, &fixture::theme(Scheme::Ocean, Mode::Light))
 }
 
 fn current<S>(h: &Harness<'_, S>) -> Option<Current> {
@@ -377,7 +377,7 @@ fn shortcuts_match_their_modifiers_exactly() {
 #[test]
 fn a_menu_taller_than_the_window_scrolls_its_highlight_into_view() {
     let builder = test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 200.0));
-    let mut h = fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light));
+    let mut h = fixture::harness(builder, &fixture::theme(Scheme::Ocean, Mode::Light));
     open_file(&mut h);
     assert!(
         h.get_by_label("Save As…").rect().bottom() > 200.0,
@@ -424,7 +424,7 @@ fn a_highlight_on_a_row_that_disappears_is_dropped() {
             },
             (model, Vec::new()),
         );
-    toolkit::install(&h.ctx, &fixture::theme(Scheme::Pro, Mode::Light));
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
     h.run();
     h.get_by_label("File").click();
     h.run();
@@ -451,7 +451,7 @@ fn short_window(scheme: Scheme) -> Harness<'static, Fixture> {
 fn dragging_a_scroll_bar_keeps_the_menu_open() {
     // Classic has solid bars beside the rows; Pro thin floating ones whose
     // strip lies partly beyond the rows' edge.
-    for scheme in [Scheme::Classic, Scheme::Pro] {
+    for scheme in [Scheme::Mono, Scheme::Ocean] {
         let mut h = short_window(scheme);
         open_file(&mut h);
         let row = h.get_by_label("New…").rect();
@@ -509,7 +509,7 @@ fn the_keyboard_enters_a_submenu_scrolled_out_of_view() {
             },
             (model, Vec::new()),
         );
-    toolkit::install(&h.ctx, &fixture::theme(Scheme::Pro, Mode::Light));
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
     h.run();
     h.get_by_label("File").click();
     h.run();
@@ -538,7 +538,7 @@ fn the_keyboard_enters_a_submenu_scrolled_out_of_view() {
 
 #[test]
 fn a_submenu_closes_when_its_row_scrolls_out_of_view() {
-    let mut h = short_window(Scheme::Pro);
+    let mut h = short_window(Scheme::Ocean);
     open_file(&mut h);
     // Reveal the whole parent row before opening its submenu. Larger text
     // puts it partly below this deliberately short viewport on first open.
@@ -627,7 +627,7 @@ fn help_opens_with_a_focused_empty_search_that_lists_ranked_matches() {
 fn compact_help_keeps_search_and_empty_results_in_the_menu() {
     for style in [design::MenuStyle::Button, design::MenuStyle::Titlebar] {
         let theme =
-            fixture::theme(Scheme::Pro, Mode::Light).with_menus(style, design::MenuSide::Left);
+            fixture::theme(Scheme::Ocean, Mode::Light).with_menus(style, design::MenuSide::Left);
         let mut h = fixture::harness(
             test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 500.0)),
             &theme,
@@ -654,7 +654,7 @@ fn compact_help_keeps_search_and_empty_results_in_the_menu() {
 fn popup_anchors_and_bare_alt_work_with_collapsed_menus() {
     for side in design::MenuSide::ALL {
         let theme =
-            fixture::theme(Scheme::Pro, Mode::Light).with_menus(design::MenuStyle::Button, side);
+            fixture::theme(Scheme::Ocean, Mode::Light).with_menus(design::MenuStyle::Button, side);
         let mut h = fixture::harness(
             test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 500.0)),
             &theme,
@@ -695,8 +695,8 @@ fn popup_anchors_and_bare_alt_work_with_collapsed_menus() {
 fn alt_gestures_and_focus_loss_do_not_open_menus() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
         for gesture in ["click", "secondary", "drag", "wheel", "tab", "focus"] {
-            let theme =
-                fixture::theme(Scheme::Pro, Mode::Light).with_menus(style, design::MenuSide::Left);
+            let theme = fixture::theme(Scheme::Ocean, Mode::Light)
+                .with_menus(style, design::MenuSide::Left);
             let mut h = fixture::harness(
                 test_harness::configure(Harness::builder()).with_size(egui::vec2(900.0, 500.0)),
                 &theme,
@@ -782,7 +782,7 @@ fn f10_stays_available_to_the_user() {
         let mut h = window();
         toolkit::install(
             &h.ctx,
-            &fixture::theme(Scheme::Pro, Mode::Light).with_menus(style, design::MenuSide::Left),
+            &fixture::theme(Scheme::Ocean, Mode::Light).with_menus(style, design::MenuSide::Left),
         );
         h.run();
         h.event(Event::Key {
