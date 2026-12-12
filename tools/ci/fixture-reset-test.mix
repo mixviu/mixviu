@@ -1,0 +1,39 @@
+-- Differing warm outputs become the same whole-set baseline on fresh/resume.
+$mix = realpath("/proc/self/exe")
+$module = dirname(realpath(script_path())) .. "/evidence.mix"
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/fixture-reset-test-XXXXXX"]))
+try
+  $source = '$e = require(' .. json_encode($module) .. ")\n" .. '
+fn check($ok, $why) if not $ok then raise("TEST", $why) end end
+mkdir("target/debug/deps", {parents: true})
+mkdir("target/release/deps", {parents: true})
+for $p in ["target/debug/deps/keep", "target/release/deps/keep", "target/debug/unrelated"] write_file($p, "preserve") end
+$path = "manifest.json"
+$pins = {recipe: [{name: "fmt/1", argv: ["cargo", "fmt"]}]}
+$names = ["fmt/1"]
+$e.save($path, $e.fresh($pins, $names, {id: "fresh"}))
+for $p in $e.target_paths() write_file($p, "warm fresh " .. $p) end
+$warm = $e.target_snapshot()
+$reset = $e.reset_targets()
+check(len($reset.removed) == 7, "fresh reset did not remove all outputs")
+$first = $e.snapshot($path, "fmt/1", "fresh", ["cargo", "fmt"], $warm.cache)
+check(len($first.manifest.snapshots["fmt/1"].fixtures) == 7 and all(values($first.manifest.snapshots["fmt/1"].fixtures), fn($v) = $v == "absent"), "fresh snapshot not all absent")
+$m = $e.resume(json_parse(read_file($path)), $pins, $names, {id: "resume"})
+$e.save($path, $m)
+for $p in $e.target_paths() write_file($p, "different warm resume " .. $p) end
+check(not deep_eq($e.target_snapshot().fixtures, $warm.fixtures), "warm starts did not differ")
+$reset = $e.reset_targets()
+check(len($reset.removed) == 7, "resume reset did not remove all outputs")
+$last = $e.snapshot($path, "fmt/1", "resume", ["cargo", "fmt"])
+check(deep_eq($first.manifest.snapshots["fmt/1"].fixtures, $last.manifest.snapshots["fmt/1"].comparisons[0].fixtures), "first snapshots differ")
+for $p in ["target/debug/deps/keep", "target/release/deps/keep", "target/debug/unrelated"] check(read_file($p) == "preserve", "removed unrelated artifact: " .. $p) end
+check(len($e.reset_targets().removed) == 0, "absent reset is not idempotent")
+print("warm fresh/resume fixture reset: PASS")
+'
+  write_file($tmp .. "/test.mix", $source)
+  $r = run_argv([$mix, $tmp .. "/test.mix"], {cwd: $tmp, stderr: "stdout", timeout: 3})
+  print($r.stdout)
+  if not $r.ok then raise("TEST", "fixture reset failed") end
+finally
+  remove_dir($tmp)
+end
