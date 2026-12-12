@@ -391,13 +391,15 @@ fn apply_dictionary(
             recolour_button(&mut b.close, role("danger"), glyph);
             recolour_button(&mut b.minimize, role("warning"), glyph);
             recolour_button(&mut b.maximize, role("success"), glyph);
-            recolour_button(&mut b.menu, role("surface"), role("ink"));
+            recolour_button(&mut b.menu, role("surface"), role("ink.muted"));
             for button in [&mut b.close, &mut b.minimize, &mut b.maximize] {
                 recolour(&mut button.fill_unfocused, role("window.border.inactive"));
             }
         }
         _ => {
             let glyph = role("ink");
+            // Neutral captions use the same ink as toolkit's menu titles.
+            let caption_ink = role("ink.muted");
             // Idle and unfocused fills are translucent overlays of the text
             // colour; hover takes the accent (mixos) or the text overlay
             // (win11), close hover the destructive pair.
@@ -410,14 +412,14 @@ fn apply_dictionary(
                 recolour(&mut button.fill_unfocused, glyph);
                 recolour(&mut button.fill_hover, hover);
                 recolour(&mut button.fill_pressed, hover);
-                recolour(&mut button.glyph, glyph);
-                recolour(&mut button.glyph_hover, glyph);
+                recolour(&mut button.glyph, caption_ink);
+                recolour(&mut button.glyph_hover, caption_ink);
             }
             recolour(&mut b.close.fill_idle, glyph);
             recolour(&mut b.close.fill_unfocused, glyph);
             recolour(&mut b.close.fill_hover, role("danger"));
             recolour(&mut b.close.fill_pressed, role("danger"));
-            recolour(&mut b.close.glyph, glyph);
+            recolour(&mut b.close.glyph, caption_ink);
             recolour(&mut b.close.glyph_hover, role("on.accent"));
         }
     }
