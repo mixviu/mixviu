@@ -7,8 +7,8 @@ model: {"above":"☐ Keep above","all":"☐ On all workspaces"}
 ---
 ```mix
 root: {widget:"column",background:"panel.background",enter:"menu",exit:"menu",fill:true,padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["above","all"]}
-above: {widget:"row",hover:"panel.hover",on_click:"placement.above",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["above-label"]}
-above-label: {widget:"text",color:"panel.foreground",text:"= $model.above"}
-all: {widget:"row",hover:"panel.hover",on_click:"placement.all",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["all-label"]}
-all-label: {widget:"text",color:"panel.foreground",text:"= $model.all"}
+above: {widget:"row",hover:"panel.hover",on_click:"placement.above",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["above_label"]}
+above_label: {widget:"text",color:"panel.foreground",text:"= $model.above"}
+all: {widget:"row",hover:"panel.hover",on_click:"placement.all",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["all_label"]}
+all_label: {widget:"text",color:"panel.foreground",text:"= $model.all"}
 ```
