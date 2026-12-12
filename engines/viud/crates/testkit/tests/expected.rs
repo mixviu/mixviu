@@ -6,6 +6,8 @@ use testkit::Harness;
 fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        keep_above: true,
+        all_workspaces: true,
         pid: None,
         app_id: Some("restore".into()),
         workspace: Some(2),
@@ -31,6 +33,8 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
             if index == 2 { Some(2) } else { None }
         );
         if index == 2 {
+            let record = h.record(&h.handle_of(&surface)).unwrap();
+            assert!(record.keep_above() && record.all_workspaces());
             let config = h.client.state.toplevel_configures.last().unwrap();
             assert!(config.size.0 > 0 && config.size.0 < 10000);
             assert!(config.size.1 > 0 && config.size.1 < 10000);
@@ -42,6 +46,8 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
 fn expired_hint_does_not_change_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        keep_above: true,
+        all_workspaces: true,
         geometry: None,
         ordinal: None,
         pid: None,
@@ -69,6 +75,8 @@ fn expired_hint_does_not_change_first_configure() {
 fn forked_app_matches_app_id_before_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        keep_above: true,
+        all_workspaces: true,
         geometry: None,
         ordinal: None,
         pid: Some(u32::MAX), // Firefox and Thunderbird fork: pid alone cannot match.

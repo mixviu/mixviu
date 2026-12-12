@@ -39,6 +39,8 @@ pub struct SurfaceRecord<H> {
     /// same window.
     workspace: Option<u32>,
     band: StackBand,
+    keep_above: bool,
+    all_workspaces: bool,
     app_id: Option<Arc<str>>,
     title: Option<Arc<str>>,
     pid: Option<u64>,
@@ -79,6 +81,12 @@ impl<H> SurfaceRecord<H> {
     }
     pub fn band(&self) -> StackBand {
         self.band
+    }
+    pub fn keep_above(&self) -> bool {
+        self.keep_above
+    }
+    pub fn all_workspaces(&self) -> bool {
+        self.all_workspaces
     }
     pub fn app_id(&self) -> Option<&Arc<str>> {
         self.app_id.as_ref()
@@ -270,6 +278,8 @@ impl<H: Clone + Eq + Hash> Registry<H> {
             record.minimized = false;
             record.focused = false;
             record.band = StackBand::default();
+            record.keep_above = false;
+            record.all_workspaces = false;
             record.app_id = None;
             record.title = None;
             record.pid = None;
@@ -291,6 +301,8 @@ impl<H: Clone + Eq + Hash> Registry<H> {
                 focused: false,
                 workspace: None,
                 band: StackBand::default(),
+                keep_above: false,
+                all_workspaces: false,
                 app_id: None,
                 title: None,
                 pid: None,
@@ -478,6 +490,45 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     pub fn set_band(&mut self, id: SurfaceId, band: StackBand) -> Result<(), RegistryError> {
         self.record_mut(id)?.band = band;
         Ok(())
+    }
+
+    pub fn set_keep_above(&mut self, id: SurfaceId, on: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.keep_above = on;
+        Ok(())
+    }
+
+    pub fn set_all_workspaces(&mut self, id: SurfaceId, on: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.all_workspaces = on;
+        Ok(())
+    }
+
+    /// User placement inherited by popups and transient dialogs; bound malformed cycles.
+    pub fn placement_chain(&self, mut id: SurfaceId) -> Vec<SurfaceId> {
+        let original = id;
+        let mut chain = Vec::new();
+        for _ in 0..64 {
+            if chain.contains(&id) {
+                return vec![original];
+            }
+            chain.push(id);
+            let Some(record) = self.get(id) else { break };
+            let parent = record.parent().or_else(|| {
+                record
+                    .transient_for()
+                    .and_then(|handle| self.id_for_handle(handle))
+            });
+            let Some(parent) = parent.filter(|parent| *parent != id) else {
+                return chain;
+            };
+            id = parent;
+        }
+        vec![original]
+    }
+
+    pub fn on_all_workspaces(&self, id: SurfaceId) -> bool {
+        self.placement_chain(id)
+            .iter()
+            .any(|id| self.get(*id).is_some_and(|r| r.all_workspaces()))
     }
 
     pub fn set_title(

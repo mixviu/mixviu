@@ -225,6 +225,8 @@ pub struct SurfaceSnapshot {
     pub width: f32,
     pub height: f32,
     pub band: &'static str,
+    pub keep_above: bool,
+    pub all_workspaces: bool,
     pub sequence: u64,
     pub tree_index: u32,
     pub parent: Option<u64>,
@@ -332,6 +334,8 @@ pub struct WindowSnapshot {
     pub minimized: bool,
     pub output: Option<String>,
     pub band: &'static str,
+    pub keep_above: bool,
+    pub all_workspaces: bool,
     pub generation: u64,
     pub window_x: f32,
     pub window_y: f32,
@@ -887,6 +891,8 @@ window_snapshot!(
     minimized,
     output,
     band,
+    keep_above,
+    all_workspaces,
     generation,
     window_x,
     window_y,
@@ -1032,6 +1038,8 @@ impl SurfaceSnapshot {
             ["width"] => serialise_selected(&self.width),
             ["height"] => serialise_selected(&self.height),
             ["band"] => serialise_selected(&self.band),
+            ["keep_above"] => serialise_selected(&self.keep_above),
+            ["all_workspaces"] => serialise_selected(&self.all_workspaces),
             ["sequence"] => serialise_selected(&self.sequence),
             ["tree_index"] => serialise_selected(&self.tree_index),
             ["parent"] => serialise_selected(&self.parent),
@@ -1060,9 +1068,10 @@ impl SurfaceSnapshot {
             [] => Some(SnapshotNodeKind::Object),
             [
                 "id" | "role" | "mapped" | "visible" | "x" | "y" | "width" | "height" | "band"
-                | "sequence" | "tree_index" | "parent" | "output" | "title" | "app_id" | "focused"
-                | "activated" | "maximized" | "fullscreen" | "minimized" | "workspace"
-                | "decoration" | "menu_button" | "action_count" | "foreign_id" | "generation",
+                | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
+                | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
+                | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
+                | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1109,6 +1118,8 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         minimized: surface.minimized,
         output: surface.output.clone(),
         band: surface.band,
+        keep_above: surface.keep_above,
+        all_workspaces: surface.all_workspaces,
         generation: surface.generation,
         window_x: surface.window.window_x,
         window_y: surface.window.window_y,
@@ -1653,6 +1664,26 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         Number,
         "Surface height",
         format = "logical_px"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
     ),
     descriptor!(&[L("surfaces"), S, L("band")], String, "Compositor stack band", enum = &["background", "bottom", "normal", "top", "overlay", "lock"]),
     descriptor!(

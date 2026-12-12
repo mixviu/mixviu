@@ -85,7 +85,11 @@ pub fn sync_windows(lp: &Loop, ids: impl IntoIterator<Item = SurfaceId>) {
                 *window_id,
                 (
                     record.workspace()?.saturating_sub(1),
-                    policy::workspaces::x11_suspended(record, comp.current_workspace()),
+                    policy::workspaces::x11_suspended(
+                        &comp.registry,
+                        record,
+                        comp.current_workspace(),
+                    ),
                 ),
             ))
         })

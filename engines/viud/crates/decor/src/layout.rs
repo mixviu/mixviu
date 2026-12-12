@@ -90,6 +90,8 @@ pub enum ChromePart {
     Content,
     /// Start an interactive move on press; toggle maximise on double-click.
     TitlebarDrag,
+    /// The app icon opens the scene-owned placement menu (primary click).
+    PlacementIcon,
     Button(CaptionButton),
     /// Start an interactive resize on press; also selects the cursor shape.
     Resize(ResizeEdge),
@@ -107,6 +109,7 @@ pub struct ChromeLayout {
     /// Buttons in the same order as `theme.buttons.order`.
     pub buttons: [(CaptionButton, Rect); 3],
     pub menu_button: Option<Rect>,
+    pub app_icon: Option<Rect>,
     pub action_buttons: Vec<(usize, Rect)>,
     pub action_revision: u64,
     /// Bounding rectangle of all caption buttons, including the gaps between
@@ -253,7 +256,7 @@ impl ChromeLayout {
                     order: 2,
                 },
                 Group {
-                    preferred: title_width + 2.0 * m.title_pad,
+                    preferred: title_width + 2.0 * m.title_pad + titlebar.h,
                     minimum: 0.0,
                     align: title_align,
                     shrink: Some(0),
@@ -283,12 +286,24 @@ impl ChromeLayout {
             3.0 * bw + 2.0 * gap,
             bh,
         );
-        let title_slot = rect(
+        let mut title_slot = rect(
             titlebar.x + groups[3].x + m.title_pad.min(groups[3].width / 2.0),
             titlebar.y,
             (groups[3].width - 2.0 * m.title_pad).max(0.0),
             titlebar.h,
         );
+        let app_icon = (title_slot.w >= titlebar.h).then(|| {
+            let size = titlebar.h * 0.5;
+            let icon = rect(
+                title_slot.x,
+                titlebar.y + (titlebar.h - size) / 2.0,
+                size,
+                size,
+            );
+            title_slot.x += titlebar.h;
+            title_slot.w -= titlebar.h;
+            icon
+        });
         let menu_button =
             menu_side.map(|_| rect(titlebar.x + groups[1].x, titlebar.y, menu_width, titlebar.h));
         let shown = (groups[2].width / action_cell).floor() as usize;
@@ -318,6 +333,7 @@ impl ChromeLayout {
             content,
             buttons,
             menu_button,
+            app_icon,
             action_buttons,
             action_revision: actions.revision,
             button_cluster,
@@ -356,6 +372,9 @@ impl ChromeLayout {
                 if r.contains(p) {
                     return ChromePart::Button(kind);
                 }
+            }
+            if self.app_icon.is_some_and(|r| r.contains(p)) {
+                return ChromePart::PlacementIcon;
             }
             if self.titlebar.contains(p) {
                 return ChromePart::TitlebarDrag;
@@ -446,7 +465,10 @@ mod tests {
         theme.metrics.title_align = TitleAlign::Center;
         let centred = compute(&theme);
         assert!(leading.title_slot.center().x < centred.title_slot.center().x);
-        assert_eq!(centred.title_slot.center().x, centred.titlebar.center().x);
+        assert_eq!(
+            centred.title_slot.center().x - centred.titlebar.h / 2.0,
+            centred.titlebar.center().x
+        );
     }
 
     fn themes() -> Vec<DecoTheme> {
@@ -459,6 +481,24 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn app_icon_is_a_placement_hit_and_the_surrounding_titlebar_still_drags() {
+        for theme in themes() {
+            let layout = ChromeLayout::compute(&theme, vec2(640.0, 480.0));
+            let icon = layout.app_icon.unwrap();
+            assert_eq!(layout.hit_test(icon.center()), ChromePart::PlacementIcon);
+            let mut clicks = crate::input::Clicks::default();
+            assert_eq!(
+                clicks.press(&1, layout.hit_test(icon.center()), icon.center(), 1, false),
+                Some(crate::input::Intent::PlacementMenu)
+            );
+            assert_eq!(
+                layout.hit_test(vec2(icon.x + icon.w + 1.0, icon.center().y)),
+                ChromePart::TitlebarDrag
+            );
+        }
     }
 
     #[test]

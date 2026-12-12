@@ -21,6 +21,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::ident;
 
 use crate::state::Loop;
+use crate::window::interface::record::window::LoopWindow;
 
 thread_local! {
     /// The CompState revision the last stamp ran at.
@@ -39,6 +40,7 @@ pub fn sync_hidden(lp: &mut Loop) -> bool {
         return false;
     }
     STAMPED.with(|stamped| stamped.set(Some(revision)));
+    sync_tiers(lp);
     // Space ownership may change without a visibility revision. Reconcile the
     // persistent request in the owning world's order before draw or hit testing.
     let updates: Vec<_> = lp
@@ -84,6 +86,92 @@ pub fn sync_hidden(lp: &mut Loop) -> bool {
         }
     }
     changed
+}
+
+/// Reconcile the one draw/input authority, including protocol fullscreen and
+/// focus changes. Tier changes retain each window's focus/raise sequence.
+pub fn sync_tiers(lp: &mut Loop) {
+    use crate::order::track::base::{ComponentId, DRAW_ORDER_MUT, DrawLayer};
+    let comp = &lp.inner.comp;
+    // Popup grabs mark their toplevel; transient dialogs mark themselves.
+    // Either keeps the fullscreen placement owner active, subject to the
+    // focused surface's existing cover-authority gate.
+    let focused_chain: std::collections::HashSet<_> = lp
+        .inner
+        .all_world_spaces()
+        .into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter(|w| {
+            ident::surface(w)
+                .is_some_and(|s| ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s))
+        })
+        .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
+        .flat_map(|id| comp.registry.placement_chain(id))
+        .collect();
+    let fullscreen: std::collections::HashSet<_> = lp
+        .inner
+        .all_world_spaces()
+        .into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter(|w| {
+            w.is_fullscreen()
+                && ident::surface(w).is_some_and(|s| ident::fullscreen_cover_allowed(&s))
+        })
+        .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
+        .filter(|id| focused_chain.contains(id))
+        .collect();
+    let updates: Vec<_> = lp
+        .inner
+        .all_world_spaces()
+        .into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter_map(|w| {
+            let id = comp.registry.id_for_handle(&SurfaceHandle::of_window(w)?)?;
+            let record = comp.registry.get(id)?;
+            let chain = comp.registry.placement_chain(id);
+            let fullscreen_owner = chain
+                .iter()
+                .rev()
+                .find(|id| fullscreen.contains(*id))
+                .copied();
+            let above_owner = chain
+                .iter()
+                .rev()
+                .find(|id| comp.registry.get(**id).is_some_and(|r| r.keep_above()))
+                .copied();
+            let owner = fullscreen_owner.or(above_owner);
+            let active_fullscreen = fullscreen_owner.is_some();
+            let above = above_owner.is_some();
+            let layer = if active_fullscreen {
+                DrawLayer::FULLSCREEN
+            } else if above {
+                DrawLayer::ABOVE
+            } else if record.band() == surfaces::StackBand::Bottom {
+                crate::comp::band::BOTTOM
+            } else {
+                DrawLayer::CONTENT
+            };
+            Some((
+                lp.inner.world_of_window(w)?,
+                ComponentId(record.uuid()?),
+                layer,
+                owner
+                    .filter(|owner| *owner != id)
+                    .and_then(|owner| comp.registry.uuid_for(owner))
+                    .map(ComponentId),
+            ))
+        })
+        .collect();
+    for (owner, id, layer, parent) in updates {
+        let order = lp
+            .inner
+            .worlds
+            .get_mut(owner)
+            .storage_mut()
+            .get_mut(&DRAW_ORDER_MUT);
+        order.set_layer(id, layer);
+        order.set_parent(id, parent);
+    }
 }
 
 fn comp_id(lp: &Loop, window: &smithay::desktop::Window) -> Option<surfaces::SurfaceId> {

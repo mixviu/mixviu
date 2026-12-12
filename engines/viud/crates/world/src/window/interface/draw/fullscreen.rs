@@ -60,6 +60,7 @@ pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
     if !fullscreen_set_in_space(comp, space, &window, fullscreen, target, activate) {
         return;
     }
+    _loop.inner.comp.settings_changed("stack", "comp.window");
     if fullscreen && let Some(uuid) = window.uuid() {
         _loop.inner.raise_drawable_of(owner_world, uuid);
     }
