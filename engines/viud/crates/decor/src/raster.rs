@@ -347,8 +347,13 @@ pub fn titlebar(
         } else {
             theme::icons::DEFAULT_STROKE
         };
-        let Some(icon) = icon_image(icon, (size * scale).round().max(1.0) as u32, size, tint, stroke)
-        else {
+        let Some(icon) = icon_image(
+            icon,
+            (size * scale).round().max(1.0) as u32,
+            size,
+            tint,
+            stroke,
+        ) else {
             continue;
         };
         let (ox, oy) = (
@@ -519,7 +524,8 @@ mod tests {
                     resvg::tiny_skia::Transform::identity(),
                     &mut pixels.as_mut(),
                 );
-                let actual = icon_image(icon, 24, 24.0, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
+                let actual =
+                    icon_image(icon, 24, 24.0, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
                 for (a, b) in actual.pixels.iter().zip(pixels.data().chunks_exact(4)) {
                     for (a, b) in a.iter().zip(b) {
                         assert!((*a - f32::from(*b) / 255.0).abs() < 0.0001);
@@ -540,9 +546,17 @@ mod tests {
         assert!(a.pixels.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
         assert!(!std::rc::Rc::ptr_eq(
             &a,
-            &icon_image(icons::Icon::Sun, 20, 20.0, Srgba::new(0.1, 0.2, 0.8, 1.0), 1.5).unwrap()
+            &icon_image(
+                icons::Icon::Sun,
+                20,
+                20.0,
+                Srgba::new(0.1, 0.2, 0.8, 1.0),
+                1.5
+            )
+            .unwrap()
         ));
-        let same_pixels_other_logical_size = icon_image(icons::Icon::Sun, 20, 16.0, colour, 1.5).unwrap();
+        let same_pixels_other_logical_size =
+            icon_image(icons::Icon::Sun, 20, 16.0, colour, 1.5).unwrap();
         assert!(!std::rc::Rc::ptr_eq(&a, &same_pixels_other_logical_size));
         assert_ne!(a.pixels, same_pixels_other_logical_size.pixels);
     }

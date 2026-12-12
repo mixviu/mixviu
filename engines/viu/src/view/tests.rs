@@ -1267,7 +1267,10 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
                             catalogue: None,
                         };
                         let old = crate::images::rasterise(&old, physical, physical).unwrap();
-                        assert!(line_width(&old, edge) - width > 1.0, "must reject the old size-scaled stroke");
+                        assert!(
+                            line_width(&old, edge) - width > 1.0,
+                            "must reject the old size-scaled stroke"
+                        );
                     }
                     measured.push(width);
                 }
