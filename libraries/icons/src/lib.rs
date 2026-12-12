@@ -9,6 +9,17 @@ pub enum Paint {
     Solid([u8; 4]),
 }
 
+/// Logical size of the standard top-bar glyphs (and toolkit's 16 pt icons).
+/// Stroke tokens retain their existing appearance at this size.
+pub const REFERENCE_SIZE: f32 = 16.0;
+
+/// Render at a logical draw size, keeping line thickness independent of size.
+/// Output scaling belongs to the rasteriser: do not pass physical pixels here.
+pub fn render_sized(icon: Icon, stroke: f32, size: f32, paint: Paint) -> String {
+    assert!(size.is_finite() && size > 0.0, "positive logical icon size");
+    render(icon, stroke * REFERENCE_SIZE / size, paint)
+}
+
 /// Render an embedded Lucide icon. Artwork and third-party SVGs are excluded.
 pub fn render(icon: Icon, stroke: f32, paint: Paint) -> String {
     let [r, g, b, a] = match paint {
@@ -86,6 +97,16 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sized_stroke_preserves_the_reference_and_compensates_larger_icons() {
+        for icon in Icon::ALL {
+            for stroke in [1.5, 2.5] {
+                assert_eq!(render_sized(*icon, stroke, REFERENCE_SIZE, Paint::Mask), render(*icon, stroke, Paint::Mask));
+                assert_eq!(render_sized(*icon, stroke, 24.0, Paint::Mask), render(*icon, stroke * 2.0 / 3.0, Paint::Mask));
+            }
+        }
+    }
+
     #[test]
     fn names_round_trip_and_bars_reject_unknown_or_duplicate_items() {
         for icon in Icon::ALL {

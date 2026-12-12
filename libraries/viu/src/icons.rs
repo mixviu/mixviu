@@ -18,12 +18,18 @@ pub fn source_at(icon: Icon, stroke: f32) -> String {
     icons::render(icon, stroke, icons::Paint::Mask)
 }
 
-/// Cache key depends only on asset identity. Size/DPI are handled by the SVG
-/// loader and tint is applied by the GPU; no per-colour texture cache growth.
+/// White mask with size-independent line thickness, in logical points.
+pub fn source_sized(icon: Icon, stroke: f32, size: f32) -> String {
+    icons::render_sized(icon, stroke, size, icons::Paint::Mask)
+}
+
+/// Cache identity includes logical size because it changes the SVG stroke.
+/// DPI is handled by the loader; tint is applied by the GPU.
 pub fn image(icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let size = size.clamp(8.0, 64.0);
     Image::new(ImageSource::Bytes {
-        uri: Cow::Owned(format!("bytes://viu-lucide/{}.svg", icon.name())),
-        bytes: source(icon).into_bytes().into(),
+        uri: Cow::Owned(format!("bytes://viu-lucide/{}@{size}.svg", icon.name())),
+        bytes: source_sized(icon, 2.0, size).into_bytes().into(),
     })
     .fit_to_exact_size(Vec2::splat(size.clamp(8.0, 64.0)))
     .tint(colour)
@@ -39,6 +45,7 @@ pub fn install_style(ctx: &egui::Context, stroke: f32, mask: [u8; 4]) {
 /// Theme-aware native icon adapter. Contexts without an installed design keep
 /// the existing catalogue's two-unit Lucide stroke and opaque white mask.
 pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let size = size.clamp(8.0, 64.0);
     let Some((stroke, mask)) =
         ctx.data(|d| d.get_temp::<(f32, [u8; 4])>(egui::Id::unique("viu-icon-style")))
     else {
@@ -48,9 +55,9 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         "{:02x}{:02x}{:02x}{:02x}",
         mask[0], mask[1], mask[2], mask[3]
     );
-    let bytes = icons::render(icon, stroke, icons::Paint::Mask);
+    let bytes = source_sized(icon, stroke, size);
     let [r, g, b, a] = icons::tint(colour.to_array(), mask);
-    let uri = format!("bytes://viu-lucide/{}@{stroke}@{mask_key}.svg", icon.name());
+    let uri = format!("bytes://viu-lucide/{}@{stroke}@{size}@{mask_key}.svg", icon.name());
     toolkit::icons::track_uri(ctx, "viu.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),

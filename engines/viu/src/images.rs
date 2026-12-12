@@ -44,6 +44,8 @@ pub(crate) struct Svg {
     pub id: u64,
     pub bytes: Arc<[u8]>,
     pub symbolic: bool,
+    /// Only our catalogue takes size-normalised strokes; foreign artwork does not.
+    pub catalogue: Option<(viu::icons::Icon, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +57,14 @@ pub(crate) enum Asset {
 /// Rasterise `svg` to `width` x `height` pixels (premultiplied in egui's
 /// form). A symbolic icon comes out white with its alpha, to be tinted.
 pub(crate) fn rasterise(svg: &Svg, width: u32, height: u32) -> Option<egui::ColorImage> {
-    let tree = resvg::usvg::Tree::from_data(&svg.bytes, &resvg::usvg::Options::default()).ok()?;
+    rasterise_at(svg, width, height, 16.0)
+}
+
+/// Use the final layout size, before output scaling, for catalogue strokes.
+pub(crate) fn rasterise_at(svg: &Svg, width: u32, height: u32, logical_size: f32) -> Option<egui::ColorImage> {
+    let sized = svg.catalogue.map(|(icon, stroke)| viu::icons::source_sized(icon, stroke, logical_size));
+    let bytes = sized.as_ref().map_or(svg.bytes.as_ref(), |s| s.as_bytes());
+    let tree = resvg::usvg::Tree::from_data(bytes, &resvg::usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width.max(1), height.max(1))?;
     let size = tree.size();
     let transform = resvg::tiny_skia::Transform::from_scale(
@@ -312,8 +321,8 @@ fn prepare_with(
             prepared.insert(key, asset);
             return;
         }
-        let embedded: Option<(Arc<[u8]>, bool)> = if source == "brand:cyclops" {
-            Some((BRAND.into(), false))
+        let embedded: Option<(Arc<[u8]>, Option<viu::icons::Icon>)> = if source == "brand:cyclops" {
+            Some((BRAND.into(), None))
         } else {
             owned
                 .or_else(|| {
@@ -324,15 +333,16 @@ fn prepare_with(
                 .map(|icon| {
                     (
                         viu::icons::source_at(icon, stroke).into_bytes().into(),
-                        true,
+                        Some(icon),
                     )
                 })
         };
-        if let Some((bytes, symbolic)) = embedded {
+        if let Some((bytes, icon)) = embedded {
             let asset = Asset::Svg(Svg {
                 id: next_id(),
                 bytes,
-                symbolic,
+                symbolic: icon.is_some(),
+                catalogue: icon.map(|icon| (icon, stroke)),
             });
             let mut cache = cache.lock().unwrap();
             cache.insert(cache_key, (asset.clone(), None));
@@ -373,6 +383,7 @@ fn prepare_with(
                             |icon| viu::icons::source_at(icon, stroke).into_bytes().into(),
                         ),
                         symbolic: icon.is_some() || theme_glyph(&path),
+                        catalogue: icon.map(|icon| (icon, stroke)),
                     })
                 })
             } else {
@@ -1077,6 +1088,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
                 .as_slice()
                 .into(),
             symbolic: false,
+            catalogue: None,
         };
         let image = rasterise(&svg, 8, 8).expect("rasterised");
         assert_eq!(image.size, [8, 8]);
