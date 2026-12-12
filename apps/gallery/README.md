@@ -190,8 +190,8 @@ There are no polling timers, sliders or settings writes. Errors stay visible.
 `mix apps/gallery/colours-test.mix` checks grouping, values, failed badges,
 event state, Follow mode, stale replies and empty/error replies without a live
 settings service. The same test runs with host bindings under lib-viu app_mix.
-The app renderer test uses all 33 crimson roles through the real Mix row
-projection. It checks mixed row heights, increasing row tops, contained text
+The app renderer test uses a 33-row crimson specimen and every current role
+through the real Mix row projection. It checks mixed row heights, increasing row tops, contained text
 and fully painted headings, names, LCH values and badges while scrolling.
 The furniture renderer separately checks the final role after page scrolling.
 

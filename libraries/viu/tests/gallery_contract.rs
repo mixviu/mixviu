@@ -249,7 +249,7 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
     )
     .unwrap();
     let detail = palette.detail.unwrap();
-    assert_eq!(detail.roles.len(), 33);
+    assert!(detail.roles.len() >= 33);
     let (mut runtime, wakes) = gallery();
     let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
         .reply
@@ -275,10 +275,14 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
     .unwrap()
     .body;
     let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 33);
+    // Preserve the captured 33-row case as the canonical catalogue grows,
+    // and exercise every current role as well.
+    for count in [33, rows.len()] {
+    let rows = &rows[..count];
+    let mut model = model.clone();
     model["values"]["motion-pages"] = json!("Colours");
     model["colours"]["rows"] = json!(rows);
-    model["colours"]["status"] = json!("crimson / dark / normal · 33 roles · read only");
+    model["colours"]["status"] = json!(format!("crimson / dark / normal · {count} roles · read only"));
     // This is the app host's SceneView, rather than the furniture renderer.
     let mut view =
         viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model)
@@ -317,7 +321,7 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
             let list = view.geometry["colours-list"];
             assert!(
                 list.height() > size.y,
-                "33 multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
+                "multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
             );
             let mut previous_bottom = f32::NEG_INFINITY;
             for row in rows {
@@ -371,6 +375,7 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                 row["id"]
             );
         }
+    }
     }
 }
 
