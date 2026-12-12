@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! testkit-ssd-client: a minimal xdg toplevel that asks for server-side
 //! decorations, for viud's chrome pixel gate.
 //!

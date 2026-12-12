@@ -1,6 +1,6 @@
 {
   "dark": {
-    "scheme": "mixos",
+    "scheme": "mix",
     "mode": "dark",
     "contrast": "normal",
     "parity": "exact",
@@ -686,7 +686,7 @@
     }
   },
   "light": {
-    "scheme": "mixos",
+    "scheme": "mix",
     "mode": "light",
     "contrast": "normal",
     "parity": "exact",

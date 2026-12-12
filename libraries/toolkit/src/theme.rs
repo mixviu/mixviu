@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Toolkit adapter over egui-free theme values.
 use design::{CaptionSide, DesignContext, RequestedDecorations};
 use std::path::Path;

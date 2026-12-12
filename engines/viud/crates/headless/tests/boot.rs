@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real viud process, render node and Wayland registry. Build viud with
 //! backend-headless first; MIX_TEST_VIUD_EXE may select an explicit binary.
 

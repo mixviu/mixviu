@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The derived scheme `mixos` and the colour axes: how seeds become the 31
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! The derived scheme `mix` and the colour axes: how seeds become the 31
 //! chrome roles, and how an authored scheme's roles become seeds again.
 //!
 //! A derived scheme is authored as seeds (the theming ADR's A3): the accent
@@ -416,7 +416,7 @@ pub(crate) fn oklch(colour: SrgbColour) -> OklchSource {
     }
 }
 
-/// Before the colour compile: under `mixos`, the derived theme's roles and
+/// Before the colour compile: under `mix`, the derived theme's roles and
 /// semantic palette, entered as authored primitives; nothing under an
 /// authored scheme. Returns each entered primitive with the rule that
 /// produced it, for provenance.
@@ -439,7 +439,7 @@ pub(crate) fn complete_source(
             enter(
                 format!("chrome.{role}"),
                 from.pick(&theme),
-                format!("derive.mixos.{mode}.{}", from.describe()),
+                format!("derive.mix.{mode}.{}", from.describe()),
             );
         }
         let semantic = if semantics == Semantics::Seeds {
@@ -451,13 +451,13 @@ pub(crate) fn complete_source(
             enter(
                 name.into(),
                 from.pick(&semantic),
-                format!("derive.mixos.{mode}.{}", from.describe()),
+                format!("derive.mix.{mode}.{}", from.describe()),
             );
         }
         enter(
             "palette.accent.default".into(),
             ring_safe_accent(&semantic),
-            format!("derive.mixos.{mode}.accent.base, ring-safe"),
+            format!("derive.mix.{mode}.accent.base, ring-safe"),
         );
         // As every light scheme: hierarchy text on the quiet foreground.
         if context.mode == crate::Mode::Light {
@@ -617,7 +617,7 @@ pub fn accent_seed(chrome: &ResolvedChrome) -> Option<SrgbColour> {
 pub const ACCENT_SEED_CHROMA_TIE: f64 = 0.02;
 
 /// The settings the first tint under an authored scheme writes beside
-/// `appearance.scheme = mixos` (F4): the accent and the four tints from
+/// `appearance.scheme = mix` (F4): the accent and the four tints from
 /// `seeds`, each quantised to the 8-bit wire form.
 pub fn tint_batch(seeds: &Seeds) -> (AccentChoice, Tints) {
     let eight = |colour: Option<SrgbColour>| colour.map(|c| Colour8(c.to_srgba8()));

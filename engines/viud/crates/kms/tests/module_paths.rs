@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use kms::edid::{identity, parse};
 use kms::seat::lifecycle::resume::{self, ResumeSteps};
 use std::cell::RefCell;

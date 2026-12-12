@@ -50,7 +50,7 @@ fn cached_points_keep_contrast_style_app_accent_and_tints_distinct() {
     )
     .unwrap();
     let base = DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..Default::default()
     };
     for context in [
