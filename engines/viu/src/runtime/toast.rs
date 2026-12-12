@@ -183,14 +183,23 @@ mod tests {
             "labels":["Restart now", "Cancel", "", ""],
             "shown":[actions, actions, false, false]
         });
-        let old = SOURCE.lines().find(|line| line.starts_with("model:")).unwrap();
+        let old = SOURCE
+            .lines()
+            .find(|line| line.starts_with("model:"))
+            .unwrap();
         SOURCE.replace(old, &format!("model: {model}"))
     }
 
     fn load(state: &mut State, source: &str) {
         let result = state.store.dispatch(
-            SceneCommand::Load, source, &Value::Null,
-            &mut SceneMount { output: "o_test", owner: "loader", accepted_at: 1 },
+            SceneCommand::Load,
+            source,
+            &Value::Null,
+            &mut SceneMount {
+                output: "o_test",
+                owner: "loader",
+                accepted_at: 1,
+            },
         );
         assert_eq!(result.rc, 0, "{}", result.body);
     }
@@ -199,30 +208,76 @@ mod tests {
         let mut state = State::new();
         state.outputs = json!({"o_test":{"name":"test", "width":1280, "height":output_height}});
         let (send, _) = tokio::sync::mpsc::unbounded_channel();
-        ToastProgram { state: Arc::new(Mutex::new(state)), send, views: BTreeMap::new() }
+        ToastProgram {
+            state: Arc::new(Mutex::new(state)),
+            send,
+            views: BTreeMap::new(),
+        }
     }
 
-    fn present(program: &mut ToastProgram, source: &str, requested: f32, expected: u32, actions: bool) {
+    fn present(
+        program: &mut ToastProgram,
+        source: &str,
+        requested: f32,
+        expected: u32,
+        actions: bool,
+    ) {
         {
             let mut state = program.state.lock().unwrap();
             load(&mut state, source);
-            state.store.set_toast_visible("toast", true, "o_test", Some(requested)).unwrap();
+            state
+                .store
+                .set_toast_visible("toast", true, "o_test", Some(requested))
+                .unwrap();
+            // A late loader snapshot must keep the size of the notification
+            // just shown, including when a short notice replaces a question.
+            load(&mut state, source);
         }
         let ctx = egui::Context::default();
         program.setup(&ctx);
-        let info = SurfaceInfo { output: Some("test".into()), width: 360, height: 132, scale: 2.5 };
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 360,
+            height: 132,
+            scale: 2.5,
+        };
         let size = program.presentation(&ctx, &info).size.unwrap();
         assert_eq!(size, (360, expected));
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
+        let window =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
         for _ in 0..3 {
-            ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
-                program.show(ui, &SurfaceInfo { width: size.0, height: size.1, ..info.clone() });
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                },
+                |ui| {
+                    program.show(
+                        ui,
+                        &SurfaceInfo {
+                            width: size.0,
+                            height: size.1,
+                            ..info.clone()
+                        },
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
         }
         let layout = program.views["test"].1.layout();
-        for id in if actions { vec!["t_close", "b0", "b1"] } else { vec!["t_close"] } {
+        if actions && layout.lists.contains_key("t_text") {
+            assert!(layout.lists["t_text"].rect.bottom() <= layout.nodes["t_actions"].top());
+        }
+        for id in if actions {
+            vec!["t_close", "b0", "b1"]
+        } else {
+            vec!["t_close"]
+        } {
             let rect = layout.nodes[id];
-            assert!(window.contains_rect(rect), "{id}: {rect:?} outside {window:?}");
+            assert!(
+                window.contains_rect(rect),
+                "{id}: {rect:?} outside {window:?}"
+            );
             assert!(rect.height() >= 24., "{id} shrank: {rect:?}");
         }
     }
@@ -243,6 +298,13 @@ mod tests {
     #[test]
     fn toast_content_output_height_caps_before_controls() {
         present(&mut program(180), &source(6, 1, true), 226., 148, true);
+        present(&mut program(120), &source(6, 3, true), 270., 88, true);
+    }
+
+    #[test]
+    fn toast_content_legacy_authored_height_is_a_cap() {
+        let source = source(6, 1, true).replace("\"h\":240", "\"h\":132");
+        present(&mut program(768), &source, 226., 132, true);
     }
 
     #[test]
