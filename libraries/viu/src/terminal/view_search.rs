@@ -168,6 +168,9 @@ mod tests {
         let before: Value =
             serde_json::from_str(include_str!("../../../toolkit/src/s7_house_colours.json"))
                 .unwrap();
+        let fitted: Value =
+            serde_json::from_str(include_str!("../../../toolkit/src/day2_house_changes.json"))
+                .unwrap();
         for scheme in design::Scheme::REVISION_ONE {
             for mode in design::Mode::ALL {
                 let description =
@@ -177,7 +180,8 @@ mod tests {
                 crate::appearance::install_style(&ctx, &description, appearance);
                 let key = format!("viu/{}/{}", scheme.name(), mode.name());
                 let rgb = |name| {
-                    let values = before[&key][name].as_array().unwrap();
+                    let values = fitted[&key][name].get(1)
+                        .unwrap_or(&before[&key][name]).as_array().unwrap();
                     [
                         values[0].as_u64().unwrap() as u8,
                         values[1].as_u64().unwrap() as u8,
