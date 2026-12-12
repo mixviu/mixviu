@@ -23,6 +23,11 @@ fn all_config_paths_resolve_through_both_loaders() {
         Config::load(path.to_str().unwrap()).unwrap(),
         Config::try_load_optional(&path).unwrap().unwrap(),
     ] {
+        assert_eq!(
+            cfg.smtp_inbound.as_ref().unwrap().to_vec(),
+            ["127.0.0.1:2525"]
+        );
+        assert!(cfg.smtp_inbound_defaulted);
         let pairs = [
             (cfg.database_path, "mix:var/maild/mail.db"),
             (cfg.blob_dir, "mix:var/maild/blobs"),
@@ -54,6 +59,32 @@ fn all_config_paths_resolve_through_both_loaders() {
             assert_eq!(
                 std::path::Path::new(&actual),
                 paths::resolve(logical).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_smtp_listener_is_not_reported_as_defaulted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.conf.mix");
+    for (text, expected) in [
+        ("{smtp_inbound: \"127.0.0.1:2525\"}", vec!["127.0.0.1:2525"]),
+        (
+            "{smtp_inbound: [\"192.0.2.1:25\", \"[::1]:25\"]}",
+            vec!["192.0.2.1:25", "[::1]:25"],
+        ),
+        ("{smtp_inbound: nil}", vec![]),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        for cfg in [
+            Config::load(path.to_str().unwrap()).unwrap(),
+            Config::try_load_optional(&path).unwrap().unwrap(),
+        ] {
+            assert!(!cfg.smtp_inbound_defaulted);
+            assert_eq!(
+                cfg.smtp_inbound.map(|s| s.to_vec()).unwrap_or_default(),
+                expected
             );
         }
     }

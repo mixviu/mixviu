@@ -1,4 +1,4 @@
--- version: 0.1.5
+-- version: 0.1.6
 -- Install the shipped catalogue + shared libraries only. Does not enable,
 -- replace user scenes, contact a host, or migrate the running panel.
 -- Usage: mix share/scenes/install.mix [destination]
@@ -6,14 +6,14 @@ $source = dirname(realpath($0))
 $argv = args()
 if length($argv) > 1 then raise("INVALID_ARGS", "Expected at most one catalogue destination") end
 $dest = length($argv) == 1 ? $argv[0] : env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes"
-for each $dir in ["lib", "panel", "topbar", "workspace-rename", "toast", "launcher", "calendar", "notes", "network", "volume", "settings", "apps", "editor"]
+-- The shipped set comes from catalogue.mix: every non-test *.mix in lib/ and in
+-- each scene directory (the editor's lib.mix, the panel's settings.conf.mix and
+-- the settings scene's state.mix included), so a new helper needs no list edit.
+$catalogue = require($source .. "/catalogue.mix")
+for each $g in $catalogue.catalogue_groups($source)
+  $dir = $g[0]
   mkdir($dest .. "/" .. $dir)
-  $files = $dir == "lib" ? ["audio.mix", "data.mix", "hostd.mix", "models.mix", "network.mix", "pipewire.mix", "runtime.mix", "taskbar.mix"] : ["scene.mix", "behaviour.mix", "template.conf.mix"]
-  -- The Scene Editor keeps its helpers beside it (scene-editor plan D1).
-  if $dir == "editor" then push($files, "lib.mix") end
-  -- The panel's settings file (tasks_scope) ships with it.
-  if $dir == "panel" then push($files, "settings.conf.mix") end
-  for each $file in $files
+  for each $file in $g[1]
     copy($source .. "/" .. $dir .. "/" .. $file, $dest .. "/" .. $dir .. "/" .. $file)
   end
 end

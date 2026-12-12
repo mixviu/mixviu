@@ -10,7 +10,7 @@ The current strict release editor witness uses **generic Viu for both sibling Ce
 `0124e5c58c889f1d93c730b92993e2e74b707464`, pinned gold
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`. The
 [six-app acceptance record](six-app-integration-acceptance.md) carries exact
-release hashes, full CBC, native effects, live Prefs, every remaining region
+release hashes, full CI, native effects, live Prefs, every remaining region
 difference and the handoff. Earlier attempts below are historical.
 
 | Gold capability | Integrated disposition |
@@ -30,8 +30,7 @@ W1: Format pretty-prints JSON exactly as gold; reply display is bounded at
 in process. Application policy is Mix; native changes are reusable facilities
 and widgets, with no application reducers in Rust.
 
-Final CBC `gold-six-full-20261107-r8-a1` and same-worker performance
-`gold-six-perf-0124e5c58c88-a1` pass. All 66 raw comparison sets are accounted
+Final CI and same-worker performance pass. All 66 raw comparison sets are accounted
 for: 39 exact; remaining matched differences are chevron/header raster or S2
 data, with startup/scroll/blink diagnostics retained separately. No arbitrary
 score threshold or scroll waiver. Source-5bd remains NOT_ACCEPTED: its extra
@@ -90,7 +89,7 @@ interpreter version changes.
 
 ## Verification status
 
-CBC job `20261106-223216-699f3e94-a1` passed 111 tests, fmt-check,
+CI passed 111 tests, fmt-check,
 all-target check, clippy and the generic host build at source
 `e330c14a5c7725804ef62614badd7c8b08dd1b69`. The full saved log was read;
 worker diff empty. Existing clippy warnings remain.
@@ -105,7 +104,7 @@ and original. The new layout is visibly simpler; no pixel or feature parity
 claim follows. The bounded emoji fixture exposes the current font's missing
 glyph fallback; Unicode bytes survive the request/reply path.
 
-The final CBC binary hash matches the native witness. All seven owned harness
+The final CI binary hash matches the native witness. All seven owned harness
 processes were confirmed stopped. Captures and receipts stay in the private
 hub. Shared production Rust is +7/-2 lines; shared tests +121/-1 lines.
 No dependency, lockfile, engine or embedded Mix source changed. Email remains
@@ -201,12 +200,11 @@ numeric acceptance threshold is used.
 
 ### Exact release checkpoint
 
-CBC `20261107-105013-9650fd5f-a1` passed at `cc43ae6`: fmt, all-target
+CI gate passed at `cc43ae6`: fmt, all-target
 check, tests, clippy, debug and release builds, with no worker diff. Its full
-saved log was read: `20261107-105101-cbc3-cc43ae682551-20261107-105013-9650fd5f-a1-924dfcdb.log`
-in the private CBC log directory. Release SHA256 is
+saved log was read. Release SHA256 is
 `c696f723eb33d5517c6de48941c36147ecec12b34755c8d0950238c9a2b461b5`;
-the source/profile/hash receipt under `/build/es-artifacts/<sha>/viu.json`
+the source/profile/hash receipt in `viu.json`
 was fetched and verified before these runs.
 
 | Release evidence | Result |
@@ -247,12 +245,12 @@ clipping a native panel's separator paint margin. An explicit root dock
 retain the existing frame clipping. Gold's cosmetic divider endpoint is copied.
 
 Tested repair source: `5484446d1a990f81bc4367260aae6948e79cd42c`.
-CBC `20261107-113242-1ad7b79e` passed with no worker diff: Workshop and
+CI gate passed with no worker diff: Workshop and
 ports_round4 tests, native Bus and launch unit tests, all 72 scene tests,
 format check and the Viu debug build. The unchanged hundred-row timing test
 passed. The saved complete log was read.
 This used the documented one-app visual-check light override, with six jobs,
-nice 15 and idle I/O in the CBC shadow checkout. The exact worker command was
+nice 15 and idle I/O in the CI shadow checkout. The exact worker command was
 `mix light-visual-check.mix`, which invokes `mix apps/workshop/gate.mix` and
 `cargo build --locked -p viu-engine --bin viu`; the executed helper is retained
 in the private archive. Earlier compile failures are retained, not counted as

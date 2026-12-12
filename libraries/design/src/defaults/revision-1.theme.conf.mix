@@ -940,13 +940,11 @@ design: {
           caption_close_text: { kind: "pair", pair: "destructive", part: "foreground" }
         }
       },
-      # Chrome forms and lengths (families.style): each scheme takes one
-      # named style. The six colours use the built-in mixviu house form;
-      # legacy chrome schemes retain their authored grammars.
+      # The house look lives in forms/mixviu.form.conf.mix. Retired
+      # bundles are compatibility data, not selectable styles.
       style: {
         schemes: {
-          ocean: "mixviu", crimson: "mixviu", stone: "mixviu", forest: "mixviu", sunset: "mixviu", mono: "mixviu",
-          pro: "mixviu", studio: "mixviu", classic: "mixviu", breeze: "mixviu", adwaita: "mixviu", mixos: "mixviu"
+          ocean: "mixviu", crimson: "mixviu", stone: "mixviu", forest: "mixviu", sunset: "mixviu", mono: "mixviu"
         },
         styles: {}
       },
