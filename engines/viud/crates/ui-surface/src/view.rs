@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A read-only snapshot, in registry draw order (back to front).
 //! Bounds retain their original world-times-scale / physical coordinate marker.
 //! Project only with the caller's pane camera; never cache a global camera here.

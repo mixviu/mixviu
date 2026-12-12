@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Capture encoding: GPU→CPU readback, PNG image save, lossless VFL video,
 //! default save paths, and the XDG portal "Save As"
 //! file dialog.

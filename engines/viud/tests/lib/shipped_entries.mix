@@ -67,10 +67,10 @@ fn verify($root, $tmp, $parser)
     check(has_key($keys, "Icon"), $f .. ": desktop entry must contain Icon")
     check($keys.StartupWMClass == $id, $f .. ": StartupWMClass must match filename id")
     $ctx = {icon_dirs: [$share .. "/icons"], pixmaps: $tmp .. "/absent-pixmaps", cache: {}}
-    $hit = $parser.resolve_icon($ctx, $keys.Icon, 48, 1, "mixos").hit
+    $hit = $parser.resolve_icon($ctx, $keys.Icon, 48, 1, "mix").hit
     check($hit != nil, $f .. ": Icon does not resolve in shared catalogue: " .. to_string($keys.Icon))
     $installed = $stage .. "/share/applications/" .. basename($f)
-    $entry = $parser.parse_entry($installed, $id, "", "MIXOS")
+    $entry = $parser.parse_entry($installed, $id, "", "MIX")
     check($entry != nil, $f .. ": shipped entry must parse")
     $launcher = "/opt/mix/bin/" .. $app
     check(contains([$launcher, $launcher .. " %f"], $entry.exec), $f .. ": Exec must name bundle launcher")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `WebdDbHandler` — the [`mix::DbHandler`] implementation that
 //! backs `db_query`/`db_exec` in an embedded Mix handler with the
 //! request's **per-vhost** SQLite connection.
@@ -259,6 +259,35 @@ mod tests {
     /// A plain `db` route: `main` allowed, no aux schemas (the common case).
     fn handler(conn: Arc<Mutex<Connection>>) -> WebdDbHandler {
         WebdDbHandler::new(conn, Arc::new(BTreeSet::from(["main".to_string()])))
+    }
+
+    #[tokio::test]
+    async fn legacy_template_cookies_are_read_and_flash_expires_its_original_name() {
+        use mix::{evaluator::Evaluator, lexer::Lexer, parser::Parser};
+        let library = include_str!("../vhosts/lib/lib.mix").replace(
+            "include (mix_path(\"prefix\") .. \"/vhosts/shared/",
+            "include (\"../",
+        );
+        let source = format!(
+            "{}\n{}",
+            library,
+            r#"
+for $tag in ["flash", "csrf"]
+  $HEADERS = {cookie: "mixos_" .. $tag .. "=success%7Clegacy"}
+  if cookie_get($HEADERS, "mix_" .. $tag) != "success%7Clegacy" then raise("TEST", "old cookie unreadable: " .. $tag) end
+end
+for $name in ["mix_flash", "mixos_flash"]
+  $HEADERS = {cookie: $name .. "=success%7Clegacy"}
+  $flash = flash_consume()
+  if not starts_with($flash.clear, $name .. "=;") or not contains($flash.clear, "Max-Age=0") or not contains($flash.html, "legacy") then raise("TEST", "flash must read then expire its own cookie name") end
+end
+"#
+        );
+        let tokens = Lexer::new(&source).tokenize().unwrap();
+        let ast = Parser::new(tokens, &source).parse_program().unwrap();
+        let mut eval = Evaluator::with_output(Box::new(Vec::new()), Box::new(Vec::new()));
+        eval.set_file(concat!(env!("CARGO_MANIFEST_DIR"), "/vhosts/lib/lib.mix"));
+        eval.execute(&ast).await.unwrap();
     }
 
     #[tokio::test]

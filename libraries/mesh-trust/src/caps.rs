@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Capability tokens + trust/grant fixtures + cross-mesh
 //! capability-resolution algorithm (plan §3).
@@ -138,7 +138,7 @@ pub struct Grant {
 
 /// Read-only trust-store surface used by [`resolve_cross_mesh_caps`].
 ///
-/// The mixos-feature combinator (P0-C4+) implements this against
+/// The mix-feature combinator (P0-C4+) implements this against
 /// the live `TrustGrantsCache`. Tests implement it against
 /// hand-rolled fixture data.
 pub trait TrustStore {

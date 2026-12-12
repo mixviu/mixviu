@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- treeview.mix — shared SSR nested-tree widget for the webd CMS/PIM tree.
 --
 -- Plan of record: _plan/2026-06-23-treeview-widget.md (Codex-converged).
@@ -27,7 +27,7 @@
 --     names) run through an ALLOWLIST charset (tv_token), never escaped-as-text.
 --   * "" .. nil is the literal text "nil" — every value is nil-guarded (tv_or /
 --     explicit `if == nil`) before concat.
---   * NO mix-0.20 syntax (?? / ?:): webd embeds its own mixos-lib-mix.
+--   * NO mix-0.20 syntax (?? / ?:): webd embeds its own mix-lib-mix.
 --   * Mix maps are BY-VALUE: the recursion threads its visited set through the
 --     RETURN ({html, visited}); reading $cfg["count_map"][$id] is a value read (fine).
 --
