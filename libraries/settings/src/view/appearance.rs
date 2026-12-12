@@ -91,6 +91,24 @@ impl From<Accent> for String {
 /// `comfortable` is its `Standard`.
 pub use design::geometry::{Density, Roundness};
 
+/// Density's gap defaults. Comfortable preserves the original desktop geometry.
+/// Both native layout and Prefs previews resolve through this view.
+pub fn density_gaps(density: Density) -> (u32, bool) {
+    match density {
+        Density::Spacious => (8, true),
+        Density::Compact | Density::Standard => (0, false),
+    }
+}
+
+pub(super) fn gap_defaults(r: &Reader) -> (u32, bool) {
+    density_gaps(Density::from_name(&r.text("appearance.density")).unwrap_or_default())
+}
+
+pub(super) fn window_gaps(r: &Reader) -> u32 {
+    r.opt_uint("window.gaps")
+        .unwrap_or_else(|| gap_defaults(r).0)
+}
+
 /// A geometry axis on the wire by its settings name.
 macro_rules! by_name {
     ($module:ident, $ty:ty, $what:literal) => {
