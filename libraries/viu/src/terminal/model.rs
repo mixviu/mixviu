@@ -2595,7 +2595,10 @@ mod tests {
         let next = f.settled_snapshot();
         assert_eq!(next.screen.cells[0].c, 'A');
         assert_eq!(next.screen.cells[1].c, 'B');
-        assert!(next.dirty_rows[0], "the repaint must include the new output");
+        assert!(
+            next.dirty_rows[0],
+            "the repaint must include the new output"
+        );
     }
 
     #[test]
