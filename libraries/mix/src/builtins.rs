@@ -25,11 +25,11 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 #[path = "http_async.rs"]
 pub(crate) mod http_async;
 #[cfg(feature = "http")]
-#[path = "http_files.rs"]
-mod http_files;
-#[cfg(feature = "http")]
 #[path = "http_buffered.rs"]
 mod http_buffered;
+#[cfg(feature = "http")]
+#[path = "http_files.rs"]
+mod http_files;
 
 /// Magnitude of a negative signed index, saturated to `usize`. The one
 /// safe spelling: `(-idx)` overflows at `i64::MIN` (debug panic, release
@@ -22223,7 +22223,9 @@ fn http_dispatch(
         }),
         headers: headers.to_vec(),
         opts: opts.clone(),
-    }.execute().into_value()
+    }
+    .execute()
+    .into_value()
 }
 
 /// Extract response headers (lowercase names → list-of-string values,

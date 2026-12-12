@@ -697,7 +697,9 @@ async fn async_http_yields_to_serial_bus_commands() {
                 socket.write_all(b"two\n").await.unwrap();
             });
         }
-        while let Some(result) = requests.join_next().await { result.unwrap(); }
+        while let Some(result) = requests.join_next().await {
+            result.unwrap();
+        }
     });
     let node_conf = dir.write("node.conf.mix", &node_conf_text(&broker));
     let source = r#"-- version: 0.1.0
@@ -738,12 +740,23 @@ on probe.stream async
 end
 "#.replace("@URL@", &url);
     let script = dir.write("svc.mix", &source);
-    let _citizen = Citizen::spawn(Path::new(env!("CARGO_BIN_EXE_mix")), &dir, &node_conf, &script);
+    let _citizen = Citizen::spawn(
+        Path::new(env!("CARGO_BIN_EXE_mix")),
+        &dir,
+        &node_conf,
+        &script,
+    );
     let c = connect(&broker).await;
     wait_service(&c, Duration::from_secs(3)).await;
     let exercise = async {
         let mut calls = tokio::task::JoinSet::new();
-        for cmd in ["probe.get", "probe.post", "probe.request", "probe.idle", "probe.stream"] {
+        for cmd in [
+            "probe.get",
+            "probe.post",
+            "probe.request",
+            "probe.idle",
+            "probe.stream",
+        ] {
             let peer = connect(&broker).await;
             calls.spawn(async move { (cmd, call(&peer, cmd, json!({})).await.unwrap()) });
         }
@@ -751,8 +764,13 @@ end
             for _ in 0..5 {
                 assert_eq!(observed.recv().await.unwrap(), phase);
             }
-            let ping = tokio::time::timeout(Duration::from_millis(400), call(&c, "probe.ping", json!({})))
-                .await.expect("serial ping blocked behind HTTP").unwrap();
+            let ping = tokio::time::timeout(
+                Duration::from_millis(400),
+                call(&c, "probe.ping", json!({})),
+            )
+            .await
+            .expect("serial ping blocked behind HTTP")
+            .unwrap();
             assert_eq!(ping, json!(count));
         }
         while let Some(result) = calls.join_next().await {
@@ -772,6 +790,12 @@ end
         }
         server.await.unwrap();
     };
-    tokio::time::timeout(Duration::from_secs(4), exercise).await
-        .unwrap_or_else(|_| panic!("HTTP yield fixture timed out: {}", dir.read("citizen.stderr")));
+    tokio::time::timeout(Duration::from_secs(4), exercise)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "HTTP yield fixture timed out: {}",
+                dir.read("citizen.stderr")
+            )
+        });
 }

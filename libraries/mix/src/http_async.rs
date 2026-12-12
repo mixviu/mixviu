@@ -113,15 +113,25 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
     if !idle {
         // Keep the ordinary ureq result/error contract. Only owned Rust
         // input/output records cross the worker boundary, never Mix Values.
-        let body = body.as_ref().filter(|value| name != "http_request" || !matches!(value, Value::Nil)).map(|value| {
-            let (text, bytes) = http_body_from(value);
-            match bytes {
-                Some(bytes) => http_buffered::Body::Bytes(bytes),
-                None => http_buffered::Body::Text(text.unwrap_or_default()),
-            }
-        });
-        let request = http_buffered::Request { method, url, body, headers, opts };
-        let outcome = eval.await_with_class_c_yield(tokio::task::spawn_blocking(move || request.execute()))
+        let body = body
+            .as_ref()
+            .filter(|value| name != "http_request" || !matches!(value, Value::Nil))
+            .map(|value| {
+                let (text, bytes) = http_body_from(value);
+                match bytes {
+                    Some(bytes) => http_buffered::Body::Bytes(bytes),
+                    None => http_buffered::Body::Text(text.unwrap_or_default()),
+                }
+            });
+        let request = http_buffered::Request {
+            method,
+            url,
+            body,
+            headers,
+            opts,
+        };
+        let outcome = eval
+            .await_with_class_c_yield(tokio::task::spawn_blocking(move || request.execute()))
             .await?
             .map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}")))?;
         return Ok(outcome.into_value());

@@ -26,7 +26,11 @@ struct Failure {
 
 impl Failure {
     fn new(code: &'static str, error: impl std::fmt::Display) -> Self {
-        Self { code, error: error.to_string(), os_errno: None }
+        Self {
+            code,
+            error: error.to_string(),
+            os_errno: None,
+        }
     }
 
     fn apply(self, map: &mut indexmap::IndexMap<String, Value>) {
@@ -66,16 +70,26 @@ impl Outcome {
         }
         if let Some(response) = self.response {
             map.insert("final_url".into(), Value::String(response.url));
-            let headers = response.headers.into_iter().map(|(key, values)| {
-                (key, Value::list(values.into_iter().map(Value::String).collect()))
-            }).collect();
+            let headers = response
+                .headers
+                .into_iter()
+                .map(|(key, values)| {
+                    (
+                        key,
+                        Value::list(values.into_iter().map(Value::String).collect()),
+                    )
+                })
+                .collect();
             map.insert("headers".into(), Value::map(headers));
             match response.body {
                 Ok(bytes) => http_body_into_map(response.status, bytes, &mut map),
                 Err(failure) => failure.apply(&mut map),
             }
             if self.explicit {
-                map.insert("bytes_received".into(), Value::Number(response.received as f64));
+                map.insert(
+                    "bytes_received".into(),
+                    Value::Number(response.received as f64),
+                );
             }
         }
         if let Some(failure) = self.failure {
@@ -101,45 +115,92 @@ fn read_response(method: &str, response: ureq::Response) -> Response {
     use std::io::Read;
     let status = response.status();
     let url = response.get_url().to_string();
-    let headers = response.headers_names().into_iter().map(|name| {
-        (name.to_ascii_lowercase(), response.all(&name).into_iter().map(str::to_string).collect())
-    }).collect();
+    let headers = response
+        .headers_names()
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_ascii_lowercase(),
+                response
+                    .all(&name)
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
+            )
+        })
+        .collect();
     let mut bytes = Vec::new();
     let body = if response_is_bodyless(method, status) {
         Ok(())
     } else {
-        response.into_reader().take(MAX_HTTP_BODY_BYTES + 1).read_to_end(&mut bytes).map(|_| ())
+        response
+            .into_reader()
+            .take(MAX_HTTP_BODY_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| ())
     };
     // The legacy explicit traversal leaves its initial count at zero on
     // over-cap bodies; read errors otherwise retain the byte count.
-    let received = if bytes.len() as u64 > MAX_HTTP_BODY_BYTES { 0 } else { bytes.len() };
+    let received = if bytes.len() as u64 > MAX_HTTP_BODY_BYTES {
+        0
+    } else {
+        bytes.len()
+    };
     let body = match body {
         Ok(()) if bytes.len() as u64 > MAX_HTTP_BODY_BYTES => Err(Failure::new(
             "HTTP_BODY_LIMIT",
-            format!("http: response body exceeds the {} byte cap (64 MiB)", MAX_HTTP_BODY_BYTES),
+            format!(
+                "http: response body exceeds the {} byte cap (64 MiB)",
+                MAX_HTTP_BODY_BYTES
+            ),
         )),
         Ok(()) => Ok(bytes),
         Err(error) => Err(Failure {
-            code: if error.kind() == std::io::ErrorKind::TimedOut { "HTTP_TIMEOUT" } else { "HTTP_BODY" },
+            code: if error.kind() == std::io::ErrorKind::TimedOut {
+                "HTTP_TIMEOUT"
+            } else {
+                "HTTP_BODY"
+            },
             error: format!("http: body read failed: {error}"),
             os_errno: http_os_errno(&error),
         }),
     };
-    Response { status, url, headers, body, received }
+    Response {
+        status,
+        url,
+        headers,
+        body,
+        received,
+    }
 }
 
 impl Request {
     pub fn execute(self) -> Outcome {
-        let Self { mut method, url, mut body, mut headers, opts } = self;
+        let Self {
+            mut method,
+            url,
+            mut body,
+            mut headers,
+            opts,
+        } = self;
         let mut out = Outcome {
-            response: None, failure: None, location: None, current: url,
-            explicit: opts.max_redirects.is_some(), invalid_method: false, duration_ms: 0.0,
+            response: None,
+            failure: None,
+            location: None,
+            current: url,
+            explicit: opts.max_redirects.is_some(),
+            invalid_method: false,
+            duration_ms: 0.0,
         };
         if !is_http_token(&method) {
             out.invalid_method = true;
-            out.failure = Some(Failure::new("HTTP_PROTOCOL", format!(
-                "http: invalid request method {:?} (must be an RFC 7230 token)", method,
-            )));
+            out.failure = Some(Failure::new(
+                "HTTP_PROTOCOL",
+                format!(
+                    "http: invalid request method {:?} (must be an RFC 7230 token)",
+                    method,
+                ),
+            ));
             return out;
         }
         let mut builder = http_agent_builder(opts.insecure, opts.ca_agent.as_ref());
@@ -154,10 +215,17 @@ impl Request {
             if opts.timeout_s > 0 {
                 let duration = Duration::from_secs(opts.timeout_s);
                 let remaining = if out.explicit {
-                    duration.checked_sub(started.elapsed()).filter(|d| !d.is_zero())
-                } else { Some(duration) };
+                    duration
+                        .checked_sub(started.elapsed())
+                        .filter(|d| !d.is_zero())
+                } else {
+                    Some(duration)
+                };
                 let Some(remaining) = remaining else {
-                    out.failure = Some(Failure::new("HTTP_TIMEOUT", "HTTP whole-call timeout expired"));
+                    out.failure = Some(Failure::new(
+                        "HTTP_TIMEOUT",
+                        "HTTP whole-call timeout expired",
+                    ));
                     break;
                 };
                 request = request.timeout(remaining);
@@ -174,7 +242,8 @@ impl Request {
                 Ok(response) | Err(ureq::Error::Status(_, response)) => response,
                 Err(error) => {
                     out.failure = Some(Failure {
-                        code: http_transport_error_code(&error), error: error.to_string(),
+                        code: http_transport_error_code(&error),
+                        error: error.to_string(),
                         os_errno: http_os_errno(&error),
                     });
                     break;
@@ -184,18 +253,26 @@ impl Request {
                 let status = response.status();
                 if limit != 0 {
                     let location = response.header("location");
-                    match http_async::redirect_hop(status, location, &out.current, &mut method, &mut headers) {
+                    match http_async::redirect_hop(
+                        status,
+                        location,
+                        &out.current,
+                        &mut method,
+                        &mut headers,
+                    ) {
                         Ok(Some((next, discard))) => {
                             if followed == limit {
                                 out.location = Some(location.unwrap_or_default().into());
                                 break;
                             }
-                            if discard { body = None; }
+                            if discard {
+                                body = None;
+                            }
                             out.current = next;
                             followed += 1;
                             continue;
                         }
-                        Ok(None) => {},
+                        Ok(None) => {}
                         Err(error) => {
                             out.failure = Some(Failure::new("HTTP_PROTOCOL", error));
                             break;
@@ -204,7 +281,9 @@ impl Request {
                 }
             }
             let mut response = read_response(&method, response);
-            if out.explicit { response.url = out.current.clone(); }
+            if out.explicit {
+                response.url = out.current.clone();
+            }
             out.response = Some(response);
             break;
         }
