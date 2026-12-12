@@ -4317,15 +4317,8 @@ mod round7_tests {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             assert_eq!(column_inner_height(ui, node, Some(60.)), Some(55.));
             let mut numbers = Default::default();
-            let width = intrinsic_text_width(
-                ui,
-                node,
-                &nodes,
-                &view.tree.model,
-                &mut numbers,
-                false,
-                0,
-            );
+            let width =
+                intrinsic_text_width(ui, node, &nodes, &view.tree.model, &mut numbers, false, 0);
             let child = intrinsic_text_width(
                 ui,
                 &nodes["child"],
