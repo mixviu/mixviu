@@ -74,15 +74,24 @@ fn recalibrated_house_panel_colours() {
                         .unwrap();
                 let fitted: serde_json::Value = serde_json::from_str(include_str!(
                     "../../../../libraries/design/tests/fixtures/day2-export-changes.json"
-                )).unwrap();
+                ))
+                .unwrap();
                 let export = match name {
-                    "muted" => "text_dim", "faint" => "text_faint",
-                    "selected" => "row_selected", "border" => "card_border",
-                    "border.strong" => "field_border", other => other,
+                    "muted" => "text_dim",
+                    "faint" => "text_faint",
+                    "selected" => "row_selected",
+                    "border" => "card_border",
+                    "border.strong" => "field_border",
+                    other => other,
                 };
                 let context = format!("{}/{}", scheme.name(), mode.name());
                 if let Some(change) = fitted[&context].get(format!("/flat/{export}")) {
-                    assert_eq!(expected.to_srgba8(), design::Colour8::from_hex(change[0].as_str().unwrap()).unwrap().0);
+                    assert_eq!(
+                        expected.to_srgba8(),
+                        design::Colour8::from_hex(change[0].as_str().unwrap())
+                            .unwrap()
+                            .0
+                    );
                     expected = design::SrgbColour::from_hex(change[1].as_str().unwrap()).unwrap();
                 }
                 assert_eq!(
@@ -251,9 +260,8 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 #[test]
 fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
     let mut differences = Vec::new();
-    let fitted: serde_json::Value = serde_json::from_str(include_str!(
-        "../../tests/fixtures/day2-panel-changes.json"
-    )).unwrap();
+    let fitted: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/day2-panel-changes.json")).unwrap();
     let mut fitted_checked = 0;
     let before = design::parse_design_source(
         design::SourceIdentity::new("frozen-house-panel"),
@@ -313,25 +321,42 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                     "accent.ink" => "accent",
                     other => other,
                 };
-                let new = scene_colour(&after, &format!("panel.{alias}")).unwrap().to_array();
+                let new = scene_colour(&after, &format!("panel.{alias}"))
+                    .unwrap()
+                    .to_array();
                 let mut old = linear(value.colour).to_array();
                 let context_name = format!("{}/{}", scheme.name(), mode.name());
                 if let Some(change) = fitted[&context_name].get(*name) {
-                    assert_eq!(serde_json::json!(old), change[0], "previous {context_name} {name}");
+                    assert_eq!(
+                        serde_json::json!(old),
+                        change[0],
+                        "previous {context_name} {name}"
+                    );
                     old = serde_json::from_value(change[1].clone()).unwrap();
                     fitted_checked += 1;
                 }
                 if new != old {
-                    differences.push(format!("DAY2_PANEL {}", serde_json::json!({
-                        "context":format!("{}/{}",scheme.name(),mode.name()),
-                        "role":name,"old":old,"new":new
-                    })));
+                    differences.push(format!(
+                        "DAY2_PANEL {}",
+                        serde_json::json!({
+                            "context":format!("{}/{}",scheme.name(),mode.name()),
+                            "role":name,"old":old,"new":new
+                        })
+                    ));
                 }
             }
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
-    assert_eq!(fitted_checked, fitted.as_object().unwrap().values().map(|v| v.as_object().unwrap().len()).sum::<usize>());
+    assert_eq!(
+        fitted_checked,
+        fitted
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_object().unwrap().len())
+            .sum::<usize>()
+    );
 }
 
 #[test]
