@@ -923,6 +923,8 @@ mod padding_tests {
     fn padding_range_diagnostic_names_node_and_port() {
         for port in [
             "padding",
+            "padding_x",
+            "padding_y",
             "padding_top",
             "padding_right",
             "padding_bottom",
