@@ -24,6 +24,13 @@ example `{template:"launcher",name:"preview-launcher"}`) to try one beside the
 running panel. See [the loader manual](../../docs/scene-documents.md) and
 [quoin-panel](panel/).
 
+Applications is the single left-edge `launcher`: MixViu (default), Craft,
+and Other tabs, with search confined to the active tab and Craft view.
+The grid button opens Craft; either launcher logo retains the last tab.
+Craft keeps Installed/Available views, per-row Details and release actions.
+The former right-edge `quoin-apps` template is retired. The shared pinned
+helper and freedesktop category labels remain for other consumers.
+
 The panel's buttons are icon-only; names and details are in their tooltips
 (`lib/models.mix`). The furniture host preserves window thumbnail metadata
 only when viud advertises `capture_window_max` in `comp.info` (reported as

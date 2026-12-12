@@ -93,6 +93,8 @@ for $case in [
   "share/scenes/lib/popup-menu-test.mix",
   "share/scenes/notes/tests/history_test.mix",
   "share/scenes/panel/popup-test.mix",
+  "share/scenes/launcher/applications-test.mix",
+  "share/scenes/launcher/craft-actions-test.mix",
   "engines/viud/tests/scenes_ready_restart_test.mix",
   "engines/viud/tests/scenes_ready_late_test.mix",
   "engines/viud/tests/scenes_boot_upgrade_test.mix",
