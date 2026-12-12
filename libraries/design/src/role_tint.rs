@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Maximum requested OKLCH chroma. The base chroma is a further cap.
 pub const INK_CHROMA_MAX: f64 = 0.10;
 pub const BORDER_CHROMA_MAX: f64 = 0.10;
+type TintPlan<'a> = (&'static str, bool, &'a [(&'static str, f64)]);
 
 /// An exact finite unit value, hashable as part of a compile context.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,7 +80,7 @@ impl Recipe {
     ) -> Result<BTreeSet<&'static str>, &'static str> {
         let mut held = BTreeSet::new();
         let text_floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
-        let plans: &[(&str, bool, &[(&str, f64)])] = &[
+        let plans: &[TintPlan<'_>] = &[
             ("ink", true, &[("surface", 7.0), ("control", text_floor)]),
             ("ink.muted", true, &[("surface", text_floor)]),
             ("ink.faint", true, &[("surface", 4.5)]),
@@ -119,8 +120,10 @@ impl Recipe {
                 .collect();
             let colour = solve(l, requested, self.hue, &surfaces)
                 .ok_or("tint cannot satisfy its surface floors")?;
+            let direct = from_bytes(oklch_to_linear_srgb(l, requested, self.hue, 1.0).unwrap().to_srgba8());
+            let floor_held = surfaces.iter().any(|&(bg, floor)| ratio(direct, bg) < floor);
             let (actual_l, actual_c, _) = linear_srgb_to_oklch(colour);
-            if (actual_l - l).abs() > 0.002 || actual_c + 0.002 < requested {
+            if floor_held || (actual_l - l).abs() > 0.002 || actual_c + 0.002 < requested {
                 held.insert(name);
             }
             values.insert(name, Role { colour, step: None });
