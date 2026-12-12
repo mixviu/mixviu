@@ -330,7 +330,9 @@ mod tests {
                     "appearance.source".into(),
                     json!(format!(
                         "# pinned source stays byte-identical\n{}\n",
-                        settings::EMBEDDED_DEFAULT_SOURCE
+                        include_str!(
+                            "../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+                        )
                     )),
                 ),
             ]);
@@ -377,13 +379,10 @@ mod tests {
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
         registry::theming::migrate(&mut after);
-        let render = |scheme, style, mode| {
-            let doc = design::parse_design_source(
-                design::SourceIdentity::new("gate"),
-                settings::EMBEDDED_DEFAULT_SOURCE,
-            )
-            .unwrap();
-            let design::DesignCompileResult::Success(result) = design::compile_design(
+        let render = |source: &str, scheme, style, mode| {
+            let doc =
+                design::parse_design_source(design::SourceIdentity::new("gate"), source).unwrap();
+            let design::DesignCompileResult::Success(result) = design::compile_design_context(
                 &doc,
                 design::DesignContext {
                     scheme,
@@ -398,8 +397,22 @@ mod tests {
         };
         let look = Look::of(&after);
         for mode in design::Mode::ALL {
-            let old = render(design::Scheme::Adwaita, None, mode);
+            let mut old = render(
+                include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"),
+                design::Scheme::Adwaita,
+                None,
+                mode,
+            );
+            let tokens = old.style.as_mut().unwrap();
+            tokens.scroll_bars = design::family::style::ScrollBars::Solid;
+            tokens.scroll_handle_alpha_rest = 0.12;
+            tokens.scroll_handle_alpha_hot = 0.22;
+            tokens.scroll_handle_alpha_active = 0.28;
+            tokens.scroll_track_alpha_rest = 0.03;
+            tokens.scroll_track_alpha_hot = 0.06;
+            tokens.scroll_track_alpha_active = 0.08;
             let new = render(
+                settings::EMBEDDED_DEFAULT_SOURCE,
                 design::Scheme::Mono,
                 look.appearance
                     .style
@@ -471,6 +484,9 @@ mod tests {
         record.format = 5;
         record.registry_version = 2;
         record.interpretation_revision = 0;
+        // A pre-S6 record is authored against its pre-S8 dictionaries.
+        record.embedded_source =
+            include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix").into();
         record.effective_map.clear();
         record.values = values;
         record.effective_digest = settings::digest(&record.resolve().unwrap().0).unwrap();
