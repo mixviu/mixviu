@@ -99,7 +99,7 @@ fn bindings_and_cached_list_instances_resolve_after_evaluation() {
 
 #[test]
 fn shipped_scene_length_ports_keep_their_previous_values() {
-    // Independent oracle for the scalar aliases understood by the old host.
+    // Independent oracle for old host aliases and the toast's previous literals.
     // All other shipped scalar lengths are numeric and must remain untouched.
     fn before(value: &Value, style: &ResolvedStyle) -> Value {
         match value.as_str() {
@@ -109,6 +109,9 @@ fn shipped_scene_length_ports_keep_their_previous_values() {
             Some("design.space_lg") => json!(style.space_lg),
             Some("design.space_md") => json!(style.space_md),
             Some("design.icon_button") => json!(style.icon_button),
+            Some("design.spacing_none") => json!(0.0),
+            Some("design.edge_gap") => json!(6.0),
+            Some("design.interact") => json!(24.0),
             _ => {
                 assert!(
                     !value.as_str().is_some_and(|s| s.starts_with("design.")),
