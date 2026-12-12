@@ -176,7 +176,7 @@ min
 min_by
 mix_tokens
 mix_version
-mixos_path
+mix_path
 mkdir
 monotonic
 net_state

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.2 `appearance.*` (Desktop › Appearance).
 use super::{DefaultValue as D, Domain, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
@@ -66,7 +66,7 @@ pub(super) const KEYS: &[K] = &[
     )
     .page(EXPERIMENTAL)
     .tier("experimental")
-    .mixos(),
+    .mix(),
     k(
         "appearance.font_size",
         Number {
@@ -79,7 +79,7 @@ pub(super) const KEYS: &[K] = &[
     )
     .page(EXPERIMENTAL)
     .tier("experimental")
-    .mixos(),
+    .mix(),
     k(
         "appearance.mono_family",
         Str(Grammar::Plain, 128),
@@ -111,7 +111,7 @@ pub(super) const KEYS: &[K] = &[
     )
     .page(EXPERIMENTAL)
     .tier("experimental")
-    .mixos(),
+    .mix(),
     k(
         "appearance.icon_theme",
         Str(Grammar::DirName, 64),
@@ -128,6 +128,6 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
         LOOK,
     )
-    .mixos()
+    .mix()
     .tier("internal"),
 ];

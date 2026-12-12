@@ -142,7 +142,7 @@ fn pinned($apps)
   $out = []
   for each $a in $apps
     $id = $a.id ?? ""
-    if starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then push($out, $a) end
+    if starts_with($id, "dev.mix.") or starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then push($out, $a) end
   end
   return $out
 end

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The contract 1.0.0 topics (key space v2 §5.1): retained, exact names,
 //! node-local. One `keys` topic per prefix, plus the `look` and `snapshot`
 //! topics. A consumer subscribes to the prefixes it reads and is woken only

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The reverse of [`super::migrate`]: v2 values back to the format-4
 //! [`Desktop`] (design §4.4 step 1).
 //!
@@ -9,7 +9,7 @@
 //! the round trip: a value has a format-4 home exactly when migrating the
 //! reversed record gives it back. So every key only v2 has (the accent, the
 //! tints, `wallpaper.*`, `window.gaps`), a roundness the style would not
-//! give, `mode: auto` and the derived `mixos` scheme all block.
+//! give, `mode: auto` and the derived `mix` scheme all block.
 use super::migrate;
 use crate::registry::{self, Values};
 use crate::resolve::values::effective_mode;
@@ -69,7 +69,7 @@ pub fn reverse(values: &Values) -> Reversed {
 
     let a = &mut desktop.appearance;
     a.scheme = text("appearance.scheme");
-    if a.scheme == "mixos" {
+    if matches!(a.scheme.as_str(), "mix" | "mixos") {
         blocking.insert("appearance.scheme".to_owned());
     }
     // mixviu is the pre-S6 Adwaita token bundle, understood by format 4.
@@ -277,6 +277,22 @@ fn insert_leaf(record: &mut Map<String, Value>, path: &str, value: Value) {
             if let Value::Object(child) = child {
                 insert_leaf(child, rest, value);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod legacy_scheme_tests {
+    #[test]
+    fn old_derived_scheme_still_blocks_a_lossy_reverse_migration() {
+        for name in ["mixos", "mix"] {
+            let values =
+                super::Values::from([("appearance.scheme".into(), serde_json::json!(name))]);
+            assert!(
+                super::reverse(&values)
+                    .blocking
+                    .contains(&"appearance.scheme".to_owned())
+            );
         }
     }
 }

@@ -1,6 +1,6 @@
 #![cfg(feature = "screencast")]
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Contract tests for `org.freedesktop.portal.ScreenCast` against a private
 //! dbus-daemon, with no compositor: the request/session lifecycle, ownership
 //! and the failure answer when there is nothing to capture. Capture itself

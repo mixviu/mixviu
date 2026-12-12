@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Daemon identity reporting and routed mesh-versus-LAN bind validation.
 //! Sysusers and systemd enforce UID/GID 506; the runtime check is advisory.
 //! Missing node identity retains the standalone explicit-flag bind policy.
@@ -28,12 +28,12 @@ pub(crate) const BUS_SERVICE: &str = "dnsd";
 /// maild/webd posture).
 pub fn report_spec10_identity() {
     tracing::info!(
-        mixos.spec = 10,
-        mixos.spec.version = SPEC10_VERSION,
-        mixos.daemon = DAEMON_NAME,
-        mixos.uid = DAEMON_UID,
-        mixos.gid = DAEMON_GID,
-        mixos.bus_service = BUS_SERVICE,
+        mix.spec = 10,
+        mix.spec.version = SPEC10_VERSION,
+        mix.daemon = DAEMON_NAME,
+        mix.uid = DAEMON_UID,
+        mix.gid = DAEMON_GID,
+        mix.bus_service = BUS_SERVICE,
         "SPEC-10 daemon identity (citizen build): enforced by sysusers + systemd User= + registry-generic spec10 postcheck; this line is the legibility surface"
     );
 
