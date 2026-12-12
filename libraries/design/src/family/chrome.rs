@@ -607,6 +607,7 @@ mod tests {
                             app: None,
                             accent: crate::AccentChoice::Auto,
                             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                         };
                         let design = compiled(&document, context);
                         let dictionary = design.dictionary();

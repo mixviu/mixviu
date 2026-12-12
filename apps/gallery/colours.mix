@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Pure read-side state and presentation. No timers and no settings writes.
+-- Pure inspector and coalesced write state; the host owns timers and Bus jobs.
 fn initial()
-  return {serial:0,owner:nil,pending:false,mode:nil,rows:[],status:"Open Colours to read the live palette.",identity:nil}
+  return {serial:0,owner:nil,pending:false,mode:nil,rows:[],status:"Open Colours to read the live palette.",identity:nil,tint:{serial:0,owner:nil,queue:{},inflight:{},intent:{},confirmed:{ink_tint:0,border_tint:0},status:"Live tint · contrast floors take priority."}}
 end
 fn changed($s,$effective,$mode)
   $s.serial=$s.serial+1
@@ -39,7 +39,9 @@ fn rows($detail)
   for $name in $order
     $role=$detail.roles[$name]
     $lch=$role.oklch
-    push($out,{id:$name,cells:[],hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:join(map($role.pairs,fn($p)=badge($p)),"   ·   "),failed:any($role.pairs,fn($p)=not $p.pass)})
+    $badges=join(map($role.pairs,fn($p)=badge($p)),"   ·   ")
+    if $role.held ?? false then $badges="HELD · contrast or gamut limited the tint   ·   "..$badges end
+    push($out,{id:$name,cells:[],hex:$role.hex,name:$name.."   "..$role.hex.."   "..$role.origin,lch:"L "..decimal($lch[0]).."   C "..decimal($lch[1]).."   H "..decimal($lch[2]).."   α "..decimal($role.alpha),group:$labels[$name] ?? "",badges:$badges,failed:any($role.pairs,fn($p)=not $p.pass)})
   end
   return $out
 end
@@ -61,7 +63,47 @@ fn complete($s,$owner,$rc,$answer)
     return $s
   end
   $s.rows=rows($palette.detail)
+  $s.tint.confirmed={ink_tint:$palette.detail.ink_tint ?? 0,border_tint:$palette.detail.border_tint ?? 0}
   $s.identity={incarnation:$answer.incarnation,revision:$answer.revision}
-  $s.status=$palette.scheme.." / "..$palette.mode.." / "..$palette.contrast.." · "..to_string(len($s.rows)).." roles · read only"
+  $s.status=$palette.scheme.." / "..$palette.mode.." / "..$palette.contrast.." · "..to_string(len($s.rows)).." roles"
+  return $s
+end
+fn controls($s)
+  $out=$s.tint.confirmed
+  for $key in keys($s.tint.intent) $out[$key]=$s.tint.intent[$key] ?? 0 end
+  return $out
+end
+fn queue_tint($s,$key,$value)
+  if $key=="reset" then
+    $s.tint.queue={ink_tint:nil,border_tint:nil};$s.tint.intent={ink_tint:0,border_tint:0}
+  else
+    if not contains(["ink_tint","border_tint"],$key) or type($value)!="number" or $value<0 or $value>1 then raise("TINT_VALUE","Tint must be a number in 0..1") end
+    $s.tint.queue[$key]=$value;$s.tint.intent[$key]=$value
+  end
+  $s.tint.status="Applying tint…"
+  return $s
+end
+fn take_write($s)
+  if $s.tint.owner!=nil or len(keys($s.tint.queue))==0 then return $s end
+  $s.tint.serial=$s.tint.serial+1;$s.tint.owner=$s.tint.serial
+  $s.tint.inflight=$s.tint.queue;$s.tint.queue={}
+  return $s
+end
+fn write_request($s,$binding,$operation)
+  $changes={};$reset=[]
+  for $key in keys($s.tint.inflight)
+    $path="appearance."..$key
+    if $s.tint.inflight[$key]==nil then push($reset,$path) else $changes[$path]=$s.tint.inflight[$key] end
+  end
+  return {binding:$binding,operation_id:$operation,changes:$changes,reset:$reset}
+end
+fn written($s,$owner,$rc,$answer)
+  if $s.tint.owner!=$owner then return $s end
+  for $key in keys($s.tint.inflight)
+    if $rc==0 then $s.tint.confirmed[$key]=$s.tint.inflight[$key] ?? 0 end
+    if not contains(keys($s.tint.queue),$key) then $s.tint.intent=delete($s.tint.intent,$key) end
+  end
+  $s.tint.owner=nil;$s.tint.inflight={}
+  $s.tint.status=if $rc==0 then "Live tint · contrast floors take priority." else "Tint refused: "..to_string($answer.message ?? $answer.status ?? "settingsd write failed") end
   return $s
 end

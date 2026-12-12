@@ -65,6 +65,8 @@ for $widget in $widgets
   $state.values[$widget.id] = $widget.initial
 end
 fn publish_gallery($ctx, $model, $selected=nil)
+  $tints=$colours.controls($model.colours)
+  $model.values["colours-ink"]=$tints.ink_tint;$model.values["colours-border"]=$tints.border_tint
   $selected=$selected ?? $choice
   $model=$app_mode.project($model,"gallery",$selected)
   $model=$frame.apply($model,{icon:"layout-grid",title:"Viu Widget Gallery",menus:[{id:"View",label:"View",enabled:true,children:$app_mode.actions($selected.mode)}],toolbar:[],status:nil})
@@ -79,9 +81,29 @@ fn read_colours($s)
   if $rc!=0 then $s.colours=$colours.complete($s.colours,$s.colours.owner,20,{message:to_string($result)}) end
   return $s
 end
+fn queue_colour_tint($s,$key,$value=nil)
+  $empty=len(keys($s.colours.tint.queue))==0
+  $s.colours=$colours.queue_tint($s.colours,$key,$value)
+  -- A fixed window coalesces a continuous drag, rather than postponing all
+  -- writes until the pointer stops. Only one write is ever in flight.
+  if $s.colours.tint.owner==nil and ($empty or $key=="reset") then viu_timer("colours-tint",if $key=="reset" then 0 else 100 end,{}) end
+  return $s
+end
+fn write_colour_tint($s)
+  if $s.colours.tint.owner!=nil or len(keys($s.colours.tint.queue))==0 then return $s end
+  $s.colours=$colours.take_write($s.colours)
+  $job=path_join(dirname(script_path()),"tint-job.mix")
+  $request=$colours.write_request($s.colours,{instance:env("MIX_INSTANCE","desktop"),profile:"default"},viu_token())
+  send "viu-local" "jobs.start" body={id:"colours-write",owner:$s.colours.tint.owner,path:$job,source:read_file($job),command:"job.run",args:$request,timeout:25}
+  if $rc!=0 then $s.colours=$colours.written($s.colours,$s.colours.tint.owner,20,{message:to_string($result)}) end
+  return $s
+end
 $state.colours=$colours.initial()
 $ctx = viu_context()
 $actions=[{id:"reset",label:"Reset gallery",keys:[],enabled:true},{id:"motion.page.show",label:"Show Motion page",keys:[],enabled:true},{id:"motion.page.widgets",label:"Show Widgets page",keys:[],enabled:true},{id:"colours.page.show",label:"Show Colours page",keys:[],enabled:true}]
+for $a in [{id:"colours.ink.set",label:"Set ink tint",args:{value:"number 0..1"}},{id:"colours.border.set",label:"Set border tint",args:{value:"number 0..1"}},{id:"colours.reset",label:"Reset colour tint defaults"}]
+  push($actions,merge($a,{keys:[],enabled:true}))
+end
 for $widget in $catalogue
   for $action in $widget.actions
     push($actions,{id:$widget.id.."."..$action,label:$widget.label..": "..$action,keys:[],enabled:true,widget:$widget.id,action:$action})
@@ -92,6 +114,11 @@ on gallery.execute
   $a = $event.args
   try
     if type($a)!="map" then raise("ARGUMENT","arguments must be an object") end
+    if contains(["colours.ink.set","colours.border.set","colours.reset"],$a.id) then
+      $key=if $a.id=="colours.reset" then "reset" elif $a.id=="colours.ink.set" then "ink_tint" else "border_tint" end
+      $state=queue_colour_tint($state,$key,$a.value);publish_gallery($ctx,$state)
+      reply(0,json_encode({queued:$a.id}));return
+    end
     if contains(["motion.page.show","motion.page.widgets","colours.page.show"],$a.id) then
       $state.values["motion-pages"]=if $a.id=="motion.page.show" then "Motion" elif $a.id=="colours.page.show" then "Colours" else "Widgets" end
       if $a.id=="colours.page.show" then $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state) end
@@ -186,9 +213,28 @@ on gallery.motion
 end
 
 on viu.job.completed
+  if $event.args.tag.id=="colours-write" then
+    if $state.colours.tint.owner!=$event.args.tag.owner then return end
+    $state.colours=$colours.written($state.colours,$event.args.tag.owner,$event.args.rc,$event.args.body ?? {})
+    $state.colours=$colours.changed($state.colours,$effective,$choice.mode)
+    $state=read_colours($state)
+    if len(keys($state.colours.tint.queue))>0 then viu_timer("colours-tint",100,{}) end
+    publish_gallery($ctx,$state);return
+  end
   if $event.args.tag.id!="colours-read" then return end
   $state.colours=$colours.complete($state.colours,$event.args.tag.owner,$event.args.rc,$event.args.body ?? {})
   $state=read_colours($state);publish_gallery($ctx,$state)
+end
+
+on gallery.tint
+  try
+    $key=if $event.args.node=="colours-reset" then "reset" elif $event.args.id=="colours-ink" then "ink_tint" elif $event.args.id=="colours-border" then "border_tint" else "unknown" end
+    $state=queue_colour_tint($state,$key,$event.args.value)
+    publish_gallery($ctx,$state)
+  catch $message reply(10,json_encode({message:$message})) end
+end
+on viu.timer
+  if $event.args.timer=="colours-tint" then $state=write_colour_tint($state);publish_gallery($ctx,$state) end
 end
 
 on gallery.actions

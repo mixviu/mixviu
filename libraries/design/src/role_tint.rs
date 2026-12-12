@@ -99,3 +99,49 @@ fn solve(original_l: f64, chroma: f64, hue: f64, surfaces: &[(LinearRgba,f64)]) 
     for step in -50..=50 { consider((centre + f64::from(step)*0.0001).clamp(0.0,1.0)); }
     best.map(|(colour,_,_)| colour)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DesignCompileResult, Mode, Scheme, SourceIdentity, Style};
+    fn roles(scheme: Scheme, mode: Mode, contrast: Contrast, controls: Controls) -> crate::roles::Roles {
+        let doc = crate::parse_design_source(SourceIdentity::new("tint-test"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let context = DesignContext { scheme, mode, contrast, role_tints: controls, style: Some(Style::Adwaita), ..Default::default() };
+        let compiled = crate::compile_desktop_context(&doc,context);
+        let DesignCompileResult::Success(compiled) = compiled else { panic!("{compiled:?}"); };
+        let accent = crate::resolved_accent(&compiled.candidate).unwrap().to_linear();
+        crate::roles::Roles::resolve(compiled.candidate.dictionary(), mode, contrast, 0.0, accent).unwrap()
+    }
+    #[test]
+    fn live_recipe_controls_retain_hue_and_floors_and_reset_exactly() {
+        for scheme in Scheme::ALL {
+            for mode in Mode::ALL {
+                for contrast in Contrast::ALL {
+                    let before = roles(scheme,mode,contrast,Controls::ZERO);
+                    let hue = match scheme { Scheme::Ocean=>220.0, Scheme::Crimson=>25.0, Scheme::Stone=>60.0, Scheme::Forest=>150.0, Scheme::Sunset=>45.0, _=>0.0 };
+                    for value in [0.5,1.0] {
+                        let after = roles(scheme,mode,contrast,Controls::new(value,value).unwrap());
+                        assert!(ratio(after.colour("ink").unwrap(),after.colour("surface").unwrap()) >= 7.0);
+                        assert!(ratio(after.colour("border.strong").unwrap(),after.colour("surface").unwrap()) >= 3.0);
+                        for name in ["ink","border.strong"] {
+                            let (_, c, h) = linear_srgb_to_oklch(after.colour(name).unwrap());
+                            if scheme == Scheme::Mono { assert!(c < 1e-6); continue; }
+                            let (_, old_c, _) = linear_srgb_to_oklch(before.colour(name).unwrap());
+                            assert!(c > old_c + 0.002, "{scheme:?}/{mode:?}/{contrast:?} {value} {name}: {old_c}->{c}");
+                            assert!(((h-hue+180.0).rem_euclid(360.0)-180.0).abs() <= 2.0, "{scheme:?} {name}: h={h}");
+                        }
+                        let detail = crate::roles::PaletteDetail::of(&after,contrast);
+                        for name in &after.tint_held { assert!(detail.roles[name].held); }
+                    }
+                    assert_eq!(roles(scheme,mode,contrast,Controls::ZERO).values,before.values);
+                }
+            }
+        }
+    }
+    #[test]
+    fn settings_amount_is_exact_and_refuses_invalid_values() {
+        for value in [f64::NAN,f64::INFINITY,-0.01,1.01] { assert!(Amount::new(value).is_none()); }
+        assert_eq!(Amount::new(-0.0),Some(Amount::ZERO));
+        for value in [0.0,0.123456789,1.0] { assert_eq!(Amount::new(value).unwrap().get(),value); }
+    }
+}

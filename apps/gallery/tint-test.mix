@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("colours.mix")
+fn check($ok,$message)
+ if not $ok then raise("TINT_TEST",$message) end
+end
+$s=$c.initial()
+for $i=1 to 100 $s=$c.queue_tint($s,"ink_tint",$i/100) end
+$s=$c.queue_tint($s,"border_tint",0.7)
+check(deep_eq($c.controls($s),{ink_tint:1,border_tint:0.7}),"drag coalesces to the latest intent per control")
+$s=$c.take_write($s);$owner=$s.tint.owner
+$binding={instance:"fixture",profile:"default"}
+$r=$c.write_request($s,$binding,"tint-1")
+check(deep_eq($r.changes,{"appearance.ink_tint":1,"appearance.border_tint":0.7}) and len($r.reset)==0,"normal settings write names")
+$s=$c.queue_tint($s,"ink_tint",0.8)
+check(deep_eq($c.take_write($s),$s),"one write at a time")
+check(deep_eq($c.written($s,-1,0,{}),$s),"stale completion ignored")
+$s=$c.written($s,$owner,0,{})
+check($s.tint.queue.ink_tint==0.8 and $c.controls($s).ink_tint==0.8,"a drag during the write survives its reply")
+$s=$c.take_write($s);$owner=$s.tint.owner
+$s=$c.queue_tint($s,"reset",nil)
+$s=$c.written($s,$owner,0,{})
+check(deep_eq($c.controls($s),{ink_tint:0,border_tint:0}),"reset wins over a preceding in-flight write")
+$s=$c.take_write($s);$owner=$s.tint.owner
+$r=$c.write_request($s,$binding,"reset-1")
+check(len(keys($r.changes))==0 and deep_eq(sort($r.reset),["appearance.border_tint","appearance.ink_tint"]),"reset uses settingsd reset, no file write")
+$s=$c.written($s,$owner,0,{})
+check(deep_eq($c.controls($s),{ink_tint:0,border_tint:0}) and len(keys($s.tint.intent))==0,"reset restores exact defaults")
+for $bad in [-0.01,1.01,"0.5",nil,true]
+ $refused=false
+ try $c.queue_tint($s,"ink_tint",$bad)
+ catch $message $refused=true end
+ check($refused,"invalid slider value refused")
+end
+$s=$c.queue_tint($s,"ink_tint",0.6);$s=$c.take_write($s)
+$s=$c.written($s,$s.tint.owner,20,{message:"outcome unknown"})
+check($s.tint.owner==nil and len(keys($s.tint.queue))==0 and contains($s.tint.status,"outcome unknown"),"uncertain outcome is visible and never retried")
+$role={hex:"#aaaaaaff",oklch:[0.7,0.01,25],alpha:1,origin:"derived",held:true,pairs:[]}
+check(contains($c.rows({roles:{ink:$role},duplicates:[]})[0].badges,"HELD"),"held roles visible")
+$nodes=json_parse(split(split(read_file(path_join(dirname(script_path()),"scene.mix")),"```mix\n")[1],"```")[0])
+for $id in ["colours-ink","colours-border"]
+ check($nodes[$id].definition.kind=="slider" and $nodes[$id].definition.properties.min==0 and $nodes[$id].definition.properties.max==1,"visible unit slider")
+end
+print("Tint: coalescing, in-flight edits, reset, refusal, uncertainty and HELD badges PASS")

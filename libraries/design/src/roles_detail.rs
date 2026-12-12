@@ -57,6 +57,7 @@ impl PaletteDetail {
             })
             .collect();
         let mut equal = BTreeMap::<[u8; 4], Vec<&'static str>>::new();
+        let controls = roles.tint_controls;
         let roles = roles
             .values
             .iter()
@@ -90,8 +91,8 @@ impl PaletteDetail {
             .collect();
         duplicates.sort();
         Self {
-            ink_tint: roles.tint_controls.ink.get(),
-            border_tint: roles.tint_controls.border.get(),
+            ink_tint: controls.ink.get(),
+            border_tint: controls.border.get(),
             roles,
             pairs,
             duplicates,

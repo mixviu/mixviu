@@ -1762,6 +1762,7 @@ mod tests {
             app: None,
             accent: crate::AccentChoice::Auto,
             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
         };
         let flattened = flatten_source(&document.v1, context.clone());
         let colours = compile_colour_tokens(&flattened.source, context.clone())
@@ -1852,6 +1853,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let flattened = flatten_source(&document.v1, context.clone());
                 let result = compile_flat_source(&document.identity, &flattened, context);
@@ -3383,6 +3385,7 @@ mod tests {
                         app: None,
                         accent: crate::AccentChoice::Auto,
                         tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                     };
                     for axis in [
                         ModifierAxis::Scheme,
@@ -3534,6 +3537,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                 },
             );
             let DesignCompileResult::Success(success) = result else {
@@ -3603,6 +3607,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let original_result = compile_design(&original, context.clone());
                 let reordered_result = compile_design(&reordered, context);
@@ -3887,6 +3892,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let result = compile_design(&document, context);
                 let DesignCompileResult::Success(success) = result else {
