@@ -15,7 +15,7 @@ for $path in $entries
   $entry = ini_parse(read_file($path))["Desktop Entry"]
   $name = $entry.Icon
   check(type($name) == "string" and ends_with($name, "-symbolic"), $path .. ": Icon must be symbolic")
-  check($name != "dev.mixos-symbolic", $path .. ": the M mark belongs to the launcher")
+  check($name != "dev.mixos-symbolic" and $name != "dev.mix-symbolic", $path .. ": the M mark belongs to the launcher")
   $aliases = filter($manifest.icons, fn($icon) = $icon.name == $name)
   check(len($aliases) == 1, $path .. ": Icon must resolve through exactly one manifest alias: " .. $name)
   $alias = $aliases[0]
