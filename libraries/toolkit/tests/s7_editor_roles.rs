@@ -29,9 +29,9 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
             let roles = toolkit::style::roles(&theme);
             assert_eq!(
                 palette.background,
-                toolkit::style::colour(roles.colour("surface").unwrap()).lerp_to_gamma(
+                editor::palette::text_area_background(
+                    toolkit::style::colour(roles.colour("surface").unwrap()),
                     toolkit::style::colour(roles.colour("accent").unwrap()),
-                    editor::palette::TEXT_AREA_TINT
                 )
             );
             for (name, c) in inventory(&palette) {
@@ -40,18 +40,11 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
                 let after = format!("{r:02X}{g:02X}{b:02X}{a:02X}");
                 let old = &before[&key];
                 if old != &after {
-                    // Background, default text and all sixteen ANSI defaults
-                    // stay exact, including the independently ruled 6% tint.
+                    // Main's #616 Round 2 replaces the earlier 6% tint with
+                    // hue-only near-black/white. Its background-derived slots
+                    // and S7's semantic ink moves are named old/new exceptions.
                     assert!(
-                        matches!(
-                            name.as_str(),
-                            "note"
-                                | "agent"
-                                | "highlight.1"
-                                | "highlight.10"
-                                | "highlight.11"
-                                | "highlight.15"
-                        ),
+                        !matches!(name.as_str(), "text" | "caret" | "human_other"),
                         "unruled {key}: {old}->{after}"
                     );
                     let pair = format!("{old}->{after}");
@@ -61,15 +54,17 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
                         differences.push(format!("EDITOR_CHANGE {key},{pair}"));
                     }
                 } else {
-                    assert!(!changes.contains_key(&key), "stale {key}");
+                    if changes.contains_key(&key) {
+                        differences.push(format!("EDITOR_STALE {key}"));
+                    }
                 }
                 checked += 1;
             }
         }
     }
     assert_eq!(checked, before.len());
-    assert_eq!(accepted, changes.len());
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    assert_eq!(accepted, changes.len());
 }
 
 fn inventory(p: &editor::Palette) -> Vec<(String, egui::Color32)> {

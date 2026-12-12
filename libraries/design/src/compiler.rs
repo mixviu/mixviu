@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+mod cache;
+#[cfg(test)]
+mod cache_tests;
 
 use crate::{
     Contrast, DesignCompileFailure, DesignCompileResult, DesignCompileSuccess, DesignContext,
@@ -61,6 +66,22 @@ fn compile_selected(
     context: DesignContext,
     all_contexts: bool,
 ) -> DesignCompileResult {
+    // A full source check already compiles the other schemes and modes.
+    // Retain those point results for the next settings resolution/seal check,
+    // while still running every validation and collecting every diagnostic.
+    let mut key = None;
+    compile_selected_using(document, context, all_contexts, |doc, context| {
+        let key = key.get_or_insert_with(|| cache::SourceKey::new(doc));
+        cache::compile(key, doc, context)
+    })
+}
+
+fn compile_selected_using(
+    document: &DesignSourceDocument,
+    context: DesignContext,
+    all_contexts: bool,
+    mut point: impl FnMut(&DesignSourceDocument, DesignContext) -> Arc<DesignCompileResult>,
+) -> DesignCompileResult {
     let (equivalence_context, mut diagnostics) =
         crate::equivalence::validate_crosswalk_shape(document);
     diagnostics.extend(validate_modifiers(&document.v1));
@@ -77,12 +98,7 @@ fn compile_selected(
 
     let equivalence_context =
         equivalence_context.expect("a structurally complete v0 subset has scheme and mode");
-    let equivalence_source = flatten_source(&document.v1, equivalence_context.clone());
-    match compile_flat_source(
-        &document.identity,
-        &equivalence_source,
-        equivalence_context.clone(),
-    ) {
+    match point(document, equivalence_context.clone()).as_ref() {
         DesignCompileResult::Success(success) => {
             diagnostics.extend(crate::equivalence::validate_equivalence(
                 document,
@@ -90,11 +106,8 @@ fn compile_selected(
                 &success.candidate,
             ))
         }
-        DesignCompileResult::Fatal(mut failure) => {
-            for diagnostic in &mut failure.diagnostics {
-                equivalence_source.origins.repoint_diagnostic(diagnostic);
-            }
-            diagnostics.extend(failure.diagnostics);
+        DesignCompileResult::Fatal(failure) => {
+            diagnostics.extend(failure.diagnostics.clone());
         }
     }
     if has_errors(&diagnostics) {
@@ -133,21 +146,17 @@ fn compile_selected(
                 ..reachable
             }
         };
-        let flattened = flatten_source(&document.v1, reachable.clone());
-        let result = compile_flat_source(&document.identity, &flattened, reachable.clone());
+        let result = point(document, reachable.clone());
         let is_requested = same_claimed_context(&reachable, &context, &axes);
-        let mut point_diagnostics = match result {
+        let mut point_diagnostics = match result.as_ref() {
             DesignCompileResult::Success(success) => {
                 if is_requested {
-                    requested_candidate = Some(success.candidate);
+                    requested_candidate = Some(success.candidate.clone());
                 }
-                success.diagnostics
+                success.diagnostics.clone()
             }
-            DesignCompileResult::Fatal(failure) => failure.diagnostics,
+            DesignCompileResult::Fatal(failure) => failure.diagnostics.clone(),
         };
-        for diagnostic in &mut point_diagnostics {
-            flattened.origins.repoint_diagnostic(diagnostic);
-        }
         deduplicate_diagnostics(&mut point_diagnostics);
         contextual_diagnostics.extend(
             point_diagnostics
@@ -164,6 +173,21 @@ fn compile_selected(
     finish_compile(document, requested_candidate, diagnostics)
 }
 
+/// One canonical source flattening and its diagnostics, before the caller
+/// adds the reachable-context coordinates. A cache hit skips flattening too.
+fn compile_point(document: &DesignSourceDocument, context: DesignContext) -> DesignCompileResult {
+    let flattened = flatten_source(&document.v1, context.clone());
+    let mut result = compile_flat_source(&document.identity, &flattened, context);
+    let diagnostics = match &mut result {
+        DesignCompileResult::Success(success) => &mut success.diagnostics,
+        DesignCompileResult::Fatal(failure) => &mut failure.diagnostics,
+    };
+    for diagnostic in diagnostics {
+        flattened.origins.repoint_diagnostic(diagnostic);
+    }
+    result
+}
+
 #[cfg(test)]
 mod context_validation_tests {
     use super::*;
@@ -176,6 +200,10 @@ mod context_validation_tests {
         )
         .unwrap();
         let before = crate::document_digest(&document);
+        assert!(matches!(
+            compile_design(&document, DesignContext::default()),
+            DesignCompileResult::Success(_)
+        ));
         let mut pair = document.v1.semantics.pairs["base"].clone();
         let crate::PairSource::Authored(ref mut pair_value) = pair else {
             panic!("authored base");

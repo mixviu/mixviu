@@ -599,7 +599,7 @@ fn unknown_scheme_preview_uses_snapshot_accent() {
 }
 
 #[test]
-fn panel_keeps_its_surface_while_editor_has_the_intended_accent_tint() {
+fn panel_keeps_its_surface_while_editor_has_the_intended_hue_only_extreme() {
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
@@ -621,9 +621,9 @@ fn panel_keeps_its_surface_while_editor_has_the_intended_accent_tint() {
             );
             assert_eq!(
                 palette.background,
-                linear(bg).lerp_to_gamma(
+                editor::palette::text_area_background(
+                    linear(bg),
                     editor::palette::Theme::editor_colour(&theme, "accent"),
-                    editor::palette::TEXT_AREA_TINT,
                 )
             );
             assert!(reference::contrast(palette.background, palette.text) >= 4.5);

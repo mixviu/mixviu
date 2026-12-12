@@ -1117,7 +1117,7 @@ check($audio.percent(104, 100) == "100%" and $audio.percent(-5, 100) == "0%" and
 $vm = $models.volume($vs)
 check($vm.status == "Example Interface Pro" and $vm.has_out and $vm.has_in and $vm.has_streams and not $vm.has_note, "a full snapshot: the default sink names the popup")
 check($vm.out.name == "Example Interface Pro" and $vm.out.level_text == "70%" and $vm.out.mute_label == "Mute", "the output card is the default sink")
-check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.selected" and $vm.out.bar[14].background == "panel.raised" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
+check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.accent" and $vm.out.bar[14].background == "panel.background" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
 check(deep_eq(map($vm.outputs, function ($r) = [$r.id, $r.mark, $r.sub]), [["sink_56", "●", "Default"], ["sink_58", "○", ""]]) and $vm.has_outputs, "the output list marks the default device")
 check($vm.inp.name == "Example Interface Pro" and $vm.inp.level_text == "100%" and $vm.inputs[0].id == "source_59" and $vm.has_inputs, "the input card is the default source")
 check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "panel.accent-soft" and $vm.streams[1].background == "panel.raised", "with no stream chosen, the first gets the controls")
@@ -1126,7 +1126,7 @@ check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted"
 check($vm2.has_note and $vm2.note == "Change failed: example", "a failed write shows one plain line")
 check($models.volume($vs, {selected: 999}).stream.name == "Example Browser", "a chosen stream that stopped falls back to the first")
 $loud = $models.vol_control($vs.sinks[1], "x")
-check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.raised", "above 100 %: the bar runs to 150 %")
+check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.background", "above 100 %: the bar runs to 150 %")
 -- No default in the read: no device stands in. The cards are hidden and
 -- the status says so.
 $vs_nodef = $audio.from_devices({}, $pj.sinks, $pj.sources, [])
