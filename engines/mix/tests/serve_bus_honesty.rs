@@ -735,7 +735,7 @@ on probe.idle async
   reply(summary($r))
 end
 on probe.stream async
-  $r = http_stream("GET", $url, line_received)
+  $r = http_stream("GET", $url, fn($line) = line_received($line))
   reply({response: summary($r), state: $state})
 end
 "#.replace("@URL@", &url);
