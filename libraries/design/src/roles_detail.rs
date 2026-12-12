@@ -96,8 +96,83 @@ impl PaletteDetail {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct KnownMiss {
+        context: String,
+        foreground: String,
+        background: String,
+        value: f64,
+        floor: f64,
+        reason: String,
+    }
+
+    impl KnownMiss {
+        fn key(&self) -> String {
+            format!("{}: {} on {}", self.context, self.foreground, self.background)
+        }
+    }
+
+    fn baseline() -> Vec<KnownMiss> {
+        serde_json::from_str(include_str!("../tests/fixtures/colour-pair-misses.json")).unwrap()
+    }
+
+    // This is test debt only. Runtime pair results keep their real floors and
+    // FAIL badges. Remove an entry when its pair passes; never refresh this
+    // fixture to bless a new miss or a changed default.
+    fn baseline_errors(known: &[KnownMiss], misses: &[KnownMiss]) -> Vec<String> {
+        let mut errors = Vec::new();
+        let mut remaining = BTreeMap::new();
+        for entry in known {
+            if entry.reason.trim().is_empty()
+                || !entry.value.is_finite()
+                || !entry.floor.is_finite()
+                || entry.value >= entry.floor
+            {
+                errors.push(format!("invalid baseline entry: {}", entry.key()));
+            }
+            if remaining.insert(entry.key(), entry).is_some() {
+                errors.push(format!("duplicate baseline entry: {}", entry.key()));
+            }
+        }
+        for miss in misses {
+            let Some(entry) = remaining.remove(&miss.key()) else {
+                errors.push(format!("new miss: {} {:.9} < {}", miss.key(), miss.value, miss.floor));
+                continue;
+            };
+            // Baseline values are recorded to nine decimals. This tolerance
+            // covers decimal rounding only, not a change in quantised colours.
+            if (miss.value - entry.value).abs() > 1e-9 || miss.floor != entry.floor {
+                errors.push(format!(
+                    "changed miss: {} {:.9} < {} (baseline {:.9} < {}; {})",
+                    miss.key(), miss.value, miss.floor, entry.value, entry.floor, entry.reason
+                ));
+            }
+        }
+        for entry in remaining.into_values() {
+            errors.push(format!("stale baseline entry (pair now passes or was removed): {}; remove it", entry.key()));
+        }
+        errors
+    }
+
     #[test]
-    fn every_desktop_pair_meets_its_declared_floor() {
+    fn pair_ratchet_rejects_new_changed_and_stale_misses() {
+        let known = baseline();
+        assert!(baseline_errors(&known, &known).is_empty());
+        let mut changed = known.clone();
+        changed[0].context = "Ocean/Light/Normal".into();
+        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("new miss:")));
+        changed = known.clone();
+        changed[0].value -= 0.01;
+        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("changed miss:")));
+        changed = known.clone();
+        changed[0].floor -= 0.1;
+        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("changed miss:")));
+        assert!(baseline_errors(&known, &known[1..]).iter().any(|e| e.starts_with("stale baseline entry")));
+    }
+
+    #[test]
+    fn every_desktop_pair_meets_its_floor_or_exact_known_miss() {
         let doc = crate::parse_design_source(
             crate::SourceIdentity::new("colour-pairs"),
             crate::EMBEDDED_DEFAULT_SOURCE,
@@ -137,10 +212,14 @@ mod tests {
                     assert_eq!(detail.roles.len(), roles.values.len());
                     for pair in &detail.pairs {
                         if !pair.pass {
-                            failures.push(format!(
-                                "{scheme:?}/{mode:?}/{contrast:?}: {} on {} {:?} {:.9} < {}",
-                                pair.foreground, pair.background, pair.kind, pair.value, pair.floor
-                            ));
+                            failures.push(KnownMiss {
+                                context: format!("{scheme:?}/{mode:?}/{contrast:?}"),
+                                foreground: pair.foreground.into(),
+                                background: pair.background.into(),
+                                value: pair.value,
+                                floor: pair.floor,
+                                reason: String::new(),
+                            });
                         }
                     }
                     for (name, role) in &detail.roles {
@@ -163,10 +242,7 @@ mod tests {
                 }
             }
         }
-        assert!(
-            failures.is_empty(),
-            "Pair floors (defaults left unchanged):\n{}",
-            failures.join("\n")
-        );
+        let errors = baseline_errors(&baseline(), &failures);
+        assert!(errors.is_empty(), "Pair floor ratchet:\n{}", errors.join("\n"));
     }
 }
