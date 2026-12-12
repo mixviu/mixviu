@@ -86,7 +86,7 @@ impl Preferences {
                 }),
                 &error.to_string(),
             )
-        })?;
+        })?.with_gap(if id == "top" { 0 } else { panel.gap_px });
         self.records[edge.index()] = Some(Record {
             id: id.into(),
             pages: panel.pages.clone(),
@@ -120,6 +120,19 @@ pub(crate) fn panels_of(pairs: &[(&str, serde_json::Value)]) -> Panels {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn effective_gap_reaches_native_preferences_and_top_stays_scene_owned() {
+        for (window, expected) in [(0, 8), (4, 4), (12, 12)] {
+            let policy = Preferences::prepare(&panels_of(&[
+                ("shell.panels.bottom.gap", json!(true)),
+                ("window.gaps", json!(window)),
+            ])).unwrap();
+            assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), expected);
+        }
+        let policy = Preferences::prepare(&panels_of(&[("appearance.density", json!("spacious"))])).unwrap();
+        assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), 8);
+    }
 
     #[test]
     fn both_panels_map_to_their_edges_and_modes() {

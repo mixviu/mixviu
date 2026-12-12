@@ -75,6 +75,13 @@ fn admitted($s,$key,$value)
   -- and revision fence cannot validate a scene mutation.
   if $panel.supports($key) then return {scene:$panel.request($key,$value)} end
   if $value==nil then push($reset,$key) else $changes[$key]=$value end
+  -- The Look row controls the three settings-owned panels in one transaction.
+  if $s.nav.page=="appearance" and $key=="shell.panels.bottom.gap" then
+    for $side in ["left","right"]
+      $path="shell.panels."..$side..".gap"
+      if $value==nil then push($reset,$path) else $changes[$path]=$value end
+    end
+  end
   if contains(["wallpaper.same_on_all","wallpaper.slideshow.enabled","wallpaper.image","wallpaper.color"],$key) then
     $writes=$gallery.writes($s,$key,$value);$changes={};$reset=[]
     for $path in keys($writes) if $writes[$path]==nil then push($reset,$path) else $changes[$path]=$writes[$path] end end

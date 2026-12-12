@@ -121,6 +121,8 @@ impl State {
                 Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
             });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
+        let gap = owner.map_or(0, |r| r.preference.gap());
+        let layout = edges::panel_layout(shell_edge(edge).unwrap(), &p, gap, page.is_some());
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
             "pages":pages,"page":page,"declared":self.declared(edge),
@@ -130,7 +132,7 @@ impl State {
             "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|(owner, _)| owner),
             "width_px":p.settled_thickness_px,
             "requested_px":self.requested_px(&output, edge),"fitted_px":null,
-            "presented_px":p.thickness_px,"reserved_px":p.exclusive_zone_px,
+            "presented_px":p.thickness_px,"reserved_px":layout.reserved_px,"gap_px":gap,
             "max_thickness_px":null})
     }
 

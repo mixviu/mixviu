@@ -126,6 +126,19 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 7,
+            defaults: [
+                ("window.gaps", serde_json::json!(0)),
+                ("shell.panels.bottom.gap", serde_json::json!(false)),
+                ("shell.panels.left.gap", serde_json::json!(false)),
+                ("shell.panels.right.gap", serde_json::json!(false)),
+            ].into_iter().map(|(key, old)| DefaultChange {
+                key, old, new: Value::Null, policy: Policy::Adopt,
+            }).collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -210,6 +223,10 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
             if change.key == "appearance.source" {
                 continue;
             }
+            // Registry 8 makes yesterday's explicit default values Auto too.
+            if step.from == 7 && values.get(change.key) == Some(&change.old) {
+                values.remove(change.key);
+            }
             defaults.insert(change.key.into(), change.new.clone());
             if !values.contains_key(change.key) {
                 if change.policy == Policy::Pin {
@@ -264,6 +281,28 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gaps_migrate_old_defaults_to_auto_and_keep_nondefaults() {
+        let table = declared();
+        let steps = chain(7, 8, &table).unwrap();
+        let mut values = Values::from([
+            ("window.gaps".into(), serde_json::json!(0)),
+            ("shell.panels.bottom.gap".into(), serde_json::json!(false)),
+            ("shell.panels.left.gap".into(), serde_json::json!(true)),
+            ("shell.panels.top.gap".into(), serde_json::json!(true)),
+        ]);
+        let old = historical(&Values::new(), &steps);
+        assert_eq!(old["window.gaps"], serde_json::json!(0));
+        assert_eq!(old["shell.panels.right.gap"], serde_json::json!(false));
+        apply(&mut values, &steps);
+        assert!(!values.contains_key("window.gaps"));
+        assert!(!values.contains_key("shell.panels.bottom.gap"));
+        assert_eq!(values["shell.panels.left.gap"], serde_json::json!(true));
+        assert_eq!(values["shell.panels.top.gap"], serde_json::json!(true));
+        values.insert("window.gaps".into(), serde_json::json!(12));
+        apply(&mut values, &steps);
+        assert_eq!(values["window.gaps"], serde_json::json!(12));
+    }
     #[test]
     fn terminal_size_moves_once_and_an_authored_shared_size_wins() {
         let table = declared();

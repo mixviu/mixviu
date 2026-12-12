@@ -42,7 +42,7 @@ mod workspaces;
 pub use accessibility::{Accessibility, Magnifier, Osk};
 pub use app_domains::AppDomains;
 pub use appearance::{
-    Accent, AppLook, AppLooks, Appearance, Density, Frosted, Roundness, State, Tune,
+    Accent, AppLook, AppLooks, Appearance, Density, Frosted, Roundness, State, Tune, density_gaps,
 };
 pub use apps::{AgentSeat, Applications, Xwayland};
 pub use displays::{Display, Displays};

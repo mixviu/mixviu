@@ -23,6 +23,7 @@ pub struct PanelPreference {
     mode: PanelMode,
     thickness: f32,
     width_pct: Option<u32>,
+    gap: u32,
 }
 
 impl PanelPreference {
@@ -34,6 +35,7 @@ impl PanelPreference {
             mode,
             thickness,
             width_pct: None,
+            gap: 0,
         })
     }
     pub fn percent(mode: PanelMode, pct: u32) -> Result<Self, PanelConfigError> {
@@ -44,6 +46,7 @@ impl PanelPreference {
             mode,
             thickness: 0.0,
             width_pct: Some(pct),
+            gap: 0,
         })
     }
     pub fn requested_px(self, output: LogicalSize) -> f32 {
@@ -59,6 +62,40 @@ impl PanelPreference {
     }
     pub const fn is_percentage(self) -> bool {
         self.width_pct.is_some()
+    }
+    pub const fn with_gap(mut self, gap: u32) -> Self {
+        self.gap = gap;
+        self
+    }
+    pub const fn gap(self) -> u32 {
+        self.gap
+    }
+}
+
+/// Layer-shell geometry. The compositor adds the anchored margin to the wire
+/// exclusive zone; `reserved_px` reports that complete inset exactly once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelLayout {
+    pub margin: (i32, i32, i32, i32),
+    pub exclusive_zone: i32,
+    pub reserved_px: f32,
+}
+
+pub fn panel_layout(edge: Edge, panel: &PanelSnapshot, gap: u32, active: bool) -> PanelLayout {
+    // The top edge remains scene-owned.
+    let gap = if edge == Edge::Top { 0 } else { gap.min(i32::MAX as u32) as i32 };
+    let offset = ((1.0 - panel.visible_fraction) * (panel.thickness_px + gap as f32)).round() as i32;
+    let margin = match edge {
+        Edge::Left => (gap, 0, gap, gap - offset),
+        Edge::Right => (gap, gap - offset, gap, 0),
+        Edge::Bottom => (0, gap, gap - offset, gap),
+        Edge::Top => (-offset, 0, 0, 0),
+    };
+    let zone = if active && panel.mapped { panel.exclusive_zone_px } else { 0.0 };
+    PanelLayout {
+        margin,
+        exclusive_zone: zone.round() as i32,
+        reserved_px: if zone > 0.0 { zone + gap as f32 } else { 0.0 },
     }
 }
 

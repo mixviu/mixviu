@@ -36,6 +36,8 @@ pub struct Panel {
     /// `all` or a connector.
     pub output: String,
     pub gap: bool,
+    /// Effective floating inset in logical pixels; zero when gaps are off.
+    pub gap_px: u32,
     pub extend: bool,
     /// `match`, `light` or `dark`.
     pub appearance: String,
@@ -62,6 +64,8 @@ fn panel(r: &Reader, id: &str) -> Panel {
         r.authored(&key(&format!("applets.{section}")))
             .map(|v| super::strings(&v))
     };
+    let gap = r.opt_bool(&key("gap")).unwrap_or_else(|| super::appearance::gap_defaults(r).1);
+    let gap_px = if gap { match super::appearance::window_gaps(r) { 0 => 8, px => px } } else { 0 };
     Panel {
         pages: super::strings(&r.value(&key("pages"))),
         enabled: r.bool(&key("enabled")),
@@ -69,7 +73,8 @@ fn panel(r: &Reader, id: &str) -> Panel {
         mode: r.text(&key("mode")),
         autohide: r.bool(&key("autohide")),
         output: r.text(&key("output")),
-        gap: r.bool(&key("gap")),
+        gap,
+        gap_px,
         extend: r.bool(&key("extend")),
         appearance: r.text(&key("appearance")),
         thickness: if matches!(id, "left" | "right") {
