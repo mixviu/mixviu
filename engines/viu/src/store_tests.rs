@@ -13,7 +13,7 @@ const CLIPPANEL: &str = scene::fixtures::CLIPPANEL;
 fn bad_desk_theme_only_blocks_staged_writes() {
     let directory = tempfile::tempdir().unwrap();
     let source = design::EMBEDDED_DEFAULT_SOURCE;
-    let needle = "when: { scheme: \"studio\", mode: \"light\" },";
+    let needle = "when: { scheme: \"forest\", mode: \"light\" },";
     let (head, tail) = source.split_once(needle).unwrap();
     let bad = format!("{head}{needle}{}", tail.replacen("pairs: {", "pairs: { base: { surface: \"palette.background.1\", foreground: \"missing.store-control\" },", 1));
     std::fs::write(directory.path().join(toolkit::theme::THEME_FILE), bad).unwrap();
