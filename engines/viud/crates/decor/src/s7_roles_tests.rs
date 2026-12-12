@@ -136,7 +136,11 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
         }
     }
     assert_eq!(checked, before.len());
-    assert_eq!(fitted_checked, fitted.len(), "every fitted field is exercised");
+    assert_eq!(
+        fitted_checked,
+        fitted.len(),
+        "every fitted field is exercised"
+    );
     assert!(differences.is_empty(), "{}", differences.join("\n"));
     assert_eq!(
         accepted,
