@@ -139,8 +139,8 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.4,
         "chroma_scale": 1,
-        "l": 0.85,
-        "lightness_cap": 1,
+        "l": 0.86,
+        "lightness_cap": 0.85,
         "lightness_chroma_scale": -1
       },
       "palette.accent.hover": {

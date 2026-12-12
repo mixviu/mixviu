@@ -176,7 +176,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.95, 0.02, 25.0],
             [0.61, 0.04, 25.0],
             [0.65, 0.04, 25.0],
-            [0.62, 0.23, 25.0],
+            [0.63, 0.23, 25.0],
             [0.72, 0.25, 25.0],
         ]),
         (Scheme::Stone, Mode::Light, [
