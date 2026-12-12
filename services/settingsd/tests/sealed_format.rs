@@ -400,7 +400,7 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
                 let tokens = dictionary.style.as_mut().unwrap();
                 if style == Some(design::Style::Adwaita)
                     || (style.is_none()
-                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mixos))
+                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mix))
                 {
                     use design::family::style::ScrollBars;
                     assert_eq!(tokens.scroll_bars, ScrollBars::Solid);
