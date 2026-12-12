@@ -67,12 +67,6 @@ design: {
     }
   },
   "overrides": {
-    "ocean.dark": {
-      "palette.accent.default": {
-        "l": 0.75,
-        "reason": "Ocean and Forest share base chroma but require different accent endpoints to retain selection floors"
-      }
-    },
     "forest.dark": {
       "palette.accent.default": {
         "l": 0.70,
@@ -86,10 +80,6 @@ design: {
       }
     },
     "crimson.light": {
-      "palette.accent.default": {
-        "l": 0.47,
-        "reason": "The shared capped accent curve cannot retain both the Ocean endpoint and the approved Crimson selection and export values"
-      },
       "palette.foreground.default": {
         "c": 0.04,
         "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
@@ -110,6 +100,10 @@ design: {
       }
     },
     "stone.dark": {
+      "palette.foreground.default": {
+        "c": 0.01,
+        "reason": "The shared capped chroma multiple cannot express both Stone and Sunset ink endpoints while preserving the existing muted-menu miss ratchet"
+      },
       "palette.accent.default": {
         "l": 0.8,
         "c": 0.03,
@@ -121,6 +115,10 @@ design: {
       }
     },
     "sunset.dark": {
+      "palette.foreground.default": {
+        "c": 0.025,
+        "reason": "The shared capped chroma multiple cannot express both Stone and Sunset ink endpoints while preserving the existing muted-menu miss ratchet"
+      },
       "palette.accent.default": {
         "l": 0.72,
         "c": 0.14,
@@ -139,9 +137,9 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.4,
         "chroma_scale": 1,
-        "l": 0.86,
+        "l": 0.8809090909090909,
         "lightness_cap": 0.85,
-        "lightness_chroma_scale": -1
+        "lightness_chroma_scale": -1.0909090909090908
       },
       "palette.accent.hover": {
         "chroma_cap": 0.4,

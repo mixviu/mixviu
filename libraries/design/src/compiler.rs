@@ -749,7 +749,8 @@ fn validate_modifier_conflicts(source: &DesignV1Source, diagnostics: &mut Vec<De
         let left_paths = modifier_token_paths(left);
         for (right_index, right) in source.modifiers.iter().enumerate().skip(left_index + 1) {
             if left.palette_generated != right.palette_generated
-                || selectable_modifier_specificity(right, &source.resolution_order) != Some(left_key)
+                || selectable_modifier_specificity(right, &source.resolution_order)
+                    != Some(left_key)
                 || !modifiers_are_compatible(left, right)
             {
                 continue;

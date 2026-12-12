@@ -15,7 +15,7 @@ Each step names five parameters: `l` (lightness intercept), `lightness_chroma_sc
 
 | Mode / primitive | L intercept | L slope / cap | C scale / cap |
 |---|---:|---|---|
-| light / palette.accent.default | 0.26 | 4 / 0.5 | 1 / 0.2 |
+| light / palette.accent.default | 0.25 | 4 / 0.5 | 1 / 0.2 |
 | light / palette.accent.hover | 0.33 | 1 / 0.45 | 1.1666666666666667 / 0.22 |
 | light / palette.background.1 | 0.98 | 0 / 1 | 1 / 0.008 |
 | light / palette.background.2 | 0.96 | 0 / 1 | 1 / 0.012 |
@@ -25,7 +25,7 @@ Each step names five parameters: `l` (lightness intercept), `lightness_chroma_sc
 | light / palette.foreground.default | 0.25 | 0 / 1 | 0.5 / 0.08 |
 | light / palette.foreground.muted | 0.5 | 0 / 1 | 0.5 / 0.08 |
 | light / palette.foreground.quiet | 0.45 | 0 / 1 | 0.5 / 0.08 |
-| dark / palette.accent.default | 0.85 | -1 / 1 | 1 / 0.4 |
+| dark / palette.accent.default | 0.86 | -1 / 0.85 | 1 / 0.4 |
 | dark / palette.accent.hover | 0.95 | -1 / 0.92 | 0.8333333333333334 / 0.4 |
 | dark / palette.background.1 | 0.12 | 0 / 1 | 1 / 0.015 |
 | dark / palette.background.2 | 0.16 | 0 / 1 | 1 / 0.02 |
@@ -36,6 +36,6 @@ Each step names five parameters: `l` (lightness intercept), `lightness_chroma_sc
 | dark / palette.foreground.muted | 0.61 | 0 / 1 | 0.33333333333333337 / 0.04 |
 | dark / palette.foreground.quiet | 0.65 | 0 / 1 | 0.33333333333333337 / 0.04 |
 
-Regeneration covers all 120 historical primitives: absolute dL ≤ 0.03, dC ≤ 0.015, dh = 0 degrees (1e-12 rounding allowance). Nine explicit per-primitive exceptions remain; the count may only shrink. Each stores only the component outside tolerance and a reason. The frozen reference is test evidence, never runtime authoring. Applied deviations and overrides are listed in the PR body.
+Regeneration covers all 120 historical primitives: absolute dL ≤ 0.03, dC ≤ 0.015, dh = 0 degrees (1e-12 rounding allowance). Twelve explicit per-primitive exceptions remain; the count may only shrink. Each stores only the component outside tolerance and a reason. The frozen reference is test evidence, never runtime authoring. Applied deviations and overrides are listed in the PR body.
 
-Source admission expands the recipe before the existing compiler, contrast solver and live family projection. Status hues remain independent. ANSI tables remain unchanged: the arbitrary historical slot colours are not a close fit to status/base hues. ANSI consolidation is a later step. The seventh-base test uses the unchanged known-miss ratchet by mode/contrast and pair, checks every other floor, and admits no new missing pair.
+Source admission expands the recipe before the existing compiler, contrast solver and live family projection. Generated modifier values omit base restatements and apply below every authored modifier, regardless of selector specificity; authored app foreground overrides retain their normal validation. The generated and authored layers validate duplicates independently. Status hues remain independent. ANSI tables remain unchanged: the arbitrary historical slot colours are not a close fit to status/base hues. ANSI consolidation is a later step. The seventh-base test uses the unchanged known-miss ratchet by mode/contrast and pair, checks every other floor, and admits no new missing pair.

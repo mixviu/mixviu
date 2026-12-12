@@ -217,16 +217,27 @@ mod tests {
                 let key = format!("{}/{}", scheme.name(), mode.name());
                 let result = crate::palette::desktop_palette(
                     &doc,
-                    &DesignContext { scheme, mode, style: Some(crate::Style::Adwaita), ..Default::default() },
-                    &Default::default(), &Default::default(),
+                    &DesignContext {
+                        scheme,
+                        mode,
+                        style: Some(crate::Style::Adwaita),
+                        ..Default::default()
+                    },
+                    &Default::default(),
+                    &Default::default(),
                 );
                 match result {
-                    Ok(palette) => { palettes.insert(key, serde_json::to_value(palette).unwrap()); }
+                    Ok(palette) => {
+                        palettes.insert(key, serde_json::to_value(palette).unwrap());
+                    }
                     Err(error) => println!("PROBE_ERROR {key} {error:?}"),
                 }
             }
         }
-        println!("DAY2_PALETTES {}", serde_json::to_string(&palettes).unwrap());
+        println!(
+            "DAY2_PALETTES {}",
+            serde_json::to_string(&palettes).unwrap()
+        );
     }
 
     #[test]
