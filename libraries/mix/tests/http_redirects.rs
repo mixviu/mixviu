@@ -184,10 +184,16 @@ async fn run_class_c(source: &str) -> String {
             let mut eval = Evaluator::with_output(Box::new(out.clone()), Box::new(err.clone()));
             execute(&mut eval, &format!("on probe async\n{source}\nend\n")).await;
             eval.dispatch_event(event("probe")).await.unwrap();
-            let outcome = eval.drain_class_c_for_shutdown(Duration::from_secs(5), false).await;
+            let outcome = eval
+                .drain_class_c_for_shutdown(Duration::from_secs(5), false)
+                .await;
             assert_eq!(outcome.drained_clean, 1, "{}", err.to_string_lossy());
             assert_eq!(outcome.aborted, 0);
-            assert!(err.to_string_lossy().is_empty(), "{}", err.to_string_lossy());
+            assert!(
+                err.to_string_lossy().is_empty(),
+                "{}",
+                err.to_string_lossy()
+            );
             out.to_string_lossy()
         })
         .await
@@ -219,12 +225,26 @@ async fn buffered_redirect_limit_matches_main_in_serial_and_class_c() {
 async fn class_c_lowercase_head_and_nil_body_match_serial() {
     let server = Fixture::new(String::new());
     for call in [
-        format!("http_request(\"head\", \"{}/gzip-head\", {{timeout: 2}})", server.url),
-        format!("http_request(\"get\", \"{}/end\", nil, {{}}, {{timeout: 2}})", server.url),
+        format!(
+            "http_request(\"head\", \"{}/gzip-head\", {{timeout: 2}})",
+            server.url
+        ),
+        format!(
+            "http_request(\"get\", \"{}/end\", nil, {{}}, {{timeout: 2}})",
+            server.url
+        ),
     ] {
-        let source = format!("$r = {call}\nprint($r.status)\nprint($r.body)\nprint($r.error_code)\n");
+        let source =
+            format!("$r = {call}\nprint($r.status)\nprint($r.body)\nprint($r.error_code)\n");
         let serial = run(&source).await;
-        assert_eq!(serial, if call.contains("gzip-head") { "200\n\nnil\n" } else { "200\nGET||false\nnil\n" });
+        assert_eq!(
+            serial,
+            if call.contains("gzip-head") {
+                "200\n\nnil\n"
+            } else {
+                "200\nGET||false\nnil\n"
+            }
+        );
         assert_eq!(run_class_c(&source).await, serial, "{call}");
     }
 }
