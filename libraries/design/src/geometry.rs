@@ -388,15 +388,9 @@ mod tests {
 
     #[test]
     fn each_style_authors_its_nearest_preset() {
-        // F2: studio, adwaita round; breeze, pro slightly round; classic,
-        // plain square. Applying the style's own preset changes no radius
-        // token of the new scale.
+        // Retired names alias the house form, whose radius scale is round.
         for (style, resolved) in styles() {
-            let preset = match style {
-                Style::Studio | Style::Adwaita => R::Round,
-                Style::Breeze | Style::Pro => R::SlightlyRound,
-                Style::Classic | Style::Plain => R::Square,
-            };
+            let preset = R::Round;
             let rounded = round(resolved, preset);
             assert_eq!(
                 (

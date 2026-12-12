@@ -47,38 +47,38 @@ fn caption_hover(scheme: Scheme, mode: Mode, caption: &str, name: &str) {
 }
 
 #[test]
-fn chrome_pro_dark() {
-    submenu_open(Scheme::Pro, Mode::Dark, "chrome_pro_dark");
+fn chrome_ocean_dark() {
+    submenu_open(Scheme::Ocean, Mode::Dark, "chrome_ocean_dark");
 }
 
 #[test]
-fn chrome_pro_light() {
-    submenu_open(Scheme::Pro, Mode::Light, "chrome_pro_light");
+fn chrome_ocean_light() {
+    submenu_open(Scheme::Ocean, Mode::Light, "chrome_ocean_light");
 }
 
 #[test]
-fn chrome_studio_dark() {
-    submenu_open(Scheme::Studio, Mode::Dark, "chrome_studio_dark");
+fn chrome_forest_dark() {
+    submenu_open(Scheme::Forest, Mode::Dark, "chrome_forest_dark");
 }
 
 #[test]
-fn chrome_studio_light() {
-    submenu_open(Scheme::Studio, Mode::Light, "chrome_studio_light");
+fn chrome_forest_light() {
+    submenu_open(Scheme::Forest, Mode::Light, "chrome_forest_light");
 }
 
 #[test]
-fn chrome_classic() {
-    submenu_open(Scheme::Classic, Mode::Light, "chrome_classic");
+fn chrome_mono() {
+    submenu_open(Scheme::Mono, Mode::Light, "chrome_mono");
 }
 
 /// View › Theme open in Pro Medium Gray, Forest chosen: the check-row
 /// gutter and tick.
 #[test]
-fn theme_submenu_pro_light() {
+fn theme_submenu_ocean_light() {
     let builder = test_harness::configure(Harness::builder())
         .with_size(egui::vec2(760.0, 520.0))
         .wgpu();
-    let mut h = fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light));
+    let mut h = fixture::harness(builder, &fixture::theme(Scheme::Ocean, Mode::Light));
     h.state_mut().theme = toolkit::theme_menu::Choice {
         scheme: Some(Scheme::Forest),
         ..Default::default()
@@ -89,26 +89,26 @@ fn theme_submenu_pro_light() {
         h.key_press(key);
         h.run();
     }
-    h.snapshot("theme_submenu_pro_light");
+    h.snapshot("theme_submenu_ocean_light");
 }
 
 #[test]
-fn caption_close_hover_pro_light() {
+fn caption_close_hover_ocean_light() {
     caption_hover(
-        Scheme::Pro,
+        Scheme::Ocean,
         Mode::Light,
         "Close",
-        "caption_close_hover_pro_light",
+        "caption_close_hover_ocean_light",
     );
 }
 
 #[test]
-fn caption_minimize_hover_studio_light() {
+fn caption_minimize_hover_forest_light() {
     caption_hover(
-        Scheme::Studio,
+        Scheme::Forest,
         Mode::Light,
         "Minimize",
-        "caption_minimize_hover_studio_light",
+        "caption_minimize_hover_forest_light",
     );
 }
 
