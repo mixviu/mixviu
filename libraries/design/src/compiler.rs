@@ -748,7 +748,8 @@ fn validate_modifier_conflicts(source: &DesignV1Source, diagnostics: &mut Vec<De
         };
         let left_paths = modifier_token_paths(left);
         for (right_index, right) in source.modifiers.iter().enumerate().skip(left_index + 1) {
-            if selectable_modifier_specificity(right, &source.resolution_order) != Some(left_key)
+            if left.palette_generated != right.palette_generated
+                || selectable_modifier_specificity(right, &source.resolution_order) != Some(left_key)
                 || !modifiers_are_compatible(left, right)
             {
                 continue;
@@ -1186,6 +1187,7 @@ fn flatten_source(source: &DesignV1Source, context: DesignContext) -> FlattenedS
         .collect::<Vec<_>>();
     selected_blocks.sort_by_key(|(index, block)| {
         (
+            !block.palette_generated,
             modifier_specificity(block, &source.resolution_order)
                 .expect("validated modifier selectors have a specificity key"),
             *index,
@@ -1736,6 +1738,7 @@ mod tests {
 
     fn block(axis: ModifierAxis, value: &str) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: [(axis, value.into())].into_iter().collect(),
             primitives: PrimitiveSource::default(),
             semantics: SemanticSource::default(),
@@ -2115,6 +2118,7 @@ mod tests {
 
     fn compound_block(when: &[(ModifierAxis, &str)]) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: when
                 .iter()
                 .map(|(axis, value)| (*axis, (*value).into()))

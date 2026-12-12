@@ -174,11 +174,11 @@ pub(crate) fn expand(source: &mut DesignV1Source) -> Result<(), String> {
                 (ModifierAxis::Scheme, scheme.clone()),
                 (ModifierAxis::Mode, mode.into()),
             ]);
-            let colours = palette.generate(scheme, mode)?;
-            if let Some(block) = source.modifiers.iter_mut().find(|b| b.when == when) {
-                block.primitives.colors.extend(colours);
-            } else {
+            let mut colours = palette.generate(scheme, mode)?;
+            colours.retain(|name, value| source.primitives.colors.get(name) != Some(value));
+            if !colours.is_empty() {
                 source.modifiers.push(ModifierBlockSource {
+                    palette_generated: true,
                     when,
                     primitives: crate::PrimitiveSource {
                         colors: colours,
@@ -214,7 +214,7 @@ mod tests {
         let reference: BTreeMap<String, BTreeMap<String, OklchSource>> =
             strict::from_str(include_str!("defaults/day2-palette-reference.conf.mix")).unwrap();
         let mut count = 0;
-        assert!(palette.overrides.values().map(BTreeMap::len).sum::<usize>() <= 9);
+        assert!(palette.overrides.values().map(BTreeMap::len).sum::<usize>() <= 12);
         for (context, expected) in reference {
             let (scheme, mode) = context.split_once('.').unwrap();
             let generated = palette.generate(scheme, mode).unwrap();

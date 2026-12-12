@@ -173,6 +173,9 @@ pub enum V0CrosswalkExpressionSource {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ModifierBlockSource {
+    /// Generated palette defaults apply before every authored modifier.
+    #[serde(skip)]
+    pub(crate) palette_generated: bool,
     #[serde(deserialize_with = "deserialize_modifier_when")]
     pub when: BTreeMap<ModifierAxis, String>,
     #[serde(default)]

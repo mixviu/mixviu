@@ -83,7 +83,7 @@ fn authored_colour(
             })
             .max()
             .expect("fixture modifier has a selected axis");
-        (block.when.len(), last_axis, *index)
+        (!block.palette_generated, block.when.len(), last_axis, *index)
     });
     for (_, block) in selected {
         if let Some(replacement) = block.primitives.colors.get(name) {

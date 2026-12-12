@@ -67,6 +67,12 @@ design: {
     }
   },
   "overrides": {
+    "forest.dark": {
+      "palette.accent.default": {
+        "l": 0.72,
+        "reason": "Ocean and Forest share base chroma but historical accent lightness differs; Ocean selection needs the brighter shared endpoint"
+      }
+    },
     "crimson.dark": {
       "palette.accent.hover": {
         "c": 0.25,
@@ -121,7 +127,7 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.4,
         "chroma_scale": 1,
-        "l": 0.85,
+        "l": 0.87,
         "lightness_cap": 1,
         "lightness_chroma_scale": -1
       },
