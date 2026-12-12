@@ -5304,6 +5304,7 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     );
     bus.call("comp.window.raise", target(&br));
     pump_patterns(&mut [&mut a, &mut b]);
+    let dialog_connection = connect(&mut process);
     let at = |x: usize, y: usize, label: &str| {
         let (w, _, pixels) = ppm(&bus, &process, label, None);
         pixels[(y * w + x) * 3..][..3].to_vec()
@@ -5325,7 +5326,7 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     pump_patterns(&mut [&mut a, &mut b]);
     assert_eq!(at(300, 160, "above-popup"), vec![255, 0, 255]);
     popup.destroy();
-    let mut dialog = Pattern::named(connect(&mut process), "placement-dialog", false);
+    let mut dialog = Pattern::named(dialog_connection, "placement-dialog", false);
     dialog.wait_callback(0);
     dialog.transient_for(&a);
     dialog.solid_buffer(0xff765432);
