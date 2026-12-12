@@ -37,6 +37,19 @@ To re-check: `git diff 7ddcd1736b47 <tree> -- src` must list only the files belo
 
 ## Inherited local edits
 
+### Full-width horizontal panels (2026-12-12)
+
+`desktop/wayland/layer.rs` reserves horizontal panels before side panels,
+independently of mapping order. Horizontal three-anchor panels retain the
+output width even when non-exclusive; docked and pinned side panels fit
+between horizontal exclusive zones. Sorting a temporary list preserves
+stacking and hit-test order. The extracted pure placement code in
+`desktop/wayland/layer/geometry.rs` is exercised by
+`engines/viud/crates/edges/tests/panel_geometry.rs` without adding window-system
+dependencies to the edge model. Ordinary layers retain their margin and
+exclusive-zone behaviour; horizontally stretched edge panels follow this
+compositor's full-width policy.
+
 Marked lines carry a `local patch:` or `local:` comment prefix (53 lines) and
 are counted in the "marked" column. Many edits carry no marker at all; the
 unmarked groups are selection, popup manager, DRM device and the
