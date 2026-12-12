@@ -180,6 +180,9 @@ pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
         }
     };
     match path.as_str() {
+        // Explicit zero is authored but has the same geometry as comfortable
+        // Auto. Coverage needs a sample that changes the effective view too.
+        "window.gaps" => batch[0].1 = json!(8),
         "wallpaper.slideshow.enabled" => {
             batch.push(("wallpaper.slideshow.folder".into(), "/srv/walls".into()))
         }
