@@ -273,6 +273,44 @@ fn gallery_mode_actions_coexist_with_widget_control_and_frame_events() {
     let close = call(&mut runtime, &wakes, "viu.frame.close", json!({}));
     assert_eq!(close.model.unwrap()["window_close"], true);
 }
+
+#[test]
+fn colours_job_keeps_the_bus_failure_when_no_reply_arrives() {
+    let (tx, wakes) = mpsc::channel();
+    let mut runtime = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
+    runtime
+        .load(viu::runtime::Program {
+            path: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps/gallery/colours-job.mix"),
+            source: include_str!("../../../apps/gallery/colours-job.mix").into(),
+            scene: "colours-job-test".into(),
+            citizen: "colours-job-test".into(),
+        })
+        .unwrap();
+    done(&runtime, &wakes);
+    let reply = call(
+        &mut runtime,
+        &wakes,
+        "job.run",
+        json!({"binding":{"instance":"fixture","profile":"default"},"detail":true}),
+    )
+    .reply
+    .unwrap();
+    assert_eq!(
+        reply.rc, 10,
+        "transport failure must reach the normal error path"
+    );
+    assert_ne!(reply.body["rc"], 0);
+    let message = reply.body["message"].as_str().unwrap();
+    assert!(message.starts_with("settings.palette rc "), "{message}");
+    assert!(!message.contains("index"), "{message}");
+}
 #[test]
 fn gallery_admission_refusals_are_typed_and_leave_state_unchanged() {
     let (mut runtime, wakes) = gallery();

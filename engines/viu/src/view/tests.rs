@@ -1636,7 +1636,13 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
     let detail = palette.detail.unwrap();
     assert!(detail.roles.len() >= 28);
     let (tx, rx) = mpsc::channel();
-    let mut controller = Runtime::new(8, Arc::new(move || { let _ = tx.send(()); }), None);
+    let mut controller = Runtime::new(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+    );
     let completed = |controller: &Runtime| {
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let result = controller.try_completion().unwrap();
@@ -1644,7 +1650,9 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
         result
     };
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gallery");
-    controller.load(viu::bundle::Bundle::load(&root, &[]).unwrap().program).unwrap();
+    controller
+        .load(viu::bundle::Bundle::load(&root, &[]).unwrap().program)
+        .unwrap();
     completed(&controller);
     controller.event("gallery.state".into(), json!({})).unwrap();
     let mut model = completed(&controller).reply.unwrap().body;
@@ -1656,10 +1664,15 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
         source: "$c=require(\"colours.mix\")\non probe\nreply(0,json_encode($c.rows($event.args)))\nend\n".into(),
     }).unwrap();
     completed(&controller);
-    controller.event("probe".into(), serde_json::to_value(&detail).unwrap()).unwrap();
+    controller
+        .event("probe".into(), serde_json::to_value(&detail).unwrap())
+        .unwrap();
     let rows = completed(&controller).reply.unwrap().body;
     assert_eq!(rows.as_array().unwrap().len(), detail.roles.len());
-    let last_name = rows.as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_owned();
+    let last_name = rows.as_array().unwrap().last().unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     model["values"]["motion-pages"] = json!("Colours");
     model["colours"]["rows"] = rows;
     let mut doc = scene::parse(include_str!("../../../../apps/gallery/scene.mix")).unwrap();
@@ -1667,33 +1680,58 @@ fn gallery_colours_scrolls_every_real_role_into_view() {
     let tree = scene::resolve(&doc).unwrap();
     let lists = crate::templates::validate_templates(&tree).unwrap();
     let mut native = SceneUi::new(Arc::new(Content {
-        tree, lists, revision: 1, frame: None, dialog: false,
+        tree,
+        lists,
+        revision: 1,
+        frame: None,
+        dialog: false,
     }));
     let ctx = egui::Context::default();
     native.setup(&ctx);
     let mut painted_last = false;
     for frame in 0..5 {
-        let output = ctx.run_ui(egui::RawInput {
-            time: Some(frame as f64),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 900.))),
-            ..Default::default()
-        }, |ui| { native.show(ui, &mut Vec::new()); });
-        let list = native.layout.lists.get("colours-list").expect("Colours list must scroll");
+        let output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(frame as f64),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                native.show(ui, &mut Vec::new());
+            },
+        );
+        let list = native
+            .layout
+            .lists
+            .get("colours-list")
+            .expect("Colours list must scroll");
         assert!(list.max_scroll() > 0.);
         let last = native.layout.placed.iter().find(|p| {
             p.id == "colours-name" && matches!(&p.source, flex::Source::Row { list, item } if list == "colours-list" && item == &last_name)
         }).expect("last real role is laid out");
-        let (rect, clip) = last.scrolled(&native.layout, &native.scroll, native.layout.nodes["root"]);
+        let (rect, clip) =
+            last.scrolled(&native.layout, &native.scroll, native.layout.nodes["root"]);
         if frame > 1 {
-            assert!(clip.contains_rect(rect), "last role must be visible after scrolling: {rect:?} in {clip:?}");
+            assert!(
+                clip.contains_rect(rect),
+                "last role must be visible after scrolling: {rect:?} in {clip:?}"
+            );
             painted_last |= output.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with(&last_name) && shape.clip_rect.contains_rect(rect))
             });
         }
-        native.scroll.insert("colours-list".into(), list.max_scroll());
+        native
+            .scroll
+            .insert("colours-list".into(), list.max_scroll());
         output.drop_without_applying_deltas();
     }
-    assert!(painted_last, "last canonical role must actually be painted inside its clip");
+    assert!(
+        painted_last,
+        "last canonical role must actually be painted inside its clip"
+    );
 }
 
 /// A scrolled list that shrinks keeps its surviving rows in view: the
