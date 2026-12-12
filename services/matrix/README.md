@@ -68,4 +68,4 @@ It starts an isolated private Bus and runs the real service entrypoint with
 only its HTTP module replaced by a scripted transcript. Mix `http_serve`
 has no dynamic handlers or POST/PUT support. No real homeserver is contacted.
 `apps/matrix/client-test.mix` includes the same test in the eight-worker
-`app_mix` runtime. `tests/check.mix` runs the scoped checks on buildd.
+`app_mix` runtime. `services/matrix/check.mix` runs the scoped checks on buildd.

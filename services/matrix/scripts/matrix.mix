@@ -144,6 +144,11 @@ end
 -- systemd calls this before TERM. All durable fields are also checkpointed
 -- at their mutation, so QUIT/TERM/crash cannot lose a committed batch or DM.
 on matrix.stop desc "save state and request graceful shutdown"
+  -- Local operator only (systemd ExecStop runs on this node), like history.
+  if ($event.headers ?? {}).broker_origin != "local" then
+    reply(10, json_encode({error_code: "FORBIDDEN", message: "Matrix action refused (FORBIDDEN)"}))
+    return
+  end
   $running = false
   $client.save($STATE, $S)
   reply(0, "{}")

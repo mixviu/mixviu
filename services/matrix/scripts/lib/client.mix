@@ -249,6 +249,16 @@ fn perform($c, $s, $id, $p)
   else
     raise("UNKNOWN_ACTION", "unknown matrix action")
   end
+  -- Successes are projected like errors are scrubbed: callers get only the
+  -- fields each verb promises, never the raw homeserver body.
+  if $id == "send" or $id == "react" then
+    if type($result.event_id) != "string" then raise("INVALID_RESPONSE", "send needs event_id") end
+    $result = {event_id: $result.event_id}
+  elif $id == "join" then
+    $result = {room: $rid}
+  elif $id == "leave" then
+    $result = {}
+  end
   return {state: $s, result: $result}
 end
 

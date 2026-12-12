@@ -118,6 +118,7 @@ try
   check("encrypted room disclosed", len(filter(call("matrix.rooms").v.rooms, fn($r) = $r.encrypted == true)) == 1)
   $sent = call("matrix.send", {room: "community", text: "thread reply", thread: "$root", reply_to: "$parent"})
   check("thread/reply send succeeds after 429", $sent.rc == 0 and $sent.v.event_id == '$sent')
+  check("send reply is projected to {event_id}", deep_eq(keys($sent.v), ["event_id"]))
   $sends = filter(requests(), fn($r) = contains($r.path, "/send/m.room.message/"))
   $rel = $sends[0].body["m.relates_to"]
   check("thread and reply relations encoded", $rel.rel_type == "m.thread" and $rel.event_id == "$root" and $rel["m.in_reply_to"].event_id == "$parent" and not $rel.is_falling_back)
@@ -140,8 +141,11 @@ try
   check("all eight actions have schemas", len(call("matrix.actions").v.actions) == 8 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 8)
   check("encrypted send refused", call("matrix.send", {room: "!encrypted:example.org", text: "never send"}).rc != 0)
   check("reaction succeeds", call("matrix.react", {room: "community", event: '$message', key: "+1"}).rc == 0)
-  check("join explicitly accepts invite", call("matrix.join", {room: "!invite:example.org"}).rc == 0)
-  check("leave succeeds", call("matrix.leave", {room: "!invite:example.org"}).rc == 0)
+  $joined = call("matrix.join", {room: "!invite:example.org"})
+  check("join explicitly accepts invite", $joined.rc == 0)
+  check("join reply is projected to {room}", deep_eq($joined.v, {room: "!invite:example.org"}))
+  $left = call("matrix.leave", {room: "!invite:example.org"})
+  check("leave succeeds with an empty reply", $left.rc == 0 and deep_eq($left.v, {}))
   -- Abrupt restart while a long poll is outstanding. No shutdown save can
   -- rescue the token: the event checkpoint itself must already be durable.
   $old = $pids[len($pids) - 1]
