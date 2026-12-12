@@ -40,6 +40,18 @@ try
   push($excluded, "services/demo/binary.dat")
   run_argv_must(["ln", "-s", "ignored.rs", $root .. "/services/demo/linked.rs"])
   push($excluded, "services/demo/linked.rs")
+  -- The target is outside the scanned roots, so only following the directory
+  -- symlink could report its colour literal.
+  mkdir($root .. "/directory-target/nested")
+  write_file($root .. "/directory-target/nested/colour.rs", "Color32::RED;\n")
+  run_argv_must(["ln", "-s", "../../directory-target", $root .. "/services/demo/linked-dir"])
+  push($excluded, "services/demo/linked-dir/nested/colour.rs")
+  $fifo = run_argv(["mkfifo", $root .. "/services/demo/pipe.rs"])
+  if $fifo.exit_code == 0 then
+    push($excluded, "services/demo/pipe.rs")
+  else
+    eprint("Colour inventory test: FIFO fixture skipped; mkfifo unavailable or failed")
+  end
   copy("libraries/design/src/roles.rs", $root .. "/libraries/design/src/roles.rs")
   copy("libraries/toolkit/src/chrome.rs", $root .. "/libraries/toolkit/src/chrome.rs")
   write_file($root .. "/libraries/design/src/allowed.rs", 'const ALLOWED: Color32 = Color32::from_rgb(19, 29, 39);' .. "\n")

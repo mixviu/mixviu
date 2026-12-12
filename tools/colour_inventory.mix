@@ -2,12 +2,24 @@
 -- Static colour map. Mix walks and matches; git supplies ignore decisions.
 -- Run from the repository root. See --help for output and ratchet options.
 
+fn scan_regular_file($path)
+  $prefix = ""
+  $entry = nil
+  for $part in split($path, "/")
+    $prefix = if $prefix == "" then $part else $prefix .. "/" .. $part end
+    $entry = stat($prefix, {follow_symlinks: false})
+    if $entry.is_symlink then return false end
+  end
+  return $entry.is_file
+end
+
 fn scan_paths($roots)
   $paths = []
   for $root in $roots
-    for $path in walk($root, {strict: true})
-      -- Like rg's default traversal: no hidden entries or symlinks.
-      if re_match($path, '(^|/)\.') or stat($path, {follow_symlinks: false}).is_symlink then continue end
+    if stat($root, {follow_symlinks: false}).is_symlink then continue end
+    for $path in walk($root, {strict: true, follow_symlinks: false})
+      -- Like rg: regular files only, no hidden or symlinked components.
+      if re_match($path, '(^|/)\.') or not scan_regular_file($path) then continue end
       push($paths, $path)
     end
   end
