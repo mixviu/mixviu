@@ -163,7 +163,11 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
         output.drop_without_applying_deltas();
     }
     assert!(view.geometry.contains_key("colours-list"));
-    assert!(painted_swatch, "resolved swatch pixels must be painted: {witness:?}; rows={:?}", view.model()["colours"]["rows"]);
+    assert!(
+        painted_swatch,
+        "resolved swatch pixels must be painted: {witness:?}; rows={:?}",
+        view.model()["colours"]["rows"]
+    );
 }
 #[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
