@@ -420,12 +420,23 @@ pub(crate) fn oklch(colour: SrgbColour) -> OklchSource {
 /// semantic palette, entered as authored primitives; nothing under an
 /// authored scheme. Returns each entered primitive with the rule that
 /// produced it, for provenance.
+pub(crate) fn bind_roles(source: &mut DesignV1Source) {
+    if let Some(chrome) = source.families.chrome.as_mut() {
+        chrome
+            .roles
+            .extend(ROLE_MAP.map(|(name, _)| (name.into(), format!("chrome.{name}"))));
+    }
+}
+
 pub(crate) fn complete_source(
     source: &mut DesignV1Source,
     authored: &mut BTreeSet<String>,
     context: &DesignContext,
     semantics: Semantics,
 ) -> BTreeMap<String, String> {
+    if context.scheme.is_derived() {
+        bind_roles(source);
+    }
     let mut origins = BTreeMap::new();
     let mut enter = |name: String, colour: SrgbColour, rule: String| {
         source.primitives.colors.insert(name.clone(), oklch(colour));
