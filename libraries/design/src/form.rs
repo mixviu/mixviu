@@ -20,7 +20,7 @@ impl Form {
         }
     }
 
-    pub(crate) fn tokens(self) -> &'static BTreeMap<String, StyleValueSource> {
+    pub fn tokens(self) -> &'static BTreeMap<String, StyleValueSource> {
         static MIXVIU: LazyLock<BTreeMap<String, StyleValueSource>> = LazyLock::new(|| {
             strict::from_str(include_str!("forms/mixviu.form.conf.mix"))
                 .expect("the built-in house form is strict data")
