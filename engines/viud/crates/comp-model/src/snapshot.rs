@@ -1068,9 +1068,10 @@ impl SurfaceSnapshot {
             [] => Some(SnapshotNodeKind::Object),
             [
                 "id" | "role" | "mapped" | "visible" | "x" | "y" | "width" | "height" | "band"
-                | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output" | "title" | "app_id" | "focused"
-                | "activated" | "maximized" | "fullscreen" | "minimized" | "workspace"
-                | "decoration" | "menu_button" | "action_count" | "foreign_id" | "generation",
+                | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
+                | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
+                | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
+                | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1664,10 +1665,26 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Surface height",
         format = "logical_px"
     ),
-    descriptor!(&[L("surfaces"), S, L("keep_above")], Bool, "User keep-above flag"),
-    descriptor!(&[L("surfaces"), S, L("all_workspaces")], Bool, "User all-workspaces flag"),
-    descriptor!(&[L("windows"), S, L("keep_above")], Bool, "User keep-above flag"),
-    descriptor!(&[L("windows"), S, L("all_workspaces")], Bool, "User all-workspaces flag"),
+    descriptor!(
+        &[L("surfaces"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
+    ),
     descriptor!(&[L("surfaces"), S, L("band")], String, "Compositor stack band", enum = &["background", "bottom", "normal", "top", "overlay", "lock"]),
     descriptor!(
         &[L("surfaces"), S, L("sequence")],

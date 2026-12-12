@@ -138,7 +138,9 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    record.all_workspaces() || !record.role().carries_workspace() || record.workspace() == Some(current)
+    record.all_workspaces()
+        || !record.role().carries_workspace()
+        || record.workspace() == Some(current)
 }
 
 /// The suppression decision: a surface off the current workspace gets no
@@ -287,7 +289,10 @@ impl WorkspaceState {
         let mut leaving = Vec::new();
         let mut arriving = Vec::new();
         for record in registry.surface_rows() {
-            if !record.mapped() || !record.role().managed_toplevel() || registry.on_all_workspaces(record.id()) {
+            if !record.mapped()
+                || !record.role().managed_toplevel()
+                || registry.on_all_workspaces(record.id())
+            {
                 continue;
             }
             if record.workspace() == Some(from) {

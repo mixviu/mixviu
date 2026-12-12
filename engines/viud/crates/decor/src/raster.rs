@@ -363,6 +363,20 @@ pub fn titlebar(
             }
         }
     }
+    if let Some(rect) = layout.app_icon
+        && let Some(icon) = icon_image(icons::Icon::AppWindow,
+            (rect.w * scale).round().max(1.0) as u32, theme.title_text(focus), icon_stroke)
+    {
+        let (ox, oy) = ((rect.x * scale).round() as i32, (rect.y * scale).round() as i32);
+        for y in 0..icon.height {
+            for x in 0..icon.width {
+                let (dx, dy) = (ox + x as i32, oy + y as i32);
+                if dx >= 0 && dy >= 0 && dx < w as i32 && dy < h as i32 {
+                    img.over(dx as u32, dy as u32, icon.at(x, y));
+                }
+            }
+        }
+    }
     if let Some(mask) = title {
         let (ox, oy) = title_origin(theme, layout, mask, scale);
         let colour = theme.title_text(focus);

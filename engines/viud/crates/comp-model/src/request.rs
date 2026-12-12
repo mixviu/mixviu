@@ -117,7 +117,12 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
     },
-    PlacementFlag { id: u64, keep_above: bool, on: Option<bool> },
+    PlacementFlag {
+        id: u64,
+        keep_above: bool,
+        on: Option<bool>,
+    },
+    PlacementMenu { id: u64 },
     Menu {
         id: u64,
         generation: u64,
@@ -1207,11 +1212,22 @@ pub fn parse_window_command(
         }
         "comp.window.keep_above" | "comp.window.all_workspaces" => {
             let object = args_object(args, &empty, &["id", "on"])?;
-            let id = window_arg(object, "id")?.ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
-            let on = object.get("on").map(|_| bool_arg(object, "on", false)).transpose()?;
+            let id = window_arg(object, "id")?
+                .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
+            let on = object
+                .get("on")
+                .map(|_| bool_arg(object, "on", false))
+                .transpose()?;
             Ok(WindowCommand::Op(WindowOp::PlacementFlag {
-                id, keep_above: command_name == "comp.window.keep_above", on,
+                id,
+                keep_above: command_name == "comp.window.keep_above",
+                on,
             }))
+        }
+        "comp.window.placement_menu" => {
+            let object = args_object(args, &empty, &["id"])?;
+            let id = window_arg(object, "id")?.ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
+            Ok(WindowCommand::Op(WindowOp::PlacementMenu { id }))
         }
         "comp.window.menu" => {
             let object = args_object(args, &empty, &["id", "generation"])?;

@@ -707,6 +707,7 @@
     {name:"comp.window.minimize", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.restore", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.placement_menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.keep_above", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.all_workspaces", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.raise", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},

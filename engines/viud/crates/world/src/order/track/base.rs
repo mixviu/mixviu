@@ -95,7 +95,9 @@ impl DrawOrder {
     pub fn raise(&mut self, id: ComponentId) {
         if let Some(parent) = self.parents.get(&id).copied() {
             // Families are registered against their root, never another child.
-            if parent != id { self.raise(parent); }
+            if parent != id {
+                self.raise(parent);
+            }
         }
         if self.entries.iter().any(|(c, _, _)| *c == id) {
             let key = self.next;
@@ -156,10 +158,17 @@ impl DrawOrder {
         }
         // A transient follows its root above the root's content. Native xdg
         // popups already draw inside their parent's drawable.
-        let children: Vec<_> = v.iter().copied().filter(|(id, _, _)| self.parents.contains_key(id)).collect();
+        let children: Vec<_> = v
+            .iter()
+            .copied()
+            .filter(|(id, _, _)| self.parents.contains_key(id))
+            .collect();
         v.retain(|(id, _, _)| !self.parents.contains_key(id));
         for child in children.into_iter().rev() {
-            if let Some(index) = v.iter().position(|(id, _, _)| Some(id) == self.parents.get(&child.0)) {
+            if let Some(index) = v
+                .iter()
+                .position(|(id, _, _)| Some(id) == self.parents.get(&child.0))
+            {
                 v.insert(index + 1, child);
             } else {
                 v.push(child);
@@ -189,13 +198,16 @@ mod visual_tests {
         order.set_parent(child, Some(above));
         order.insert_top(overlay, DrawLayer::OVERLAY);
         order.raise(normal);
-        let ids = |o: &DrawOrder| o.ordered().iter().map(|(id,_)| *id).collect::<Vec<_>>();
+        let ids = |o: &DrawOrder| o.ordered().iter().map(|(id, _)| *id).collect::<Vec<_>>();
         assert_eq!(ids(&order), vec![normal, above, child, overlay]);
-        assert_eq!(ids(&order).into_iter().rev().collect::<Vec<_>>(), vec![overlay,child,above,normal]);
+        assert_eq!(
+            ids(&order).into_iter().rev().collect::<Vec<_>>(),
+            vec![overlay, child, above, normal]
+        );
         order.set_layer(normal, DrawLayer::FULLSCREEN);
-        assert_eq!(ids(&order), vec![above,child,normal,overlay]);
+        assert_eq!(ids(&order), vec![above, child, normal, overlay]);
         order.set_layer(normal, DrawLayer::CONTENT);
-        assert_eq!(ids(&order), vec![normal,above,child,overlay]);
+        assert_eq!(ids(&order), vec![normal, above, child, overlay]);
     }
 
     #[test]

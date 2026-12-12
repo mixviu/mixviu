@@ -109,6 +109,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.restore"
         | "comp.window.focus"
         | "comp.window.raise"
+        | "comp.window.placement_menu"
         | "comp.window.keep_above"
         | "comp.window.all_workspaces"
         | "comp.window.close"
@@ -196,6 +197,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.restore",
     "comp.window.focus",
     "comp.window.raise",
+    "comp.window.placement_menu",
     "comp.window.keep_above",
     "comp.window.all_workspaces",
     "comp.window.close",
@@ -241,6 +243,10 @@ pub fn actions() -> serde_json::Value {
                 } else {
                     "Show this window on all workspaces of its output; omit on to toggle. A workspace move clears it. Returns both placement flags."
                 }})
+        } else if name == "comp.window.placement_menu" {
+            json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"integer","minimum":1}},
+                "description":"Request the Mix placement menu for this window through window.placement_requested."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }
@@ -292,7 +298,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 19),
-                ("window", 31),
+                ("window", 32),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -304,10 +310,10 @@ mod tests {
     #[test]
     fn the_surface_is_60_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
-        assert_eq!(WINDOW_COMMANDS.len(), 29);
+        assert_eq!(WINDOW_COMMANDS.len(), 30);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 62, "no command is in two families");
+        assert_eq!(commands.len(), 63, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

@@ -135,5 +135,10 @@ fn apply(lp: &mut Loop, window: &Window, intent: Intent) {
                 model::warn!("window menu Bus call was not queued");
             }
         }
+        Intent::PlacementMenu => {
+            if let Some(id) = lp.inner.comp.registry.id_for_handle(&handle) {
+                world::comp::placement_menu::request(lp, id);
+            }
+        }
     }
 }

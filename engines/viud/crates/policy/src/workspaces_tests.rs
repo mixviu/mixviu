@@ -14,16 +14,47 @@ fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
     registry.set_all_workspaces(sticky, true).unwrap();
     let mut state = WorkspaceState::default();
     let output = output();
-    let (_, effects) = state.switch(&registry, Some(&output), None, WorkspaceTarget::Index(2), true, None).unwrap();
+    let (_, effects) = state
+        .switch(
+            &registry,
+            Some(&output),
+            None,
+            WorkspaceTarget::Index(2),
+            true,
+            None,
+        )
+        .unwrap();
     assert!(presentable(registry.get(sticky).unwrap(), 2));
     assert!(!presentable(registry.get(normal).unwrap(), 2));
-    assert!(effects.iter().any(|e| matches!(e, Effect::Withdraw { id, .. } if *id == normal)));
-    assert!(!effects.iter().any(|e| matches!(e, Effect::Withdraw { id, .. } | Effect::Present { id, .. } if *id == sticky)));
-    state.move_window(&mut registry, Some(&output), sticky, WorkspaceTarget::Index(1), None).unwrap();
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Withdraw { id, .. } if *id == normal))
+    );
+    assert!(!effects.iter().any(
+        |e| matches!(e, Effect::Withdraw { id, .. } | Effect::Present { id, .. } if *id == sticky)
+    ));
+    state
+        .move_window(
+            &mut registry,
+            Some(&output),
+            sticky,
+            WorkspaceTarget::Index(1),
+            None,
+        )
+        .unwrap();
     assert!(!registry.get(sticky).unwrap().all_workspaces());
     assert!(!presentable(registry.get(sticky).unwrap(), 2));
     registry.set_all_workspaces(sticky, true).unwrap();
-    state.move_and_follow(&mut registry, Some(&output), sticky, WorkspaceTarget::Index(1), true).unwrap();
+    state
+        .move_and_follow(
+            &mut registry,
+            Some(&output),
+            sticky,
+            WorkspaceTarget::Index(1),
+            true,
+        )
+        .unwrap();
     assert!(!registry.get(sticky).unwrap().all_workspaces());
     assert!(presentable(registry.get(sticky).unwrap(), 1));
 }

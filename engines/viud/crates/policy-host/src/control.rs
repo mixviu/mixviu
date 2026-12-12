@@ -192,6 +192,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::PlacementMenu { id }
         | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
         | WindowOp::Action { id, .. }
@@ -227,7 +228,11 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 Ok(record) => record,
                 Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
             };
-            let old = if *keep_above { record.keep_above() } else { record.all_workspaces() };
+            let old = if *keep_above {
+                record.keep_above()
+            } else {
+                record.all_workspaces()
+            };
             let value = on.unwrap_or(!old);
             if *keep_above {
                 let _ = lp.inner.comp.registry.set_keep_above(sid, value);
@@ -241,16 +246,26 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             }
             lp.inner.comp.settings_changed("windows", "comp.window");
             world::comp::visibility::sync_hidden(lp);
-            lp.state.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+            lp.state
+                .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
             Some(match crate::remember::snapshot(lp) {
                 Ok(()) => ControlReply::Body(serde_json::json!({
                     "id": id,
                     "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
                     "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
                 })),
-                Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason": error})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason": error}))
+                }
             })
         }
+        WindowOp::PlacementMenu { id } => Some(match lp.inner.comp.registry.resolve_window_target(*id, None) {
+            Err(error) => ControlReply::WindowTarget { id: *id, error },
+            Ok(_) => match world::comp::placement_menu::request(lp, SurfaceId(*id)) {
+                Some(payload) => ControlReply::Body(payload),
+                None => ControlReply::refused("unavailable", serde_json::json!({"id":id})),
+            },
+        }),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
             Err(error) => {
@@ -429,7 +444,10 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 Ok((reply, effects)) => {
                     execute(lp, effects);
                     if let Err(error) = crate::remember::snapshot(lp) {
-                        return Some(ControlReply::refused("persist_failed", serde_json::json!({"reason":error})));
+                        return Some(ControlReply::refused(
+                            "persist_failed",
+                            serde_json::json!({"reason":error}),
+                        ));
                     }
                     reply
                 }
