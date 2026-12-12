@@ -62,8 +62,9 @@ fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
     pump_patterns(&mut [&mut a, &mut b]);
     let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
     let rgb = |c: decor::layout::Srgba| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
-    let full = rgb(theme.palette.window_border);
-    let inactive = rgb(theme.palette.window_border_inactive);
+    let full = rgb(theme.palette.outline_focused);
+    let inactive = rgb(theme.palette.outline_unfocused);
+    assert_eq!(full, rgb(theme.palette.border));
     assert_ne!(full, inactive);
     for row in [&ar, &br, &ar] {
         bus.call("comp.window.focus", target(row));

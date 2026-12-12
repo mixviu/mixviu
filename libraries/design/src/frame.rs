@@ -78,21 +78,23 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn resolve(style: WindowStyle, dictionary: &ResolvedDictionary) -> Self {
-        let colour = |name| {
-            dictionary.colours.non_text.get(name).map_or([0.0; 4], |c| {
-                c.value.to_srgba8().map(|v| f32::from(v) / 255.0)
-            })
+    pub fn resolve(
+        style: WindowStyle,
+        dictionary: &ResolvedDictionary,
+        roles: &crate::roles::Roles,
+    ) -> Self {
+        let outline = |focused| {
+            roles
+                .window_outline(focused)
+                .expect("complete frame roles")
+                .to_srgba8()
+                .map(|v| f32::from(v) / 255.0)
         };
         Self {
             radius: corner_radius(style, Some(dictionary)),
             border_width: border_width(style),
-            border_focused: colour(if style == WindowStyle::Mixos {
-                "ring"
-            } else {
-                "border"
-            }),
-            border_unfocused: colour("border"),
+            border_focused: outline(true),
+            border_unfocused: outline(false),
             shadow: ShadowSpec::for_style(style),
         }
     }
