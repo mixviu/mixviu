@@ -93,6 +93,22 @@ pub fn sync_hidden(lp: &mut Loop) -> bool {
 pub fn sync_tiers(lp: &mut Loop) {
     use crate::order::track::base::{ComponentId, DRAW_ORDER_MUT, DrawLayer};
     let comp = &lp.inner.comp;
+    // Popup grabs mark their toplevel; transient dialogs mark themselves.
+    // Either keeps the fullscreen placement owner active, subject to the
+    // focused surface's existing cover-authority gate.
+    let focused_chain: std::collections::HashSet<_> = lp
+        .inner
+        .all_world_spaces()
+        .into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter(|w| {
+            ident::surface(w).is_some_and(|s| {
+                ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)
+            })
+        })
+        .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
+        .flat_map(|id| comp.registry.placement_chain(id))
+        .collect();
     let fullscreen: std::collections::HashSet<_> = lp
         .inner
         .all_world_spaces()
@@ -100,11 +116,10 @@ pub fn sync_tiers(lp: &mut Loop) {
         .flat_map(|s| s.state.elements())
         .filter(|w| {
             w.is_fullscreen()
-                && ident::surface(w).is_some_and(|s| {
-                    ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)
-                })
+                && ident::surface(w).is_some_and(|s| ident::fullscreen_cover_allowed(&s))
         })
         .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
+        .filter(|id| focused_chain.contains(id))
         .collect();
     let updates: Vec<_> = lp
         .inner

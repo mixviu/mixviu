@@ -719,8 +719,7 @@ impl CompState {
             record.role().carries_workspace()
                 && (!self.visually_visible(id)
                     || record.minimized()
-                    || (!self.registry.on_all_workspaces(id)
-                        && !policy::workspaces::on_workspace(record, current)))
+                    || !policy::workspaces::on_workspace(&self.registry, record, current))
         })
     }
 

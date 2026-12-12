@@ -24,8 +24,8 @@ fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
             None,
         )
         .unwrap();
-    assert!(presentable(registry.get(sticky).unwrap(), 2));
-    assert!(!presentable(registry.get(normal).unwrap(), 2));
+    assert!(presentable(&registry, registry.get(sticky).unwrap(), 2));
+    assert!(!presentable(&registry, registry.get(normal).unwrap(), 2));
     assert!(
         effects
             .iter()
@@ -44,7 +44,7 @@ fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
         )
         .unwrap();
     assert!(!registry.get(sticky).unwrap().all_workspaces());
-    assert!(!presentable(registry.get(sticky).unwrap(), 2));
+    assert!(!presentable(&registry, registry.get(sticky).unwrap(), 2));
     registry.set_all_workspaces(sticky, true).unwrap();
     state
         .move_and_follow(
@@ -56,7 +56,7 @@ fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
         )
         .unwrap();
     assert!(!registry.get(sticky).unwrap().all_workspaces());
-    assert!(presentable(registry.get(sticky).unwrap(), 1));
+    assert!(presentable(&registry, registry.get(sticky).unwrap(), 1));
 }
 
 #[test]
@@ -77,6 +77,41 @@ fn transient_placement_walk_is_bounded_and_role_reuse_clears_user_flags() {
     registry.take_role(2, SurfaceRole::Toplevel, None).unwrap();
     assert!(!registry.get(dialog).unwrap().keep_above());
     assert!(!registry.get(dialog).unwrap().all_workspaces());
+}
+
+#[test]
+fn sticky_transients_share_membership_focus_gates_and_move_visibility() {
+    let mut registry = Registry::<u32>::new();
+    let root = window(&mut registry, 1, 1);
+    let dialog = window(&mut registry, 2, 1);
+    registry.set_transient_for(dialog, Some(1)).unwrap();
+    registry.set_all_workspaces(root, true).unwrap();
+    let output = output();
+    let mut state = WorkspaceState::default();
+    state.current.insert(output.key.clone(), 2);
+    let record = registry.get(dialog).unwrap();
+    assert!(!record.all_workspaces(), "the dialog inherits its flag");
+    assert!(on_workspace(&registry, record, 2));
+    assert!(presentable(&registry, record, 2));
+    assert!(!suppressed(&registry, record, 2));
+    assert!(!x11_suspended(&registry, record, 2));
+    assert!(!state.window_off_current(&registry, Some(&output), record));
+    assert_eq!(
+        switch_allowed_for(&registry, record, SwitchGates {
+            input_presentable: true,
+            ..SwitchGates::default()
+        }),
+        None,
+        "focusing the dialog must not switch back to its stamped workspace"
+    );
+    let (_, effects) = state.move_window(
+        &mut registry, Some(&output), dialog, WorkspaceTarget::Index(3), None,
+    ).unwrap();
+    assert!(on_workspace(&registry, registry.get(dialog).unwrap(), 2));
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Withdraw { id, .. } if *id == dialog)));
+    registry.set_all_workspaces(root, false).unwrap();
+    assert!(!on_workspace(&registry, registry.get(dialog).unwrap(), 2));
+    assert!(on_workspace(&registry, registry.get(dialog).unwrap(), 3));
 }
 
 fn output() -> DefaultOutput {
@@ -186,7 +221,7 @@ fn shrinking_count_strands_windows_and_clamps_current() {
         .unwrap();
     let fourth = window(&mut registry, 2, state.current(out));
     assert_eq!(registry.get(fourth).unwrap().workspace(), Some(4));
-    assert!(!on_workspace(
+    assert!(!on_workspace(&registry,
         registry.get(first).unwrap(),
         state.current(out)
     ));
@@ -196,9 +231,9 @@ fn shrinking_count_strands_windows_and_clamps_current() {
     assert_eq!(state.count, 2);
     assert_eq!(state.current(out), 2);
     assert_eq!(registry.get(fourth).unwrap().workspace(), Some(2));
-    assert!(on_workspace(registry.get(fourth).unwrap(), 2));
+    assert!(on_workspace(&registry, registry.get(fourth).unwrap(), 2));
     assert_eq!(registry.get(first).unwrap().workspace(), Some(1));
-    assert!(!on_workspace(registry.get(first).unwrap(), 2));
+    assert!(!on_workspace(&registry, registry.get(first).unwrap(), 2));
     assert_eq!(
         effects,
         [
@@ -237,7 +272,7 @@ fn shrinking_count_strands_windows_and_clamps_current() {
     assert_eq!(moved(WorkspaceTarget::Prev), Ok((1, 4)));
     assert_eq!(moved(WorkspaceTarget::Index(2)), Ok((4, 2)));
     let record = registry.get(fourth).unwrap();
-    assert!(on_workspace(record, 2));
+    assert!(on_workspace(&registry, record, 2));
     assert!(!record.minimized());
     assert_eq!(record.generation(), generation);
 }
@@ -317,20 +352,20 @@ fn suppression_is_the_on_workspace_term() {
     registry.set_mapped(menu, true).unwrap();
     stamp_workspace_at_map(&mut registry, menu, false, 2);
     let at = |id| registry.get(id).unwrap();
-    assert!(!suppressed(at(a), 1) && suppressed(at(b), 1));
-    assert!(!suppressed(at(layer), 1) && !suppressed(at(layer), 2));
-    assert!(suppressed(at(unstamped), 1));
+    assert!(!suppressed(&registry, at(a), 1) && suppressed(&registry, at(b), 1));
+    assert!(!suppressed(&registry, at(layer), 1) && !suppressed(&registry, at(layer), 2));
+    assert!(suppressed(&registry, at(unstamped), 1));
     assert!(
-        suppressed(at(menu), 1) && !suppressed(at(menu), 2),
+        suppressed(&registry, at(menu), 1) && !suppressed(&registry, at(menu), 2),
         "OR carries its workspace"
     );
-    assert!(presentable(at(a), 1) && !presentable(at(b), 1));
+    assert!(presentable(&registry, at(a), 1) && !presentable(&registry, at(b), 1));
     registry.set_minimized(a, true).unwrap();
     assert!(
-        !presentable(registry.get(a).unwrap(), 1),
+        !presentable(&registry, registry.get(a).unwrap(), 1),
         "minimised is never presented"
     );
-    assert!(x11_suspended(registry.get(a).unwrap(), 1));
+    assert!(x11_suspended(&registry, registry.get(a).unwrap(), 1));
     assert!(
         !workspace_movable(registry.get(menu).unwrap()),
         "OR is never movable"
@@ -602,15 +637,15 @@ fn ensure_shown_is_inert_unless_the_gate_admits_the_window() {
             ..open
         },
     ] {
-        let allowed = switch_allowed_for(registry.get(a).unwrap(), gates);
+        let allowed = switch_allowed_for(&registry, registry.get(a).unwrap(), gates);
         assert_eq!(allowed, None, "{gates:?}");
         assert_eq!(state.ensure_shown(&registry, out, a, allowed), None);
         assert_eq!(state.current(out), 1);
     }
     registry.set_minimized(a, true).unwrap();
-    assert_eq!(switch_allowed_for(registry.get(a).unwrap(), open), None);
+    assert_eq!(switch_allowed_for(&registry, registry.get(a).unwrap(), open), None);
     registry.set_minimized(a, false).unwrap();
-    let allowed = switch_allowed_for(registry.get(a).unwrap(), open);
+    let allowed = switch_allowed_for(&registry, registry.get(a).unwrap(), open);
     assert_eq!(allowed, Some(3));
     let effects = state
         .ensure_shown(&registry, out, a, allowed)
@@ -622,7 +657,7 @@ fn ensure_shown_is_inert_unless_the_gate_admits_the_window() {
         None,
         "already shown"
     );
-    assert!(!state.window_off_current(out, registry.get(a).unwrap()));
+    assert!(!state.window_off_current(&registry, out, registry.get(a).unwrap()));
 }
 
 /// A replaced default output keeps its workspace, and a changed one settles.

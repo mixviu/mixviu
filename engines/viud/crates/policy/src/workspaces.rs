@@ -137,8 +137,13 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// Only a record that carries a workspace (a managed toplevel, an
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
-pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    record.all_workspaces()
+/// Sticky placement is inherited through the same chain visibility uses.
+pub fn on_workspace<H: Clone + Eq + Hash>(
+    registry: &Registry<H>,
+    record: &SurfaceRecord<H>,
+    current: u32,
+) -> bool {
+    registry.on_all_workspaces(record.id())
         || !record.role().carries_workspace()
         || record.workspace() == Some(current)
 }
@@ -146,14 +151,14 @@ pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
 /// The suppression decision: a surface off the current workspace gets no
 /// visibility, no frame callbacks and no presentation. Popups and
 /// subsurfaces follow their toplevel through the visibility recompute.
-pub fn suppressed<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !on_workspace(record, current)
+pub fn suppressed<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+    !on_workspace(registry, record, current)
 }
 
 /// Whether a frame may present this surface's content (without the
 /// session-lock term).
-pub fn presentable<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    record.mapped() && !record.minimized() && on_workspace(record, current)
+pub fn presentable<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+    record.mapped() && !record.minimized() && on_workspace(registry, record, current)
 }
 
 /// THE movable term: a mapped managed toplevel on a real workspace.
@@ -163,8 +168,8 @@ pub fn workspace_movable<H>(record: &SurfaceRecord<H>) -> bool {
 
 /// D15: an X11 window's suspended flag is minimised OR off the current
 /// workspace.
-pub fn x11_suspended<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    record.minimized() || !on_workspace(record, current)
+pub fn x11_suspended<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+    record.minimized() || !on_workspace(registry, record, current)
 }
 
 /// Resolve a target against the workspace `from` on a `count`-wide ring.
@@ -210,13 +215,13 @@ pub struct SwitchGates {
 /// The one gate on a bring-into-view switch: `Some(workspace)` when a switch to the
 /// window's workspace may run. `None` under a session lock or an exclusive
 /// layer (D18), and for a window that could not take focus once shown.
-pub fn switch_allowed_for<H>(record: &SurfaceRecord<H>, gates: SwitchGates) -> Option<u32> {
+pub fn switch_allowed_for<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, gates: SwitchGates) -> Option<u32> {
     if gates.session_lock || gates.exclusive_layer {
         return None;
     }
     (record.mapped()
         && !record.minimized()
-        && !record.all_workspaces()
+        && !registry.on_all_workspaces(record.id())
         && record.role().managed_toplevel()
         && gates.input_presentable)
         .then_some(record.workspace())
@@ -254,12 +259,13 @@ impl WorkspaceState {
 
     /// Whether `record` is a mapped managed toplevel off the current
     /// workspace.
-    pub fn window_off_current<H>(
+    pub fn window_off_current<H: Clone + Eq + Hash>(
         &self,
+        registry: &Registry<H>,
         default_output: Option<&DefaultOutput>,
         record: &SurfaceRecord<H>,
     ) -> bool {
-        workspace_movable(record) && !on_workspace(record, self.current(default_output))
+        workspace_movable(record) && !on_workspace(registry, record, self.current(default_output))
     }
 
     /// Switch the output `key` (`None` = default) to `target`. A switch to
@@ -342,7 +348,9 @@ impl WorkspaceState {
         }
         let current = self.current(default_output);
         let mut effects = relabel(registry, id, to);
-        if (from == current || sticky) && to != current {
+        // A transient may still inherit stickiness after clearing its own
+        // flag. Relabelling it must not withdraw a window that stays shown.
+        if (from == current || sticky) && to != current && !registry.on_all_workspaces(id) {
             effects.push(Effect::Withdraw {
                 id,
                 cause: "workspace.move",

@@ -1948,6 +1948,7 @@ fn bring_into_view(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     let default_output = comp.default_output.clone();
     let allowed = comp.registry.get(id).and_then(|record| {
         policy::workspaces::switch_allowed_for(
+            &comp.registry,
             record,
             SwitchGates {
                 session_lock: locked,
@@ -2425,7 +2426,7 @@ fn cycle_window_on(lp: &mut Loop, seat: surfaces::SeatKind, reverse: bool) {
             record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && policy::workspaces::on_workspace(record, current)
+                && policy::workspaces::on_workspace(&comp.registry, record, current)
         })
         .map(|record| (record.id().0, record.generation()))
         .collect();

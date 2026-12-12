@@ -5345,6 +5345,42 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     b.commit(true);
     pump_patterns(&mut [&mut a, &mut b]);
     assert_eq!(at(150, 150, "fullscreen-above"), vec![0xab, 0xcd, 0xef]);
+    let (dialog_surface, dialog_xdg, dialog_top) = b.dialog("fullscreen-dialog", 0xff765432);
+    let dr = bus.window_for("fullscreen-dialog", &mut [&mut a, &mut b]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.focus", target(&dr));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(170, 170, "fullscreen-dialog-above"), vec![0x76, 0x54, 0x32]);
+    assert_eq!(at(110, 110, "fullscreen-owner-active"), vec![0xab, 0xcd, 0xef]);
+    dialog_top.destroy();
+    dialog_xdg.destroy();
+    dialog_surface.destroy();
+    // Focus changes already invalidate sync_hidden's revision. The fullscreen
+    // window must fall below ABOVE without leaving fullscreen, for drawing AND
+    // hit testing, then regain tier 75 when focus returns.
+    bus.call("comp.window.focus", target(&ar));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
+    assert_eq!(row["fullscreen"], true);
+    assert_eq!(at(150, 150, "fullscreen-unfocused"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(a.state.pointer_buttons, ac + 2, "unfocused fullscreen loses the hit tier");
+    assert_eq!(b.state.pointer_buttons, bc);
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-refocused"), vec![0xab, 0xcd, 0xef]);
     bus.call("comp.window.unfullscreen", target(&br));
     pump_patterns(&mut [&mut a, &mut b]);
     assert_eq!(at(150, 150, "above-restored"), vec![0x12, 0x34, 0x56]);
