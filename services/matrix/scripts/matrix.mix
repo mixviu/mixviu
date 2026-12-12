@@ -15,6 +15,7 @@ $C.http = fn($method, $url, $body, $headers, $opts) = $transport.http($method, $
 $C.wait = fn($seconds) = sleep($seconds)
 $STATE = (env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/matrix/state.json")
 $S = $client.restore($STATE)
+$S.sync_state = "starting"
 $POLL = nil
 $poll_direct = nil
 $attempt = 0
@@ -40,6 +41,7 @@ fn answer($id, $params)
     if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
     if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
+    if $id == "status" then $out.result.logged_in = $verified end
     $S = $out.state
     if not contains(["status", "rooms", "history"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
@@ -54,6 +56,7 @@ fn answer($id, $params)
     reply(0, json_encode($out.result))
   catch $message, $err
     $code = $err.code ?? "MATRIX"
+    $S.last_error = $code
     -- Codes are ours; never expose parser/transport diagnostics or values.
     reply(10, json_encode({error_code: $code, message: "Matrix action refused (" .. $code .. ")"}))
   end
@@ -105,6 +108,7 @@ on matrix.poll async
   try
     if $attempt > 0 then $C.wait($retry_delay) end
     if not $verified then $client.verify($C) end
+    $verified = true
     $poll_direct = json_encode($S.direct)
     $POLL = merge($client.poll($C, $S.since), {verified: true})
   catch $message, $err
@@ -150,4 +154,12 @@ on bus.connected
     $running = true
     task_start("matrix.poll", "{}")
   end
+end
+on lifecycle.commit
+  -- A reload candidate only reads configuration. Start work once committed,
+  -- after retiring the old poll, and re-read its final durable checkpoint.
+  $S = $client.restore($STATE)
+  $S.sync_state = "starting"
+  $running = true
+  task_start("matrix.poll", "{}")
 end

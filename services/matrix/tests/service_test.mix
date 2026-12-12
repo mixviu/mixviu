@@ -11,6 +11,10 @@ $started = monotonic()
 $pids = []
 $bus = nil
 $checks = 0
+$previous_account = env("MIX_BROKER_ACCOUNT")
+-- The private broker runs as this test's UID. Name that account explicitly
+-- so the driver's calls use the verified Unix lane, like a node operator.
+export MIX_BROKER_ACCOUNT=trim(run_argv_must(["id", "-un"]))
 
 fn check($name, $ok)
   global $checks
@@ -74,7 +78,7 @@ try
   $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
   write_file($tmp .. "/matrix.mix", $entry)
   $bus = $pb.start({dir: $tmp .. "/bus", name: "matrix-test", log: true})
-  $env = merge($pb.client_env($bus), {XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state"})
+  $env = merge($pb.client_env($bus), {MIX_BROKER_ACCOUNT: env("MIX_BROKER_ACCOUNT"), XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state"})
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixtures/listener.mix", "--name", "listener"],
     {die_with_parent: true, env: $env, stdout: {file: $tmp .. "/listener.log"}, stderr: "stdout"}))
   check("listener subscribed", await_call("listener", "listener.ready"))
@@ -96,11 +100,14 @@ try
   check("status answers during long poll", call("matrix.status").v.sync_state == "syncing")
   check("encrypted room disclosed", len(filter(call("matrix.rooms").v.rooms, fn($r) = $r.encrypted == true)) == 1)
   $sent = call("matrix.send", {room: "community", text: "thread reply", thread: "$root", reply_to: "$parent"})
-  check("thread/reply send succeeds after 429", $sent.rc == 0 and $sent.v.event_id == "$sent")
+  check("thread/reply send succeeds after 429", $sent.rc == 0 and $sent.v.event_id == '$sent')
   $sends = filter(requests(), fn($r) = contains($r.path, "/send/m.room.message/"))
   $rel = $sends[0].body["m.relates_to"]
   check("thread and reply relations encoded", $rel.rel_type == "m.thread" and $rel.event_id == "$root" and $rel["m.in_reply_to"].event_id == "$parent" and not $rel.is_falling_back)
-  check("429 retains transaction ID and request body", len($sends) == 2 and deep_eq($sends[0], $sends[1]))
+  check("429 retains transaction ID and request body", len($sends) == 2 and deep_eq(delete($sends[0], "at"), delete($sends[1], "at")))
+  check("429 delays the send retry", $sends[1].at - $sends[0].at >= 0.018)
+  $syncs = filter(requests(), fn($r) = starts_with($r.path, "/sync?"))
+  check("429 delays the sync retry", $syncs[1].at - $syncs[0].at >= 0.018)
   $dm = call("matrix.dm", {user: "@person:example.org", text: "DM hello"})
   check("DM creates a room", $dm.rc == 0 and $dm.v.room == "!direct:example.org")
   check("DM reuses m.direct", call("matrix.execute", {id: "dm", params: {user: "@person:example.org"}}).v.room == $dm.v.room)
@@ -115,18 +122,18 @@ try
   check("execute query parity", deep_eq(call("matrix.execute", {id: "rooms"}).v, call("matrix.rooms").v))
   check("all eight actions have schemas", len(call("matrix.actions").v.actions) == 8 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 8)
   check("encrypted send refused", call("matrix.send", {room: "!encrypted:example.org", text: "never send"}).rc != 0)
-  check("reaction succeeds", call("matrix.react", {room: "community", event: "$message", key: "+1"}).rc == 0)
+  check("reaction succeeds", call("matrix.react", {room: "community", event: '$message', key: "+1"}).rc == 0)
   check("join explicitly accepts invite", call("matrix.join", {room: "!invite:example.org"}).rc == 0)
   check("leave succeeds", call("matrix.leave", {room: "!invite:example.org"}).rc == 0)
-  -- QUIT is the runtime's native path; all mutable durable fields already
-  -- have event checkpoints, so a restart during an outstanding poll is safe.
+  -- Abrupt restart while a long poll is outstanding. No shutdown save can
+  -- rescue the token: the event checkpoint itself must already be durable.
   $old = $pids[len($pids) - 1]
-  send matrix QUIT timeout=0.5
+  check("interrupt long poll for restart", kill($old, 9))
   for $i = 1 to 100
     if not process_alive($old) then break end
     sleep(0.01)
   end
-  check("native QUIT stops the citizen", not process_alive($old))
+  check("citizen stopped during its long poll", not process_alive($old))
   push($pids, start_citizen($env))
   check("citizen restarts", await_call("matrix", "matrix.status"))
   $resumed = false
@@ -145,9 +152,10 @@ try
   check("standalone service test below five seconds", monotonic() - $started < 5)
 finally
   for $p in $pids
-    if process_alive($p) then kill($p, 15) end
+    if process_alive($p) then $killed = kill($p, 9) end
   end
   if $bus != nil then $pb.stop($bus) end
+  export MIX_BROKER_ACCOUNT=$previous_account
   -- Retain failed transcripts for diagnosis, containing synthetic data only.
 end
 print(to_string($checks) .. " matrix checks passed in " .. to_string(monotonic() - $started) .. "s")

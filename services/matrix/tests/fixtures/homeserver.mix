@@ -5,7 +5,7 @@ $DIR = dirname(script_path())
 fn http($method, $url, $body, $headers, $opts)
   if $headers.Authorization != "Bearer fixture-token-never-log-this" or $opts.max_redirects != 0 then raise("FIXTURE", "HTTP boundary is incorrect") end
   $path = split($url, "/_matrix/client/v3")[1]
-  append_file($DIR .. "/requests", json_encode({method: $method, path: $path, body: $body}) .. "\n")
+  append_file($DIR .. "/requests", json_encode({method: $method, path: $path, body: $body, at: monotonic()}) .. "\n")
   $data = {}
   $status = 200
   if $path == "/account/whoami" then
