@@ -1034,7 +1034,7 @@ fn paint_image(
     node: &Node,
     rect: Rect,
     ink: Color32,
-) -> Option<(u64, u32, u32)> {
+) -> Option<(u64, u32, u32, u32)> {
     let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -1057,7 +1057,7 @@ fn paint_image(
     );
     let (cache, texture, tint) = match &asset {
         crate::images::Asset::Raster(raster) => {
-            let cache = (raster.id, 0, 0);
+            let cache = (raster.id, 0, 0, 0);
             let texture = scene.textures.entry(cache).or_insert_with(|| {
                 let image = egui::ColorImage::from_rgba_unmultiplied(raster.size, &raster.rgba);
                 ui.ctx().load_texture(
@@ -1069,11 +1069,12 @@ fn paint_image(
             (cache, texture.id(), Color32::WHITE)
         }
         crate::images::Asset::Svg(svg) => {
-            let cache = (svg.id, pw, ph);
+            let logical_size = rect.width().min(rect.height()).max(f32::MIN_POSITIVE);
+            let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
                 None => {
-                    let image = crate::images::rasterise(svg, pw, ph)?;
+                    let image = crate::images::rasterise_at(svg, pw, ph, logical_size)?;
                     let handle = ui.ctx().load_texture(
                         format!("scene-svg-{}-{pw}x{ph}", svg.id),
                         image,
