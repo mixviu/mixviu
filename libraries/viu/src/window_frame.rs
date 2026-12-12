@@ -61,7 +61,11 @@ mod title_tests {
                     let mut frames = Vec::new();
                     for state in 0..4 {
                         let mut input = egui::RawInput::default();
-                        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(maximized);
+                        input
+                            .viewports
+                            .get_mut(&egui::ViewportId::ROOT)
+                            .unwrap()
+                            .maximized = Some(maximized);
                         let pos = egui::pos2(150.0, 20.0);
                         if state > 0 {
                             input.events.push(egui::Event::PointerMoved(pos));
@@ -76,17 +80,37 @@ mod title_tests {
                         }
                         let mut closed = false;
                         let mut output = ctx.run_ui(input, |ui| {
-                            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 40.0));
+                            let area = egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(180.0, 40.0),
+                            );
                             if shared {
-                                for (i, caption) in [Caption::Minimize, Caption::Maximize, Caption::Close].into_iter().enumerate() {
-                                    closed |= caption_button(ui, egui::Rect::from_min_size(egui::pos2(i as f32 * 60.0, 0.0), egui::vec2(60.0, 40.0)), caption, &chrome);
+                                for (i, caption) in
+                                    [Caption::Minimize, Caption::Maximize, Caption::Close]
+                                        .into_iter()
+                                        .enumerate()
+                                {
+                                    closed |= caption_button(
+                                        ui,
+                                        egui::Rect::from_min_size(
+                                            egui::pos2(i as f32 * 60.0, 0.0),
+                                            egui::vec2(60.0, 40.0),
+                                        ),
+                                        caption,
+                                        &chrome,
+                                    );
                                 }
                             } else {
                                 closed = super::caption_controls(ui, area, false, "test").0;
                             }
                         });
                         assert_eq!(closed, state == 3);
-                        assert!(!output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close)));
+                        assert!(
+                            !output
+                                .viewport_output
+                                .values()
+                                .any(|v| v.commands.contains(&egui::ViewportCommand::Close))
+                        );
                         frames.push(output.shapes.clone());
                         output.textures_delta.clear();
                     }
@@ -678,9 +702,17 @@ pub fn caption_controls(
     let mut close_requested = false;
     let mut geometry = BTreeMap::new();
     let captions = if left {
-        [("close", Caption::Close), ("minimize", Caption::Minimize), ("maximize", Caption::Maximize)]
+        [
+            ("close", Caption::Close),
+            ("minimize", Caption::Minimize),
+            ("maximize", Caption::Maximize),
+        ]
     } else {
-        [("minimize", Caption::Minimize), ("maximize", Caption::Maximize), ("close", Caption::Close)]
+        [
+            ("minimize", Caption::Minimize),
+            ("maximize", Caption::Maximize),
+            ("close", Caption::Close),
+        ]
     };
     ui.push_id(("viu-caption", id), |ui| {
         for (i, (name, caption)) in captions.into_iter().enumerate() {

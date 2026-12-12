@@ -842,7 +842,10 @@ fn right_group<S>(
                 selected,
             } => registry.get(command).map(|c| {
                 let tooltip = crate::tooltip::for_command(ui.ctx(), c, strings);
-                let button = IconButton::new(*icon).titlebar().selected(*selected).tooltip(tooltip);
+                let button = IconButton::new(*icon)
+                    .titlebar()
+                    .selected(*selected)
+                    .tooltip(tooltip);
                 let response = cell.add_enabled(registry.enabled(c.id, state), button);
                 if c.id == "help.macros" {
                     ui.ctx().data_mut(|d| {

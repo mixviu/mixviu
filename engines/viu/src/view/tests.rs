@@ -1054,7 +1054,8 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
         desktop.appearance.scheme = "crimson".into();
         desktop.appearance.mode = "dark".into();
         desktop.appearance.icon_stroke = stroke;
-        let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
         let resolved = toolkit::icons::stroke_width(&look.theme);
         assert_eq!(resolved, stroke.unwrap_or(1.5) as f32);
         let mut document = scene::parse(source).unwrap();
@@ -1064,33 +1065,56 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
         model["tray"] = json!([{"id":"bell", "cells":[], "has_icon":true, "icon":"icon:bell"}]);
         let tree = scene::resolve(&document).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
-        let mut scene = SceneUi::with_look(Arc::new(Content {
-            tree, lists, revision:1, frame:None, dialog:false
-        }), look);
+        let mut scene = SceneUi::with_look(
+            Arc::new(Content {
+                tree,
+                lists,
+                revision: 1,
+                frame: None,
+                dialog: false,
+            }),
+            look,
+        );
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(2.5);
         scene.setup(&ctx);
         let mut uploaded = BTreeMap::new();
         for _ in 0..2 {
-            let mut output = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1536.0, 52.0))),
-                ..Default::default()
-            }, |ui| scene.show(ui, &mut Vec::new()));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1536.0, 52.0))),
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            );
             assert_eq!(ctx.pixels_per_point(), 2.5);
             for (id, deltas) in &output.textures_delta.set {
                 for delta in deltas {
-                let egui::ImageData::Color(image) = &delta.image;
-                uploaded.insert(*id, image.clone());
+                    let egui::ImageData::Color(image) = &delta.image;
+                    uploaded.insert(*id, image.clone());
                 }
             }
             output.textures_delta.clear();
         }
-        for (id, icon) in icons.into_iter().chain([("tray_icon", toolkit::Icon::Bell)]) {
+        for (id, icon) in icons
+            .into_iter()
+            .chain([("tray_icon", toolkit::Icon::Bell)])
+        {
             let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
             assert_eq!(placed.rect.size(), vec2(24.0, 24.0), "{id}");
-            let image_key = if id == "tray_icon" { ("tray".into(), "bell".into(), id.into()) } else { key(id, None) };
-            let Asset::Svg(svg) = &scene.images[&image_key] else { panic!("{id}: SVG") };
-            assert_eq!(&*svg.bytes, toolkit::icons::source(icon, resolved).as_bytes(), "{id}");
+            let image_key = if id == "tray_icon" {
+                ("tray".into(), "bell".into(), id.into())
+            } else {
+                key(id, None)
+            };
+            let Asset::Svg(svg) = &scene.images[&image_key] else {
+                panic!("{id}: SVG")
+            };
+            assert_eq!(
+                &*svg.bytes,
+                toolkit::icons::source(icon, resolved).as_bytes(),
+                "{id}"
+            );
             let texture = &scene.textures[&(svg.id, 60, 60)];
             let actual = &uploaded[&texture.id()];
             let reference = crate::images::Svg {
@@ -1098,12 +1122,22 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
                 bytes: toolkit::icons::source(icon, resolved).into_bytes().into(),
                 symbolic: true,
             };
-            assert_eq!(**actual, crate::images::rasterise(&reference, 60, 60).unwrap(), "{id}");
+            assert_eq!(
+                **actual,
+                crate::images::rasterise(&reference, 60, 60).unwrap(),
+                "{id}"
+            );
             let heavy = crate::images::Svg {
-                bytes: toolkit::icons::source(icon, if resolved == 1.5 { 2.0 } else { 1.5 }).into_bytes().into(),
+                bytes: toolkit::icons::source(icon, if resolved == 1.5 { 2.0 } else { 1.5 })
+                    .into_bytes()
+                    .into(),
                 ..reference
             };
-            assert_ne!(**actual, crate::images::rasterise(&heavy, 60, 60).unwrap(), "{id}: wrong weight");
+            assert_ne!(
+                **actual,
+                crate::images::rasterise(&heavy, 60, 60).unwrap(),
+                "{id}: wrong weight"
+            );
             println!("PANEL_STROKE {id} resolved={resolved} logical=24 physical=60 scale=2.5");
         }
     }
