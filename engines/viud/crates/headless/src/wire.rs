@@ -276,9 +276,9 @@ pub fn install(
             (mode.size.w, mode.size.h).into(),
         )?,
     ];
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
     let context = Rc::new(RefCell::new(crate::frame::Context::new(
         output.clone(),
         contract.renderer,
