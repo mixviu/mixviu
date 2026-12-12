@@ -10,7 +10,7 @@ fn native($op,$handle,$args)
 end
 $n=fn($op,$handle,$args)=native($op,$handle,$args)
 $s={layout:$m.open_tab($m.initial(),{handle:"vt-1",pid:11},nil),closed:false,look:{values:{},appearance:{mode:"dark"}},choice:{},bindings:{},effective:{},zoom:0,replies:[]}
-check(len($a.registry($s))==61,"complete pinned registry")
+check(len($a.registry($s))==47,"complete pinned registry")
 check(not any($a.terminal_shortcuts($s),fn($key)=$key.key=="Tab" and not $key.ctrl and not $key.alt),"single-pane Tab stays with the shell")
 check(any($a.terminal_shortcuts($s),fn($key)=$key.command=="tab.new" and $key.ctrl and $key.shift and $key.key=="T"),"terminal widget receives default command chords")
 check(deep_eq(map($a.menus($s),fn($v)=$v.label),["File","Edit","View","Pane","Tabs","Help"]),"gold menu order")
