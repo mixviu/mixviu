@@ -89,6 +89,7 @@ pub fn source(icon: Icon, stroke: f32) -> String {
 /// `icon` as an egui image `size` points square, stroked at `stroke` and
 /// tinted `colour`.
 pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'static> {
+    let size = icons::logical_size(size);
     let mask = mask_string(crate::style::default_tokens().icon_mask);
     let uri = format!(
         "bytes://lucide/{}@{stroke}@{size}@{}.svg",
@@ -109,6 +110,7 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
 
 /// The installed stroke and mask, resolved for the context being drawn.
 pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> Image<'static> {
+    let size = icons::logical_size(size);
     let stroke = stroke_of(ctx);
     let mask = mask_string(crate::chrome::Chrome::of(ctx).style.icon_mask);
     let uri = format!(
@@ -142,6 +144,30 @@ fn mask_string(mask: design::family::style::StyleColour) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_sizes_load_and_animated_sizes_have_bounded_identities() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut themed = std::collections::BTreeSet::new();
+        let mut explicit = std::collections::BTreeSet::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -1.0] {
+                let expected = icons::logical_size(size);
+                for glyph in [image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE), image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE)] {
+                    assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(expected)).is_ok());
+                }
+            }
+            for step in 0..10_000 {
+                let size = step as f32 / 100.0;
+                explicit.insert(image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE).uri().unwrap().to_owned());
+                themed.insert(image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE).uri().unwrap().to_owned());
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(explicit.len(), 113);
+        assert_eq!(themed.len(), 113);
+    }
 
     #[test]
     fn logical_sizes_have_distinct_loader_identity_and_reuse_their_textures() {

@@ -28,6 +28,7 @@ pub fn icon_image(
     colour: Srgba,
     stroke: f32,
 ) -> Option<std::rc::Rc<Image>> {
+    let logical_size = icons::logical_size(logical_size);
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let rgba = [q(colour.r), q(colour.g), q(colour.b), q(colour.a)];
     let key = (icon, size, rgba, stroke.to_bits(), logical_size.to_bits());
@@ -485,6 +486,16 @@ fn legacy_shadow_tile(colour: Srgba, alpha: f32, radius: f32, softness: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bad_logical_sizes_use_the_shared_adapter_policy() {
+        let colour = Srgba::new(1.0, 1.0, 1.0, 1.0);
+        for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+            let actual = icon_image(icons::Icon::Bell, 40, size, colour, 1.5).unwrap();
+            let expected = icon_image(icons::Icon::Bell, 40, icons::logical_size(size), colour, 1.5).unwrap();
+            assert!(std::rc::Rc::ptr_eq(&actual, &expected));
+        }
+    }
 
     #[test]
     fn caption_default_pixels_are_unchanged_and_heavier_stroke_repaints() {

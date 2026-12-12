@@ -405,7 +405,8 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
-    /// Uploaded icons by (asset, pixel width, pixel height).
+    /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
+    /// Catalogue sizes use the shared bounded half-point buckets.
     textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
     /// The latest pass's layout, as drawn.
     layout: SceneLayout,

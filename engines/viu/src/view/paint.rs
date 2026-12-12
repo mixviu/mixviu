@@ -1035,6 +1035,17 @@ fn paint_image(
     rect: Rect,
     ink: Color32,
 ) -> Option<(u64, u32, u32, u32)> {
+    // Bad layout geometry must not reach the SVG renderer or request an
+    // effectively infinite texture. Keep valid placements exactly as laid out.
+    let rect = if rect.is_finite() {
+        rect
+    } else {
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        Rect::from_min_size(
+            pos2(finite(rect.min.x), finite(rect.min.y)),
+            vec2(viu::icons::REFERENCE_SIZE, viu::icons::REFERENCE_SIZE),
+        )
+    };
     let ink = scene_colour(&scene.theme(), port_text(node, "color")).unwrap_or(ink);
     let key = match &item.source {
         Source::Tree => (String::new(), String::new(), item.id.clone()),
@@ -1043,18 +1054,14 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = number(node, "w")
+        let size = viu::icons::logical_size(number(node, "w")
             .unwrap_or(16.0)
-            .min(number(node, "h").unwrap_or(16.0));
+            .min(number(node, "h").unwrap_or(16.0)));
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
     };
     let ppp = ui.ctx().pixels_per_point();
-    let (pw, ph) = (
-        (rect.width() * ppp).ceil().max(1.0) as u32,
-        (rect.height() * ppp).ceil().max(1.0) as u32,
-    );
     let (cache, texture, tint) = match &asset {
         crate::images::Asset::Raster(raster) => {
             let cache = (raster.id, 0, 0, 0);
@@ -1069,7 +1076,19 @@ fn paint_image(
             (cache, texture.id(), Color32::WHITE)
         }
         crate::images::Asset::Svg(svg) => {
-            let logical_size = rect.width().min(rect.height()).max(f32::MIN_POSITIVE);
+            // Catalogue sizes share the adapters' bounded half-point buckets.
+            // Quantise raster dimensions too, so they cannot defeat the logical
+            // cache key during animation. Foreign artwork keeps its draw size.
+            let (width, height) = if svg.catalogue.is_some() {
+                (viu::icons::logical_size(rect.width()), viu::icons::logical_size(rect.height()))
+            } else {
+                (rect.width(), rect.height())
+            };
+            let (pw, ph) = (
+                (width * ppp).ceil().max(1.0) as u32,
+                (height * ppp).ceil().max(1.0) as u32,
+            );
+            let logical_size = viu::icons::logical_size(width.min(height));
             let cache = (svg.id, pw, ph, logical_size.to_bits());
             let texture = match scene.textures.get(&cache) {
                 Some(texture) => texture.id(),
@@ -1096,4 +1115,49 @@ fn paint_image(
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     painter.image(texture, rect, uv, tint);
     Some(cache)
+}
+
+#[cfg(test)]
+mod image_size_tests {
+    use super::*;
+
+    #[test]
+    fn placed_images_accept_bad_sizes_and_bound_animated_texture_variants() {
+        let document = scene::parse(
+            "---\nscene: 1\nname: icons\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 24, h: 24}\n```\n",
+        ).unwrap();
+        let tree = scene::resolve(&document).unwrap();
+        let node = tree.nodes["root"].clone();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::new(Arc::new(super::super::Content {
+            tree, lists, revision: 1, frame: None, dialog: false,
+        }));
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.5);
+        scene.setup(&ctx);
+        let mut placed = Placed {
+            parent: None, key: "root".into(), id: "root".into(),
+            source: Source::Tree, rect: Rect::ZERO, cell: false, scroll_ancestors: Vec::new(),
+        };
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                let cache = paint_image(&mut scene, ui, ui.painter(), &placed, &node, placed.rect, Color32::WHITE).unwrap();
+                let expected = viu::icons::logical_size(size);
+                assert_eq!(cache.3, expected.to_bits());
+                assert_eq!(cache.1, (expected * 2.5).ceil() as u32);
+                assert_eq!(cache.2, cache.1);
+            }
+            // Accumulate deliberately, bypassing the pass's normal eviction:
+            // thousands of fractional placements still need only 113 textures.
+            for step in 0..8_001 {
+                let size = step as f32 / 100.0;
+                placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
+                assert!(paint_image(&mut scene, ui, ui.painter(), &placed, &node, placed.rect, Color32::WHITE).is_some());
+            }
+        });
+        output.textures_delta.clear();
+        assert_eq!(scene.textures.len(), 113);
+        assert_eq!(ctx.pixels_per_point(), 2.5);
+    }
 }
