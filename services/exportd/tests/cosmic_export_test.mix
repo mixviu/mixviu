@@ -5,7 +5,8 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 $here = dirname(realpath($0))
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = $test_bins.binary("mix")
-$pal = json_parse(read_file($here .. "/../../../libraries/design/tests/fixtures/palette/mixos.json"))
+-- The same fixed COSMIC renderer input as the off-Bus contract test.
+$pal = json_parse(read_file($here .. "/fixtures/cosmic-palette.json"))
 $tmp = "/var/tmp/cosmic-live-" .. uuid()
 $root = $tmp .. "/cosmic"
 $fake = $tmp .. "/authority"

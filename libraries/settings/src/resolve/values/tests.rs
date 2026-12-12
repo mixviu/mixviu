@@ -84,3 +84,46 @@ fn live_palette_uses_family_tints_without_rewriting_custom_sources() {
         }
     }
 }
+
+#[test]
+fn detail_preserves_all_exporter_bytes_in_every_desktop_context() {
+    for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+        for contrast in ["normal", "high"] {
+            let values = registry::apply(
+                &Values::new(),
+                &Values::from([
+                    ("appearance.scheme".into(), json!(scheme)),
+                    ("appearance.contrast".into(), json!(contrast)),
+                ]),
+                &[],
+            )
+            .unwrap();
+            let plain = palette(&values, crate::EMBEDDED_DEFAULT_SOURCE, None).unwrap();
+            let mut detailed =
+                palette_with_detail(&values, crate::EMBEDDED_DEFAULT_SOURCE, None, true).unwrap();
+            for mode in ["dark", "light"] {
+                let detail = detailed[mode]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("detail")
+                    .unwrap();
+                assert_eq!(
+                    design::Colour8::from_hex(detail["roles"]["surface"]["hex"].as_str().unwrap())
+                        .unwrap()
+                        .0,
+                    design::Colour8::from_hex(plain[mode]["roles"]["chrome"].as_str().unwrap())
+                        .unwrap()
+                        .0
+                );
+                assert_eq!(
+                    detail["pairs"].as_array().unwrap().len(),
+                    design::roles::PAIRS.len()
+                );
+            }
+            assert_eq!(
+                detailed, plain,
+                "{scheme}/{contrast}: inspection changed an exporter field"
+            );
+        }
+    }
+}
