@@ -584,6 +584,74 @@ pub async fn connect_default_with_provenance(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn desk_server_session_lookup() {
+        // Separate processes exercise the real capture paths without racing
+        // other tests over process-global environment variables.
+        if let Ok(kind) = std::env::var("DESK_LOOKUP_CASE") {
+            let run = PathBuf::from(std::env::var_os("MIX_RUN").unwrap());
+            let expected = if kind == "desk-server" {
+                run.parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("noded/bus.sock")
+            } else {
+                run.join("noded/bus.sock")
+            };
+            let configuration = BrokerEnvironment::capture().configuration().unwrap();
+            assert_eq!(configuration.endpoint_candidates().unwrap()[0], expected);
+            assert_eq!(
+                configuration.account,
+                if kind == "desk-server" {
+                    "noded"
+                } else {
+                    "desktop"
+                }
+            );
+            assert_eq!(
+                crate::client::noded_url(),
+                format!("unix://{}", expected.display())
+            );
+            assert_eq!(config::path(config::Dir::Run), run);
+            return;
+        }
+        let dir = TestDir::new();
+        let run = dir.0.join("run/session/3");
+        for kind in ["desk", "desk-server"] {
+            let path = dir.0.join("client.conf.mix");
+            let source = if kind == "desk-server" {
+                format!(
+                    "node: 'example'\nnoded: {{ unix_socket: '{}', account: 'noded' }}",
+                    dir.0.join("run/noded/bus.sock").display()
+                )
+            } else {
+                "node: 'example'\nnoded: { account: 'desktop' }".to_owned()
+            };
+            std::fs::write(&path, source).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "client_helpers::tests::desk_server_session_lookup",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("DESK_LOOKUP_CASE", kind)
+                .env("MIX_NODE_CONFIG", &path)
+                .env("MIX_RUN", &run)
+                .env("MIX_ETC", dir.0.join("session-etc"))
+                .env("MIX_VAR", dir.0.join("session-var"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{kind}: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;

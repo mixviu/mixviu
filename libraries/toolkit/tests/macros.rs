@@ -40,7 +40,14 @@ fn harness(render: bool) -> Harness<'static, Model> {
             picks: Vec::new(),
         },
     );
-    toolkit::install(&h.ctx, &toolkit::Theme::embedded());
+    // Keep this menu contract on its historical Studio fixture.
+    toolkit::install(
+        &h.ctx,
+        &toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Studio,
+            ..Default::default()
+        }),
+    );
     h.run_steps(40);
     h
 }

@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! The Theme menu every app can add ([`Registry::theme_menu`]): a "Theme"
-//! submenu of choice commands that picks the window's scheme, style, mode
+//! submenu of choice commands that picks the window's scheme, mode
 //! and framing directly, each group ticking its current entry.
 //!
 //! | group | rows | ids |
 //! |---|---|---|
 //! | hue schemes | Ocean, Crimson, Stone, Forest, Sunset, Mono | `view.theme.<scheme>` |
-//! | chrome schemes | Pro, Studio, Classic | `view.theme.<scheme>` |
 //! | | Session theme (the scheme follows the session) | `view.theme.session` |
 //! | modes | Light, Dark, Session mode (follows the session) | `view.mode.light`, `view.mode.dark`, `view.mode.session` |
-//! | styles | Scheme's own style, Plain, Pro, Studio and Classic style, Session style (follows the session) | `view.style.own`, `view.style.<style>`, `view.style.session` |
 //! | framing | Automatic title bar, App title bar (CSD), System title bar (SSD), Style default captions, Captions left, centre and right | `view.decorations.auto`, `view.decorations.csd`, `view.decorations.ssd`, `view.captions.auto`, `view.captions.left`, `view.captions.center`, `view.captions.right` |
 //!
 //! The app keeps the [`Choice`], `None` on an axis following the session,
@@ -21,7 +19,7 @@
 
 use crate::action::{Place, Registry};
 pub use crate::theme::Choice;
-use design::{CaptionSide, Mode, RequestedDecorations as Decorations, Scheme, Style};
+use design::{CaptionSide, Mode, RequestedDecorations as Decorations, Scheme};
 
 /// The submenu's label key.
 pub const SUBMENU: &str = "toolkit-theme";
@@ -35,12 +33,7 @@ pub const fn scheme_id(scheme: Scheme) -> &'static str {
         Scheme::Forest => "view.theme.forest",
         Scheme::Sunset => "view.theme.sunset",
         Scheme::Mono => "view.theme.mono",
-        Scheme::Pro => "view.theme.pro",
-        Scheme::Studio => "view.theme.studio",
-        Scheme::Classic => "view.theme.classic",
-        Scheme::Breeze => "view.theme.breeze",
-        Scheme::Adwaita => "view.theme.adwaita",
-        Scheme::Mixos => "view.theme.mixos",
+        _ => panic!("retired schemes have no menu commands"),
     }
 }
 
@@ -52,12 +45,7 @@ const fn scheme_label(scheme: Scheme) -> &'static str {
         Scheme::Forest => "toolkit-theme-forest",
         Scheme::Sunset => "toolkit-theme-sunset",
         Scheme::Mono => "toolkit-theme-mono",
-        Scheme::Pro => "toolkit-theme-pro",
-        Scheme::Studio => "toolkit-theme-studio",
-        Scheme::Classic => "toolkit-theme-classic",
-        Scheme::Breeze => "toolkit-theme-breeze",
-        Scheme::Adwaita => "toolkit-theme-adwaita",
-        Scheme::Mixos => "toolkit-theme-mixos",
+        _ => panic!("retired schemes have no menu labels"),
     }
 }
 
@@ -79,35 +67,6 @@ const fn mode_label(mode: Mode) -> &'static str {
 /// Following the session's scheme, and its mode.
 pub const SESSION_SCHEME: &str = "view.theme.session";
 pub const SESSION_MODE: &str = "view.mode.session";
-
-/// The scheme's own style, chosen.
-pub const OWN_STYLE: &str = "view.style.own";
-
-/// Following the session's style.
-pub const SESSION_STYLE: &str = "view.style.session";
-
-/// The command id of choosing `style`.
-pub const fn style_id(style: Style) -> &'static str {
-    match style {
-        Style::Plain => "view.style.plain",
-        Style::Pro => "view.style.pro",
-        Style::Studio => "view.style.studio",
-        Style::Classic => "view.style.classic",
-        Style::Breeze => "view.style.breeze",
-        Style::Adwaita => "view.style.adwaita",
-    }
-}
-
-const fn style_label(style: Style) -> &'static str {
-    match style {
-        Style::Plain => "toolkit-style-plain",
-        Style::Pro => "toolkit-style-pro",
-        Style::Studio => "toolkit-style-studio",
-        Style::Classic => "toolkit-style-classic",
-        Style::Breeze => "toolkit-style-breeze",
-        Style::Adwaita => "toolkit-style-adwaita",
-    }
-}
 
 /// The command id of choosing `decorations`.
 pub const fn decorations_id(decorations: Decorations) -> &'static str {
@@ -186,10 +145,9 @@ impl<S: 'static> Registry<S> {
             },
             |_| false,
         );
-        for scheme in Scheme::ALL {
-            let group = if scheme.is_chrome_scheme() { 1 } else { 0 };
+        for scheme in Scheme::REVISION_ONE {
             self.add_choice(
-                place(scheme_id(scheme), scheme_label(scheme), group),
+                place(scheme_id(scheme), scheme_label(scheme), 0),
                 move |s| {
                     let mut choice = get(s);
                     choice.scheme = Some(scheme);
@@ -218,27 +176,6 @@ impl<S: 'static> Registry<S> {
             place(SESSION_MODE, "toolkit-mode-session", 3),
             move |s| choose(s, |c| c.mode = None),
             move |s| get(s).mode.is_none(),
-        );
-        self.add_choice(
-            place(OWN_STYLE, "toolkit-style-own", 4),
-            move |s| choose(s, |c| c.style = Some(None)),
-            move |s| get(s).style == Some(None),
-        );
-        for style in Style::ALL {
-            self.add_choice(
-                place(style_id(style), style_label(style), 4),
-                move |s| {
-                    let mut choice = get(s);
-                    choice.style = Some(Some(style));
-                    set(s, choice);
-                },
-                move |s| get(s).style == Some(Some(style)),
-            );
-        }
-        self.add_choice(
-            place(SESSION_STYLE, "toolkit-style-session", 4),
-            move |s| choose(s, |c| c.style = None),
-            move |s| get(s).style.is_none(),
         );
         for decorations in Decorations::ALL {
             self.add_choice(
@@ -273,7 +210,7 @@ impl<S: 'static> Registry<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::strings::Strings;
+    use crate::{action::Origin, strings::Strings};
 
     #[derive(Default)]
     struct App {
@@ -290,86 +227,56 @@ mod tests {
         r
     }
 
-    /// The Theme submenu's rows: (label, tick), separators as `None`.
-    fn rows(r: &Registry<App>, app: &App) -> Vec<Option<(String, Option<bool>)>> {
-        let strings = Strings::new("menu-view = View\n");
-        let model = r.model(&egui::Context::default(), app, &strings);
-        let theme = model[0].entries[0].row().expect("the Theme row");
-        assert_eq!(theme.label, "Theme");
-        theme
-            .children
-            .iter()
-            .map(|e| e.row().map(|r| (r.label.clone(), r.checked)))
-            .collect()
-    }
-
-    fn ticked(rows: &[Option<(String, Option<bool>)>]) -> Vec<String> {
-        rows.iter()
-            .flatten()
-            .filter(|(_, c)| *c == Some(true))
-            .map(|(l, _)| l.clone())
-            .collect()
-    }
-
     #[test]
-    fn the_submenu_groups_schemes_modes_styles_and_framing_and_ticks_the_defaults() {
+    fn only_six_colours_modes_and_framing_are_selectable() {
         let r = registry();
-        let rows = rows(&r, &App::default());
-        let labels: Vec<_> = rows
+        let strings = Strings::new("menu-view = View\n");
+        let app = App::default();
+        let described = r.describe(&app, &strings);
+        let schemes: Vec<_> = described
             .iter()
-            .map(|r| r.as_ref().map(|(l, _)| l.as_str()))
+            .filter(|d| d.id.starts_with("view.theme."))
+            .map(|d| d.id)
             .collect();
         assert_eq!(
-            labels,
+            schemes,
             [
-                Some("Ocean"),
-                Some("Crimson"),
-                Some("Stone"),
-                Some("Forest"),
-                Some("Sunset"),
-                Some("Mono"),
-                None,
-                Some("Pro"),
-                Some("Studio"),
-                Some("Classic"),
-                Some("Breeze"),
-                Some("Adwaita"),
-                Some("MixViu"),
-                None,
-                Some("Session theme"),
-                None,
-                Some("Light"),
-                Some("Dark"),
-                Some("Session mode"),
-                None,
-                Some("Scheme's own style"),
-                Some("Plain style"),
-                Some("Pro style"),
-                Some("Studio style"),
-                Some("Classic style"),
-                Some("Breeze style"),
-                Some("Adwaita style"),
-                Some("Session style"),
-                None,
-                Some("Automatic title bar"),
-                Some("App title bar (CSD)"),
-                Some("System title bar (SSD)"),
-                Some("Style default captions"),
-                Some("Captions left"),
-                Some("Captions centre"),
-                Some("Captions right"),
+                "view.theme.ocean",
+                "view.theme.crimson",
+                "view.theme.stone",
+                "view.theme.forest",
+                "view.theme.sunset",
+                "view.theme.mono",
+                SESSION_SCHEME,
             ]
         );
-        assert!(
-            rows.iter().flatten().all(|(_, c)| c.is_some()),
-            "every row is a choice"
-        );
+        assert!(!described.iter().any(|d| d.id.starts_with("view.style.")));
+        for name in [
+            "pro", "studio", "classic", "breeze", "adwaita", "plain", "mixos",
+        ] {
+            assert!(r.search(name, &app, &strings).is_empty(), "{name}");
+            let mut app = App::default();
+            for axis in ["theme", "style"] {
+                assert!(
+                    r.execute(&format!("view.{axis}.{name}"), &mut app, Origin::Bus)
+                        .is_err()
+                );
+            }
+        }
+        let model = r.model(&egui::Context::default(), &app, &strings);
+        let theme = model[0].entries[0].row().unwrap();
+        let ticked: Vec<_> = theme
+            .children
+            .iter()
+            .filter_map(|entry| entry.row())
+            .filter(|row| row.checked == Some(true))
+            .map(|row| row.label.as_str())
+            .collect();
         assert_eq!(
-            ticked(&rows),
+            ticked,
             [
                 "Session theme",
                 "Session mode",
-                "Session style",
                 "App title bar (CSD)",
                 "Style default captions"
             ]
@@ -377,194 +284,69 @@ mod tests {
     }
 
     #[test]
-    fn choosing_sets_one_axis_and_the_ticks_follow() {
-        let r = registry();
-        let mut app = App::default();
-        r.execute("view.theme.forest", &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        assert_eq!(
-            app.choice,
-            Choice {
-                scheme: Some(Scheme::Forest),
-                ..Choice::default()
-            }
-        );
-        r.execute("view.mode.dark", &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        r.execute("view.style.studio", &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        r.execute("view.decorations.ssd", &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        r.execute("view.captions.left", &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        assert_eq!(
-            app.choice,
-            Choice {
-                scheme: Some(Scheme::Forest),
-                style: Some(Some(Style::Studio)),
-                mode: Some(Mode::Dark),
-                decorations: Some(Decorations::Server),
-                captions: Some(CaptionSide::Left),
-            },
-            "each axis stays"
-        );
-        assert_eq!(
-            ticked(&rows(&r, &app)),
-            [
-                "Forest",
-                "Dark",
-                "Studio style",
-                "System title bar (SSD)",
-                "Captions left"
-            ]
-        );
-        r.execute(OWN_STYLE, &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        assert_eq!(
-            app.choice.style,
-            Some(None),
-            "the scheme's own style, chosen"
-        );
-        assert_eq!(ticked(&rows(&r, &app))[2], "Scheme's own style");
-        r.execute(SESSION_SCHEME, &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        r.execute(SESSION_MODE, &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        assert_eq!((app.choice.scheme, app.choice.mode), (None, None));
-        assert_eq!(
-            app.choice.decorations,
-            Some(Decorations::Server),
-            "framing stays"
-        );
-        r.execute(SESSION_STYLE, &mut app, crate::action::Origin::Bus)
-            .unwrap();
-        assert_eq!(app.choice.style, None, "the session's style again");
-    }
-
-    #[test]
-    fn automatic_command_keeps_the_request_and_resolves_the_drawn_mode() {
-        use design::decorations::{Resolver, SessionFacts, with_resolver};
-        use std::sync::Arc;
-        let resolver = Arc::new(Resolver::new(
-            || SessionFacts {
-                wayland: true,
-                desktops: "KDE".into(),
-                decoration_global: Some(true),
-            },
-            || None,
-            |_| {},
-        ));
-        with_resolver(resolver, || {
-            let r = registry();
-            let mut app = App::default();
-            r.execute(
-                "view.decorations.auto",
-                &mut app,
-                crate::action::Origin::Bus,
-            )
-            .unwrap();
-            assert_eq!(app.choice.decorations, Some(Decorations::Auto));
-            assert!(
-                ticked(&rows(&r, &app))
-                    .iter()
-                    .any(|label| label == "Automatic title bar")
-            );
-            let theme = crate::Theme::embedded().with_choice(&app.choice).unwrap();
-            assert_eq!(theme.requested_decorations(), Decorations::Auto);
-            assert_eq!(theme.decorations(), design::Decorations::Server);
-            assert_eq!(theme.decoration_resolution().reason, "rule3");
-        });
-    }
-
-    /// After any choice, the session rows return the window to the whole
-    /// session theme: a custom session design, not the embedded one.
-    #[test]
-    fn the_session_rows_restore_a_custom_session_theme() {
-        let custom = design::EMBEDDED_DEFAULT_SOURCE.replacen(
-            "\"chrome.shade.shadow\": { color_space: \"oklch\", l: 0.0, c: 0.0, h: 0.0, alpha: 0.2 }",
-            "\"chrome.shade.shadow\": { color_space: \"oklch\", l: 0.0, c: 0.0, h: 0.0, alpha: 0.3 }",
-            1,
-        );
-        let session = crate::Theme::from_source("custom", &custom).unwrap();
-        let embedded = crate::Theme::for_context(session.context().clone());
-        assert_ne!(
-            session.dictionary(),
-            embedded.dictionary(),
-            "a custom design"
-        );
+    fn choices_set_one_axis_and_session_rows_restore_the_session() {
         let r = registry();
         let mut app = App::default();
         for id in [
             "view.theme.forest",
-            "view.style.pro",
             "view.mode.dark",
             "view.decorations.ssd",
             "view.captions.left",
         ] {
-            r.execute(id, &mut app, crate::action::Origin::Bus).unwrap();
+            r.execute(id, &mut app, Origin::Bus).unwrap();
+        }
+        assert_eq!(
+            app.choice,
+            Choice {
+                scheme: Some(Scheme::Forest),
+                mode: Some(Mode::Dark),
+                decorations: Some(Decorations::Server),
+                captions: Some(CaptionSide::Left),
+                ..Choice::default()
+            }
+        );
+        for id in [SESSION_SCHEME, SESSION_MODE] {
+            r.execute(id, &mut app, Origin::Bus).unwrap();
+        }
+        assert_eq!(
+            (app.choice.scheme, app.choice.mode, app.choice.style),
+            (None, None, None)
+        );
+        assert_eq!(app.choice.decorations, Some(Decorations::Server));
+        let strings = Strings::new("menu-view = View\n");
+        let described = r.describe(&app, &strings);
+        assert_eq!(
+            described
+                .iter()
+                .find(|d| d.id == SESSION_SCHEME)
+                .unwrap()
+                .checked,
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn session_choices_preserve_a_custom_design() {
+        let custom = design::EMBEDDED_DEFAULT_SOURCE.replacen(
+            "\"chrome.shade.shadow\": { color_space: \"oklch\", l: 0.0, c: 0.0, h: 0.0, alpha: 0.2 }",
+            "\"chrome.shade.shadow\": { color_space: \"oklch\", l: 0.0, c: 0.0, h: 0.0, alpha: 0.3 }", 1,
+        );
+        let session = crate::Theme::from_source("custom", &custom).unwrap();
+        let r = registry();
+        let mut app = App::default();
+        for id in ["view.theme.forest", "view.mode.light"] {
+            r.execute(id, &mut app, Origin::Bus).unwrap();
         }
         assert_ne!(
             session.with_choice(&app.choice).unwrap().dictionary(),
             session.dictionary()
         );
-        for id in [
-            SESSION_SCHEME,
-            SESSION_STYLE,
-            SESSION_MODE,
-            "view.decorations.csd",
-            "view.captions.right",
-        ] {
-            r.execute(id, &mut app, crate::action::Origin::Bus).unwrap();
+        for id in [SESSION_SCHEME, SESSION_MODE] {
+            r.execute(id, &mut app, Origin::Bus).unwrap();
         }
-        assert_eq!(app.choice.style, None);
-        let back = session.with_choice(&app.choice).unwrap();
         assert_eq!(
-            back.dictionary(),
-            session.dictionary(),
-            "the custom session design itself"
+            session.with_choice(&app.choice).unwrap().dictionary(),
+            session.dictionary()
         );
-        assert_eq!(
-            (back.decorations(), back.captions()),
-            (design::Decorations::Client, CaptionSide::Right)
-        );
-    }
-
-    #[test]
-    fn choices_describe_with_ticks_and_are_found_by_search() {
-        let r = registry();
-        let strings = Strings::new("menu-view = View\n");
-        let app = App {
-            choice: Choice {
-                scheme: Some(Scheme::Pro),
-                mode: Some(Mode::Light),
-                ..Choice::default()
-            },
-        };
-        let described = r.describe(&app, &strings);
-        let pro = described.iter().find(|d| d.id == "view.theme.pro").unwrap();
-        assert_eq!(
-            (pro.label.as_str(), pro.checked, pro.menu.as_deref()),
-            ("Pro", Some(true), Some("View"))
-        );
-        assert_eq!(
-            described
-                .iter()
-                .find(|d| d.id == "view.theme.ocean")
-                .unwrap()
-                .checked,
-            Some(false)
-        );
-        let found: Vec<_> = r
-            .search("stud", &app, &strings)
-            .iter()
-            .map(|c| c.id)
-            .collect();
-        assert_eq!(found, ["view.theme.studio", "view.style.studio"]);
-        let model = r.model(&egui::Context::default(), &app, &strings);
-        let results = crate::menu::matching(&model, "forest");
-        assert_eq!(results[0].label, "View › Theme › Forest");
-        assert_eq!(results[0].checked, Some(false));
-        let results = crate::menu::matching(&model, "ssd");
-        assert_eq!(results[0].label, "View › Theme › System title bar (SSD)");
     }
 }

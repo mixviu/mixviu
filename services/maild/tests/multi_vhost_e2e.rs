@@ -472,6 +472,7 @@ fn make_multi_vhost_config(
         // the wire probes in this test) wouldn't shadow the explicit
         // SNI assertions if one slipped in.
         hostname: "alpha.test".into(),
+        smtp_inbound_defaulted: false,
         smtp_inbound: Some(ListenSpec::Single("127.0.0.1:0".into())),
         require_starttls_inbound: Vec::new(),
         smtp_smtps: Some(ListenSpec::Single("127.0.0.1:0".into())),

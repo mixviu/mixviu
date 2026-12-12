@@ -20,13 +20,24 @@ pub type AgentClients = std::sync::Arc<
 pub struct Seat<Handler: SeatHandler> {
     pub state: SeatState<Handler>,
     pub seat: smithay::input::Seat<Handler>,
-    /// The `agent` seat, created beside the
-    /// primary one and routed nowhere yet. Input and every `self.seat.seat` user
-    /// stay on the primary seat; the `SeatHandler` callbacks ignore this one.
+    /// The independent `agent` seat. Input policy selects it explicitly;
+    /// primary-seat lifecycle callbacks never substitute it for `seat`.
     pub agent: Option<smithay::input::Seat<Handler>>,
+    pub agent_corner_engaged: bool,
+    /// Actual human-seat event recipients, retained for the 500 ms yield window.
+    pub human_surface_input: Vec<(WlSurface, std::time::Instant)>,
+    pub human_input_dispatch: bool,
+    pub agent_constraint_deferred: bool,
+    pub agent_unlock_restoration_location: Option<(WlSurface, Point<f64, Logical>)>,
     /// First registry decision, fixed for this connection. Dead clients are pruned
     /// on disconnect; ClientId also distinguishes reconnects and PID reuse.
     pub agent_clients: AgentClients,
+    /// Late advertisements for shell clients not admitted by executable policy.
+    /// These refer to `agent`, not to additional input seats.
+    pub agent_shell_globals: std::collections::HashMap<
+        smithay::reexports::wayland_server::backend::ClientId,
+        smithay::reexports::wayland_server::backend::GlobalId,
+    >,
     pub pointer_status: CursorImageStatus,
     /// Enter epoch that authorised the pointer image. `None` is compositor or
     /// tablet state, never evidence of a client cursor for a listed take.
@@ -75,6 +86,12 @@ where
     I::KeyboardFocus: WaylandFocus + 'static,
     I: SeatHandler<KeyboardFocus = WlSurface, PointerFocus = WlSurface, TouchFocus = WlSurface>,
 {
+    pub fn agent_yielded(&self, surface: &WlSurface) -> bool {
+        self.human_surface_input.iter().any(|(target, at)| {
+            target == surface && at.elapsed() < std::time::Duration::from_millis(500)
+        })
+    }
+
     pub fn is_keyboard_focused(&self, surface: &WlSurface) -> bool {
         let Some(kb) = self.seat.get_keyboard() else {
             return false;

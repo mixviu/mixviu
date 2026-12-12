@@ -8,7 +8,7 @@
 //! - each seat's injected holds, owned by the single command (`None`) or the
 //!   sequence run that pressed them, so `release_all` and an aborted run let
 //!   go of what injection pressed and nothing a person holds;
-//! - where the agent pointer is (the agent seat has no cursor of its own:
+//! - where the agent pointer is (compositor-owned cursor:
 //!   its position exists only because injection put it there);
 //! - each seat's last input and which seat moved last (`input.seats.*`,
 //!   `input.last_origin`);
@@ -29,9 +29,21 @@ use policy::agent::Holds;
 use smithay::backend::input::{
     ButtonState, InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent,
 };
-use surfaces::SeatKind;
+pub use surfaces::SeatKind;
 
 use crate::state::Loop;
+
+/// Resolve input ownership explicitly. The primary seat is never substituted
+/// while an agent event is being handled.
+pub fn seat(
+    lp: &Loop,
+    kind: SeatKind,
+) -> Option<smithay::input::Seat<dispatcher::state::Dispatch>> {
+    match kind {
+        SeatKind::Human => Some(lp.state.seat.seat.clone()),
+        SeatKind::Agent => lp.state.seat.agent.clone(),
+    }
+}
 
 pub const AGENT_POINTER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -84,6 +96,8 @@ pub struct Injection {
     /// The agent pointer, in host-Space (world) logical coordinates; `None`
     /// until the agent pointer is first moved.
     pub agent_pointer: Option<(f64, f64)>,
+    /// This seat's teleport zone; never the human CURSOR_PLACEMENT token.
+    pub agent_placement: Option<u64>,
     /// Last agent pointer event; keyboard traffic does not keep a hover alive.
     pub agent_pointer_input_at: Option<std::time::Instant>,
     /// Monotonic microseconds of each seat's last input (human, agent).
@@ -109,6 +123,7 @@ impl Default for Injection {
             human: Holds::default(),
             agent: Holds::default(),
             agent_pointer: None,
+            agent_placement: None,
             agent_pointer_input_at: None,
             last_input_us: [None, None],
             last_origin: None,

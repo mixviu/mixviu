@@ -194,6 +194,7 @@ pub struct Theme {
     band: design::title_band::Settings,
     overlay: Overlay,
     overlay_style: Option<ResolvedStyle>,
+    desktop_tint: bool,
 }
 
 /// The selection a selection-only file or a full document's legacy record
@@ -208,7 +209,7 @@ struct Selection {
 }
 
 impl Theme {
-    /// The embedded default design in the default selection: studio, dark,
+    /// The embedded default design in the default selection: mono, dark,
     /// normal contrast, the scheme's own style; automatic decorations with
     /// the captions at the right.
     pub fn embedded() -> Self {
@@ -224,8 +225,9 @@ impl Theme {
     /// failure here is a broken build, not a runtime condition.
     pub fn for_context(context: DesignContext) -> Self {
         let document = embedded_document();
-        let mut theme =
-            Self::compile(&document, context).expect("the embedded default design compiles");
+        let context = design::desktop_tint::context(&document, context);
+        let mut theme = Self::compile_inner(&document, context, true)
+            .expect("the embedded default design compiles");
         theme.source_digest = design::source_digest(design::EMBEDDED_DEFAULT_SOURCE);
         theme
     }
@@ -378,13 +380,33 @@ impl Theme {
     }
 
     pub fn compile(document: &DesignSourceDocument, context: DesignContext) -> Result<Self, Error> {
-        match design::compile_design_context(document, context.clone()) {
+        Self::compile_inner(document, context, false)
+    }
+
+    fn compile_inner(
+        document: &DesignSourceDocument,
+        context: DesignContext,
+        desktop_tint: bool,
+    ) -> Result<Self, Error> {
+        let compiled = if desktop_tint {
+            design::compile_desktop_context(document, context.clone())
+        } else {
+            design::compile_design_context(document, context.clone())
+        };
+        match compiled {
             DesignCompileResult::Success(success) => {
-                // A design that authors no style family takes the embedded
-                // design's style for its scheme and style axis.
+                // Old custom sources without a style family retain pair
+                // geometry derived from their own metrics. Moving the shipped
+                // hue bindings to the house form must not shrink those sources.
                 let style = match success.candidate.dictionary().style {
                     Some(style) => style,
-                    None => Self::for_context(context.clone()).style,
+                    None => {
+                        let mut fallback = context.clone();
+                        if fallback.style.is_none() && !fallback.scheme.is_chrome_scheme() {
+                            fallback.style = Some(design::Style::Plain);
+                        }
+                        Self::for_context(fallback).style
+                    }
                 };
                 Ok(Self {
                     document: std::sync::Arc::new(document.clone()),
@@ -403,6 +425,7 @@ impl Theme {
                     band: Default::default(),
                     overlay: Overlay::default(),
                     overlay_style: None,
+                    desktop_tint,
                 })
             }
             DesignCompileResult::Fatal(failure) => Err(Error::Compile(failure.diagnostics)),
@@ -455,10 +478,17 @@ impl Theme {
                     })?;
                     Self::from_source_in(&path.display().to_string(), &source, context)?
                 } else {
-                    Self::compile(&self.document, context).map_err(|error| Error::Validation {
-                        digest: self.source_digest.clone(),
-                        error: Box::new(error),
-                    })?
+                    let context = if self.desktop_tint {
+                        design::desktop_tint::context(&self.document, context)
+                    } else {
+                        context
+                    };
+                    Self::compile_inner(&self.document, context, self.desktop_tint).map_err(
+                        |error| Error::Validation {
+                            digest: self.source_digest.clone(),
+                            error: Box::new(error),
+                        },
+                    )?
                 };
                 if self.source_path.is_none() {
                     theme.source_digest = self.source_digest.clone();
@@ -728,7 +758,7 @@ mod startup_fallback_tests {
         std::fs::write(&path, &bad).unwrap();
         assert!(Theme::read(&path).is_err());
         let fallback = Theme::load_from(&path);
-        assert_eq!(fallback.scheme(), Scheme::Studio);
+        assert_eq!(fallback.scheme(), Scheme::Mono);
         assert_eq!(fallback.mode(), Mode::Dark);
         assert!(
             fallback
@@ -847,9 +877,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_theme_is_studio_dark() {
+    fn embedded_theme_is_mono_dark() {
         let theme = Theme::embedded();
-        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
         assert_eq!(theme.contrast(), Contrast::Normal);
         assert_eq!(theme.context().app, None);
@@ -1054,7 +1084,7 @@ mod tests {
         let partial = Theme::from_source("test", "mode: \"light\"\n").unwrap();
         assert_eq!(
             (partial.scheme(), partial.mode()),
-            (Scheme::Studio, Mode::Light),
+            (Scheme::Mono, Mode::Light),
             "an absent axis takes the default"
         );
     }

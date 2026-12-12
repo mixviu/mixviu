@@ -34,7 +34,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         return Err("invalid typography or motion choice".into());
     }
     let mut context = DesignContext {
-        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
+        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("mono"))
             .ok_or("unknown design scheme")?,
         mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))
             .ok_or("unknown design mode")?,
@@ -53,7 +53,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         design::EMBEDDED_DEFAULT_SOURCE,
     )
     .map_err(|e| format!("{e:?}"))?;
-    let compiled = design::compile_design_context(&document, context.clone());
+    let context = design::desktop_tint::context(&document, context);
+    let compiled = design::compile_desktop_context(&document, context.clone());
     let DesignCompileResult::Success(compiled) = compiled else {
         return Err("embedded native design did not compile".into());
     };
@@ -158,6 +159,13 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     let (_, background, foreground) = design::surface::shared(&dictionary.colours, context.mode);
     toolkit::style::shared_surface(&mut style.visuals, colour(background), colour(foreground));
     let mut colours = palette_from_visuals(&style.visuals);
+    colours.insert(
+        "control.border".into(),
+        colour(design::surface::control_border(
+            &dictionary.colours,
+            context.mode,
+        )),
+    );
     colours.insert("surface.background".into(), colour(background));
     colours.insert("surface.foreground".into(), colour(foreground));
     colours.insert("editor.background".into(), colour(background));
@@ -177,6 +185,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
+    crate::appearance::terminal_colours(&mut colours, dictionary.terminal.as_ref());
     for role in ["chrome", "canvas", "card", "field", "dock", "tab_strip"] {
         colours.insert(role.into(), colour(background));
     }
@@ -513,33 +522,10 @@ fn chrome_visuals(
     v.indent_has_left_vline = false;
     Ok(v)
 }
+/// One scroll-bar mapping for every surface: the toolkit's (see its note on
+/// why solid bars are expressed as allocated floating bars).
 fn scroll(t: &ResolvedStyle) -> egui::style::ScrollStyle {
-    let solid = t.scroll_bars == design::family::style::ScrollBars::Solid;
-    egui::style::ScrollStyle {
-        floating: !solid,
-        bar_width: if solid {
-            t.scroll_width
-        } else {
-            t.scroll_width_hot
-        } as f32,
-        floating_width: t.scroll_width as f32,
-        floating_allocated_width: if solid {
-            0.0
-        } else {
-            t.scroll_allocated as f32
-        },
-        handle_min_length: t.scroll_handle_min as f32,
-        bar_inner_margin: t.scroll_margin as f32,
-        bar_outer_margin: t.scroll_outer_margin as f32,
-        foreground_color: true,
-        dormant_background_opacity: t.scroll_track_alpha_rest as f32,
-        active_background_opacity: t.scroll_track_alpha_active as f32,
-        interact_background_opacity: t.scroll_track_alpha_hot as f32,
-        dormant_handle_opacity: t.scroll_handle_alpha_rest as f32,
-        active_handle_opacity: t.scroll_handle_alpha_active as f32,
-        interact_handle_opacity: t.scroll_handle_alpha_hot as f32,
-        ..egui::style::ScrollStyle::solid()
-    }
+    toolkit::style::scroll_style(t)
 }
 
 #[cfg(test)]
@@ -565,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_context_refuses_and_studio_projects_the_authored_chrome() {
+    fn bad_context_refuses_and_default_projects_the_live_family() {
         for value in [
             json!(null),
             json!([]),
@@ -588,7 +574,7 @@ mod tests {
         )
         .unwrap();
         let DesignCompileResult::Success(compiled) =
-            design::compile_design(&document, DesignContext::default())
+            design::compile_desktop_context(&document, DesignContext::default())
         else {
             panic!("default design");
         };

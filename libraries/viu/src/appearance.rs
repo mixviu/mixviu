@@ -26,6 +26,50 @@ mod clear_tests {
     use super::*;
 
     #[test]
+    fn live_session_choice_keeps_house_geometry_for_every_colour_and_mode() {
+        let ctx = egui::Context::default();
+        let file = toolkit::Theme::embedded();
+        let ui = settings::model::CommonUi::default();
+        for mode in ["dark", "light"] {
+            let snapshot = |scheme: &str| {
+                serde_json::json!({"state":{"values":{
+                    "appearance.scheme":scheme,"appearance.mode":mode
+                }}})
+            };
+            install_session_choice(
+                &ctx,
+                &snapshot("adwaita"),
+                "prefs",
+                &file,
+                &ui,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+            let reference = session_theme(&ctx).style();
+            let spacing = ctx.global_style().spacing.clone();
+            assert_eq!(reference.title_bar_height, 38.0);
+            assert_eq!(spacing.item_spacing, egui::vec2(8.0, 6.0));
+            for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+                install_session_choice(
+                    &ctx,
+                    &snapshot(scheme),
+                    "prefs",
+                    &file,
+                    &ui,
+                    &serde_json::json!({}),
+                )
+                .unwrap();
+                assert_eq!(session_theme(&ctx).style(), reference, "{scheme}/{mode}");
+                assert_eq!(ctx.global_style().spacing, spacing, "{scheme}/{mode}");
+                assert_eq!(
+                    toolkit::chrome::Chrome::of(&ctx).metrics.title_bar_height,
+                    38.0
+                );
+            }
+        }
+    }
+
+    #[test]
     fn clear_matches_installed_page_surface_in_both_modes() {
         let ctx = egui::Context::default();
         let mut surfaces = Vec::new();
@@ -129,6 +173,12 @@ fn accent_button_colours(
     colours: &mut std::collections::BTreeMap<String, Color32>,
     theme: &toolkit::Theme,
 ) {
+    let [r, g, b, a] =
+        design::surface::control_border(&theme.dictionary().colours, theme.mode()).to_srgba8();
+    colours.insert(
+        "control.border".into(),
+        Color32::from_rgba_unmultiplied(r, g, b, a),
+    );
     let mut seeds = design::seeds::seeds_of(theme.dictionary())
         .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
     seeds.accent = theme.accent();
@@ -137,6 +187,7 @@ fn accent_button_colours(
             .accent_button;
     for (role, value) in [
         ("accent_button", button.base),
+        ("accent_button_hover", button.hover),
         ("accent_button_text", button.on),
     ] {
         let [r, g, b, a] = value.to_srgba8();
@@ -231,6 +282,50 @@ pub(crate) fn checked_session_choice(
     });
     Ok(ui)
 }
+/// The scheme's own terminal palette (`families.terminal.<scheme>.<mode>`) as
+/// `terminal.background`, `terminal.foreground` and `terminal.ansi.0`..`15`.
+/// A scheme without one adds nothing, and the terminal keeps its fallbacks.
+pub(crate) fn terminal_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    terminal: Option<&design::compat::Terminal>,
+) {
+    let Some(terminal) = terminal else { return };
+    let hex = |text: &str| {
+        design::Colour8::from_hex(text).map(|c| Color32::from_rgb(c.0[0], c.0[1], c.0[2]))
+    };
+    for (name, text) in [
+        ("terminal.background", &terminal.background),
+        ("terminal.foreground", &terminal.foreground),
+    ] {
+        if let Some(colour) = hex(text) {
+            colours.insert(name.into(), colour);
+        }
+    }
+    for (index, text) in terminal.ansi.iter().enumerate() {
+        if let Some(colour) = hex(text) {
+            colours.insert(format!("terminal.ansi.{index}"), colour);
+        }
+    }
+}
+
+/// Foreground, background and the sixteen ANSI colours, as RGB.
+pub(crate) type TerminalPalette = ([u8; 3], [u8; 3], [[u8; 3]; 16]);
+
+/// The terminal palette from the installed design, or `None` when the
+/// scheme has none.
+pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
+    let rgb = |name: &str| colour(ctx, name).map(|c| [c.r(), c.g(), c.b()]);
+    let mut ansi = [[0; 3]; 16];
+    for (index, slot) in ansi.iter_mut().enumerate() {
+        *slot = rgb(&format!("terminal.ansi.{index}"))?;
+    }
+    Some((
+        rgb("terminal.foreground")?,
+        rgb("terminal.background")?,
+        ansi,
+    ))
+}
+
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
     crate::design_validation::observe(ctx, theme);
     toolkit::install(ctx, theme);
@@ -250,6 +345,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
         }
     }
     accent_button_colours(&mut colours, theme);
+    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     for role in ["panel.background", "panel.foreground"] {
         colours.insert(role.into(), scene_colour(theme, role).unwrap());
     }
@@ -326,6 +422,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
+    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     for role in ["panel.background", "panel.foreground"] {
         colours.insert(role.into(), scene_colour(&theme, role).unwrap());
     }

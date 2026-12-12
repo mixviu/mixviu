@@ -2,8 +2,9 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! systemd readiness notification (`sd_notify(3)`), without libsystemd.
 //!
-//! The compositor tells its service manager it is
-//! READY once the first frame has actually been presented (nested: the first
+//! The compositor tells its service manager it is READY when its event loop
+//! can accept Wayland clients, independently of presentation. It also retains
+//! the first-frame READY/STATUS notification (nested: the first
 //! swap; KMS: the first page-flip completion), plus `STATUS=` lines along the
 //! way. The protocol is one datagram of newline-separated `KEY=VALUE` pairs to
 //! the unix socket named by `$NOTIFY_SOCKET`; a leading `@` names an abstract
@@ -22,6 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static SOCKET: OnceLock<Option<String>> = OnceLock::new();
 static READY_SENT: AtomicBool = AtomicBool::new(false);
+static SOCKET_READY_SENT: AtomicBool = AtomicBool::new(false);
 
 /// Capture `$NOTIFY_SOCKET` and remove it from the environment. Call first thing in
 /// `main`, while the process is still single-threaded (removing an environment
@@ -79,7 +81,17 @@ pub fn status(text: &str) {
 /// `READY=1` with a status line — sent at most once per process, so every frame
 /// path can call it unconditionally. Returns true on the call that sent it.
 pub fn ready_once(text: &str) -> bool {
-    if READY_SENT.swap(true, Ordering::AcqRel) {
+    notify_once(&READY_SENT, text)
+}
+
+/// Socket readiness is independent of the first-frame marker. A later first
+/// frame still updates STATUS and emits its existing presentation log.
+pub fn socket_ready_once() -> bool {
+    notify_once(&SOCKET_READY_SENT, "Wayland socket accepting clients")
+}
+
+fn notify_once(sent: &AtomicBool, text: &str) -> bool {
+    if sent.swap(true, Ordering::AcqRel) {
         return false;
     }
     let _ = notify(&format!("READY=1\nSTATUS={}", text.replace('\n', " ")));
@@ -94,6 +106,16 @@ pub fn stopping() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_and_frame_notifications_are_independent() {
+        let socket = AtomicBool::new(false);
+        let frame = AtomicBool::new(false);
+        assert!(notify_once(&socket, "socket"));
+        assert!(!notify_once(&socket, "socket"));
+        assert!(notify_once(&frame, "frame"));
+        assert!(!notify_once(&frame, "frame"));
+    }
 
     #[test]
     fn datagram_reaches_a_path_socket() {

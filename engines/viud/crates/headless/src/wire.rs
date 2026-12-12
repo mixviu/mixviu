@@ -220,6 +220,12 @@ pub fn install(
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some() {
         state.state.seat.seat.add_pointer();
+    }
+    #[cfg(feature = "test-support")]
+    if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some_and(|root| {
+        !std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
+            .is_ok_and(|mode| mode == "seat-devices")
+    }) {
         let secondary = virtual_output(1);
         secondary.change_current_state(
             Some(mode),
@@ -469,6 +475,14 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
+    if let Some(activated) = request["outline_activation"].as_bool() {
+        // Deliberately disagree with primary keyboard focus. This fixture
+        // proves chrome never treats a client protocol hint as authority.
+        window.set_activated(activated);
+        protocols::window::shell::send_pending(&window);
+        std::fs::write(path.with_extension("ack"), b"{}").unwrap();
+        return;
+    }
     if request["observe"] == true
         || request["activate"] == true
         || request["client_fullscreen"] == true

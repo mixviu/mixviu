@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! net_watch/audio_watch through Evaluator::run_event_pump. Its own test
-//! binary because the audio test puts a pactl stand-in first on PATH, which
+//! binary because the audio test puts a pw-dump stand-in first on PATH, which
 //! would race with any other test in the same process.
 //! Watchdog deadlines only fail hung tests; all progress is event-driven.
 #![cfg(target_os = "linux")]
@@ -34,13 +34,13 @@ async fn exec(eval: &mut Evaluator, source: &str) -> MixResult<Value> {
     eval.execute(&stmts).await
 }
 
-const FAKE_PACTL: &str = r#"#!/bin/sh
-# Stand-in for `pactl subscribe`, checking what audio_watch hands it.
-[ "$1" = subscribe ] || exit 64
+const FAKE_PW_DUMP: &str = r#"#!/bin/sh
+# Stand-in for `pw-dump --monitor`, checking what audio_watch hands it.
+[ "$1" = --monitor ] && [ "$2" = --no-colors ] || exit 64
 [ "$LC_ALL" = C ] || exit 65
 [ "$XDG_RUNTIME_DIR" = /nonexistent-mix-audio-runtime ] || exit 66
-printf "Event 'new' on client #9\nEvent 'change' on sink #5\n"
-[ -n "$MIX_TEST_FAKE_PACTL_EXIT" ] && exit "$MIX_TEST_FAKE_PACTL_EXIT"
+printf '%s\n' '[{"id":9,"type":"PipeWire:Interface:Client","info":{"props":{}}},{"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink"}}}]'
+[ -n "$MIX_TEST_FAKE_PW_DUMP_EXIT" ] && exit "$MIX_TEST_FAKE_PW_DUMP_EXIT"
 exec sleep 3600
 "#;
 
@@ -55,12 +55,12 @@ async fn next_batch(e: &mut Evaluator) -> Value {
 
 #[tokio::test(flavor = "current_thread")]
 async fn audio_watch_owns_a_subscription_child_and_reports_its_exit() {
-    let dir = std::env::temp_dir().join(format!("mix-fake-pactl-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mix-fake-pw-dump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let pactl = dir.join("pactl");
-    std::fs::write(&pactl, FAKE_PACTL).unwrap();
+    let tool = dir.join("pw-dump");
+    std::fs::write(&tool, FAKE_PW_DUMP).unwrap();
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&pactl, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",
         dir.display(),
@@ -98,7 +98,7 @@ async fn audio_watch_owns_a_subscription_child_and_reports_its_exit() {
     exec(&mut e, "audio_unwatch($h)").await.unwrap();
 
     // A stream that ends by itself is reported once, as closed.
-    unsafe { std::env::set_var("MIX_TEST_FAKE_PACTL_EXIT", "3") };
+    unsafe { std::env::set_var("MIX_TEST_FAKE_PW_DUMP_EXIT", "3") };
     exec(
         &mut e,
         "$h = audio_watch({runtime_dir: \"/nonexistent-mix-audio-runtime\"})",

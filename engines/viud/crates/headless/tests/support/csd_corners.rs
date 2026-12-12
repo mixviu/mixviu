@@ -55,7 +55,8 @@ pub(super) fn settings(bus: &Bus) -> Child {
             },
             settings::registry::Values::from([
                 ("appearance.mode".into(), json!("light")),
-                ("appearance.scheme".into(), json!("breeze")),
+                // S6 replaced the legacy scheme names; exercise a current registry value.
+                ("appearance.scheme".into(), json!("mono")),
             ]),
         )
         .unwrap(),
@@ -114,6 +115,8 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     let row = bus.window_for("csd-live-opaque", &mut [&mut opaque]);
     let x = row["window_x"].as_u64().unwrap() as usize;
     let y = row["window_y"].as_u64().unwrap() as usize;
+    // #549: the square outer pixel is the full Mono/light border (154);
+    // the rounded-away pixel exposes the shadow (15,17,21), not the client.
     // Same already-running compositor and client throughout both applies.
     for roundness in ["square", "round"] {
         apply(&bus, json!({"appearance.roundness":roundness}));
@@ -122,8 +125,8 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             opaque.pump();
             let (w, _, pixels) = ppm(&bus, &process, roundness, None);
             let corner = &pixels[(y * w + x) * 3..][..3];
-            if (roundness == "round" && corner == [18, 20, 25])
-                || (roundness == "square" && corner == rgb(COLOURS[0]))
+            if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
+                || (roundness == "square" && corner == [154, 154, 154])
             {
                 break;
             }
@@ -136,6 +139,13 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     }
     // Genuine surface translucency is independent of rounded coverage. Compare
     // the actual general GLSL clip against a white opaque coverage reference.
+    // #549: use a transparent-buffer reference so unchanged border/shadow
+    // coverage is not mistaken for client alpha or a second content mask.
+    opaque.solid_buffer(0x00000000);
+    let before = opaque.state.callbacks;
+    opaque.commit(true);
+    opaque.wait_callback(before);
+    let (_, _, clear) = ppm(&bus, &process, "transparent-coverage", None);
     opaque.solid_buffer(0xffffffff);
     let before = opaque.state.callbacks;
     opaque.commit(true);
@@ -150,8 +160,9 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     for py in y..y + 20 {
         for px in x..x + 20 {
             let i = (py * w + px) * 3;
-            partial += usize::from(white[i] > 28 && white[i] < 245);
-            for (channel, background) in [18_i32, 20, 25].into_iter().enumerate() {
+            partial += usize::from(white[i] > clear[i] + 3 && white[i] < 245);
+            for channel in 0..3 {
+                let background = i32::from(clear[i + channel]);
                 let expected =
                     background + ((i32::from(white[i + channel]) - background) * 128 + 127) / 255;
                 assert!(
@@ -202,7 +213,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
         loop {
             let (w, _, pixels) = ppm(&bus, &process, &format!("viu-{roundness}"), None);
             let corner = &pixels[(y * w + x) * 3..][..3];
-            if (roundness == "round" && corner == [18, 20, 25])
+            if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
                 || (roundness == "square" && corner.iter().any(|c| *c > 80))
             {
                 break;
@@ -259,9 +270,9 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             }
         }
     }
-    assert_eq!(
-        &single[(y * w + x) * 3..][..3],
-        &[18, 20, 25],
+    // #549: transparent client corners expose the compositor shadow.
+    assert!(
+        super::osd::close_pixel(&single[(y * w + x) * 3..][..3], [15, 17, 21]),
         "viu must supply transparent rounded corners in the single-mask reference"
     );
     assert!(

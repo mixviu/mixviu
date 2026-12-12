@@ -115,6 +115,11 @@ impl Mouse {
     pub(super) fn position(&self) -> Option<Pos2> {
         self.position
     }
+    /// A sibling native control owns the gesture, but subsequent wheel
+    /// events still need the actual pointer position without a VT report.
+    pub(super) fn observe_position(&mut self, position: Pos2) {
+        self.position = Some(position);
+    }
     pub(super) fn grabbed(&self) -> bool {
         self.pressed.is_some()
     }
@@ -219,6 +224,7 @@ impl Mouse {
                             continue;
                         };
                         sessions.activity();
+                        terminal.lock().unwrap().physical_launch_input();
                         out.push(Effect::Focus(hit.handle.clone()));
                         let local = modifiers.shift || !terminal.lock().unwrap().mouse_reporting();
                         if local && button == 0 {

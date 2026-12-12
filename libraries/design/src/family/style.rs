@@ -11,12 +11,12 @@
 //!
 //! ```text
 //! style: {
-//!   schemes: { ocean: "plain", ..., pro: "pro" },
-//!   styles: { plain: { toggle: "switch", title_bar_height: 30.0, ... }, pro: { ... } }
+//!   schemes: { ocean: "mixviu", ... },
+//!   styles: {} // built-in forms supply their complete token sets
 //! }
 //! ```
 //!
-//! `styles` names token sets; `schemes` binds every scheme to one of them,
+//! `styles` names token sets (including built-in forms); `schemes` binds every scheme to one of them,
 //! its own style. A context's style axis ([`crate::DesignContext::style`])
 //! selects any authored style instead, so any scheme can take any style.
 //! Every style authors every token: a missing, unknown or ill-typed token is
@@ -30,6 +30,7 @@
 use crate::source::{DesignV1Source, StyleFamilySource, StyleValueSource};
 use crate::{DesignDiagnostic, Scheme, Style};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 const PATH: &str = "design.v1.families.style";
 
@@ -777,11 +778,45 @@ fn select(
     })
 }
 
+pub(crate) fn retain_legacy(family: &mut StyleFamilySource) {
+    // Current sources expose only the house form. Keep the retired bundles
+    // behind this compatibility boundary until their palette consumers leave.
+    // Historical sources keep their authored tokens and append-only defaults.
+    if family.styles.is_empty()
+        && Scheme::REVISION_ONE
+            .iter()
+            .all(|scheme| family.schemes.get(scheme.name()).map(String::as_str) == Some("mixviu"))
+    {
+        static LEGACY: LazyLock<StyleFamilySource> = LazyLock::new(|| {
+            strict::from_str(crate::compat::RETIRED_STYLE_SOURCE)
+                .expect("retained style compatibility data parses")
+        });
+        for (name, tokens) in &LEGACY.styles {
+            family
+                .styles
+                .entry(name.clone())
+                .or_insert_with(|| tokens.clone());
+        }
+        for (scheme, style) in &LEGACY.schemes {
+            family
+                .schemes
+                .entry(scheme.clone())
+                .or_insert_with(|| style.clone());
+        }
+    }
+}
+
 fn complete_family(
     family: &StyleFamilySource,
     table: &crate::compat::Table,
 ) -> (StyleFamilySource, BTreeMap<String, String>) {
     let mut family = family.clone();
+    for form in crate::form::Form::ALL {
+        family
+            .styles
+            .entry(form.name().into())
+            .or_insert_with(|| form.tokens().clone());
+    }
     let mut provenance = BTreeMap::new();
     for (version, entries) in &table.versions {
         for (name, tokens) in &entries.styles {
@@ -1201,11 +1236,12 @@ mod tests {
     }
 
     fn family() -> StyleFamilySource {
-        embedded()
+        let family = embedded()
             .v1
             .families
             .style
-            .expect("the embedded design authors the style family")
+            .expect("the embedded design authors the style family");
+        complete_family(&family, crate::compat::table()).0
     }
 
     fn codes(result: Result<ResolvedStyle, Vec<DesignDiagnostic>>) -> Vec<&'static str> {
@@ -1303,8 +1339,19 @@ mod tests {
         ResolvedStyle {
             field_radius: 6,
             radius: 9,
+            scroll_bars: ScrollBars::Solid,
+            scroll_handle_alpha_rest: 0.12,
+            scroll_handle_alpha_hot: 0.22,
+            scroll_handle_alpha_active: 0.28,
+            scroll_track_alpha_rest: 0.03,
+            scroll_track_alpha_hot: 0.06,
+            scroll_track_alpha_active: 0.08,
             ..studio()
         }
+    }
+
+    fn house() -> ResolvedStyle {
+        adwaita()
     }
 
     fn pro() -> ResolvedStyle {
@@ -1380,7 +1427,7 @@ mod tests {
         }
     }
 
-    /// The hue schemes: today's derived look, as data.
+    /// The legacy pair-based look, retained for explicit style selections.
     fn plain() -> ResolvedStyle {
         ResolvedStyle {
             item_spacing_x: 4.0,
@@ -1419,7 +1466,7 @@ mod tests {
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
                 Scheme::Adwaita | Scheme::Mixos => adwaita(),
-                _ => plain(),
+                _ => house(),
             };
             for mode in Mode::ALL {
                 let context = DesignContext {
@@ -1439,6 +1486,79 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn look_diff_six_colours_keep_every_house_form_token() {
+        let document = embedded();
+        let tokens = crate::form::Form::Mixviu.tokens();
+        assert_eq!(tokens.len(), TOKENS.len(), "the form authors every token");
+        assert!(TOKENS.iter().all(|token| tokens.contains_key(*token)));
+        for mode in Mode::ALL {
+            let resolve = |scheme| {
+                let DesignCompileResult::Success(result) = crate::compile_design(
+                    &document,
+                    DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("{scheme:?}/{mode:?} must compile")
+                };
+                result.candidate.dictionary().clone()
+            };
+            let reference = resolve(Scheme::Ocean);
+            let mut colours = Vec::new();
+            for scheme in [
+                Scheme::Ocean,
+                Scheme::Crimson,
+                Scheme::Stone,
+                Scheme::Forest,
+                Scheme::Sunset,
+                Scheme::Mono,
+            ] {
+                let dictionary = resolve(scheme);
+                assert_eq!(dictionary.style, reference.style, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.metrics, reference.metrics, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.scales, reference.scales, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.style.unwrap().widgets, Widgets::Chrome);
+                let chrome = dictionary.chrome.unwrap();
+                let palette = ["chrome", "accent", "primary_bg"]
+                    .map(|role| chrome.get(role).unwrap().to_srgba8());
+                assert!(
+                    !colours.contains(&palette),
+                    "{scheme:?}/{mode:?} repeats a colour"
+                );
+                colours.push(palette);
+            }
+        }
+    }
+
+    #[test]
+    fn a_probe_form_changes_geometry_without_changing_colours() {
+        let mut document = embedded();
+        let house = compile(&document.v1, Scheme::Crimson, None)
+            .unwrap()
+            .unwrap();
+        let family = document.v1.families.style.as_mut().unwrap();
+        let mut probe = crate::form::Form::Mixviu.tokens().clone();
+        probe.insert("title_bar_height".into(), StyleValueSource::Number(48.0));
+        family.styles.insert("probe".into(), probe);
+        family.schemes.insert("ocean".into(), "probe".into());
+        assert_eq!(
+            compile(&document.v1, Scheme::Ocean, None)
+                .unwrap()
+                .unwrap()
+                .title_bar_height,
+            48.0
+        );
+        assert_eq!(
+            compile(&document.v1, Scheme::Crimson, None)
+                .unwrap()
+                .unwrap(),
+            house
+        );
     }
 
     #[test]
@@ -1464,6 +1584,7 @@ mod tests {
 
         // The whole document refuses to compile with the stable code.
         let mut document = embedded();
+        document.v1.families.style = Some(family());
         document
             .v1
             .families
@@ -1536,7 +1657,8 @@ mod tests {
 
     /// A design saved before the style axis (its styles still author the
     /// retired `base` token) compiles in every scheme and mode, with the
-    /// same styles as today's design, and takes the style axis.
+    /// same styles apart from deliberate typography and house scroll changes,
+    /// and takes the style axis.
     #[test]
     #[ignore = "slow: nightly"]
     fn slow_nightly_a_design_from_before_the_axes_still_compiles() {
@@ -1560,7 +1682,15 @@ mod tests {
                     else {
                         panic!("{scheme:?}/{mode:?}/{style:?} must compile");
                     };
-                    let DesignCompileResult::Success(new) = crate::compile_design(&today, context)
+                    // The old document keeps its pair grammar. Today the six
+                    // colours use the house form; Plain remains selectable for
+                    // compatibility until the legacy styles are retired.
+                    let mut today_context = context;
+                    if style.is_none() && !scheme.is_chrome_scheme() {
+                        today_context.style = Some(Style::Plain);
+                    }
+                    let DesignCompileResult::Success(new) =
+                        crate::compile_design(&today, today_context)
                     else {
                         panic!("today's design compiles");
                     };
@@ -1575,17 +1705,28 @@ mod tests {
                     }
                     assert_eq!(
                         old.candidate.dictionary().style,
-                        new.candidate
-                            .dictionary()
-                            .style
-                            .map(|resolved| before_font_resize(
+                        new.candidate.dictionary().style.map(|mut resolved| {
+                            if style.is_none() && matches!(scheme, Scheme::Adwaita | Scheme::Mixos)
+                            {
+                                // Compatibility keeps the old scroll defaults;
+                                // only the shipped house style was quieted.
+                                resolved.scroll_bars = ScrollBars::Thin;
+                                resolved.scroll_handle_alpha_rest = 0.6;
+                                resolved.scroll_handle_alpha_hot = 1.0;
+                                resolved.scroll_handle_alpha_active = 0.6;
+                                resolved.scroll_track_alpha_rest = 0.0;
+                                resolved.scroll_track_alpha_hot = 0.4;
+                                resolved.scroll_track_alpha_active = 0.0;
+                            }
+                            before_font_resize(
                                 resolved,
                                 if style.is_none() && scheme == Scheme::Pro {
                                     12.0
                                 } else {
                                     12.5
                                 },
-                            )),
+                            )
+                        }),
                         "{scheme:?}/{mode:?}/{style:?}"
                     );
                 }
@@ -1695,6 +1836,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Programs print "white" (ANSI 7) and "bright white" (15) expecting it
+    /// to read; on a light terminal background those slots must be dark.
+    #[test]
+    fn light_terminal_backgrounds_keep_ansi_whites_legible() {
+        use crate::SrgbColour;
+        use crate::derive::primitives::contrast;
+        let document = embedded();
+        let mut light = 0;
+        for scheme in Scheme::ALL {
+            for mode in Mode::ALL {
+                let context = DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                };
+                let crate::DesignCompileResult::Success(compiled) =
+                    crate::compile_design(&document, context)
+                else {
+                    panic!("{scheme:?}/{mode:?} must compile");
+                };
+                let Some(terminal) = compiled.candidate.dictionary().terminal.clone() else {
+                    continue;
+                };
+                let hex = |text: &str| SrgbColour::from_hex(text).expect("terminal hex");
+                let background = hex(&terminal.background);
+                let white = SrgbColour::from_hex("#ffffff").unwrap();
+                let black = SrgbColour::from_hex("#000000").unwrap();
+                if contrast(background, black) < contrast(background, white) {
+                    continue;
+                }
+                light += 1;
+                for index in [7, 15] {
+                    let ratio = contrast(hex(&terminal.ansi[index]), background);
+                    assert!(
+                        ratio >= 4.5,
+                        "{scheme:?}/{mode:?}: ANSI {index} {} on {}: {ratio:.2}",
+                        terminal.ansi[index],
+                        terminal.background
+                    );
+                }
+            }
+        }
+        assert!(light >= 2, "Breeze and Adwaita light have light terminals");
     }
 
     #[test]

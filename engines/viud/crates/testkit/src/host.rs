@@ -461,6 +461,9 @@ impl WireTrait for TestHost {
         self.withdrawn_x11.remove(&surface.window_id());
     }
     fn apply_pointer(&mut self, _storage_point: Point<f64, Logical>) {}
+    fn apply_agent_pointer(&mut self, point: Point<f64, Logical>) {
+        self.comp.injection.agent_pointer = Some((point.x, point.y));
+    }
     fn surface_point_to_world(
         &self,
         _surface: &WlSurface,

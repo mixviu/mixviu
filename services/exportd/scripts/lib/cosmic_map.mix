@@ -133,7 +133,10 @@ end
 
 -- The keys builder and theme share: geometry, hint and frosted.
 fn _shared($v, $cosmic)
-  $f = $cosmic.theme.frosted
+  -- The removed appearance.frosted.* keys no longer tune the target.
+  -- These are the pre-S6 defaults, including opacity 0.5's alpha map.
+  $f = {strength:"Medium", windows:false, system_interface:false, panel:false, applets:false,
+    alpha_map:[0.90,0.87692,0.85385,0.83076,0.80769,0.78461,0.76154,0.73846,0.71538,0.69231,0.66023,0.64615,0.62308,0.60]}
   return [
     ["spacing", _spacing($cosmic.spacing)],
     ["corner_radii", _radii($cosmic.corner_radii)],

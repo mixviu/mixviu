@@ -21,9 +21,18 @@ listeners belonging to each service. The credential column lists service
 credentials; inherited Bus session descriptors and OS peer identity still
 apply to Bus-only citizens. Outbound network activity is in “Touches the host”.
 
+Agentd's optional `agents.*.env_file` names an absolute `.conf.mix` file
+containing uppercase environment names and string values. It must be a direct
+regular file owned by agentd's uid, mode 0600 or 0400, under direct directories
+owned by that uid or root and not writable by group or others. Each spawn
+merges it over `env`. Every value is exported unchanged; only values of at
+least 8 characters are scrubbed from payload text and stderr before logging
+or publication. Shorter flags and model names are not scrubbed. Routing ids,
+map keys and private resume state (agent ids and directories) remain intact.
+
 | Service: purpose; registered Bus name(s) | Listens on | Needs root / capabilities | Reads credentials or secrets | Touches the host | Laptop |
 | --- | --- | --- | --- | --- | --- |
-| **agentd**: launches and manages agent sessions; `agent` | none (Bus-only) | No for user-owned workspaces; child commands inherit user authority | `MIX_AGENTD_CONF`: `agents.*.env` and `argv`; child credential files **unknown**, depend on configured agent | Local files, child processes, and whatever network/tools the agent uses | **with care**: disposable workspace, inspect agent argv, environment and permission mode |
+| **agentd**: launches and manages agent sessions; `agent` | none (Bus-only) | No for user-owned workspaces; child commands inherit user authority | `MIX_AGENTD_CONF`: `agents.*.env`, `env_file` and `argv`; child credential files **unknown**, depend on configured agent | Local files, child processes, and whatever network/tools the agent uses | **with care**: disposable workspace, inspect agent argv, environment and permission mode |
 | **av**: offline audio/video executor; no Bus registration | none (CLI) | No; reads inputs and writes chosen output | none | local only; potentially heavy CPU/RAM/disk use | **safe**: small inputs and explicit resource budget |
 | **blobd**: content-addressed blob store; `blobd`, or `blobd-<name>` | none by default; optional TCP byte lane via `lane_bind` (no default port; requires node mesh address) | No root; needs writable store and membership of configured `cas_group` (default `blob`) | none specific to store configuration | Local store; other machines through fetch/optional lane | **with care**: scratch root, group permissions, leave `lane_bind` unset |
 | **clipd**: clipboard store/Wayland bridge; `clipd` | none (Bus-only) | No; Wayland mode needs session access | No credential file; clipboard payloads may themselves be secrets | In-memory selections/history in store mode; Wayland clipboard/primary selection via wl-clipboard in bridge mode; blobd payload storage/fetches in either mode | **with care**: `MIX_CLIPD_MODE=store`, private Bus and blob store; real clipboard may contain secrets |

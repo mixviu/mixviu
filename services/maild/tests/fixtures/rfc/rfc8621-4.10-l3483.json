@@ -1,0 +1,32 @@
+[
+  [
+    "Email/changes",
+    {
+      "accountId": "ue150411c",
+      "maxChanges": 50,
+      "sinceState": "780605"
+    },
+    "3"
+  ],
+  [
+    "Email/queryChanges",
+    {
+      "accountId": "ue150411c",
+      "calculateTotal": true,
+      "collapseThreads": true,
+      "filter": {
+        "inMailbox": "fb666a55"
+      },
+      "maxChanges": 25,
+      "sinceQueryState": "09aa9a075588-780599:0",
+      "sort": [
+        {
+          "isAscending": false,
+          "property": "receivedAt"
+        }
+      ],
+      "upToId": "Mc2781d5e856a908d8a35a564"
+    },
+    "11"
+  ]
+]

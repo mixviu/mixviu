@@ -22,6 +22,10 @@
 //! from `chrome`, container background from `card`, the scheme's hue
 //! ([`accent_seed`]), text tint from `text`, control tint from `field`.
 
+//! The rules above describe historical compilation. The live desktop's six
+//! families now feed this same derivation through [`crate::desktop_tint`].
+//! Retiring the four user keys does not retire this colour plumbing.
+
 #[cfg(test)]
 mod tests;
 
@@ -401,7 +405,7 @@ pub fn derived_theme(context: &DesignContext) -> DerivedTheme {
 
 /// `colour` as an authored OKLCH primitive. Every 8-bit sRGB value
 /// round-trips through it.
-fn oklch(colour: SrgbColour) -> OklchSource {
+pub(crate) fn oklch(colour: SrgbColour) -> OklchSource {
     let (l, c, h) = crate::colour_model::derivation::linear_srgb_to_oklch(colour.to_linear());
     OklchSource {
         color_space: ColourSpace::Oklch,

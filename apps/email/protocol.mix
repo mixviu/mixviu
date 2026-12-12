@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- JMAP wire policy, derived from gold 8779f3328. No UI or storage access.
 $legacy=require("mail.mix");$accounts=require("accounts.mix");$arguments=require("arguments.mix")
@@ -10,6 +11,38 @@ fn session($s)
 end
 fn ambiguous()
   return ($email_protocol_transport ?? {}).ambiguous ?? true
+end
+fn redact($text,$e,$s)
+  $text=re_replace(to_string($text),"(?i)(Basic|Bearer)[ \\t]+[A-Za-z0-9+/=_~.%-]+","[credential]")
+  $raw=$s.raw ?? $s
+  for $secret in [$s.token,session($s).token]
+    if type($secret)=="string" and $secret!="" then $text=replace($text,$secret,"[credential]") end
+  end
+  for $url in [$raw.apiUrl,$raw.downloadUrl,$raw.uploadUrl,$raw.eventSourceUrl,$s.api,rtrim($e.url ?? "","/").."/.well-known/jmap",$e.url]
+    if type($url)=="string" and $url!="" then $text=replace($text,$url,"[url]") end
+  end
+  for $account in [$e.address,$e.email,$e.user,$e.username]
+    if type($account)=="string" and $account!="" then $text=replace($text,$account,"[account]") end
+  end
+  return substr($text,0,300)
+end
+fn object_limit($s,$key)
+  $core=(($s.raw ?? $s).capabilities ?? {})["urn:ietf:params:jmap:core"] ?? {}
+  $n=$core[$key]
+  if type($n)!="number" then return 500 end
+  return if $n>0 and floor($n)==$n then $n else 500 end
+end
+fn pointer($id)
+  return replace(replace($id,"~","~0"),"/","~1")
+end
+-- All slice reads honour maxObjectsInGet, which may be smaller than set.
+fn slice_get($e,$s,$ids,$properties)
+  $out={list:[],notFound:[]};$at=0;$limit=object_limit($s,"maxObjectsInGet")
+  while $at<len($ids)
+    $r=call($e,$s,"Email/get",{ids:slice($ids,$at,$at+$limit),properties:$properties});$at=$at+$limit
+    $out.list=concat($out.list,$r.list ?? []);$out.notFound=concat($out.notFound,$r.notFound ?? [])
+  end
+  return $out
 end
 fn origin($url)
   $u=url_parse($url)
@@ -81,7 +114,7 @@ fn call($e,$s,$method,$args)
   if type($reply.methodResponses)!="list" or len($reply.methodResponses)!=1 then raise("SERVER","Invalid JMAP response count") end
   $v=$reply.methodResponses[0]
   if len($v)!=3 or $v[2]!="c0" or type($v[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(if $v[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,"JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? "")) end
+  if $v[0]=="error" then $email_protocol_transport.ambiguous=false;raise(if $v[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,redact("JMAP "..to_string($v[1].type)..": "..to_string($v[1].description ?? ""),$e,$s)) end
   if $v[0]!=$method then raise("SERVER","JMAP method did not match request") end
   return $v[1]
 end
@@ -96,7 +129,7 @@ fn chained($e,$s,$kind,$query)
   for $i=0 to 1
     $reply=$response[$i]
     if len($reply)!=3 or $reply[2]!=$calls[$i][2] or type($reply[1])!="map" then raise("SERVER","Invalid JMAP response identity") end
-    if $reply[0]=="error" then raise(if $reply[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,"JMAP "..to_string($reply[1].type)) end
+    if $reply[0]=="error" then raise(if $reply[1].type=="notFound" then "NOT_FOUND" else "SERVER" end,redact("JMAP "..to_string($reply[1].type),$e,$s)) end
     if $reply[0]!=$calls[$i][0] then raise("SERVER","JMAP method did not match request") end
   end
   return {query:$response[0][1],get:$response[1][1]}
@@ -104,14 +137,25 @@ end
 fn boxes($raw)
   return jq($raw,'map({id,name,parentId:(.parentId // null),role:(.role // null),sortOrder:(.sortOrder // 0),totalEmails:(.totalEmails // 0),unreadEmails:(.unreadEmails // 0)})')
 end
+-- RFC 6570 level 1: expand once, preserving only unreserved value bytes.
+fn expand_url($template,$variables)
+  $out="";$at=0
+  for $slot in re_find($template,"\\{[^{}]*\\}")
+    $name=substr($slot.match,1,len($slot.match)-2)
+    if not contains(keys($variables),$name) then raise("SERVER","Unknown JMAP URL template variable: "..$name) end
+    if type($variables[$name])!="string" then raise("SERVER","Invalid JMAP URL template value: "..$name) end
+    $out=$out..substr($template,$at,$slot.start-$at)..url_encode($variables[$name]);$at=$slot.end
+  end
+  return $out..substr($template,$at)
+end
 fn emails($raw)
-  return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),messageId:(.messageId // null),date:(.date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
+  return jq($raw,'def address: if type=="string" then {name:null,email:.} else {name:(.name // null),email} end; def addresses: if .==null then null elif type=="array" then map(address) else [address] end; map({id,subject:(.subject // null),from:(.from|addresses),to:(.to|addresses),cc:(.cc|addresses),bcc:(.bcc|addresses),replyTo:(.replyTo|addresses),messageId:(.messageId // null),date:(.sentAt // .date // null),receivedAt:(.receivedAt // null),hasAttachment:(if has("hasAttachment") then .hasAttachment else null end),keywords:(.keywords // null),bodyValues:(.bodyValues // null),textBody:(if .textBody==null then null else [.textBody[]|{partId:.partId,type:(.type // null)}] end),htmlBody:(if .htmlBody==null then null else [.htmlBody[]|{partId:.partId,type:(.type // null)}] end),attachments:(if .attachments==null then null else [.attachments[]|{partId:(.partId // null),blobId:(.blobId // null),size:(.size // 0),name:(.name // null),type:(.type // null),disposition:(.disposition // null),cid:(.cid // null),undecodable:(.undecodable // false)}] end)})')
 end
 fn list($e,$s,$a)
   $filter={}
   if $a.mailbox!=nil then $filter.inMailbox=$a.mailbox end
   if $a.query!=nil and $a.query!="" then $filter.text=$a.query end
-  $offset=$arguments.number($a,"offset") ?? 0;$limit=min(500,max(1,$arguments.number($a,"limit") ?? 100))
+  $offset=$arguments.number($a,"offset") ?? 0;$limit=min(object_limit($s,"maxObjectsInGet"),max(1,$arguments.number($a,"limit") ?? 100))
   $q=call($e,$s,"Email/query",{filter:$filter,sort:[{property:$a.sort ?? "receivedAt",isAscending:$a.ascending ?? false}],position:$offset,limit:$limit,calculateTotal:true})
   if type($q.ids)!="list" or len($q.ids)>$limit or len(unique($q.ids))!=len($q.ids) then raise("SERVER","Invalid query identities") end
   if len($q.ids)==0 then return {emails:[],total:$q.total ?? 0,offset:$offset} end
@@ -154,28 +198,65 @@ fn batch($e,$s,$command,$a)
       if len($found)==0 then raise("SERVER","no mailbox has the "..$role.." role") end
       $destination=$found[0].id
     end
-    if type($destination)!="string" then raise("INVALID_ARGUMENT","A mailbox id is required") end
-    $membership={};$membership[$destination]=true;$patch.mailboxIds=$membership
+    if type($destination)!="string" or $destination=="" then raise("INVALID_ARGUMENT","A mailbox id is required") end
+    $from=$arguments.text($a,"from")
+    if $from!=nil then $patch["mailboxIds/"..pointer($from)]=nil end
+    $patch["mailboxIds/"..pointer($destination)]=true
   end
-  $at=0
+  $ids=unique($ids);$at=0;$limit=object_limit($s,"maxObjectsInSet")
+  -- JMAP Email ids are immutable (RFC 8621 §4.1.1); moves need no id remapping.
   while $at<len($ids)
-    $part=slice($ids,$at,$at+500);$at=$at+500
+    $part=slice($ids,$at,$at+$limit);$at=$at+$limit
+    if not $destroy and $command!="email.mark" and $from==$destination then
+      $done=concat($done,$part);continue
+    end
     $args=if $destroy then {destroy:$part} else {update:{}} end
-    if not $destroy then for $id in $part $args.update[$id]=$patch end end
     try
+      if not $destroy then
+        $members={}
+        if $command!="email.mark" and $from==nil then
+          $current=slice_get($e,$s,$part,["mailboxIds"])
+          for $m in $current.list $members[$m.id]=$m.mailboxIds ?? {} end
+        end
+        for $id in $part
+          $one=$patch
+          if $command!="email.mark" and $from==nil then
+            if not contains(keys($members),$id) then push($failed,{id:$id,reason:"notFound"});continue end
+            for $box in keys($members[$id])
+              if $box!=$destination then $one["mailboxIds/"..pointer($box)]=nil end
+            end
+          end
+          $args.update[$id]=$one
+        end
+        $part=filter($part,fn($id)=contains(keys($args.update),$id))
+        if len($part)==0 then continue end
+      end
       $r=call($e,$s,"Email/set",$args)
+      $unknown=[]
       for $id in $part
         $error=if $destroy then ($r.notDestroyed ?? {})[$id] else ($r.notUpdated ?? {})[$id] end
         $confirmed=if $destroy then contains($r.destroyed ?? [],$id) else contains(keys($r.updated ?? {}),$id) end
-        if $error!=nil then push($failed,{id:$id,reason:to_string($error.type)..(if $error.description!=nil then ": "..$error.description else "" end)})
-        elif not $confirmed then push($failed,{id:$id,reason:"serverFail: server did not confirm "..json_encode($id).." as "..(if $destroy then "destroyed" else "updated" end)})
+        if $error!=nil then push($failed,{id:$id,reason:redact(to_string($error.type)..(if $error.description!=nil then ": "..$error.description else "" end),$e,$s)})
+        elif not $confirmed then push($unknown,$id)
         else push($done,$id) end
       end
+      if len($unknown)>0 then
+        try
+          $checked=slice_get($e,$s,$unknown,["id"])
+          for $id in $unknown
+            if contains($checked.notFound,$id) then
+              if $destroy then push($done,$id) else push($failed,{id:$id,reason:"notFound"}) end
+            else push($failed,{id:$id,reason:"unconfirmed: the server did not answer for this change"}) end
+          end
+        catch $message
+          for $id in $unknown push($failed,{id:$id,reason:redact($message,$e,$s)}) end
+        end
+      end
     catch $message
-      for $id in $part push($failed,{id:$id,reason:$message}) end
+      for $id in $part push($failed,{id:$id,reason:redact($message,$e,$s)}) end
     end
   end
-  if len($done)==0 and len($failed)>0 then raise(if all($failed,fn($f)=starts_with($f.reason,"notFound")) then "NOT_FOUND" else "SERVER" end,join(map($failed,fn($f)=$f.id.." ("..$f.reason..")"),", ")) end
+  if len($done)==0 and len($failed)>0 then raise(if all($failed,fn($f)=starts_with($f.reason,"notFound")) then "NOT_FOUND" else "SERVER" end,redact(join(map($failed,fn($f)=$f.id.." ("..$f.reason..")"),", "),$e,$s)) end
   $answer={ids:$ids,done:$done,failed:$failed,partial:len($done)>0 and len($failed)>0}
   if $command=="email.move" or $command=="email.junk" then $answer.mailbox=$destination end
   if $command=="email.delete" then $answer.destroyed=$destroy end
@@ -193,7 +274,7 @@ fn mailbox_write($e,$s,$command,$a)
   else $args.destroy=[$a.id] end
   $r=call($e,$s,"Mailbox/set",$args)
   $error=if $command=="email.mailbox.rename" then ($r.notUpdated ?? {})[$a.id] else ($r.notDestroyed ?? {})[$a.id] end
-  if $error!=nil then raise(if $error.type=="notFound" then "NOT_FOUND" else "SERVER" end,to_string($error.type)..": "..to_string($error.description ?? "")) end
+  if $error!=nil then raise(if $error.type=="notFound" then "NOT_FOUND" else "SERVER" end,redact(to_string($error.type)..": "..to_string($error.description ?? ""),$e,$s)) end
   if $command=="email.mailbox.rename" and not contains(keys($r.updated ?? {}),$a.id) then raise("SERVER","Mailbox rename was not confirmed") end
   if $command=="email.mailbox.delete" and not contains($r.destroyed ?? [],$a.id) then raise("SERVER","Mailbox delete was not confirmed") end
   return {id:$a.id}

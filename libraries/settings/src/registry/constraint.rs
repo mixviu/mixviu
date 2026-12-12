@@ -35,12 +35,6 @@ pub const CONSTRAINTS: &[Constraint] = &[
         write_only: false,
     },
     Constraint {
-        id: "C1",
-        text: "appearance.frosted.* flags are meaningful only with appearance.frosted.thickness",
-        check: None,
-        write_only: false,
-    },
-    Constraint {
         id: "C2",
         text: "window.focus_delay_ms is ignored unless window.focus_follows_cursor",
         check: None,

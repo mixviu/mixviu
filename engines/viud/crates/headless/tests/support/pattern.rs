@@ -70,6 +70,13 @@ pub const COLOURS: [u32; 4] = [0xffd02030, 0xff20d040, 0xff3040d0, 0xffe0d020];
 #[derive(Default)]
 pub struct State {
     pub scale_probe: bool,
+    seats: Vec<(WlSeat, String)>,
+    pub dnd_offer: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+    pub dnd_enters: Vec<String>,
+    pub dnd_drops: usize,
+    pub dnd_cancelled: usize,
+    pub dnd_finished: usize,
+    pub dnd_performed: usize,
     commit_id: u64,
     buffer_info: (i32, i32, u32),
     pub scale120: u32,
@@ -147,12 +154,94 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn drag_device(
+        &mut self,
+        name: &str,
+    ) -> wayland_client::protocol::wl_data_device::WlDataDevice {
+        use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let seat = &self
+            .state
+            .seats
+            .iter()
+            .find(|(_, n)| n == name)
+            .expect("seat advertised")
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let device = manager.get_data_device(seat, &qh, name.to_owned());
+        self.conn.flush().unwrap();
+        device
+    }
+
+    pub fn start_drag(
+        &mut self,
+        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) -> WlSurface {
+        use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let source = manager.create_data_source(&qh, ());
+        source.offer("text/plain;charset=utf-8".into());
+        source.set_actions(DndAction::Copy);
+        let serial = self.state.last_press.as_ref().expect("implicit press").0;
+        let icon = self.compositor.create_surface(&qh, ());
+        let pixels = buffer(&self.shm, &qh, 32, 32, |_, _| 0xffed12ab);
+        device.start_drag(Some(&source), &self.surface, Some(&icon), serial);
+        icon.attach(Some(&pixels), 0, 0);
+        icon.damage_buffer(0, 0, 32, 32);
+        icon.commit();
+        self.conn.flush().unwrap();
+        icon
+    }
+
+    pub fn receive_drag(&mut self) -> std::io::PipeReader {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (read, write) = std::io::pipe().unwrap();
+        unsafe {
+            let flags = libc::fcntl(read.as_raw_fd(), libc::F_GETFL);
+            assert_ne!(
+                libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                -1
+            );
+        }
+        self.state
+            .dnd_offer
+            .as_ref()
+            .unwrap()
+            .receive("text/plain;charset=utf-8".into(), write.as_fd());
+        self.conn.flush().unwrap();
+        read
+    }
+
+    pub fn finish_drag(&mut self) {
+        self.state.dnd_offer.as_ref().unwrap().finish();
+        self.conn.flush().unwrap();
+    }
+
     pub fn minimize(&mut self) {
         self._top.set_minimized();
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
     pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        self.confine_region(1280, 680)
+    }
+
+    pub fn confine_region(&mut self, width: i32, height: i32) -> ZwpConfinedPointerV1 {
         let name = self
             .state
             .globals
@@ -163,7 +252,7 @@ impl Pattern {
         let qh = self.queue.handle();
         let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
         let region = self.compositor.create_region(&qh, ());
-        region.add(0, 0, 1280, 680);
+        region.add(0, 0, width, height);
         let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
         let confined = manager.confine_pointer(
             &self.surface,
@@ -972,6 +1061,9 @@ impl Dispatch<WlSeat, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let wl_seat::Event::Name { name } = &event {
+            state.seats.push((seat.clone(), name.clone()));
+        }
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
@@ -1060,7 +1152,59 @@ delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device::WlDataDevice);
+impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, String> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        event: wayland_client::protocol::wl_data_device::Event,
+        seat: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
+        match event {
+            Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
+                offer.accept(serial, Some("text/plain;charset=utf-8".into()));
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+                state.dnd_offer = Some(offer);
+                state.dnd_enters.push(seat.clone());
+            }
+            Event::Drop => state.dnd_drops += 1,
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(State, wayland_client::protocol::wl_data_device::WlDataDevice, [
+        wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE => (wayland_client::protocol::wl_data_offer::WlDataOffer, ()),
+    ]);
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_offer::WlDataOffer);
+impl Dispatch<wayland_client::protocol::wl_data_source::WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        event: wayland_client::protocol::wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use std::io::Write;
+        use wayland_client::protocol::wl_data_source::Event;
+        match event {
+            Event::Send { fd, .. } => std::fs::File::from(fd)
+                .write_all(b"agent drag payload")
+                .unwrap(),
+            Event::Cancelled => state.dnd_cancelled += 1,
+            Event::DndFinished => state.dnd_finished += 1,
+            Event::DndDropPerformed => state.dnd_performed += 1,
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1);
 impl
     Dispatch<

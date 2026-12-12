@@ -228,10 +228,10 @@ fn mapped_window(registry: &mut Registry<u32>) -> (u64, u64) {
     (id.0, generation)
 }
 
-/// agent_seat.rs `service_agent_targeted_input`: raise is refused, the lock
-/// next, releases skip the target, then the fence, grabs and chrome.
+/// Targeted agent input: lock, releases, fence, grabs and chrome. Raising
+/// uses the admitted window's stacking policy, independently of seat focus.
 #[test]
-fn targeted_agent_input_is_fenced_and_never_raises() {
+fn targeted_agent_input_is_fenced_with_or_without_raising() {
     let mut registry = Registry::<u32>::new();
     let (id, generation) = mapped_window(&mut registry);
     let open = AgentTargetedFacts {
@@ -243,8 +243,11 @@ fn targeted_agent_input_is_fenced_and_never_raises() {
         agent_targeted_preflight(&registry, id, generation, raise, op, facts)
     };
     assert_eq!(
-        error(plan(&key(PressAction::Both), true, &open).unwrap_err())["error"],
-        "invalid_argument"
+        plan(&key(PressAction::Both), true, &open).unwrap(),
+        AgentTargetedPlan::Deliver {
+            focus_keyboard: true,
+            move_pointer: false
+        }
     );
     let locked = AgentTargetedFacts {
         session_lock: true,

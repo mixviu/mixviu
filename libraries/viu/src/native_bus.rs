@@ -224,6 +224,9 @@ pub struct RequestPolicy {
     pub owner_help: bool,
     pub timeout: Duration,
     pub transport: Policy,
+    /// `{command, body}` calls this instance makes to its own service once,
+    /// after its first registration (the launch plan's open command).
+    pub startup_calls: Vec<Value>,
 }
 impl Default for RequestPolicy {
     fn default() -> Self {
@@ -232,6 +235,7 @@ impl Default for RequestPolicy {
             owner_help: false,
             timeout: Duration::from_secs(180),
             transport: Policy::default(),
+            startup_calls: Vec::new(),
         }
     }
 }
@@ -321,6 +325,7 @@ impl Endpoint {
             help,
             owner_help,
             timeout,
+            startup_calls,
             ..
         } = policy.clone();
         let (tx, requests) = mpsc::sync_channel(32);
@@ -369,6 +374,21 @@ impl Endpoint {
                 let post=|notice:Notice|{if notice_tx.try_send(notice).is_err(){dropped.fetch_add(1,Ordering::Relaxed);}wake();};
                 post(Notice{command:"bus.connected".into(),args:json!({"service":registered}),headers:BTreeMap::new()});
                 let mut responses=tokio::task::JoinSet::new();
+                if !startup_calls.is_empty(){
+                    // Through the broker like any caller, so the behaviour
+                    // handles (and replies to) it as an ordinary request.
+                    let native=native.clone();let service=registered.clone();let calls=startup_calls.clone();
+                    responses.spawn(async move{
+                        for call in calls{
+                            let Some(command)=call["command"].as_str()else{continue;};
+                            match native.call_with_headers_raw_within(&service,command,&BTreeMap::new(),&call["body"].to_string(),timeout).await{
+                                Ok((0,_,_))=>{}
+                                Ok((rc,body,error))=>eprintln!("viu startup {command}: rc {rc} {}",error.unwrap_or(body)),
+                                Err(e)=>eprintln!("viu startup {command}: {e}"),
+                            }
+                        }
+                    });
+                }
                 let mut publishing:Option<HintFuture>=None;
                 loop{
                     let event=tokio::select!{

@@ -163,7 +163,29 @@ pub fn resolve_interpreted(
     values: &Values,
     embedded_source: &str,
 ) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
-    let look = Look::of(values);
+    let mut look = Look::of(values);
+    // Interpretation revision 1 sealed the house form as Adwaita. S8a's
+    // live Look uses the MixViu form, but changing either this selection
+    // (including authored style modifiers) or its Effective wire spelling
+    // would invalidate existing stores. Keep the revision-1 interpretation;
+    // followers and palette() still compile the current form from Look.
+    look.appearance.style = Some("adwaita".into());
+    resolve_look(look, embedded_source)
+}
+
+/// Authenticated historical records only: preserve retired inputs for seal verification.
+#[doc(hidden)]
+pub fn resolve_historical(
+    values: &Values,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
+    resolve_look(Look::historical(values), embedded_source)
+}
+
+fn resolve_look(
+    look: Look,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     let appearance = &look.appearance;
     let (mode, mode_from) = effective_mode(&appearance.mode, &look.state).map_err(|e| vec![e])?;
 
@@ -278,8 +300,9 @@ pub fn resolve_interpreted(
 /// `settings.palette` (§5.2, ruling 1): the desktop context's look in both
 /// modes, or in `mode` alone, from `values` with the profile's pinned
 /// `embedded_source`, through `design::palette`. The geometry is the look's;
-/// the frosted inputs are `appearance.frosted.*` (the thickness is the blur
-/// step).
+/// frosted inputs are the fixed legacy defaults (thickness is the blur step).
+/// Built-in families supply the live tint; pinned custom sources keep their
+/// authored compilation.
 pub fn palette(
     values: &Values,
     embedded_source: &str,
@@ -313,15 +336,19 @@ pub fn palette(
             app: None,
         })
         .map_err(|e| vec![e])?;
-        let mut palette = design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
-            .map_err(|diagnostics| {
-                diagnostics
-                    .into_iter()
-                    .map(|d| {
-                        Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
-                    })
-                    .collect::<Vec<_>>()
-            })?;
+        let palette = if appearance.source.is_none() {
+            design::palette::desktop_palette(&doc, &context, &look.geometry(), &frosted)
+        } else {
+            design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
+        };
+        let mut palette = palette.map_err(|diagnostics| {
+            diagnostics
+                .into_iter()
+                .map(|d| {
+                    Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
+                })
+                .collect::<Vec<_>>()
+        })?;
         // The session's font choices over the design's, as the toolkit
         // draws them.
         palette.fonts = palette.fonts.with_choices(
@@ -337,5 +364,7 @@ pub fn palette(
     Ok(out)
 }
 
+#[cfg(test)]
+mod historical_tests;
 #[cfg(test)]
 mod tests;

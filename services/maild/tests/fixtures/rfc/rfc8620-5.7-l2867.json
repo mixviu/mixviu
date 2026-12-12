@@ -1,0 +1,39 @@
+[
+  [
+    "Todo/query",
+    {
+      "accountId": "x",
+      "filter": {
+        "conditions": [
+          {
+            "hasKeyword": "music"
+          },
+          {
+            "hasKeyword": "video"
+          }
+        ],
+        "operator": "OR"
+      },
+      "limit": 10,
+      "position": 0,
+      "sort": [
+        {
+          "property": "title"
+        }
+      ]
+    },
+    "0"
+  ],
+  [
+    "Todo/get",
+    {
+      "#ids": {
+        "name": "Todo/query",
+        "path": "/ids",
+        "resultOf": "0"
+      },
+      "accountId": "x"
+    },
+    "1"
+  ]
+]

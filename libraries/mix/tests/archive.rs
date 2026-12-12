@@ -1287,7 +1287,10 @@ async fn rollback_removes_directories_after_restrictive_metadata() {
 }
 
 #[tokio::test]
-async fn zstd_initialisation_failures_have_the_stream_corrupt_code() {
+async fn zstd_header_failures_have_the_stream_corrupt_code() {
+    // Since structured-zstd 0.4 the header is read by the first read, not at
+    // construction, so the message no longer says "zstd init"; the code and
+    // the refusal of empty, truncated and non-zstd input are unchanged.
     let d = tmpdir("zstd-init");
     let empty = d.join("empty.zst");
     fs::write(&empty, []).unwrap();
@@ -1299,7 +1302,6 @@ async fn zstd_initialisation_failures_have_the_stream_corrupt_code() {
     {
         let (code, msg) = run_err_code(&format!("tar_list(\"{}\")", path.display())).await;
         assert_eq!(code, "ARCHIVE_STREAM_CORRUPT", "{msg}");
-        assert!(msg.contains("zstd init"), "{msg}");
         let dest = d.join(format!("dest-{i}"));
         let (code, msg) = run_err_code(&format!(
             "tar_unpack(\"{}\", \"{}\")",

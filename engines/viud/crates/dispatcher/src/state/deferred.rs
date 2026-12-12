@@ -92,6 +92,7 @@ pub enum Deferred {
     /// A pointer-constraint restoration token: warp the pointer back to `at` once the
     /// constraint it belongs to is no longer holding it.
     PointerRestore {
+        seat: surfaces::SeatKind,
         surface: WlSurface,
         at: Point<f64, Logical>,
     },

@@ -26,6 +26,314 @@ use world::comp::injection::BackendInput;
 
 const SERVICE: &str = "comp-headless";
 
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
+    let bus = Bus::start("agent-extents");
+    let mut process = process::spawn_agent_extents("agent-extents", &bus.url);
+    for command in [b'A', b'T'] {
+        let control = process.control.as_ref().unwrap();
+        control.send(&[command]).unwrap();
+        let mut ack = [0];
+        control.recv(&mut ack).unwrap();
+        assert_eq!(ack, [command]);
+    }
+    let mut probe = Probe::start(&mut process, "headless-agent-extents");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-extents");
+    let stream =
+        std::os::unix::net::UnixStream::connect(process.root.join("wayland-headless-test"))
+            .unwrap();
+    let mut confined_app =
+        pattern::Pattern::sized(stream, "headless-agent-confinement", (180, 140), false);
+    confined_app.wait_callback(0);
+    let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+    let mut confined_row = windows["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["app_id"] == "headless-agent-confinement")
+        .unwrap()
+        .clone();
+    let mut place = target(&confined_row);
+    place
+        .as_object_mut()
+        .unwrap()
+        .extend(json!({"x":100,"y":100}).as_object().unwrap().clone());
+    bus.call(SERVICE, "comp.window.place", place);
+    let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+    confined_row = windows["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["app_id"] == "headless-agent-confinement")
+        .unwrap()
+        .clone();
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"human","window":target(&row),"x":40,"y":50}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"press"}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"human","window":target(&row),"key":"a","action":"press"}),
+    );
+    probe.wait_for("PROBE seat \"seat0\" key 30 1");
+    thread::sleep(Duration::from_millis(510));
+    let human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    // Right: first zone of output0 -> output1 -> second zone of output0.
+    // Left from that duplicate must return to output1, not clamp at zone1.
+    for (index, (from, x, dx, to, expected_x)) in [
+        ("headless-0", 1279, 20, "headless-1", 1),
+        ("headless-1", 1279, 20, "headless-0", 1),
+        ("headless-0", 0, -20, "headless-1", 1279),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        bus.call(
+            SERVICE,
+            "comp.input.pointer.move",
+            json!({"seat":"agent","output":from,"x":x,"y":360}),
+        );
+        bus.call(
+            SERVICE,
+            "comp.input.pointer.move",
+            json!({"seat":"agent","dx":dx,"dy":0}),
+        );
+        let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+        assert_eq!(seats["agent"]["pointer"]["output"], to);
+        assert_eq!(seats["agent"]["pointer"]["x"], expected_x);
+        assert_eq!(seats["human"], human);
+        if index == 1 {
+            // A client confines a move while this seat occupies output0's
+            // second zone. Ending confinement must retain that zone; the next
+            // left crossing must not start from output0's first zone instead.
+            bus.call(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","window":target(&confined_row),"x":60,"y":60}),
+            );
+            bus.call(
+                SERVICE,
+                "comp.input.key",
+                json!({"seat":"agent","window":target(&confined_row),"key":"b"}),
+            );
+            for _ in 0..20 {
+                confined_app.pump();
+                thread::sleep(Duration::from_millis(5));
+            }
+            let confinement = confined_app.confine_region(100, 100);
+            assert!(confined_app.state.confined);
+            let moved = bus.call(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","dx":500,"dy":0}),
+            );
+            let pointer = &moved["pointer"];
+            assert!(pointer["x"].as_f64().unwrap() < confined_row["x"].as_f64().unwrap() + 180.0);
+            confinement.destroy();
+            for _ in 0..20 {
+                confined_app.pump();
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+    // No neighbour above either zone: both absolute and relative agent input
+    // stay on the output, without an invisible off-output cursor or camera pan.
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-1","x":500,"y":0}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"agent","dx":0,"dy":-100}),
+    );
+    let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["pointer"]["y"], 0);
+    assert_eq!(seats["human"], human);
+    let agent = seats["agent"].clone();
+    // The human's first crossing still starts at its own first zone. Agent
+    // crossings must never have written the human CURSOR_PLACEMENT token.
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"human","dx":2000,"dy":0}),
+    );
+    let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"]["output"], "headless-1");
+    assert_eq!(seats["agent"], agent);
+    // The held human key/button survive all agent extent events.
+    assert!(!probe.text().contains("PROBE seat \"seat0\" key 30 0"));
+    assert!(!probe.text().contains("PROBE seat \"seat0\" button 272 0"));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({"seat":"agent"}));
+    let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(seats["agent"]["pointer"].is_null());
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human() {
+    use std::io::{ErrorKind, Read};
+    use std::os::unix::net::UnixStream;
+    let bus = Bus::start("agent-drag");
+    let process = process::spawn_agent_transitions("agent-drag", &bus.url);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.ready(SERVICE);
+    let connect = || UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
+    let mut source = pattern::Pattern::sized(connect(), "agent-drag-source", (180, 140), false);
+    source.wait_callback(0);
+    let mut target_client =
+        pattern::Pattern::sized(connect(), "agent-drag-target", (180, 140), false);
+    target_client.wait_callback(0);
+    let rows = bus.call(SERVICE, "comp.windows.list", json!({}));
+    assert_eq!(rows["windows"].as_array().unwrap().len(), 2);
+    let row = |app: &str| {
+        rows["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["app_id"] == app)
+            .unwrap()
+            .clone()
+    };
+    let a = row("agent-drag-source");
+    let b = row("agent-drag-target");
+    assert_eq!(a["agent_seat"], true);
+    assert_eq!(b["agent_seat"], true);
+    for (row, x) in [(&a, 100), (&b, 500)] {
+        let mut args = target(row);
+        args.as_object_mut()
+            .unwrap()
+            .extend(json!({"x":x,"y":100}).as_object().unwrap().clone());
+        bus.call(SERVICE, "comp.window.place", args);
+    }
+    let source_device = source.drag_device("agent");
+    let _target_agent_device = target_client.drag_device("agent");
+    let _target_human_device = target_client.drag_device("seat0");
+    let pump = |source: &mut pattern::Pattern, target: &mut pattern::Pattern| {
+        for _ in 0..20 {
+            source.pump();
+            target.pump();
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    pump(&mut source, &mut target_client);
+    let mut human =
+        bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    for end in ["drop", "stop", "off"] {
+        bus.call(
+            SERVICE,
+            "comp.input.pointer.move",
+            json!({"seat":"agent","window":target(&a),"x":60,"y":60}),
+        );
+        bus.call(
+            SERVICE,
+            "comp.input.pointer.button",
+            json!({"seat":"agent","button":"left","action":"press"}),
+        );
+        pump(&mut source, &mut target_client);
+        let _icon = source.start_drag(&source_device);
+        pump(&mut source, &mut target_client);
+        bus.call(
+            SERVICE,
+            "comp.input.pointer.move",
+            json!({"seat":"agent","window":target(&b),"x":60,"y":60}),
+        );
+        pump(&mut source, &mut target_client);
+        assert_eq!(
+            target_client.state.dnd_enters.last().map(String::as_str),
+            Some("agent")
+        );
+        assert!(
+            target_client
+                .state
+                .dnd_enters
+                .iter()
+                .all(|seat| seat == "agent")
+        );
+        let performed = source.state.dnd_performed;
+        let drops = target_client.state.dnd_drops;
+        if end == "drop" {
+            let mut read = target_client.receive_drag();
+            let mut bytes = Vec::new();
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                source.pump();
+                target_client.pump();
+                match read.read_to_end(&mut bytes) {
+                    Ok(_) => break,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e) => panic!("drag receive: {e}"),
+                }
+                assert!(Instant::now() < until, "drag transfer timed out");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(bytes, b"agent drag payload");
+            bus.call(
+                SERVICE,
+                "comp.input.pointer.button",
+                json!({"seat":"agent","button":"left","action":"release"}),
+            );
+            pump(&mut source, &mut target_client);
+            assert_eq!(target_client.state.dnd_drops, drops + 1);
+            target_client.finish_drag();
+            pump(&mut source, &mut target_client);
+            assert_eq!(source.state.dnd_finished, 1);
+            assert_eq!(source.state.dnd_performed, performed + 1);
+        } else {
+            let cancelled = source.state.dnd_cancelled;
+            if end == "stop" {
+                bus.call(
+                    SERVICE,
+                    "comp.input.key",
+                    json!({"seat":"human","key":"Escape","modifiers":["ctrl","super"]}),
+                );
+            } else {
+                bus.call(SERVICE, "comp.input.pointer.off", json!({"seat":"agent"}));
+            }
+            pump(&mut source, &mut target_client);
+            assert_eq!(source.state.dnd_cancelled, cancelled + 1);
+            assert_eq!(
+                source.state.dnd_performed, performed,
+                "cancellation must never drop"
+            );
+            assert_eq!(target_client.state.dnd_drops, drops);
+            let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+            assert!(seats["agent"]["pointer"].is_null());
+        }
+        let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+        if end == "stop" {
+            // The real human Stop chord counts as human input. Its timestamp
+            // advances; pointer, focus and the rest of the seat must stay put.
+            assert!(seats["human"]["last_input_us"].is_number());
+            assert_ne!(seats["human"]["last_input_us"], human["last_input_us"]);
+            human["last_input_us"] = seats["human"]["last_input_us"].clone();
+            let yielded = bus.request(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","window":target(&b),"x":60,"y":60}),
+            );
+            assert_ne!(yielded["rc"], 0);
+            assert!(yielded.to_string().contains("human_input"), "{yielded}");
+            thread::sleep(Duration::from_millis(510));
+        }
+        assert_eq!(seats["human"], human);
+    }
+}
+
 struct Probe {
     child: Child,
     log: PathBuf,
@@ -132,6 +440,146 @@ fn target(row: &Value) -> Value {
 }
 
 #[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn human_input_yields_agent_injection_for_500_ms() {
+    let bus = Bus::start("agent-yield");
+    let mut process = process::spawn_agent_transitions("agent-yield", &bus.url);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let mut probe = Probe::start(&mut process, "headless-agent-yield");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-yield");
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"human","window":target(&row),"key":"a"}),
+    );
+    probe.wait_for("PROBE seat \"seat0\" key 30 0");
+    let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    let refused = bus.request(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b"}),
+    );
+    assert_ne!(refused["rc"], 0, "{refused}");
+    assert!(refused.to_string().contains("human_input"), "{refused}");
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b","action":"release"}),
+    );
+    thread::sleep(Duration::from_millis(510));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b"}),
+    );
+    probe.wait_for("PROBE seat \"agent\" key 48 0");
+    let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(after["human"], before["human"]);
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
+    let bus = Bus::start("agent-chord");
+    let mut process = process::spawn(1, None, "agent-chord", Some(&bus.url));
+    let mut probe = Probe::start(&mut process, "headless-agent-chord");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-chord");
+    assert_eq!(row["agent_seat"], true);
+    let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({
+            "seat":"agent", "window":target(&row), "key":"Left", "action":"press", "modifiers":["super"]
+        }),
+    );
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+        if windows["windows"][0]["placement"] == "left" {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "agent binding did not tile its window: {windows}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(after["human"], before["human"]);
+    assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
+    probe.no_human_input();
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","key":"Escape","modifiers":["ctrl","super"]}),
+    );
+    probe.wait_for("PROBE seat \"agent\" key 125 0");
+    assert!(
+        !probe.text().contains("PROBE seat \"agent\" key 105 1"),
+        "binding leaked to client"
+    );
+    assert!(
+        !probe.text().contains("PROBE seat \"agent\" key 105 0"),
+        "Stop leaked an intercepted release"
+    );
+    let stopped = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(stopped["human"], before["human"]);
+    probe.no_human_input();
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
+    let bus = Bus::start("agent-stop");
+    let mut process = process::spawn_agent_transitions("agent-stop", &bus.url);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let mut probe = Probe::start(&mut process, "headless-agent-stop");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-stop");
+    assert_eq!(row["agent_seat"], true);
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"window":target(&row),"x":40,"y":50}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
+    probe.wait_for("PROBE seat \"agent\" key 30 1");
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","modifiers":["ctrl","super"]}),
+    );
+    probe.wait_for("PROBE seat \"agent\" key 30 0");
+    probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
+    probe.wait_for("PROBE seat \"agent\" leave");
+    let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(after["agent"]["pointer"].is_null());
+    assert!(after["agent"]["keyboard_focus"].is_null());
+    assert_eq!(after["human"]["pointer"], before["human"]["pointer"]);
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
 fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     let bus = Bus::start("pointer-off-popup");
@@ -179,6 +627,17 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     assert_ne!(
         before["agent"]["keyboard_focus"]["id"], row["id"],
         "popup must hold keyboard grab"
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"agent","window":target(&row),"x":45,"y":55}),
+    );
+    let moved = seats();
+    assert_eq!(moved["human"], before["human"]);
+    assert_eq!(
+        moved["agent"]["keyboard_focus"],
+        before["agent"]["keyboard_focus"]
     );
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
     let deadline = Instant::now() + Duration::from_secs(5);

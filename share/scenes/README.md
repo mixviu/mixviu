@@ -34,11 +34,11 @@ at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`
-installs under that name and keeps the page. Its behaviour does not own any
-state: it reads `shell.settings.get`, wakes on `shell.settings.changed` and
-forwards clicks to Quoin's `shell.settings.*` commands. Quoin also builds its
-built-in fallback page from this `scene.mix` at compile time, so edit the
-node block here and nowhere else. The template mounts on the right edge; edit
+installs under that name and keeps the page. Its behaviour reads
+`settings.get`, follows settingsd's look and panel notices, and writes
+`appearance.scheme` through fenced `settings.apply`, just like Preferences.
+Tiles preview their own family accent with measured neutral label ink.
+DCS slide/fade controls are deferred until the carousel. The template mounts on the right edge; edit
 `window.edge` if your configuration declares the page elsewhere.
 
 ## Gallery metadata
@@ -138,6 +138,17 @@ checkout, and reloads every enabled scene:
 It needs write access to the catalogue. A host where a file there is
 root-owned needs root for that file, and the script stops on the error
 rather than skipping it.
+
+`install.mix` and `sync.mix` ship the same set, which `catalogue.mix`
+derives from this directory: every `*.mix` directly in `lib/` and in each
+scene directory, minus tests (`*-test.mix`, `*_test.mix`, `tests/`). A new
+helper ships without a list edit. A catalogue written by an older
+`install.mix` can lack helpers that scenes now require (`lib/pipewire.mix`,
+`lib/popup-menu.mix`, `lib/volume-view.mix`, `lib/volume-nodes.mix`,
+`settings/state.mix`); `sync.mix` counts a missing file as changed, so one
+`sync.mix --apply` (or a fresh `install.mix`) repairs it.
+`catalogue-test.mix` installs into a temp directory and checks that every
+`require` in the install resolves.
 
 The steps it runs, for reference:
 

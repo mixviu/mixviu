@@ -89,6 +89,10 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
     if name == "files.chosen" {
         return Some("files");
     }
+    // Notifications are public outcomes, authenticated for portald's D-Bus edge.
+    if name == "notify.changed" {
+        return Some("notify");
+    }
     if settings_topic(name) {
         return Some("settingsd");
     }
@@ -510,6 +514,15 @@ mod tests {
         assert!(!may_publish("files.chosen", "other"));
         assert!(may_subscribe("files.chosen"));
         assert_eq!(publisher_owner("files.chosen.other"), None);
+    }
+
+    #[test]
+    fn notification_outcomes_are_public_but_only_notify_may_publish() {
+        assert_eq!(publisher_owner("notify.changed"), Some("notify"));
+        assert!(may_publish("notify.changed", "notify"));
+        assert!(!may_publish("notify.changed", "portald"));
+        assert!(may_subscribe("notify.changed"));
+        assert_eq!(publisher_owner("notify.changed.other"), None);
     }
 
     #[test]

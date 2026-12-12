@@ -119,3 +119,13 @@ pub(crate) fn window_id(
 #[cfg(test)]
 #[path = "../tests/support/harness.rs"]
 mod test_harness;
+
+/// Dialog contract snapshots keep their historical Studio geometry and colours.
+/// These fixtures test interaction/layout, not the current default selection.
+#[cfg(test)]
+pub(crate) fn historical_snapshot_theme() -> Theme {
+    Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Studio,
+        ..Default::default()
+    })
+}
