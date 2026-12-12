@@ -108,6 +108,12 @@ design: {
         "c": 0.14,
         "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
       }
+    },
+    "sunset.light": {
+      "palette.foreground.default": {
+        "l": 0.3,
+        "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
+      }
     }
   },
   "recipe": {
@@ -171,15 +177,15 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.2,
         "chroma_scale": 1,
-        "l": 0.25,
-        "lightness_cap": 0.495,
+        "l": 0.26,
+        "lightness_cap": 0.5,
         "lightness_chroma_scale": 4
       },
       "palette.accent.hover": {
         "chroma_cap": 0.22,
         "chroma_scale": 1.1666666666666667,
         "l": 0.33,
-        "lightness_cap": 0.44,
+        "lightness_cap": 0.45,
         "lightness_chroma_scale": 1
       },
       "palette.background.1": {
@@ -208,17 +214,17 @@ design: {
         "l": 0.89
       },
       "palette.foreground.default": {
-        "chroma_cap": 0.065,
+        "chroma_cap": 0.08,
         "chroma_scale": 0.5,
-        "l": 0.27
+        "l": 0.25
       },
       "palette.foreground.muted": {
-        "chroma_cap": 0.065,
+        "chroma_cap": 0.08,
         "chroma_scale": 0.5,
         "l": 0.5
       },
       "palette.foreground.quiet": {
-        "chroma_cap": 0.065,
+        "chroma_cap": 0.08,
         "chroma_scale": 0.5,
         "l": 0.45
       }

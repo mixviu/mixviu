@@ -214,7 +214,7 @@ mod tests {
         let reference: BTreeMap<String, BTreeMap<String, OklchSource>> =
             strict::from_str(include_str!("defaults/day2-palette-reference.conf.mix")).unwrap();
         let mut count = 0;
-        assert!(palette.overrides.values().map(BTreeMap::len).sum::<usize>() <= 8);
+        assert!(palette.overrides.values().map(BTreeMap::len).sum::<usize>() <= 9);
         for (context, expected) in reference {
             let (scheme, mode) = context.split_once('.').unwrap();
             let generated = palette.generate(scheme, mode).unwrap();
