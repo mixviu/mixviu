@@ -4,7 +4,7 @@ Runtime source `1804bb98a5ab305111bd35412bf6f3902bc24013` on `lab/gold-parity`; 
 
 ## Exact bytes and gates
 
-The four engines are together on **cbc2**, `/build/es-artifacts/1804bb98a5ab305111bd35412bf6f3902bc24013/`.
+The four engines are together on the build farm at source `1804bb98a5ab305111bd35412bf6f3902bc24013`.
 
 | Engine | SHA256 |
 |---|---|
@@ -13,7 +13,7 @@ The four engines are together on **cbc2**, `/build/es-artifacts/1804bb98a5ab3051
 | viud | `c9994a0567d3f5fd262c8eaa13aab3f6126b1bb97eb2596c68b519d40d85b2a6` |
 | viu | `6a995927feba6d70dfb028fc43e972e964f0b9009dfe4fdff7968f9142389299` |
 
-`SHA256SUMS`: `afd278113a2a7be85e047ab5a72cbbae1a8832b041d7a0616c429454ca1e2801`. Full detached CBC `20261107-125735-43beb330-a1` passed formatting, normal workspace Clippy, complete tests, Monitor policy, bulk primitives, P2 furniture and Track A (`SMOKE_FAILS=0`), with an empty worker diff. The entire 1,109,729-byte, 19,266-line log was read; SHA256 `0c7da20c8e8abe20b5a9711ce86d3aa97b667f69e0fc633471fc4174e6a39ec5`. It contains 614 green test-result batches, including preparation duplicates; ignored cases and warnings are not counted as passed.
+`SHA256SUMS`: `afd278113a2a7be85e047ab5a72cbbae1a8832b041d7a0616c429454ca1e2801`. Full detached CI gate passed formatting, normal workspace Clippy, complete tests, Monitor policy, bulk primitives, P2 furniture and Track A (`SMOKE_FAILS=0`), with an empty worker diff. The entire 1,109,729-byte, 19,266-line log was read; SHA256 `0c7da20c8e8abe20b5a9711ce86d3aa97b667f69e0fc633471fc4174e6a39ec5`. It contains 614 green test-result batches, including preparation duplicates; ignored cases and warnings are not counted as passed.
 
 ## App and visual acceptance
 
@@ -32,7 +32,7 @@ Deferred-reply witnesses use each bundle's actual contract: Prefs 95 seconds, Ce
 
 ## Same-worker 2,000-row comparison
 
-Both detached comparisons ran on **cbc2** against `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`: jobs `20261107-144123-01357bfa-a1` and `20261107-144437-22b9e8f4-a1`, both rc 0. Each has 510 checked native samples: 30 Latin-rotated rounds, 2,000 actual files, refresh witness row, applied-model predicates and native Bus ACKs. No compiler was active. App and bulk-HOF source paths are unchanged from the bulk baseline.
+Both detached comparisons ran on the build farm against `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`: both rc 0. Each has 510 checked native samples: 30 Latin-rotated rounds, 2,000 actual files, refresh witness row, applied-model predicates and native Bus ACKs. No compiler was active. App and bulk-HOF source paths are unchanged from the bulk baseline.
 
 The first run's Email median shift triggered a repeat rather than being hidden. Times are measurements, not pixel equality. All correctness/bounds checks pass; small timing shifts remain explicitly recorded. The repeat's before/after ACK figures are:
 
@@ -51,4 +51,4 @@ Email's first median was 114.120 → 118.904 ms, repeat 114.263 → 116.544 ms; 
 
 [All 22 inherited import-hash mismatches](import-hash-debt.md) list the affected files, expected/current hashes, first-divergence revisions and reasons. All match the earlier 4f2c0fd integration: 20 originate with the A1 import of newer MixOS source under an older runtime manifest, one with A5 script version handling and one with the bulk-HOF import. The manifest entered later without reconciliation. Subsequent adaptations are listed per file. `verify_runtime` remains red for this inherited provenance debt; passing behavioural gates does not clear it. Reconcile source and adaptation provenance before production derivation, rather than blindly replacing expected hashes.
 
-Private evidence archive: `gold-parity-20261107/four-app-integration/1804bb98a5ab305111bd35412bf6f3902bc24013/`, including executed recipes, captures, region metrics, inspection sheets, cleanup, complete CBC logs and paired performance summaries. Worker `HANDOFF.json` and `HANDOFF.md` accompany the four engines and manifest. The next checkpoint integrates Backdrop and Workshop and must revalidate all six apps on its successor bytes.
+Private evidence archive: `gold-parity-20261107/four-app-integration/1804bb98a5ab305111bd35412bf6f3902bc24013/`, including executed recipes, captures, region metrics, inspection sheets, cleanup, complete CI logs and paired performance summaries. Worker `HANDOFF.json` and `HANDOFF.md` accompany the four engines and manifest. The next checkpoint integrates Backdrop and Workshop and must revalidate all six apps on its successor bytes.
