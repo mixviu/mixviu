@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Strict data only. No environment variable carries an access token.
+fn checked($raw)
+  if type($raw) != "map" then raise("CONFIG", "matrix configuration must be an object") end
+  for $k in keys($raw)
+    if not contains(["homeserver", "user_id", "token_file", "rooms"], $k) then raise("CONFIG", "unknown matrix configuration field") end
+  end
+  for $k in ["homeserver", "user_id", "token_file"]
+    if type($raw[$k]) != "string" or trim($raw[$k]) == "" then raise("CONFIG", "matrix configuration field missing") end
+  end
+  -- HTTPS everywhere except explicit loopback fixtures. Refuse URL credentials,
+  -- query strings and fragments: the token is only an Authorization header.
+  if not re_match($raw.homeserver, '^https://[A-Za-z0-9.:-]+/?$') and not re_match($raw.homeserver, '^http://127\.0\.0\.1:[0-9]+/?$') then
+    raise("CONFIG", "homeserver must be an HTTPS origin")
+  end
+  if not starts_with($raw.user_id, "@") or not contains($raw.user_id, ":") then raise("CONFIG", "user_id must be a Matrix user ID") end
+  if not starts_with($raw.token_file, "/") then raise("CONFIG", "token_file must be absolute") end
+  $raw.rooms = $raw.rooms ?? {}
+  if type($raw.rooms) != "map" then raise("CONFIG", "rooms must be an alias map") end
+  for $room in values($raw.rooms)
+    if type($room) != "string" or not re_match($room, '^[!#][^\s]+:[^\s]+$') then raise("CONFIG", "room mapping must name a Matrix room ID or alias") end
+  end
+  $raw.homeserver = re_replace($raw.homeserver, '/$', "")
+  return $raw
+end
+
+fn load($path)
+  try
+    return checked(load_data($path))
+  catch $message
+    -- Parser diagnostics may contain file contents. Never forward them.
+    raise("CONFIG", "invalid matrix configuration")
+  end
+end
+
+fn token($c)
+  try
+    $s = stat($c.token_file, {follow_symlinks: false})
+    if not $s.is_file or $s.is_symlink or $s.perm != 0o600 or $s.uid != uid() then raise("TOKEN", "invalid token file") end
+    $t = trim(read_file($c.token_file))
+    if $t == "" or re_match($t, '\s') then raise("TOKEN", "invalid token file") end
+    return $t
+  catch $message
+    raise("TOKEN", "matrix needs an owned regular access-token file with mode 0600")
+  end
+end

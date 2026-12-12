@@ -604,9 +604,11 @@ end
 
 fn rust_ci_selection($ci)
   -- CI selects all workspace packages, mix separately with test-hooks.
+  -- Pool options precede `--` and change concurrency only. The package,
+  -- feature and workspace selectors after it remain frozen in full.
   -- A changed selection needs a fresh survey and matching fixture updates.
   $pair = source_pair($ci)
-  for $expr in ['run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"], $test_env)', 'run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"], $test_env)']
+  for $expr in ['run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)', 'run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"]), $test_env)']
     if not call_present($ci, $expr, false, $pair) then raise("UNRUN_PATTERN", "Rust CI test selection changed (including literal/format changes): " .. $expr) end
   end
   return true
@@ -643,7 +645,8 @@ if contains(args(), "--check") or contains(args(), "--report") then
     {source: "tools/ci.mix", expression: 'glob("apps/term/*-test.mix")', patterns: ["apps/term/*-test.mix"]},
     {source: "tools/mix_services_test.mix", expression: 'glob("services/" .. $svc .. "/tests/*_test.mix")', patterns: []},
     {source: "tools/mesh/tests/all.mix", expression: 'glob(dirname($0) .. "/*_test.mix")', patterns: ["tools/mesh/tests/*_test.mix"]},
-    {source: "libraries/viu/tests/app_mix.rs", expression: '.ends_with("-test.mix")', patterns: ["apps/*/*-test.mix"]}
+    {source: "libraries/viu/tests/app_mix.rs", expression: '.ends_with("-test.mix")', patterns: ["apps/*/*-test.mix"]},
+    {source: "tools/ci.mix", expression: 'glob("apps/*/*-test.mix")', patterns: ["apps/*/*-test.mix"]}
   ]
   for $svc in service_names($sources["tools/mix_services_test.mix"])
     $rules[1].patterns = concat($rules[1].patterns, ["services/" .. $svc .. "/tests/*_test.mix"])

@@ -1,0 +1,94 @@
+-- Replay build phases in recipe order; reuse only completed executions.
+$e = require("evidence.mix")
+$steps = require("steps.mix")
+
+fn pool($argv) return contains($argv, "tools/ci/test_pool.mix") end
+fn atomic($argv) return contains($argv, "hooks-markers") end
+fn build_phase($argv)
+  if $steps.setup($argv) or atomic($argv) then return $argv end
+  if $argv[0] == "cargo" and $argv[1] == "test" then
+    $at = index_of($argv, "--")
+    $cargo = if $at < 0 then $argv else slice($argv, 0, $at) end
+    return if contains($cargo, "--no-run") then $cargo else concat($cargo, ["--no-run"]) end
+  end
+  return []
+end
+
+-- One sampling rule for fresh recording and recovery. Pools own their build
+-- boundary; all other build phases finish here before either run samples.
+fn sampling_point($argv)
+  if pool($argv) then return "pool-build" end
+  return if len(build_phase($argv)) > 0 then "after-build" else "before-execution" end
+end
+
+fn recipe($plan, $out, $run, $recovery, $state)
+  $m = if $out == "" then nil else json_parse(read_file($out)) end
+  $replay_ms = 0
+  $cache = {}
+  for $s in $plan
+    $argv = $s.argv
+    $point = sampling_point($argv)
+    $is_pool = $point == "pool-build"
+    $passed = $m != nil and $e.passed($m.steps, $s.name)
+    $child = $s.environment
+    if $out != "" then
+      $child.CI_EVIDENCE_OUT = $out
+      $child.CI_EVIDENCE_STEP = $s.name
+      $child.CI_EVIDENCE_RUN = $run.id
+      $child.CI_RECOVERY = if $recovery then "1" else "" end
+      $child.CI_EVIDENCE_POOL = if $is_pool then "1" else "" end
+    end
+    $build = build_phase($argv)
+    $whole = $steps.setup($argv) or atomic($argv)
+    $built = false
+    if $point == "after-build" and ($recovery or $out != "") then
+      print((if $recovery then "REPLAY " else "BUILD " end) .. $s.name .. ": " .. join($build, " "))
+      $state = $steps.execute($state, $build, $child, nil, $s.timeout)
+      if $recovery then $replay_ms = $replay_ms + $state.last.duration_ms end
+      $built = $whole or not $state.last.ok
+      if $out != "" and $recovery then
+        $m = $e.locked($out, fn($current);
+          $current.build_replays = push($current.build_replays ?? [], $e.entry($s.name, $build, $state.last, $run.id, true));
+          return $current;
+        end)
+      end
+      if $recovery and not $state.last.ok then raise("CI_REPLAY", "build replay failed: " .. $s.name .. "; full run required") end
+    end
+    if $out != "" and not $is_pool then
+      $sample = $e.snapshot($out, $s.name, $run.id, (if len($build) > 0 then $build else $argv end), $cache)
+      $m = $sample.manifest
+      $cache = $sample.cache
+    end
+    if $passed and not $is_pool and not $whole then
+      print("REUSED " .. $s.name)
+      continue
+    end
+    if $out != "" and $recovery and $is_pool and has_key($m.pools, $s.name) then
+      $p = $m.pools[$s.name]
+      $selected = filter($p.expected, fn($key) = not $e.passed($p.entries, $key))
+      $list = $out .. "." .. replace($s.name, "/", "-") .. ".binaries.json"
+      $e.save($list, $selected)
+      $at = index_of($argv, "--")
+      $argv = concat(concat(slice($argv, 0, $at), ["--binaries", $list]), slice($argv, $at))
+    end
+    if not $built then
+      if $recovery then print("RECOVERY " .. $s.name .. ": " .. join($argv, " ")) end
+      $state = $steps.execute($state, $argv, $child, $s.capture, $s.timeout)
+    end
+    if $out != "" then
+      $m = json_parse(read_file($out))
+      if $m.resume_refusal != nil then raise("CI_FIXTURE", "resume fixture mismatch; full run required: " .. json_encode($m.resume_refusal)) end
+      if $passed and not $state.last.ok then raise("CI_REPLAY", "previously passed step failed during replay: " .. $s.name) end
+      $m = $e.record_step($out, $e.entry($s.name, $argv, $state.last, $run.id, $recovery), $passed)
+      $m = $e.locked($out, fn($current);
+        $current.pins.retry_budget = $e.file_identity(env("TEST_POOL_RETRY_REPORT", ""));
+        return $current;
+      end)
+    end
+    if $state.fatal then break end
+  end
+  print("REPLAY_BUILD_MS=" .. to_string(round($replay_ms, 3)))
+  return $state
+end
+
+{recipe: recipe, build_phase: build_phase, sampling_point: sampling_point}

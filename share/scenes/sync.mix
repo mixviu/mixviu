@@ -1,4 +1,4 @@
--- version: 0.1.1
+-- version: 0.1.2
 -- Sync this checkout's shared scene catalogue into the one a session reads,
 -- then reload the enabled scenes that use a changed shared helper.
 -- usage: mix share/scenes/sync.mix [--env FILE] [--apply]
@@ -29,20 +29,11 @@ if $dest == "" then
   raise("SCENES_TEMPLATES", "session environment names no catalogue", {file: $env_path})
 end
 
--- The same shipped set install.mix copies.
-$groups = require($here .. "/catalogue.mix").shipped_groups()
-
-$changed = []
-for $g in $groups
-  $dir = $g[0]
-  for $f in $g[1]
-    $src = $here .. "/" .. $dir .. "/" .. $f
-    $dst = $dest .. "/" .. $dir .. "/" .. $f
-    if not exists($dst) or read_file($dst) != read_file($src) then
-      push($changed, [$dir, $f])
-    end
-  end
-end
+-- The same shipped set install.mix copies (catalogue.mix). A file the
+-- catalogue lacks counts as changed, so this also repairs a catalogue written
+-- before a lib file existed (pipewire.mix, popup-menu.mix, ...).
+$catalogue = require($here .. "/catalogue.mix")
+$changed = $catalogue.sync_plan($here, $dest)
 
 if len($changed) == 0 then
   print("catalogue at " .. $dest .. " matches this checkout; nothing to do")

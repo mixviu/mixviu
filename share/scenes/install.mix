@@ -1,4 +1,4 @@
--- version: 0.1.5
+-- version: 0.1.6
 -- Install the shipped catalogue + shared libraries only. Does not enable,
 -- replace user scenes, contact a host, or migrate the running panel.
 -- Usage: mix share/scenes/install.mix [destination]
@@ -6,11 +6,14 @@ $source = dirname(realpath($0))
 $argv = args()
 if length($argv) > 1 then raise("INVALID_ARGS", "Expected at most one catalogue destination") end
 $dest = length($argv) == 1 ? $argv[0] : env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes"
-for each $group in require($source .. "/catalogue.mix").shipped_groups()
-  $dir = $group[0]
+-- The shipped set comes from catalogue.mix: every non-test *.mix in lib/ and in
+-- each scene directory (the editor's lib.mix, the panel's settings.conf.mix and
+-- the settings scene's state.mix included), so a new helper needs no list edit.
+$catalogue = require($source .. "/catalogue.mix")
+for each $g in $catalogue.catalogue_groups($source)
+  $dir = $g[0]
   mkdir($dest .. "/" .. $dir)
-  $files = $group[1]
-  for each $file in $files
+  for each $file in $g[1]
     copy($source .. "/" .. $dir .. "/" .. $file, $dest .. "/" .. $dir .. "/" .. $file)
   end
 end
