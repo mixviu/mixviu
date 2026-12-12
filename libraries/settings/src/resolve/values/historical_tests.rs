@@ -541,10 +541,10 @@ fn the_default_scheme_is_the_derived_mixos() {
 /// Under an authored scheme the tints have no slot: they move nothing.
 #[test]
 fn tints_under_an_authored_scheme_change_nothing() {
-    let studio = [("appearance.scheme", json!("studio"))];
+    let studio = [("appearance.scheme", json!("mono"))];
     let base = crate::digest(&resolved(&values(&studio))).unwrap();
     let tinted = values(&[
-        ("appearance.scheme", json!("studio")),
+        ("appearance.scheme", json!("mono")),
         ("appearance.window_bg", json!("#20242aff")),
         ("appearance.text_tint", json!("#c0ffee")),
     ]);
@@ -557,7 +557,7 @@ fn tints_under_an_authored_scheme_change_nothing() {
 fn the_sealed_accent_is_the_chosen_one() {
     for mode in ["dark", "light"] {
         let swatch = resolved(&values(&[
-            ("appearance.scheme", json!("studio")),
+            ("appearance.scheme", json!("mono")),
             ("appearance.accent", json!("green")),
             ("appearance.mode", json!(mode)),
         ]));
@@ -569,7 +569,7 @@ fn the_sealed_accent_is_the_chosen_one() {
         );
     }
     let custom = resolved(&values(&[
-        ("appearance.scheme", json!("studio")),
+        ("appearance.scheme", json!("mono")),
         ("appearance.accent", json!("#3a7f2c")),
     ]));
     for (context, e) in &custom {
