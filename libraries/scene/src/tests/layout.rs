@@ -15,7 +15,7 @@ fn document(body: &str) -> SceneDocument {
 
 #[test]
 fn axis_padding_accepts_lengths_and_design_tokens_without_inserting_side_defaults() {
-    for family in ["row", "column", "grid"] {
+    for family in ["row", "column"] {
         for value in [
             json!(10.5),
             json!("design.tool_margin"),

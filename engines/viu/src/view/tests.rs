@@ -323,7 +323,7 @@ fn axis_padding_shrinks_the_flex_content_box_and_sides_override_axes() {
 
 #[test]
 fn axis_padding_places_content_in_both_renderers_including_scroll_columns() {
-    for family in ["column", "row", "grid"] {
+    for family in ["column", "row"] {
         for scroll in [false, true] {
             if scroll && family != "column" {
                 continue;

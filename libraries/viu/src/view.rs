@@ -4311,7 +4311,8 @@ mod round7_tests {
     fn axis_padding_is_shared_by_intrinsic_width_and_assigned_height() {
         let source = "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",padding:2,padding_x:10,padding_y:4,padding_left:0,padding_bottom:1,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\"}\n```\n";
         let view = SceneView::new(source).unwrap();
-        let node = &view.tree.nodes["root"];
+        let nodes: BTreeMap<_, _> = view.tree.nodes.clone().into_iter().collect();
+        let node = &nodes["root"];
         let ctx = egui::Context::default();
         ctx.run_ui(egui::RawInput::default(), |ui| {
             assert_eq!(column_inner_height(ui, node, Some(60.)), Some(55.));
@@ -4319,7 +4320,7 @@ mod round7_tests {
             let width = intrinsic_text_width(
                 ui,
                 node,
-                &view.tree.nodes,
+                &nodes,
                 &view.tree.model,
                 &mut numbers,
                 false,
@@ -4327,8 +4328,8 @@ mod round7_tests {
             );
             let child = intrinsic_text_width(
                 ui,
-                &view.tree.nodes["child"],
-                &view.tree.nodes,
+                &nodes["child"],
+                &nodes,
                 &view.tree.model,
                 &mut numbers,
                 false,
