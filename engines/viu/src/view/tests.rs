@@ -1044,7 +1044,7 @@ fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
     let source = include_str!("../../../../share/scenes/panel/scene.mix");
     let icons = [
         ("st_notes_i", toolkit::Icon::Bell),
-        ("st_net_i", toolkit::Icon::EthernetPort),
+        ("st_net_i", toolkit::Icon::Ellipsis),
         ("st_apps_i", toolkit::Icon::LayoutGrid),
         ("st_settings_i", toolkit::Icon::Settings),
     ];

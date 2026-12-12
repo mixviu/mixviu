@@ -44,6 +44,60 @@ pub(crate) fn set_title(ctx: &egui::Context, title: &str) {
 #[cfg(test)]
 mod title_tests {
     #[test]
+    fn scene_captions_use_the_toolkit_painter_and_keep_owner_close_policy() {
+        use toolkit::titlebar::{Caption, caption_button};
+        for mode in design::Mode::ALL {
+            for maximized in [false, true] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Crimson,
+                    mode,
+                    ..Default::default()
+                });
+                let render = |shared: bool| {
+                    let ctx = egui::Context::default();
+                    toolkit::install(&ctx, &theme);
+                    ctx.set_pixels_per_point(2.5);
+                    let chrome = toolkit::chrome::Chrome::of(&ctx);
+                    let mut frames = Vec::new();
+                    for state in 0..4 {
+                        let mut input = egui::RawInput::default();
+                        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(maximized);
+                        let pos = egui::pos2(150.0, 20.0);
+                        if state > 0 {
+                            input.events.push(egui::Event::PointerMoved(pos));
+                        }
+                        if state > 1 {
+                            input.events.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: state == 2,
+                                modifiers: Default::default(),
+                            });
+                        }
+                        let mut closed = false;
+                        let mut output = ctx.run_ui(input, |ui| {
+                            let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 40.0));
+                            if shared {
+                                for (i, caption) in [Caption::Minimize, Caption::Maximize, Caption::Close].into_iter().enumerate() {
+                                    closed |= caption_button(ui, egui::Rect::from_min_size(egui::pos2(i as f32 * 60.0, 0.0), egui::vec2(60.0, 40.0)), caption, &chrome);
+                                }
+                            } else {
+                                closed = super::caption_controls(ui, area, false, "test").0;
+                            }
+                        });
+                        assert_eq!(closed, state == 3);
+                        assert!(!output.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close)));
+                        frames.push(output.shapes.clone());
+                        output.textures_delta.clear();
+                    }
+                    frames
+                };
+                assert_eq!(render(false), render(true), "{mode:?}/{maximized}");
+            }
+        }
+    }
+
+    #[test]
     fn frame_report_uses_the_window_resolution_for_each_session() {
         use design::{ActionsPlace, RequestedDecorations, decorations::*};
         for (wayland, desktop, protocol, actions) in [

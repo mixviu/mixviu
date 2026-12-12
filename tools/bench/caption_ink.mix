@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run only through CBC; return the scoped formatting diff and clean our job.
+try
+  print(run_argv_must(["cargo", "fmt", "-p", "toolkit", "-p", "lib-viu", "-p", "viu"]))
+  print("CAPTION_FMT_BEGIN")
+  print(run_argv_must(["git", "diff"]))
+  print("CAPTION_FMT_END")
+finally
+  run_argv_must(["git", "checkout", "-q", "--", "."])
+end
