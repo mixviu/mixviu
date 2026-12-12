@@ -588,10 +588,13 @@ fn row_of(rt: &UiRuntime<SceneUi>, list: &str, item: &str) -> egui::Rect {
 }
 
 fn long_toast() -> String {
-    include_str!("../../../../share/scenes/toast/scene.mix")
+    let source = include_str!("../../../../share/scenes/toast/scene.mix");
+    let summary = source.lines().find(|s| s.starts_with("t_sum:")).unwrap();
+    source
         // Exercise the original single title too: the behaviour guard must
         // not mask the renderer regression.
-        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"hidden\":\"= not $model.summary_shown[0]\",\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace(summary, "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace("\"summary_shown\":[false,false,false]", "\"summary_shown\":[true,false,false]")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
