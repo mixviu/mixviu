@@ -2,7 +2,7 @@
 
 `design.v1.palette` authors one named OKLCH hue (degrees 0..360) and chroma (0..0.4) per scheme, shared by both modes. Mono has C=0. A new base generates all ten primitives without overrides; the Alpha scheme chooser remains enumerated.
 
-Each step names five parameters: `l` (lightness intercept), `lightness_chroma_scale` (lightness slope per unit base C, default 0), `lightness_cap` (upper lightness bound, default 1), `chroma_scale` (base C multiplier), and `chroma_cap` (absolute maximum C). L = clamp(l + base C × lightness_chroma_scale, 0, lightness_cap); C = min(base C × chroma_scale, chroma_cap). Hue is always the base hue. Zero base C remains achromatic. The accent lightness slope fits the brighter dark neutral endpoints and darker light neutral endpoints without separate mode seeds.
+Each step names five parameters: `l` (lightness intercept), `lightness_chroma_scale` (lightness slope per unit base C, default 0), `lightness_cap` (upper lightness bound, default 1), `chroma_scale` (base C multiplier), and `chroma_cap` (absolute maximum C). L = clamp(l + base C × lightness_chroma_scale, 0, lightness_cap); C = min(base C × chroma_scale, chroma_cap). Generated lightness is rounded to 12 decimal places to suppress coefficient round-off at the historical decimal ladder endpoints. Hue is always the base hue. Zero base C remains achromatic. The accent lightness slope fits the brighter dark neutral endpoints and darker light neutral endpoints without separate mode seeds.
 
 | Base | H | C |
 |---|---:|---:|

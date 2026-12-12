@@ -115,8 +115,10 @@ impl PaletteSource {
                 }
                 let mut value = OklchSource {
                     color_space: ColourSpace::Oklch,
-                    l: (step.l + base.c * step.lightness_chroma_scale)
-                        .clamp(0.0, step.lightness_cap),
+                    // Suppress coefficient round-off at historical decimal
+                    // ladder endpoints (for example 0.63 and 0.90).
+                    l: ((step.l + base.c * step.lightness_chroma_scale)
+                        .clamp(0.0, step.lightness_cap) * 1e12).round() / 1e12,
                     c: (base.c * step.chroma_scale).min(step.chroma_cap),
                     h: base.h,
                     alpha: 1.0,
