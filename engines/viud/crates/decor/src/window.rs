@@ -242,9 +242,12 @@ pub fn install(theme: ChromeTheme) {
     GENERATION.set(GENERATION.get().wrapping_add(1));
 }
 
-/// Seed window chrome when a rendering backend is attached.
+/// Seed window chrome once, before the session look arrives. Attaching a
+/// different backend must retain the whole theme already accepted offscreen.
 pub fn initialise(style: crate::ChromeStyle) {
-    install(ChromeTheme::load(style));
+    if installed().is_none() {
+        install(ChromeTheme::load(style));
+    }
 }
 
 /// The installed theme, if any (none: no chrome is drawn).
@@ -482,6 +485,34 @@ pub fn frame_point(extents: DecoExtents, content_relative: (f64, f64)) -> Vec2 {
 mod tests {
     use super::*;
     use crate::layout::{ChromeLayout, ChromeStyle, Mode, Scheme, presets, vec2};
+
+    #[test]
+    fn backend_attachment_preserves_the_accepted_theme_and_generation() {
+        initialise(ChromeStyle::Mac);
+        assert!(installed().is_some());
+        for mode in design::Mode::ALL {
+            let theme = theme::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Crimson,
+                mode,
+                ..Default::default()
+            });
+            install(ChromeTheme::from_read(
+                ChromeStyle::Mixos,
+                theme.dictionary(),
+                &crate::theme::roles(&theme),
+                crate::layout::DecoFontFamily::Monospace,
+                crate::layout::DecoFontWeight(700),
+                23.0,
+            ));
+            let accepted = installed().unwrap();
+            let accepted_generation = generation();
+            for backend_style in ChromeStyle::ALL {
+                initialise(backend_style);
+                assert!(Rc::ptr_eq(&accepted, &installed().unwrap()));
+                assert_eq!(generation(), accepted_generation);
+            }
+        }
+    }
 
     #[test]
     fn a_maximised_content_area_leaves_the_chrome_on_the_output() {
