@@ -267,7 +267,7 @@ impl Theme {
                     (embedded_document(), selection)
                 }
             };
-        let context = DesignContext {
+        let mut context = DesignContext {
             scheme: axis(selection.scheme.as_deref(), "scheme", Scheme::from_name)?,
             mode: axis(selection.mode.as_deref(), "mode", Mode::from_name)?,
             contrast: Contrast::default(),
@@ -285,6 +285,11 @@ impl Theme {
             accent: design::AccentChoice::Auto,
             tints: design::Tints::default(),
         };
+        // Selection files use today's embedded source; historical full
+        // documents preserve their authored axes and sealed identities.
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         let mut theme = Self::compile(&document, context)?;
         theme.decorations = axis(
             selection.decorations.as_deref(),
@@ -319,7 +324,7 @@ impl Theme {
     fn from_source_in_inner(
         identity: &str,
         source: &str,
-        context: DesignContext,
+        mut context: DesignContext,
     ) -> Result<Self, Error> {
         let document = match design::parse_design_source(SourceIdentity::new(identity), source) {
             Ok(document) => document,
@@ -330,6 +335,9 @@ impl Theme {
                 embedded_document()
             }
         };
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         Self::compile(&document, context)
     }
 
@@ -646,9 +654,7 @@ impl Theme {
             return style;
         }
         let mut style = self.style;
-        if self.dictionary().style.is_none()
-            && style.widgets == design::family::style::Widgets::Pairs
-        {
+        if self.dictionary().style.is_none() {
             // Sources predating style families keep deriving pair geometry
             // from their own design metrics before an overlay is applied.
             let dictionary = self.dictionary();
@@ -931,7 +937,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (light.scheme(), light.mode(), light.contrast()),
-            (Scheme::Pro, Mode::Light, Contrast::High)
+            (Scheme::Mono, Mode::Light, Contrast::High)
         );
     }
 
@@ -1015,6 +1021,7 @@ mod tests {
             (Decorations::Server, CaptionSide::Left)
         );
         let plain = Theme::from_source("test", "scheme: \"pro\"\n").unwrap();
+        assert_eq!(plain.scheme(), Scheme::Mono);
         assert_eq!(
             (plain.style_axis(), plain.decorations(), plain.captions()),
             (None, Decorations::Client, CaptionSide::Auto)
@@ -1048,7 +1055,11 @@ mod tests {
             "the document's own selection"
         );
         assert_eq!(theme.style_axis(), Some(design::Style::Classic));
-        assert!(theme.style().bevels, "Classic's forms");
+        assert_eq!(
+            theme.style(),
+            Theme::embedded().style(),
+            "retired style names use the house form"
+        );
         assert_eq!(
             (theme.decorations(), theme.captions()),
             (Decorations::Server, CaptionSide::Left)
@@ -1090,16 +1101,23 @@ mod tests {
     }
 
     #[test]
-    fn a_design_without_a_style_family_takes_the_embedded_style() {
+    fn a_design_without_a_style_family_keeps_its_metric_geometry() {
         let mut document = embedded_document();
         document.v1.families.style = None;
         let context = DesignContext {
-            scheme: Scheme::Classic,
+            scheme: Scheme::Ocean,
             ..DesignContext::default()
         };
         let theme = Theme::compile(&document, context.clone()).unwrap();
         assert_eq!(theme.dictionary().style, None);
-        assert_eq!(theme.style(), Theme::for_context(context).style());
+        let style = theme.style();
+        assert_eq!(style.radius, 4, "the source's six-pixel radius metric");
+        assert_eq!(style.window_margin, 8.0, "the source's spacing scale");
+        assert_eq!(style.widgets, design::family::style::Widgets::Chrome);
+        assert_eq!(
+            style.scroll_bars,
+            Theme::for_context(context).style().scroll_bars
+        );
     }
 
     #[test]
