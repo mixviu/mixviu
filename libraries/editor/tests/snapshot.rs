@@ -136,8 +136,8 @@ fn harness_with_missing_glyphs(
 }
 
 #[test]
-fn code_studio_dark() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+fn code_ocean_dark() {
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let mut doc = Document::new(RUST, "rust").unwrap();
     let view = View {
         whitespace: true,
@@ -155,12 +155,12 @@ fn code_studio_dark() {
     };
     let mut h = harness_with_missing_glyphs(app, &theme, egui::vec2(640.0, 380.0), true);
     h.run();
-    h.snapshot("code_studio_dark");
+    h.snapshot("code_ocean_dark");
 }
 
 #[test]
-fn markdown_wrapped_pro_light() {
-    let theme = theme(Scheme::Pro, Mode::Light);
+fn markdown_wrapped_mono_light() {
+    let theme = theme(Scheme::Mono, Mode::Light);
     let app = App {
         doc: Document::new(MARKDOWN, "markdown").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -168,7 +168,7 @@ fn markdown_wrapped_pro_light() {
     };
     let mut h = harness(app, &theme, egui::vec2(420.0, 360.0));
     h.run();
-    h.snapshot("markdown_wrapped_pro_light");
+    h.snapshot("markdown_wrapped_mono_light");
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn prose_draws_a_muted_placeholder_only_when_empty_and_can_hide_the_band() {
             _ => false,
         }
     }
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let palette = Palette::from_theme(&theme);
     for (text, current_line) in [("", false), (" ", false), ("Text", false), ("", true)] {
         let ctx = egui::Context::default();
@@ -256,7 +256,7 @@ fn text(h: &mut Harness<'_, App>, s: &str) {
 
 #[test]
 fn typing_selection_and_undo_through_input_events() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("first line\nsecond line\n", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -297,7 +297,7 @@ fn typing_selection_and_undo_through_input_events() {
 /// A press and its release delivered in one frame still place the caret.
 #[test]
 fn a_click_within_one_frame_places_the_caret() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("first line\nsecond line\n", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -324,7 +324,7 @@ fn a_click_within_one_frame_places_the_caret() {
 /// Select All in one frame cuts the new selection.
 #[test]
 fn batched_keys_build_on_each_other() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new(&"word ".repeat(60), "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -377,7 +377,7 @@ fn batched_keys_build_on_each_other() {
 /// Select All, Cut and a click in one frame: the click waits for the Cut.
 #[test]
 fn a_click_behind_held_keys_waits_for_them() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("abc def\n", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -436,7 +436,7 @@ fn chord(h: &mut Harness<'_, App>, key: Key, modifiers: Modifiers) {
 /// The typing lands at the click, after it, not over the selection.
 #[test]
 fn typing_after_a_held_click_follows_it() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("abc\ndef", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -461,7 +461,7 @@ fn typing_after_a_held_click_follows_it() {
 /// click is measured against the text after the Cut.
 #[test]
 fn a_held_click_hit_tests_the_edited_text() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("a\nbbbb\ncccc", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -516,7 +516,7 @@ fn pointer(h: &mut Harness<'_, App>, at: Pos2, pressed: Option<bool>) {
 /// so the press after it only places the caret.
 #[test]
 fn double_clicks_select_words_and_drags_are_not_clicks() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("alpha bravo charlie", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -568,7 +568,7 @@ fn double_clicks_select_words_and_drags_are_not_clicks() {
 /// Right left the caret.
 #[test]
 fn a_vertical_motion_after_another_command_waits_for_it() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new(&"word ".repeat(60), "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -602,7 +602,7 @@ fn a_vertical_motion_after_another_command_waits_for_it() {
 
 #[test]
 fn read_only_views_ignore_typing() {
-    let theme = theme(Scheme::Studio, Mode::Light);
+    let theme = theme(Scheme::Ocean, Mode::Light);
     let app = App {
         doc: Document::new("fixed", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -624,7 +624,7 @@ fn read_only_views_ignore_typing() {
 /// keyboard extension) is offered as the primary selection, once each.
 #[test]
 fn settled_selections_become_the_primary_selection() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("alpha bravo charlie", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -657,7 +657,7 @@ fn settled_selections_become_the_primary_selection() {
 /// editor that did not have focus.
 #[test]
 fn middle_click_pastes_the_primary_selection_at_the_click() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("alpha bravo", "text").unwrap(),
         palette: Palette::from_theme(&theme),
@@ -687,7 +687,7 @@ fn middle_click_pastes_the_primary_selection_at_the_click() {
 /// A read-only view ignores a middle-click paste.
 #[test]
 fn read_only_views_ignore_middle_click_paste() {
-    let theme = theme(Scheme::Studio, Mode::Dark);
+    let theme = theme(Scheme::Ocean, Mode::Dark);
     let app = App {
         doc: Document::new("alpha bravo", "text").unwrap(),
         palette: Palette::from_theme(&theme),
