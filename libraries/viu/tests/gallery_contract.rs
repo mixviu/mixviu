@@ -101,6 +101,13 @@ fn motion_page_resolves_and_renders_from_the_real_mix_model() {
 
 #[test]
 fn colours_page_accepts_resolved_rows_and_renders_swatches() {
+    fn swatch(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().any(swatch),
+            egui::Shape::Rect(rect) => rect.fill == egui::Color32::from_rgb(238, 238, 238) && (rect.rect.width() - 32.).abs() < 1. && (rect.rect.height() - 32.).abs() < 1.,
+            _ => false,
+        }
+    }
     let (mut runtime, wakes) = gallery();
     let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
         .reply
@@ -116,8 +123,9 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
         viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model)
             .unwrap();
     let ctx = egui::Context::default();
+    let mut painted_swatch = false;
     for t in [0., 0.2] {
-        ctx.run_ui(
+        let output = ctx.run_ui(
             egui::RawInput {
                 time: Some(t),
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -129,15 +137,12 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
             |ui| {
                 view.show(ui);
             },
-        )
-        .drop_without_applying_deltas();
+        );
+        painted_swatch |= output.shapes.iter().any(|shape| swatch(&shape.shape));
+        output.drop_without_applying_deltas();
     }
     assert!(view.geometry.contains_key("colours-list"));
-    assert!(
-        view.geometry.keys().any(|id| id.contains("colours-swatch")),
-        "{:?}",
-        view.geometry.keys()
-    );
+    assert!(painted_swatch, "resolved swatch pixels must be painted");
 }
 #[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
