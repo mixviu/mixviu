@@ -869,6 +869,7 @@ pub(crate) fn draw(
                         toolkit::button::IconButton::new(
                             crate::icons::Icon::from_name(text(item, "icon")).unwrap(),
                         )
+                        .titlebar()
                         .selected(item["checked"] == true)
                         .tooltip(tip),
                     );
@@ -1498,6 +1499,87 @@ fn gold_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
+        fn image_tints(shape: &egui::Shape, colours: &mut Vec<egui::Color32>) {
+            match shape {
+                egui::Shape::Rect(rect) if rect.brush.is_some() => {
+                    colours.push(rect.fill);
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        image_tints(shape, colours);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            toolkit::install(
+                &ctx,
+                &toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Crimson,
+                    mode,
+                    ..Default::default()
+                }),
+            );
+            ctx.set_pixels_per_point(2.5);
+            let ink = toolkit::chrome::Chrome::of(&ctx).palette.text_dim;
+            let mut widget = Widget::new(
+                "actions",
+                "command-bar",
+                "",
+                json!([
+                    {"id":"layout", "label":"Layout", "icon":"layout-grid", "enabled":true},
+                    {"id":"search", "label":"Search", "icon":"search", "enabled":true},
+                    {"id":"keys", "label":"Keys", "icon":"keyboard", "enabled":true},
+                    {"id":"theme", "label":"Theme", "icon":"sun", "enabled":true}
+                ]),
+            );
+            widget.properties = json!({"style":"gold", "hostable":false});
+            widget.validate_model(&json!({})).unwrap();
+            let mut widgets = crate::widgets::Widgets::default();
+            for state in 0..4 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(180.0, 40.0),
+                    )),
+                    ..Default::default()
+                };
+                if state > 1 {
+                    let pos = widgets.geometry["actions.command.search"].center();
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    if state == 3 {
+                        input.events.push(egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Default::default(),
+                        });
+                    }
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    widgets.begin_frame();
+                    widgets.widget(ui, &widget, &json!({}));
+                });
+                let mut colours = Vec::new();
+                for shape in &output.shapes {
+                    image_tints(&shape.shape, &mut colours);
+                }
+                output.textures_delta.clear();
+                if state > 0 {
+                    assert_eq!(colours.len(), 4, "{mode:?}/{state}");
+                    assert!(
+                        colours.iter().all(|c| *c == ink),
+                        "{mode:?}/{state}: {colours:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn gold_shortcut_grid_reaches_the_live_widget_renderer() {

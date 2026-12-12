@@ -405,8 +405,9 @@ pub struct SceneUi {
     /// Local toggle states, likewise.
     toggles: BTreeMap<String, bool>,
     images: crate::images::Prepared,
-    /// Uploaded icons by (asset, pixel width, pixel height).
-    textures: BTreeMap<(u64, u32, u32), egui::TextureHandle>,
+    /// Uploaded icons by (asset, pixel width, pixel height, logical size bits).
+    /// Catalogue sizes use the shared bounded half-point buckets.
+    textures: BTreeMap<(u64, u32, u32, u32), egui::TextureHandle>,
     /// The latest pass's layout, as drawn.
     layout: SceneLayout,
     /// Each scrolling list's offset (points from its top).
@@ -496,7 +497,7 @@ impl SceneUi {
                     crate::images::Asset::Raster(raster) => raster.id,
                 })
                 .collect();
-            self.textures.retain(|(id, _, _), _| live.contains(id));
+            self.textures.retain(|(id, ..), _| live.contains(id));
         }
         self.look = Some(look);
         self.installed = None;

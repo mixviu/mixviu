@@ -229,7 +229,7 @@ fn harness(sample: Sample, scheme: Scheme, mode: Mode) -> Harness<'static, Sampl
 }
 
 fn light(sample: Sample) -> Harness<'static, Sample> {
-    harness(sample, Scheme::Pro, Mode::Light)
+    harness(sample, Scheme::Ocean, Mode::Light)
 }
 
 /// The rows' labels, top to bottom.
@@ -458,8 +458,8 @@ fn snapshot_sample() -> Sample {
 fn a_sample_table_in_a_light_and_a_dark_theme() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("pro_light", Scheme::Pro, Mode::Light),
-        ("studio_dark", Scheme::Studio, Mode::Dark),
+        ("ocean_light", Scheme::Ocean, Mode::Light),
+        ("forest_dark", Scheme::Forest, Mode::Dark),
     ] {
         let mut h = harness(snapshot_sample(), scheme, mode);
         h.run();
