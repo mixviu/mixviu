@@ -38,11 +38,38 @@ ui_launcher_tab({args:{tab:"other"}})
 check(model().empty and model().empty_text=="No other apps installed" and len(keys(model().tabs))==3,"empty tab and one-line state remain visible")
 ui_launcher_tab({args:{tab:"invalid"}})
 check(not $calls.last.ok and $state.tab=="other","unknown tab refused")
+$registry[0].last_used=10
+$registry[4].last_used=20
+$registry=concat($registry,[{id:"craft-v",name:"VectorCraft",path:"/home/user/.local/share/applications/v.desktop",exec:"/home/user/opt/vectorcraft/current/bin/vectorcraft",last_used:30}])
+$catalogue[1].installed="3.0"
+$state.order=[]
+apply_entries(collect().value.entries)
+for $tab,$names in {mixviu:["Zebra","Alpha"],other:["Thunderbird","Firefox"],craft:["VectorCraft","PhotoCraft"]}
+  set_tab($tab)
+  ui_view({args:{node:"view_installed"}})
+  check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),$names),"by_recent orders " .. $tab)
+end
+$before=map($state.entries,fn($e)=$e.key)
+$registry[1].last_used=100
+$registry[2].last_used=100
+$registry[3].last_used=100
+$registry[0].comment="Refreshed subtitle"
+$state.open=true
+apply_entries(collect().value.entries)
+check(deep_eq(map($state.entries,fn($e)=$e.key),$before),"refresh preserves open-panel row order across all tabs")
+ui_scenes_changed({args:{scenes:[{name:"launcher",open:false}]}})
+ui_scenes_changed({args:{scenes:[{name:"launcher",open:true}]}})
+apply_entries(collect().value.entries)
+for $tab,$first in {mixviu:"Alpha",other:"Firefox",craft:"PhotoCraft"}
+  set_tab($tab)
+  check(model().rows[0].cells[0]==$first,"reopening captures fresh recency for " .. $tab)
+end
 $state.entries=[]
+set_tab("other")
 for $i=0 to 504
   $state.entries=concat($state.entries,[{key:"other:" .. to_string($i),kind:"other",title:"Example",sub:"",icon:"",badge:"",installed:true}])
 end
 check(len(model().rows)==500,"launcher retains its 500-row cap")
 check(all(model().rows,fn($row)=all($row.cells,fn($cell)=type($cell)=="string")),"furniture list cells retain their string-only contract")
-print("PASS Applications classification, active-tab search, Craft split, empty state and static tabs")
+print("PASS Applications classification, active-tab search, Craft split, empty state, static tabs and recency frozen until reopen")
 ')

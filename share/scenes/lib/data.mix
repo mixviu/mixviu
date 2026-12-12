@@ -107,8 +107,9 @@ fn short_title($title, $limit)
   return slice($s, 0, $limit - 1) .. "…"
 end
 
--- "Pinned" is not a freedesktop category: it is the launcher's default view,
--- the MixViu apps plus $PINNED_APPS (pinned() below), and never reaches apps.list.
+-- "Pinned" is not a freedesktop category. Legacy model captures and the
+-- volume lab still use this helper; the live launcher has three app tabs.
+-- Pinned never reaches apps.list.
 $CATEGORY_LABELS = {"": "All", Pinned: "Pinned", Network: "Internet", Office: "Office",
   Development: "Development", Graphics: "Graphics", AudioVideo: "Media", Game: "Games",
   System: "System", Utility: "Utilities", Settings: "Settings"}
@@ -187,7 +188,8 @@ fn application_entries($apps, $releases, $prefix, $running = [])
     if $e != nil then push($craft_ids, $e.id) end
     $installed = $e != nil and $row.installed != nil
     $update = $installed and $row.status == "update" ? $row.latest : nil
-    push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $row.title ?? $row.app,
+    push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $row.title ?? $row.app, name: $row.title ?? $row.app,
+      last_used: $installed ? $e.last_used : nil,
       sub: "Craft app · " .. ($installed ? $row.installed : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
       icon: $e != nil ? ($e.icon ?? "") : "icon:package",
       badge: $installed and contains($running, $e.id) ? "Running" : ($update != nil ? "Update" : ""),
@@ -199,11 +201,11 @@ fn application_entries($apps, $releases, $prefix, $running = [])
     $sub = $a.generic_name ?? ""
     if $sub == "" then $sub = $a.comment ?? "" end
     $kind = $native ? "mixviu" : "other"
-    push($entries, {key: $kind .. ":" .. $a.id, kind: $kind, title: $a.name ?? $a.id, sub: $sub,
+    push($entries, {key: $kind .. ":" .. $a.id, kind: $kind, title: $a.name ?? $a.id, name: $a.name ?? $a.id, last_used: $a.last_used, sub: $sub,
       icon: $a.icon ?? "", badge: contains($running, $a.id) ? "Running" : "", installed: true,
       launch_id: $a.id, app: nil, update: nil, libs: []})
   end
-  return sort_by($entries, fn($e) = lower($e.title))
+  return by_recent($entries)
 end
 
 fn application_matches($entry, $tab, $view, $query)

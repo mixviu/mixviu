@@ -9,7 +9,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $state = {query: "", tab: "mixviu", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, queued: false, ready: false}
+  open: false, sequence: 0, queued: false, ready: false, order: []}
 
 fn running_ids()
   $out = $r.call($APPS, "apps.running", {})
@@ -112,6 +112,17 @@ fn schedule()
   end
 end
 
+-- Keep surviving rows in place during updates; new entries append. An open
+-- transition clears this snapshot so by_recent decides the next visit.
+fn apply_entries($entries)
+  $positions = {}
+  for $i = 0 to len($state.order) - 1
+    $positions[$state.order[$i]] = $i
+  end
+  $state.entries = sort_by($entries, fn($e) = $positions[$e.key] ?? len($state.order))
+  $state.order = map($state.entries, fn($e) = $e.key)
+end
+
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
@@ -119,7 +130,7 @@ fn refresh()
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   if not $got.ok then return $got end
-  $state.entries = $got.value.entries
+  apply_entries($got.value.entries)
   if $state.busy == "" then $state.note = $got.value.note end
   return publish_view()
 end
@@ -266,6 +277,7 @@ on launcher.open async
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
   $state.selected = ""
+  if not $state.open then $state.order = [] end
   schedule()
   $r.respond($r.popup($ctx, "open"))
 end
@@ -282,7 +294,10 @@ on scenes.changed
   for each $row in $a.scenes ?? []
     if type($row) == "map" and $row.name == $ctx.name and $row.open == true then $open = true end
   end
-  if $open and not $state.open then schedule() end
+  if $open and not $state.open then
+    $state.order = []
+    schedule()
+  end
   $state.open = $open
 end
 on releases.changed

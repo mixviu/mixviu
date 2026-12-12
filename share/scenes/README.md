@@ -28,6 +28,8 @@ Applications is the single left-edge `launcher`: MixViu (default), Craft,
 and Other tabs, with search confined to the active tab and Craft view.
 The grid button opens Craft; either launcher logo retains the last tab.
 Craft keeps Installed/Available views, per-row Details and release actions.
+Each tab uses last-used order when the panel opens, with names breaking ties
+and sorting apps with no launch history. Refreshes preserve the open order.
 The former right-edge `quoin-apps` template is retired. The shared pinned
 helper and freedesktop category labels remain for other consumers.
 
