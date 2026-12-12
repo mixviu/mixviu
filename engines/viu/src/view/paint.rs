@@ -605,7 +605,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 "text" => {
                     let mono = flag(&node, "mono");
                     let style = if mono { styles.mono } else { styles.ui };
-                    let size = style.size(number(&node, "size"));
+                    let size = style.node_size(&node);
                     let font = font(size, mono, flag(&node, "bold"));
                     let role = port_text(&node, "color");
                     let role = if role == "panel.muted" && hover_surfaces.contains(&item.key) {
