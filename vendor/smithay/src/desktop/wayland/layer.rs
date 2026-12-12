@@ -30,6 +30,8 @@ use crate::desktop::WindowSurfaceType;
 
 crate::utils::ids::id_gen!(layer_id);
 
+mod geometry;
+
 /// Map of [`LayerSurface`]s on an [`Output`]
 #[derive(Debug)]
 pub struct LayerMap {
@@ -273,15 +275,18 @@ impl LayerMap {
             );
             trace!("Arranging layers into {:?}", output_rect.size);
 
-            let exclusive_surfaces = self
-                .layers
-                .iter()
-                .filter(|l| matches!(l.effective_exclusive_zone(), ExclusiveZone::Exclusive(_)));
-            let non_exclusive_surfaces = self
-                .layers
-                .iter()
-                .filter(|l| !matches!(l.effective_exclusive_zone(), ExclusiveZone::Exclusive(_)));
-            for layer in exclusive_surfaces.chain(non_exclusive_surfaces) {
+            // Local policy: horizontal reservations precede side reservations.
+            // Sorting a copy leaves stacking and hit-test order unchanged.
+            let mut arranged: Vec<_> = self.layers.iter().collect();
+            arranged.sort_by_key(|layer| {
+                let anchor = layer.cached_state().anchor;
+                geometry::arrangement_order(
+                    matches!(layer.effective_exclusive_zone(), ExclusiveZone::Exclusive(_)),
+                    anchor.anchored_horizontally()
+                        && (anchor.contains(Anchor::TOP) != anchor.contains(Anchor::BOTTOM)),
+                )
+            });
+            for layer in arranged {
                 let surface = layer.wl_surface();
 
                 with_surface_tree_downward(
@@ -308,61 +313,30 @@ impl LayerMap {
 
                 let data = layer.cached_state();
 
-                let mut source = match data.exclusive_zone {
-                    ExclusiveZone::Exclusive(_) | ExclusiveZone::Neutral => zone,
-                    ExclusiveZone::DontCare => Rectangle::new(
-                        Point::new(Saturating(output_rect.loc.x), Saturating(output_rect.loc.y)),
-                        Size::new(Saturating(output_rect.size.w), Saturating(output_rect.size.h)),
-                    ),
-                };
-
-                // adjust the copy rect to account for the margins
-                if data.anchor.contains(Anchor::LEFT) {
-                    source.size.w -= data.margin.left
-                }
-                if data.anchor.contains(Anchor::RIGHT) {
-                    source.size.w -= data.margin.right
-                }
-                if data.anchor.contains(Anchor::TOP) {
-                    source.size.h -= data.margin.top
-                }
-                if data.anchor.contains(Anchor::BOTTOM) {
-                    source.size.h -= data.margin.bottom
-                }
-
-                let mut size: Size<_, Logical> = Size::new(Saturating(data.size.w), Saturating(data.size.h));
-                size.w = size.w.min(source.size.w);
-                size.h = size.h.min(source.size.h);
-                if size.w.0 == 0 {
-                    size.w.0 = source.size.w.0 / 2;
-                }
-                if size.h.0 == 0 {
-                    size.h.0 = source.size.h.0 / 2;
-                }
-                if data.anchor.anchored_horizontally() {
-                    size.w = source.size.w;
-                }
-                if data.anchor.anchored_vertically() {
-                    size.h = source.size.h;
-                }
-
-                let x = if data.anchor.contains(Anchor::LEFT) {
-                    source.loc.x + Saturating(data.margin.left)
-                } else if data.anchor.contains(Anchor::RIGHT) {
-                    source.loc.x + (source.size.w - size.w)
-                } else {
-                    source.loc.x + Saturating((source.size.w.0 / 2) - (size.w.0 / 2))
-                };
-
-                let y = if data.anchor.contains(Anchor::TOP) {
-                    source.loc.y + Saturating(data.margin.top)
-                } else if data.anchor.contains(Anchor::BOTTOM) {
-                    source.loc.y + (source.size.h - size.h)
-                } else {
-                    source.loc.y + Saturating((source.size.h.0 / 2) - (size.h.0 / 2))
-                };
-
-                let location: Point<i32, Logical> = (x.0, y.0).into();
+                let [x, y, width, height] = geometry::layer_geometry(
+                    [
+                        output_rect.loc.x,
+                        output_rect.loc.y,
+                        output_rect.size.w,
+                        output_rect.size.h,
+                    ],
+                    [zone.loc.x.0, zone.loc.y.0, zone.size.w.0, zone.size.h.0],
+                    [
+                        data.anchor.contains(Anchor::TOP),
+                        data.anchor.contains(Anchor::RIGHT),
+                        data.anchor.contains(Anchor::BOTTOM),
+                        data.anchor.contains(Anchor::LEFT),
+                    ],
+                    [data.size.w, data.size.h],
+                    [
+                        data.margin.top,
+                        data.margin.right,
+                        data.margin.bottom,
+                        data.margin.left,
+                    ],
+                    data.exclusive_zone == ExclusiveZone::DontCare,
+                );
+                let location: Point<i32, Logical> = (x, y).into();
 
                 if let ExclusiveZone::Exclusive(amount) = data.exclusive_zone {
                     let amount = Saturating(amount as i32);
@@ -390,7 +364,7 @@ impl LayerMap {
                     }
                 }
 
-                let size = Size::new(size.w.0.max(0), size.h.0.max(0));
+                let size = Size::new(width, height);
                 trace!("Setting layer to pos {:?} and size {:?}", location, size);
                 let size_changed = layer.0.surface.with_pending_state(|state| {
                     state.size.replace(size).map(|old| old != size).unwrap_or(true)
