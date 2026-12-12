@@ -1706,8 +1706,7 @@ mod tests {
                     assert_eq!(
                         old.candidate.dictionary().style,
                         new.candidate.dictionary().style.map(|mut resolved| {
-                            if style.is_none() && matches!(scheme, Scheme::Adwaita | Scheme::Mix)
-                            {
+                            if style.is_none() && matches!(scheme, Scheme::Adwaita | Scheme::Mix) {
                                 // Compatibility keeps the old scroll defaults;
                                 // only the shipped house style was quieted.
                                 resolved.scroll_bars = ScrollBars::Thin;
