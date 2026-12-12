@@ -300,13 +300,13 @@ async fn cancelled_class_c_http_leaves_dispatch_usable() {
                 assert_eq!(outcome.aborted, 1, "{mode}, headers={headers_sent}");
                 assert_eq!(eval.class_c_task_count(), 0);
                 tokio::time::timeout(Duration::from_secs(1), eval.dispatch_event(event("ping"))).await.unwrap().unwrap();
-                assert_eq!(eval.get_global("pings"), Some(mix::Value::Number(1.0)));
-                assert_eq!(eval.get_global("completed"), Some(mix::Value::Bool(false)));
+                assert_eq!(eval.get_global("pings"), Some(mix::value::Value::Number(1.0)));
+                assert_eq!(eval.get_global("completed"), Some(mix::value::Value::Bool(false)));
                 if buffered {
                     release.send(()).unwrap();
                 }
                 tokio::time::timeout(Duration::from_secs(3), server).await.unwrap().unwrap();
-                assert_eq!(eval.get_global("completed"), Some(mix::Value::Bool(false)));
+                assert_eq!(eval.get_global("completed"), Some(mix::value::Value::Bool(false)));
             }
         }
     }).await;
