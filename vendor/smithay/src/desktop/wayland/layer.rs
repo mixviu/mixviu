@@ -314,7 +314,12 @@ impl LayerMap {
                 let data = layer.cached_state();
 
                 let [x, y, width, height] = geometry::layer_geometry(
-                    [output_rect.loc.x, output_rect.loc.y, output_rect.size.w, output_rect.size.h],
+                    [
+                        output_rect.loc.x,
+                        output_rect.loc.y,
+                        output_rect.size.w,
+                        output_rect.size.h,
+                    ],
                     [zone.loc.x.0, zone.loc.y.0, zone.size.w.0, zone.size.h.0],
                     [
                         data.anchor.contains(Anchor::TOP),
@@ -323,7 +328,12 @@ impl LayerMap {
                         data.anchor.contains(Anchor::LEFT),
                     ],
                     [data.size.w, data.size.h],
-                    [data.margin.top, data.margin.right, data.margin.bottom, data.margin.left],
+                    [
+                        data.margin.top,
+                        data.margin.right,
+                        data.margin.bottom,
+                        data.margin.left,
+                    ],
                     data.exclusive_zone == ExclusiveZone::DontCare,
                 );
                 let location: Point<i32, Logical> = (x, y).into();

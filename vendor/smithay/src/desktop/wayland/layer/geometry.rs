@@ -30,10 +30,8 @@ pub(super) fn layer_geometry(
         x = Saturating(output[0]);
         w = Saturating(output[2]);
     }
-    let w = w - if left { ml } else { Saturating(0) }
-        - if right { mr } else { Saturating(0) };
-    let h = h - if top { mt } else { Saturating(0) }
-        - if bottom { mb } else { Saturating(0) };
+    let w = w - if left { ml } else { Saturating(0) } - if right { mr } else { Saturating(0) };
+    let h = h - if top { mt } else { Saturating(0) } - if bottom { mb } else { Saturating(0) };
     let [mut width, mut height] = requested.map(Saturating);
     width = width.min(w);
     height = height.min(h);

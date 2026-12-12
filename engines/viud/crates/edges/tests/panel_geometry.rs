@@ -14,7 +14,12 @@ fn horizontal(edge: Edge) -> bool {
 }
 
 fn arrange(model: &ShellModel, mut order: [Edge; 4]) -> ([[i32; 4]; 4], [i32; 4]) {
-    let output = [0, 0, model.geometry().width() as i32, model.geometry().height() as i32];
+    let output = [
+        0,
+        0,
+        model.geometry().width() as i32,
+        model.geometry().height() as i32,
+    ];
     let mut zone = output;
     let mut rects = [[0; 4]; 4];
     order.sort_by_key(|&edge| {
@@ -36,16 +41,26 @@ fn arrange(model: &ShellModel, mut order: [Edge; 4]) -> ([[i32; 4]; 4], [i32; 4]
             output,
             zone,
             anchor,
-            if horizontal(edge) { [0, thickness] } else { [thickness, 0] },
+            if horizontal(edge) {
+                [0, thickness]
+            } else {
+                [thickness, 0]
+            },
             [0; 4],
             false,
         );
         // Feed the same accumulated exclusive zone as LayerMap::arrange.
         let amount = panel.exclusive_zone_px as i32;
         match edge {
-            Edge::Top => { zone[1] += amount; zone[3] -= amount; }
+            Edge::Top => {
+                zone[1] += amount;
+                zone[3] -= amount;
+            }
             Edge::Bottom => zone[3] -= amount,
-            Edge::Left => { zone[0] += amount; zone[2] -= amount; }
+            Edge::Left => {
+                zone[0] += amount;
+                zone[2] -= amount;
+            }
             Edge::Right => zone[2] -= amount,
         }
     }
@@ -64,7 +79,8 @@ fn side_panels_mirror_between_horizontal_zones_in_every_mapping_order() {
                         Duration::ZERO,
                         Duration::from_millis(800),
                         Duration::from_millis(200),
-                    ).unwrap();
+                    )
+                    .unwrap();
                     for (edge, thickness, mode) in [
                         (Edge::Top, 40.0, top_mode),
                         (Edge::Bottom, 80.0, bottom_mode),
@@ -72,7 +88,9 @@ fn side_panels_mirror_between_horizontal_zones_in_every_mapping_order() {
                         (Edge::Left, 160.0, side_mode),
                     ] {
                         model.restore_thickness(edge, thickness).unwrap();
-                        model.panel_input(edge, Duration::ZERO, PanelInput::SetMode(mode)).unwrap();
+                        model
+                            .panel_input(edge, Duration::ZERO, PanelInput::SetMode(mode))
+                            .unwrap();
                     }
                     model.tick(Duration::from_secs(1)).unwrap();
                     let top = model.panel(Edge::Top).exclusive_zone_px as i32;
@@ -82,19 +100,45 @@ fn side_panels_mirror_between_horizontal_zones_in_every_mapping_order() {
                     for a in Edge::ALL {
                         for b in Edge::ALL.into_iter().filter(|&edge| edge != a) {
                             for c in Edge::ALL.into_iter().filter(|&edge| edge != a && edge != b) {
-                                let d = Edge::ALL.into_iter().find(|&edge| edge != a && edge != b && edge != c).unwrap();
+                                let d = Edge::ALL
+                                    .into_iter()
+                                    .find(|&edge| edge != a && edge != b && edge != c)
+                                    .unwrap();
                                 let order = [a, b, c, d];
                                 let (rects, zone) = arrange(&model, order);
-                                assert_eq!(rects[Edge::Right.index()], [width - 200, top, 200, height - top - bottom], "right: {order:?}, {top_mode:?}/{bottom_mode:?}/{side_mode:?}");
-                                assert_eq!(rects[Edge::Left.index()], [0, top, 160, height - top - bottom], "left: {order:?}, {top_mode:?}/{bottom_mode:?}/{side_mode:?}");
+                                assert_eq!(
+                                    rects[Edge::Right.index()],
+                                    [width - 200, top, 200, height - top - bottom],
+                                    "right: {order:?}, {top_mode:?}/{bottom_mode:?}/{side_mode:?}"
+                                );
+                                assert_eq!(
+                                    rects[Edge::Left.index()],
+                                    [0, top, 160, height - top - bottom],
+                                    "left: {order:?}, {top_mode:?}/{bottom_mode:?}/{side_mode:?}"
+                                );
                                 if top_mode != PanelMode::Hidden {
-                                    assert_eq!(rects[Edge::Top.index()], [0, 0, width, 40], "top: {order:?}");
+                                    assert_eq!(
+                                        rects[Edge::Top.index()],
+                                        [0, 0, width, 40],
+                                        "top: {order:?}"
+                                    );
                                 }
                                 if bottom_mode != PanelMode::Hidden {
-                                    assert_eq!(rects[Edge::Bottom.index()], [0, height - 80, width, 80], "bottom: {order:?}");
+                                    assert_eq!(
+                                        rects[Edge::Bottom.index()],
+                                        [0, height - 80, width, 80],
+                                        "bottom: {order:?}"
+                                    );
                                 }
-                                let (left, right) = if side_mode == PanelMode::Docked { (160, 200) } else { (0, 0) };
-                                assert_eq!(zone, [left, top, width - left - right, height - top - bottom]);
+                                let (left, right) = if side_mode == PanelMode::Docked {
+                                    (160, 200)
+                                } else {
+                                    (0, 0)
+                                };
+                                assert_eq!(
+                                    zone,
+                                    [left, top, width - left - right, height - top - bottom]
+                                );
                             }
                         }
                     }
@@ -109,7 +153,23 @@ fn ordinary_layers_keep_margin_and_ignore_zone_geometry() {
     let output = [0, 0, 800, 600];
     let zone = [160, 40, 440, 480];
     let anchors = [true, false, false, true];
-    assert_eq!(geometry::layer_geometry(output, zone, anchors, [100, 50], [3, 0, 0, 5], false), [165, 43, 100, 50]);
-    assert_eq!(geometry::layer_geometry(output, zone, anchors, [100, 50], [3, 0, 0, 5], true), [5, 3, 100, 50]);
-    assert_eq!(geometry::layer_geometry(output, zone, [true, true, false, true], [0, 30], [3, 7, 0, 5], false), [5, 43, 788, 30]);
+    assert_eq!(
+        geometry::layer_geometry(output, zone, anchors, [100, 50], [3, 0, 0, 5], false),
+        [165, 43, 100, 50]
+    );
+    assert_eq!(
+        geometry::layer_geometry(output, zone, anchors, [100, 50], [3, 0, 0, 5], true),
+        [5, 3, 100, 50]
+    );
+    assert_eq!(
+        geometry::layer_geometry(
+            output,
+            zone,
+            [true, true, false, true],
+            [0, 30],
+            [3, 7, 0, 5],
+            false
+        ),
+        [5, 43, 788, 30]
+    );
 }
