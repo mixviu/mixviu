@@ -142,7 +142,8 @@ pub(crate) fn expand(source: &mut DesignV1Source) -> Result<(), String> {
         }
     }
     // Declare the vocabulary in the base for the compiler's overlay validator.
-    let first = palette.bases.keys().next().ok_or("palette has no bases")?;
+    let first = palette.bases.get_key_value("ocean").map(|(name, _)| name)
+        .or_else(|| palette.bases.keys().next()).ok_or("palette has no bases")?;
     source
         .primitives
         .colors
@@ -236,7 +237,7 @@ mod tests {
             // vocabulary; generation itself accepts any named base.
             let mut specimen = document();
             for block in &mut specimen.v1.modifiers {
-                if block.when.get(&ModifierAxis::Scheme).map(String::as_str) == Some("ocean")
+                if block.when.get(&ModifierAxis::Scheme).map(String::as_str) == Some("forest")
                     && block.when.get(&ModifierAxis::Mode).map(String::as_str) == Some(mode.name())
                 {
                     block.primitives.colors.extend(colours.clone());
@@ -246,7 +247,7 @@ mod tests {
                 let result = crate::compile_desktop_context(
                     &specimen,
                     DesignContext {
-                        scheme: Scheme::Ocean,
+                        scheme: Scheme::Forest,
                         mode,
                         contrast,
                         ..Default::default()
