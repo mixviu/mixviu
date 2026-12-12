@@ -6,8 +6,8 @@
 //! **Stroke weight is a token.** Lucide draws every icon on a 24 px grid with
 //! `stroke-width="2"`. [`stroke_width`] reads the design metric
 //! `icon.stroke_width` and falls back to [`DEFAULT_STROKE`]; each icon's
-//! stroke is rewritten to it when the image is built, so a lighter icon set
-//! (for a light type profile) is a design change, not an asset change.
+//! stroke is normalised to the logical draw size when the image is built.
+//! A lighter icon set is a design change, not an asset change.
 //!
 //! **Colour comes from the theme.** Upstream SVGs stroke in `currentColor`.
 //! The loader has no current colour, so the stroke is rendered as a white
@@ -21,6 +21,7 @@ use egui::{Color32, Image, ImageSource, Vec2};
 use std::borrow::Cow;
 
 pub use icons::Icon;
+pub use icons::REFERENCE_SIZE;
 /// The stroke used when the design authors none: the shipped baseline, which
 /// matches the `icon.stroke_width` token (1.5 on the 24-unit grid).
 pub use theme::icons::{DEFAULT_STROKE, stroke_width};
@@ -90,11 +91,11 @@ pub fn source(icon: Icon, stroke: f32) -> String {
 pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'static> {
     let mask = mask_string(crate::style::default_tokens().icon_mask);
     let uri = format!(
-        "bytes://lucide/{}@{stroke}@{}.svg",
+        "bytes://lucide/{}@{stroke}@{size}@{}.svg",
         icon.name(),
         mask.trim_start_matches('#')
     );
-    let bytes = source(icon, stroke).into_bytes();
+    let bytes = icons::render_sized(icon, stroke, size, icons::Paint::Mask).into_bytes();
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
@@ -111,11 +112,11 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
     let stroke = stroke_of(ctx);
     let mask = mask_string(crate::chrome::Chrome::of(ctx).style.icon_mask);
     let uri = format!(
-        "bytes://lucide/{}@{stroke}@{}.svg",
+        "bytes://lucide/{}@{stroke}@{size}@{}.svg",
         icon.name(),
         mask.trim_start_matches('#')
     );
-    let bytes = icons::render(icon, stroke, icons::Paint::Mask).into_bytes();
+    let bytes = icons::render_sized(icon, stroke, size, icons::Paint::Mask).into_bytes();
     track_uri(ctx, "toolkit.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),
@@ -141,6 +142,29 @@ fn mask_string(mask: design::family::style::StyleColour) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_sizes_have_distinct_loader_identity_and_reuse_their_textures() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut identities = Vec::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for size in [16.0, 24.0, 16.0] {
+                let glyph = image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE);
+                let explicit = image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE);
+                assert_eq!(glyph.uri(), explicit.uri());
+                assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(size)).is_ok());
+                identities.push((
+                    glyph.uri().unwrap().to_owned(),
+                    ctx.tex_manager().read().num_allocated(),
+                ));
+            }
+        });
+        output.textures_delta.clear();
+        assert_ne!(identities[0].0, identities[1].0);
+        assert_eq!(identities[0].0, identities[2].0);
+        assert_eq!(identities[1].1, identities[2].1);
+    }
 
     #[test]
     fn mask_change_same_stroke_releases_old_uris_and_textures() {
