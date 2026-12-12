@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scoped CBC check; never run Rust commands outside buildd.
+for $package in ["mix", "mixd", "noded"]
+  print(run_argv_must(["cargo", "build", "--locked", "-p", $package], {timeout: 1200, stderr: "stdout", max_output: 16000000}))
+end
+$mix = realpath("target/debug/mix")
+$env = {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded")}
+fn checked($argv, $opts)
+  $r = run_argv($argv, $opts)
+  print($r.stdout .. $r.stderr)
+  if not $r.ok then raise("CHECK", "scoped Matrix check failed: rc=" .. to_string($r.exit_code)) end
+end
+checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
+checked(["cargo", "test", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
+  {timeout: 1200, env: merge($env, {MIX_TEST_VIU_APP_SCRIPT: realpath("apps/matrix/client-test.mix")}), max_output: 16000000})

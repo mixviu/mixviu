@@ -1,0 +1,267 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Matrix v3 client. HTTP and sleeping are injectable; no inbound server.
+fn initial()
+  return {schema: 1, since: nil, direct: {}, pending_direct: {}, rooms: {}, seen: [], last_sync: nil, last_error: nil, sync_state: "starting"}
+end
+
+fn restore($path)
+  if not is_file($path) then return initial() end
+  try
+    $v = json_parse(read_file($path))
+    if $v.schema != 1 or type($v.direct) != "map" or type($v.rooms) != "map" or ($v.since != nil and type($v.since) != "string") then raise("STATE", "invalid state") end
+    return merge(initial(), $v)
+  catch $message
+    raise("STATE", "matrix state is unreadable; preserve it for inspection")
+  end
+end
+
+fn save($path, $s)
+  mkdir(dirname($path), {parents: true})
+  chmod(dirname($path), 0o700)
+  write_atomic($path, json_encode($s), {durability: "file", mode: 0o600})
+  chmod($path, 0o600)
+end
+
+fn response($c, $method, $path, $body)
+  try
+    $r = $c.http($method, $c.homeserver .. "/_matrix/client/v3" .. $path, $body,
+      {Authorization: "Bearer " .. $c.token, "Content-Type": "application/json"},
+      {timeout: 40, max_redirects: 0})
+    $data = {}
+    try
+      $data = json_parse($r.body ?? "{}")
+      if type($data) != "map" then $data = {} end
+    catch $message
+      return {status: 0, data: {}, error: "INVALID_RESPONSE", headers: {}}
+    end
+    return {status: $r.status, data: $data, headers: $r.headers ?? {}}
+  catch $message
+    -- Neither remote error strings nor HTTP diagnostics cross this boundary:
+    -- either may contain a reflected token, URL, message or room name.
+    return {status: 0, data: {}, error: "HTTP_TRANSPORT", headers: {}}
+  end
+end
+
+fn delay($r, $attempt)
+  if $r.status == 429 then
+    $ms = $r.data.retry_after_ms
+    if type($ms) == "number" and $ms >= 0 then return max(0.001, $ms / 1000) end
+    $seconds = to_number(($r.headers["retry-after"] ?? [])[0] ?? "")
+    if $seconds != nil and $seconds >= 0 then return max(0.001, $seconds) end
+  end
+  return min(30, [1, 2, 4, 8, 16, 30][min(5, $attempt)])
+end
+
+fn error_code($r)
+  if $r.status == 0 then return $r.error ?? "HTTP_TRANSPORT" end
+  return "HTTP_" .. to_string($r.status)
+end
+
+fn api($c, $method, $path, $body)
+  for $attempt = 0 to 2
+    $r = response($c, $method, $path, $body)
+    if $r.status >= 200 and $r.status < 300 then return $r.data end
+    -- A GET is safe to retry; a POST with an uncertain outcome is not.
+    if $attempt < 2 and ($r.status == 429 or ($method == "GET" and ($r.status == 0 or $r.status >= 500))) then
+      $c.wait(delay($r, $attempt))
+    else
+      raise(error_code($r), "Matrix request failed", {retry_after: delay($r, $attempt)})
+    end
+  end
+end
+
+fn verify($c)
+  $who = api($c, "GET", "/account/whoami", {})
+  if $who.user_id != $c.user_id then raise("IDENTITY", "Matrix token does not match configured user") end
+end
+
+fn room($c, $value)
+  return $c.rooms[$value] ?? $value
+end
+
+fn room_id($c, $value)
+  $r = room($c, $value)
+  if starts_with($r, "#") then return api($c, "GET", "/directory/room/" .. url_encode($r), {}).room_id end
+  return $r
+end
+
+fn message($p)
+  $content = {msgtype: "m.text", body: $p.text}
+  $rel = {}
+  if $p.thread != nil then
+    $rel = {rel_type: "m.thread", event_id: $p.thread, is_falling_back: $p.reply_to == nil,
+      "m.in_reply_to": {event_id: $p.reply_to ?? $p.thread}}
+  elif $p.reply_to != nil then
+    $rel = {"m.in_reply_to": {event_id: $p.reply_to}}
+  end
+  if len(keys($rel)) > 0 then $content["m.relates_to"] = $rel end
+  return $content
+end
+
+fn send_event($c, $id, $kind, $content)
+  return api($c, "PUT", "/rooms/" .. url_encode($id) .. "/send/" .. $kind .. "/" .. uuid(), $content)
+end
+
+fn plaintext($s, $id)
+  if ($s.rooms[$id] ?? {}).encrypted == true then raise("ENCRYPTED", "encrypted rooms are unsupported") end
+end
+
+fn check_encryption($c, $s, $id)
+  plaintext($s, $id)
+  -- A send can precede the first sync, or race joining an encrypted room.
+  -- Query the room state rather than assuming that an unknown room is plain.
+  $r = response($c, "GET", "/rooms/" .. url_encode($id) .. "/state/m.room.encryption", {})
+  if $r.status == 200 then raise("ENCRYPTED", "encrypted rooms are unsupported") end
+  if $r.status != 404 then raise(error_code($r), "cannot determine room encryption") end
+end
+
+fn sync_path($since)
+  return "/sync?timeout=30000" .. (if $since != nil then "&since=" .. url_encode($since) else "" end)
+end
+
+fn poll($c, $since)
+  return response($c, "GET", sync_path($since), {})
+end
+
+-- Reduce only after the async HTTP wait has ended, against current state.
+-- Publishing happens before the caller saves next_batch (at-least-once on a
+-- crash between publish and save). The same process suppresses duplicate IDs.
+fn batch($s, $b, $user, $announce)
+  if type($b.next_batch) != "string" or $b.next_batch == "" then raise("INVALID_RESPONSE", "sync needs next_batch") end
+  for $e in ($b.account_data ?? {}).events ?? []
+    if $e.type == "m.direct" and type($e.content) == "map" then
+      $s.direct = $e.content
+      -- A room created locally remains reusable while its account-data PUT
+      -- is pending, including across a restart and an older sync response.
+      for $direct_user in keys($s.pending_direct)
+        $s.direct[$direct_user] = unique(concat($s.direct[$direct_user] ?? [], $s.pending_direct[$direct_user]))
+      end
+    end
+  end
+  for $id in keys(($b.rooms ?? {}).join ?? {})
+    $r = $b.rooms.join[$id]
+    $meta = merge({name: $id, membership: "join", encrypted: false}, $s.rooms[$id] ?? {})
+    $meta.membership = "join"
+    $events = concat(($r.state ?? {}).events ?? [], ($r.timeline ?? {}).events ?? [])
+    for $e in $events
+      if $e.type == "m.room.encryption" or $e.type == "m.room.encrypted" then $meta.encrypted = true end
+      if $e.type == "m.room.name" and type(($e.content ?? {}).name) == "string" then $meta.name = $e.content.name end
+    end
+    $s.rooms[$id] = $meta
+    for $e in ($r.timeline ?? {}).events ?? []
+      if $e.sender == $user then continue end
+      if $e.type == "m.room.message" or $e.type == "m.room.encrypted" then
+        if contains($s.seen, $e.event_id) then continue end
+        $encrypted = $meta.encrypted or $e.type == "m.room.encrypted"
+        $v = {room: $id, room_name: $meta.name, sender: $e.sender, event_id: $e.event_id, ts: $e.origin_server_ts}
+        if $encrypted then
+          $v.encrypted = true
+        else
+          $v.text = ($e.content ?? {}).body ?? ""
+          $rel = ($e.content ?? {})["m.relates_to"] ?? {}
+          if $rel.rel_type == "m.thread" then $v.thread = $rel.event_id end
+          if $rel["m.in_reply_to"] != nil then $v.reply_to = $rel["m.in_reply_to"].event_id end
+        end
+        $announce("matrix.message", $v)
+        $s.seen = slice(concat($s.seen, [$e.event_id]), -512)
+      end
+    end
+  end
+  for $id in keys(($b.rooms ?? {}).invite ?? {})
+    $was_invited = ($s.rooms[$id] ?? {}).membership == "invite"
+    $s.rooms[$id] = merge($s.rooms[$id] ?? {}, {name: $id, membership: "invite", encrypted: false})
+    for $e in ($b.rooms.invite[$id].invite_state ?? {}).events ?? []
+      if not $was_invited and $e.type == "m.room.member" and $e.state_key == $user and ($e.content ?? {}).membership == "invite" then
+        -- Stripped invite state has no event_id. Membership transitions let
+        -- a leave followed by a new invite from the same sender publish again.
+        $announce("matrix.invite", {room: $id, sender: $e.sender})
+      end
+    end
+  end
+  for $id in keys(($b.rooms ?? {}).leave ?? {})
+    $s.rooms = delete($s.rooms, $id)
+  end
+  $s.since = $b.next_batch
+  $s.last_sync = now_iso()
+  $s.last_error = nil
+  $s.sync_state = "syncing"
+  return $s
+end
+
+fn history($c, $id, $limit, $encrypted)
+  $page = api($c, "GET", "/rooms/" .. url_encode($id) .. "/messages?dir=b&limit=" .. to_string($limit), {})
+  $rows = []
+  $seq = 0
+  for $e in slice($page.chunk ?? [], 0, $limit)
+    $seq = $seq + 1
+    -- No sender names, message contents, relation keys or remote error text.
+    push($rows, {ts_utc: date_format(($e.origin_server_ts ?? 0) / 1000, "%Y-%m-%dT%H:%M:%SZ", {utc: true}),
+      node: hostname(), source: "matrix", seq: $seq,
+      kind: if $encrypted or $e.type == "m.room.encrypted" then "encrypted" elif $e.type == "m.room.message" then "message" else "event" end,
+      class: "operator", ref: {room: $id, event: $e.event_id}, data: {encrypted: $encrypted or $e.type == "m.room.encrypted"}})
+  end
+  return {rows: $rows, end: $page.end}
+end
+
+fn perform($c, $s, $id, $p)
+  if $id == "status" then
+    return {state: $s, result: {user: $c.user_id, sync_state: $s.sync_state, last_sync: $s.last_sync, last_error: $s.last_error}}
+  end
+  if $id == "rooms" then
+    $rows = []
+    for $r in sort(keys($s.rooms)) push($rows, merge({room: $r}, $s.rooms[$r])) end
+    return {state: $s, result: {rooms: $rows}}
+  end
+  if $id == "dm" then
+    $known = $s.direct[$p.user] ?? []
+    $joined = filter($known, fn($r) = ($s.rooms[$r] ?? {}).membership == "join" and ($s.rooms[$r] ?? {}).encrypted != true)
+    if len($joined) > 0 then
+      $rid = $joined[0]
+    else
+      $created = api($c, "POST", "/createRoom", {is_direct: true, invite: [$p.user], preset: "trusted_private_chat"})
+      $rid = $created.room_id
+      if type($rid) != "string" then raise("INVALID_RESPONSE", "createRoom needs room_id") end
+      $s.direct[$p.user] = concat($known, [$rid])
+      $s.pending_direct[$p.user] = concat($s.pending_direct[$p.user] ?? [], [$rid])
+      $s.rooms[$rid] = {name: $rid, membership: "join", encrypted: false}
+    end
+    -- Reconcile account data even on reuse: a failed PUT must never create a
+    -- second room on retry. The runtime checkpoints this pending map below.
+    return {state: $s, result: {room: $rid}, direct_pending: true}
+  end
+  $rid = if $id == "join" then room($c, $p.room) else room_id($c, $p.room) end
+  if $id == "send" then
+    check_encryption($c, $s, $rid)
+    $result = send_event($c, $rid, "m.room.message", message($p))
+  elif $id == "react" then
+    check_encryption($c, $s, $rid)
+    $result = send_event($c, $rid, "m.reaction", {"m.relates_to": {rel_type: "m.annotation", event_id: $p.event, key: $p.key}})
+  elif $id == "join" then
+    $result = api($c, "POST", "/join/" .. url_encode(room($c, $p.room)), {})
+    $rid = $result.room_id ?? $rid
+    $s.rooms[$rid] = merge({name: $rid, encrypted: false}, $s.rooms[$rid] ?? {})
+    $s.rooms[$rid].membership = "join"
+  elif $id == "leave" then
+    $result = api($c, "POST", "/rooms/" .. url_encode($rid) .. "/leave", {})
+    $s.rooms = delete($s.rooms, $rid)
+  elif $id == "history" then
+    $result = history($c, $rid, $p.limit ?? 20, ($s.rooms[$rid] ?? {}).encrypted == true)
+  else
+    raise("UNKNOWN_ACTION", "unknown matrix action")
+  end
+  -- Successes are projected like errors are scrubbed: callers get only the
+  -- fields each verb promises, never the raw homeserver body.
+  if $id == "send" or $id == "react" then
+    if type($result.event_id) != "string" then raise("INVALID_RESPONSE", "send needs event_id") end
+    $result = {event_id: $result.event_id}
+  elif $id == "join" then
+    $result = {room: $rid}
+  elif $id == "leave" then
+    $result = {}
+  end
+  return {state: $s, result: $result}
+end
+
+fn direct_put($c, $s)
+  return api($c, "PUT", "/user/" .. url_encode($c.user_id) .. "/account_data/m.direct", $s.direct)
+end
