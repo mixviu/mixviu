@@ -161,12 +161,14 @@ revision. The first build needs network access for Rust and dependencies;
 bundling also needs the network to fetch pinned fonts and wallpapers into
 the asset cache and verify their hashes.
 
-**Time and disk.** A cold build of the four engines took about 38 minutes on
-an 18-core machine capped at three parallel jobs (`CARGO_BUILD_JOBS=3`), so
-treat that as an upper bound for similar hardware: `mix` 5 minutes, `mixd`
-13, `viu` 13, `viud` 7, plus under 2 minutes of downloads. Allow about 4 GB
-of free disk: 2.4 GB for `target/`, 1.2 GB for the Cargo cache (`~/.cargo`)
-and 124 MB for the checkout. Measured at commit `1e4b65676` with Rust 1.97.1.
+**Time and disk.** A cold release build of the four engines took about 38
+minutes on a machine with 18 logical CPUs capped at three parallel jobs
+(`CARGO_BUILD_JOBS=3`): `mix` 5 minutes, `mixd` 13, `viu` 13, `viud` 7, plus
+under 2 minutes of crate downloads. Machines with fewer cores or a slower
+disk take longer. Allow about 4 GB of free disk: 2.4 GB for `target/`,
+1.2 GB for the Cargo cache (`~/.cargo`) and 124 MB for the checkout, not
+counting the Rust toolchain in `~/.rustup`. Measured at commit `1e4b65676`
+with Rust 1.97.1.
 
 ```bash
 git clone https://github.com/mixviu/mixviu mixviu
