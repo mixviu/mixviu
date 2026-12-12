@@ -89,9 +89,9 @@ impl Recipe {
             ("border.strong", false, &[("surface", 3.0)]),
             ("border", false, &[("surface", 1.3)]),
             ("separator", false, &[("surface", 1.3)]),
-            ("window.border", false, &[("surface", 2.5)]),
-            ("window.border.inactive", false, &[("surface", 1.0)]),
         ];
+        // Window outlines project the canonical border via Roles::window_outline.
+        // Tint that shared role once; the retired window roles do not exist.
         for &(name, ink, pairs) in plans {
             let amount = if ink {
                 self.controls.ink
