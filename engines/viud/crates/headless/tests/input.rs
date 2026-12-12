@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real agent input and service isolation on a private broker. Build viud,
 //! noded and testkit-input-probe before running the ignored render-node tests.
 #[path = "support/bus.rs"]

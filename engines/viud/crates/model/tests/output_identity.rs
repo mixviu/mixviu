@@ -107,12 +107,12 @@ fn connected_snapshot_refuses_duplicate_connector() {
 #[test]
 fn headless_legacy_maps_to_zero_only_and_exact_wins() {
     let old = OutputProfile {
-        identity: Some("MixOS Headless Unknown".into()),
+        identity: Some("Mix Headless Unknown".into()),
         active: false,
         ..OutputProfile::default()
     };
-    let zero = identity::key("MixOS Headless headless-0", "headless-0");
-    let one = identity::key("MixOS Headless headless-1", "headless-1");
+    let zero = identity::key("Mix Headless headless-0", "headless-0");
+    let one = identity::key("Mix Headless headless-1", "headless-1");
     let mut profiles = vec![old];
     assert!(!output_active(&profiles, &zero));
     assert!(output_active(&profiles, &one));

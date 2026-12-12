@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The native framing detector. It never borrows winit's connection, and
 //! never calls `connect_to_env` (which would consume `WAYLAND_SOCKET`).
 use std::os::unix::net::UnixStream;
@@ -398,8 +398,7 @@ mod tests {
 
     #[test]
     fn descriptor_handoff_and_house_desktop_skip_the_registry() {
-        for (desktop, handed_off, reason) in [("KDE", true, "rule4"), ("KDE:MixOS", false, "rule2")]
-        {
+        for (desktop, handed_off, reason) in [("KDE", true, "rule4"), ("KDE:Mix", false, "rule2")] {
             let facts = detect_with(
                 true,
                 desktop.into(),

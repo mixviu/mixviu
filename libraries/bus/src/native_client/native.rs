@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Native (non-WASM) noded client using tokio-tungstenite.
 //!
@@ -1094,7 +1094,7 @@ impl NodedClient {
         let value = if response.body.is_empty() {
             serde_json::Value::Null
         } else {
-            // Most mixos services return JSON bodies, but `spec.get` and
+            // Most mix services return JSON bodies, but `spec.get` and
             // similar surface-the-body-verbatim commands return arbitrary
             // payloads (e.g. markdown). Fall back to a String value rather
             // than bailing — callers that need parsed JSON can serde-decode
@@ -1650,7 +1650,7 @@ impl NodedClient {
             // send-failure and reader-detection lets `is_connected()`
             // return `true` immediately after a transport failure,
             // which the SPEC-18 mix carve-out's two-state probe
-            // discriminator (see `mixos-mix::bus`) relies on. The
+            // discriminator (see `mix-mix::bus`) relies on. The
             // race window is brief in practice but real; closing it
             // here is the cheapest fix.
             self.connected.store(false, Ordering::Relaxed);

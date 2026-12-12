@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The client-side title bar's window behaviour: each caption button sends
 //! its viewport command, the free bar maximizes on double-click, and its
 //! menus come from the registry.
@@ -748,7 +748,7 @@ fn title_band_layouts_and_hosted_actions_on_host() {
             .framed(decorations, design::CaptionSide::resolve(captions))
             .with_menus(design::MenuStyle::Titlebar, design::MenuSide::resolve(menu))
             .with_band(design::title_band::Settings::from_names(
-                title, actions, "titlebar", "mixos",
+                title, actions, "titlebar", "mix",
             )),
         );
         h.run();
@@ -772,7 +772,7 @@ fn on_mix(operation: impl FnOnce()) {
         std::sync::Arc::new(design::decorations::Resolver::new(
             || design::decorations::SessionFacts {
                 wayland: true,
-                desktops: "MixOS".into(),
+                desktops: "Mix".into(),
                 decoration_global: Some(true),
             },
             || None,

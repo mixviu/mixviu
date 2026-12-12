@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Gold 8779f33 native-session fault tests, included in session_actor::tests.
 // Actor-only mechanisms: no application or tab policy is imported.
     fn descriptor(fd: &LaunchFd) -> GrantResult {
