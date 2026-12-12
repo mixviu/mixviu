@@ -120,8 +120,14 @@ impl Recipe {
                 .collect();
             let colour = solve(l, requested, self.hue, &surfaces)
                 .ok_or("tint cannot satisfy its surface floors")?;
-            let direct = from_bytes(oklch_to_linear_srgb(l, requested, self.hue, 1.0).unwrap().to_srgba8());
-            let floor_held = surfaces.iter().any(|&(bg, floor)| ratio(direct, bg) < floor);
+            let direct = from_bytes(
+                oklch_to_linear_srgb(l, requested, self.hue, 1.0)
+                    .unwrap()
+                    .to_srgba8(),
+            );
+            let floor_held = surfaces
+                .iter()
+                .any(|&(bg, floor)| ratio(direct, bg) < floor);
             let (actual_l, actual_c, _) = linear_srgb_to_oklch(colour);
             if floor_held || (actual_l - l).abs() > 0.002 || actual_c + 0.002 < requested {
                 held.insert(name);

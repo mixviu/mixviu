@@ -350,6 +350,7 @@ mod tests {
         }
         assert_eq!(detail["ink_tint"], 1.0);
         assert_eq!(detail["border_tint"], 1.0);
+        assert_eq!(detail["roles"]["ink"]["held"], true);
         assert!(
             detail["roles"]
                 .as_object()
