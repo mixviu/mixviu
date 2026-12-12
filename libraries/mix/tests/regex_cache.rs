@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compiled-regex cache (0.117.0) — behaviour pins.
 //!
 //! The re_* family and grep_lines now share a bounded LRU of compiled

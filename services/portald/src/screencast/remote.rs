@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `OpenPipeWireRemote`: a connected socket to the session's PipeWire, the
 //! same instance the cast nodes live on. The caller speaks the PipeWire
 //! protocol over it.

@@ -2,4 +2,4 @@
 
 The headless native ABP desktop settings authority.
 
-Documentation: <https://mixos.dev/settingsd/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/settingsd/> — source the component manual (not included in this source tree).

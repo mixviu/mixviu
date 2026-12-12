@@ -1,6 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Application-authored controls for gold's custom pages. The shared browser
 -- renders these records; settings and service policy stay here in Mix.
 $n=require("navigation.mix")
@@ -83,7 +83,7 @@ fn terminal($s)
       row($s,"terminal.env.term","terminal-term","text",{hint:"xterm-256color",commit:true,description:$n.text_for("terminal-term-note")})])]
 end
 fn software($s)
-  $group={id:"software.group",title:"",kind:"choice",standalone:true,inline:true,value:$s.ui.software_group,blocked:nil,shown:true,choices:choices(["mixos-desktop","mixos-server","creative"],["group-desktop","group-server","group-creative"])}
+  $group={id:"software.group",title:"",kind:"choice",standalone:true,inline:true,value:$s.ui.software_group,blocked:nil,shown:true,choices:choices(["mix-desktop","mix-server","creative"],["group-desktop","group-server","group-creative"])}
   for $o in $group.choices
     $meta=filter($s.apps,fn($r)=$n.group_of($r)==$o.value and ($r.category_label ?? "")!="")[0]
     if $meta!=nil then

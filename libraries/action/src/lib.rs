@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! UI-free command tables and the single dispatch path for an application.
 //! Toolkit supplies the egui adapter; engine crates depend only on this crate.
 

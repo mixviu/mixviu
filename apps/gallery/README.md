@@ -87,7 +87,7 @@ action replies mean the resulting model was applied, not physical presentation.
 Screenshot equality confirms equal models and shared-renderer determinism.
 Mix supplies composition/behaviour; native Viu performs rendering for both.
 
-The Mix app registers as `gallery`, with window app ID `dev.mixos.gallery`.
+The Mix app registers as `gallery`, with window app ID `dev.mix.gallery`.
 `app.describe` and `gallery.describe` return `ctk-app-control.v0` discovery,
 including each widget's admitted actions from the toolkit admission table.
 `gallery.actions` lists labelled, enabled action IDs (for example `slider.set`

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cross-pillar event-counter `tracing-subscriber::Layer`
 //! (plan §3.3, "the cross-pillar bit").
 //!
@@ -16,7 +16,7 @@
 //! `target_root` is the **first `::`-separated segment** of the
 //! event's `target`, which for Rust code is the crate name (the
 //! plan's wording "first underscore-separated segment" is
-//! informal — the examples `mixos_maild`, `mixos_dnsd`, `mix`
+//! informal — the examples `mix_maild`, `mix_dnsd`, `mix`
 //! are the crate names, not pre-underscore-split fragments).
 //! Bounded by workspace crate count (~25), independent of
 //! submodule depth.
@@ -157,7 +157,7 @@ fn level_str(level: &tracing::Level) -> &'static str {
 }
 
 /// First `::`-separated segment of a tracing target. For Rust
-/// code the segment is the crate name (`mixos_maild`, `mix`,
+/// code the segment is the crate name (`mix_maild`, `mix`,
 /// etc.) — Rust crate names are underscored, but the separator
 /// between crate and module path is `::`. Empty target degrades
 /// to `"unknown"` rather than `""` so cardinality stays bounded
@@ -192,8 +192,8 @@ mod tests {
 
     #[test]
     fn root_of_extracts_crate_segment() {
-        assert_eq!(root_of("mixos_maild::scoring::run"), "mixos_maild");
-        assert_eq!(root_of("mixos_dnsd"), "mixos_dnsd");
+        assert_eq!(root_of("mix_maild::scoring::run"), "mix_maild");
+        assert_eq!(root_of("mix_dnsd"), "mix_dnsd");
         assert_eq!(root_of("mix"), "mix");
         // Empty degrades to "unknown" rather than "".
         assert_eq!(root_of(""), "unknown");
@@ -214,9 +214,9 @@ mod tests {
         );
         // The other built-ins also need to be Safe.
         for name in [
-            "mixos_process_uptime_seconds",
-            "mixos_process_memory_kb",
-            "mixos_process_open_fds",
+            "mix_process_uptime_seconds",
+            "mix_process_memory_kb",
+            "mix_process_open_fds",
         ] {
             assert_eq!(
                 crate::stats::classify::sensitivity_of(name),
@@ -231,7 +231,7 @@ mod tests {
         // future maintainer re-adds it to the Safe list,
         // `classify_built_in_metrics` flips this assertion.
         assert_eq!(
-            crate::stats::classify::sensitivity_of("mixos_stats_cardinality_drops_total"),
+            crate::stats::classify::sensitivity_of("mix_stats_cardinality_drops_total"),
             crate::stats::types::LabelSensitivity::Restricted,
             "drops counter must NOT be Safe — rejected.name() is not compile-time bounded"
         );
@@ -249,8 +249,8 @@ mod tests {
 
         metrics::with_local_recorder(&*recorder, || {
             tracing::subscriber::with_default(registry, || {
-                tracing::error!(target: "mixos_maild::scoring", "boom");
-                tracing::error!(target: "mixos_maild::imap", "boom2");
+                tracing::error!(target: "mix_maild::scoring", "boom");
+                tracing::error!(target: "mix_maild::imap", "boom2");
                 tracing::info!(target: "mix", "tick");
                 tracing::info!(target: "mix", "tick2");
             });
@@ -291,7 +291,7 @@ mod tests {
             .collect();
         assert_eq!(
             by_labels
-                .get(&("error".into(), "mixos_maild".into()))
+                .get(&("error".into(), "mix_maild".into()))
                 .copied(),
             Some(2)
         );
