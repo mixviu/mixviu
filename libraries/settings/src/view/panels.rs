@@ -64,8 +64,17 @@ fn panel(r: &Reader, id: &str) -> Panel {
         r.authored(&key(&format!("applets.{section}")))
             .map(|v| super::strings(&v))
     };
-    let gap = r.opt_bool(&key("gap")).unwrap_or_else(|| super::appearance::gap_defaults(r).1);
-    let gap_px = if gap { match super::appearance::window_gaps(r) { 0 => 8, px => px } } else { 0 };
+    let gap = r
+        .opt_bool(&key("gap"))
+        .unwrap_or_else(|| super::appearance::gap_defaults(r).1);
+    let gap_px = if gap {
+        match super::appearance::window_gaps(r) {
+            0 => 8,
+            px => px,
+        }
+    } else {
+        0
+    };
     Panel {
         pages: super::strings(&r.value(&key("pages"))),
         enabled: r.bool(&key("enabled")),

@@ -133,9 +133,15 @@ pub fn declared() -> Vec<Transition> {
                 ("shell.panels.bottom.gap", serde_json::json!(false)),
                 ("shell.panels.left.gap", serde_json::json!(false)),
                 ("shell.panels.right.gap", serde_json::json!(false)),
-            ].into_iter().map(|(key, old)| DefaultChange {
-                key, old, new: Value::Null, policy: Policy::Adopt,
-            }).collect(),
+            ]
+            .into_iter()
+            .map(|(key, old)| DefaultChange {
+                key,
+                old,
+                new: Value::Null,
+                policy: Policy::Adopt,
+            })
+            .collect(),
             remaps: vec![],
             retired: vec![],
         },

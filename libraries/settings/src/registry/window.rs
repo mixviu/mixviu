@@ -40,7 +40,8 @@ pub(super) const KEYS: &[K] = &[
         },
         D::Null,
         &[Layout],
-    ).tier("main"),
+    )
+    .tier("main"),
     k("window.controls.minimize", Bool, D::Bool(true), CHROME),
     k("window.controls.maximize", Bool, D::Bool(true), CHROME),
     k("window.clip_floating", Bool, D::Bool(true), &[Paint]),

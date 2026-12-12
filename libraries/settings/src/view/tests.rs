@@ -7,8 +7,17 @@ use crate::registry::{KeyDef, keys};
 #[test]
 fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
     use serde_json::json;
-    for (density, pixels, gap) in [("compact", 0, false), ("comfortable", 0, false), ("spacious", 8, true)] {
-        let values = registry::apply(&Values::new(), &Values::from([("appearance.density".into(), json!(density))]), &[]).unwrap();
+    for (density, pixels, gap) in [
+        ("compact", 0, false),
+        ("comfortable", 0, false),
+        ("spacious", 8, true),
+    ] {
+        let values = registry::apply(
+            &Values::new(),
+            &Values::from([("appearance.density".into(), json!(density))]),
+            &[],
+        )
+        .unwrap();
         assert_eq!(Window::of(&values).gaps, pixels);
         for id in ["bottom", "left", "right"] {
             let p = Panels::of(&values);
@@ -25,15 +34,34 @@ fn gaps_follow_density_unless_authored_and_reset_restores_auto() {
             assert_eq!(authored["shell.panels.bottom.gap"], json!(panel));
             assert_eq!(Window::of(&authored).gaps, window);
             assert_eq!(Panels::of(&authored).bottom.gap, panel);
-            assert_eq!(Panels::of(&authored).bottom.gap_px, if panel { if window == 0 { 8 } else { window } } else { 0 });
-            let reset = registry::apply(&authored, &Values::new(), &["window.gaps".into(), "shell.panels.bottom.gap".into()]).unwrap();
+            assert_eq!(
+                Panels::of(&authored).bottom.gap_px,
+                if panel {
+                    if window == 0 { 8 } else { window }
+                } else {
+                    0
+                }
+            );
+            let reset = registry::apply(
+                &authored,
+                &Values::new(),
+                &["window.gaps".into(), "shell.panels.bottom.gap".into()],
+            )
+            .unwrap();
             assert_eq!(reset, values);
             assert_eq!(Window::of(&reset).gaps, pixels);
             assert_eq!(Panels::of(&reset).bottom.gap, gap);
         }
     }
     for bad in [json!(-1), json!(501), json!(1.5), json!(true)] {
-        assert!(registry::apply(&Values::new(), &Values::from([("window.gaps".into(), bad)]), &[]).is_err());
+        assert!(
+            registry::apply(
+                &Values::new(),
+                &Values::from([("window.gaps".into(), bad)]),
+                &[]
+            )
+            .is_err()
+        );
     }
 }
 

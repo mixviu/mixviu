@@ -105,7 +105,8 @@ pub(super) fn gap_defaults(r: &Reader) -> (u32, bool) {
 }
 
 pub(super) fn window_gaps(r: &Reader) -> u32 {
-    r.opt_uint("window.gaps").unwrap_or_else(|| gap_defaults(r).0)
+    r.opt_uint("window.gaps")
+        .unwrap_or_else(|| gap_defaults(r).0)
 }
 
 /// A geometry axis on the wire by its settings name.

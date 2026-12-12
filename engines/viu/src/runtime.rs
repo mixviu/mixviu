@@ -459,7 +459,10 @@ impl LayerProgram for Program {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let edge = shell_edge(&self.edge).expect("panel edge");
-        let gap = state.preferences.record(edge).map_or(0, |r| r.preference.gap());
+        let gap = state
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
         let layout = edges::panel_layout(edge, &snap, gap, has_content);
         state.observe_panels();
         if mode_changed {

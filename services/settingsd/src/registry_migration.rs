@@ -434,16 +434,24 @@ mod tests {
 
     #[test]
     fn registry_seven_gap_defaults_become_auto_once_on_open() {
-        use settings::view::{View, Window, Panels};
+        use settings::view::{Panels, View, Window};
         for explicit in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let mut record = Accepted::initial(old(registry::Values::new()).binding, registry::Values::new()).unwrap();
+            let mut record = Accepted::initial(
+                old(registry::Values::new()).binding,
+                registry::Values::new(),
+            )
+            .unwrap();
             record.registry_version = 7;
-            record.values.insert("appearance.density".into(), json!("spacious"));
+            record
+                .values
+                .insert("appearance.density".into(), json!("spacious"));
             if explicit {
                 record.values.insert("window.gaps".into(), json!(0));
                 for side in ["bottom", "left", "right"] {
-                    record.values.insert(format!("shell.panels.{side}.gap"), json!(false));
+                    record
+                        .values
+                        .insert(format!("shell.panels.{side}.gap"), json!(false));
                 }
             }
             record.effective_map = record.resolve().unwrap().0;

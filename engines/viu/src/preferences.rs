@@ -86,7 +86,8 @@ impl Preferences {
                 }),
                 &error.to_string(),
             )
-        })?.with_gap(if id == "top" { 0 } else { panel.gap_px });
+        })?
+        .with_gap(if id == "top" { 0 } else { panel.gap_px });
         self.records[edge.index()] = Some(Record {
             id: id.into(),
             pages: panel.pages.clone(),
@@ -127,10 +128,15 @@ mod tests {
             let policy = Preferences::prepare(&panels_of(&[
                 ("shell.panels.bottom.gap", json!(true)),
                 ("window.gaps", json!(window)),
-            ])).unwrap();
-            assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), expected);
+            ]))
+            .unwrap();
+            assert_eq!(
+                policy.record(Edge::Bottom).unwrap().preference.gap(),
+                expected
+            );
         }
-        let policy = Preferences::prepare(&panels_of(&[("appearance.density", json!("spacious"))])).unwrap();
+        let policy =
+            Preferences::prepare(&panels_of(&[("appearance.density", json!("spacious"))])).unwrap();
         assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), 8);
     }
 

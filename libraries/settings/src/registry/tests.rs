@@ -491,7 +491,10 @@ fn values_are_normalised() {
     let upper = Values::from([("appearance.accent".into(), json!("#A1B2C3"))]);
     assert!(validate(&upper).is_err());
     let default = Values::from([("window.gaps".into(), json!(0))]);
-    assert!(validate(&default).is_ok(), "explicit zero overrides density");
+    assert!(
+        validate(&default).is_ok(),
+        "explicit zero overrides density"
+    );
 }
 
 #[test]
