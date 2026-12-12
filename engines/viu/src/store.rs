@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::command::SceneCommand;
 use crate::mount::{
     dialog_geometry_with_lengths, is_dialog, is_overlay, is_toast, page_id, scene_edge,
-    toast_geometry,
+    toast_geometry_with_lengths,
 };
 use crate::seat::{
     DialogError, DialogSeat, DialogSlot, Edge, PageRegistry, PageSeat, ToastSeat, ToastSlot,
@@ -266,7 +266,8 @@ impl SceneStore {
             let owner = entry.owner.as_ref().ok_or_else(|| json!({
                 "error_code":"SCENE_REFUSED", "message":"toast has no loader reservation", "scene":name
             }))?;
-            let (w, h, title, chrome) = toast_geometry(&entry.tree);
+            let (w, max_h, title, chrome) =
+                toast_geometry_with_lengths(&entry.tree, self.lengths());
             let h = height
                 .or_else(|| {
                     self.toast
@@ -274,7 +275,7 @@ impl SceneStore {
                         .filter(|seat| seat.scene == name)
                         .map(|seat| seat.h)
                 })
-                .unwrap_or(h);
+                .unwrap_or(max_h);
             self.toast
                 .register(ToastSeat {
                     scene: name.to_owned(),
@@ -282,7 +283,7 @@ impl SceneStore {
                     accepted_at: owner.accepted_at,
                     output: output.to_owned(),
                     w,
-                    h: h.clamp(60.0, 2048.0),
+                    h: h.clamp(60.0, max_h),
                     title,
                     chrome,
                 })
@@ -647,7 +648,8 @@ impl SceneStore {
                             && dialog_geometry_with_lengths(&result.tree, self.lengths())
                                 != dialog_geometry_with_lengths(&entry.tree, self.lengths()))
                         || (is_toast(&entry.tree)
-                            && toast_geometry(&result.tree) != toast_geometry(&entry.tree))
+                            && toast_geometry_with_lengths(&result.tree, self.lengths())
+                                != toast_geometry_with_lengths(&entry.tree, self.lengths()))
                     {
                         return Err(json!({"scene":name,"error_code":"SUBPANEL_COLLISION",
                             "message":"model patch cannot move a scene mount; unload before moving it"}));
@@ -905,14 +907,17 @@ impl SceneStore {
                 self.seat_dialog(&tree, &owner, mount.output, preempt)?;
             } else if toast {
                 if let Some(held) = self.toast.seat().filter(|seat| seat.scene == tree.name) {
-                    let (w, h, title, chrome) = toast_geometry(&tree);
+                    let (w, max_h, title, chrome) =
+                        toast_geometry_with_lengths(&tree, self.lengths());
                     let seat = ToastSeat {
                         scene: tree.name.clone(),
                         owner: owner.citizen.clone(),
                         accepted_at: owner.accepted_at,
                         output: held.output.clone(),
                         w,
-                        h,
+                        // A model/source refresh must not restore the authored
+                        // envelope over the height supplied by toast.show.
+                        h: held.h.min(max_h),
                         title,
                         chrome,
                     };
