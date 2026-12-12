@@ -163,7 +163,12 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let ready = helper("call", &bus.root, &["shell.ping", "{}", "shell"], Some(&bus.url));
+        let ready = helper(
+            "call",
+            &bus.root,
+            &["shell.ping", "{}", "shell"],
+            Some(&bus.url),
+        );
         if serde_json::from_slice::<Value>(&ready.stdout).is_ok_and(|r| r["rc"] == 0) {
             break;
         }
@@ -215,7 +220,11 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     let x = (row["window_x"].as_f64().unwrap() * scale).round() as usize;
     let y = (row["window_y"].as_f64().unwrap() * scale).round() as usize;
     let height = (row["window_height"].as_f64().unwrap() * scale).round() as usize;
-    for (scheme, mode, attach) in [("crimson", "dark", false), ("crimson", "dark", true), ("ocean", "light", false)] {
+    for (scheme, mode, attach) in [
+        ("crimson", "dark", false),
+        ("crimson", "dark", true),
+        ("ocean", "light", false),
+    ] {
         if attach {
             let control = process.control.as_ref().unwrap();
             control.send(b"A").unwrap();
@@ -267,7 +276,9 @@ fn session_csd_outline_matches_panel_edge_pixels() {
             let panel_y = (top["height"].as_f64().unwrap() * scale).round() as usize - 1;
             let panel = &pixels[(panel_y * w + 1000) * 3..][..3];
             if outline == &border[..3] && panel == outline {
-                eprintln!("SESSION_OUTLINE {scheme}/{mode} attached={attach} outline={outline:?} panel={panel:?}");
+                eprintln!(
+                    "SESSION_OUTLINE {scheme}/{mode} attached={attach} outline={outline:?} panel={panel:?}"
+                );
                 break;
             }
             assert!(
