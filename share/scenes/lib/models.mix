@@ -27,6 +27,9 @@ $LAUNCHER_ICONS = [{key: "dev.mixos", names: ["dev.mixos", "dev.mixos-symbolic"]
   {key: "start-here", names: ["start-here-symbolic"]}]
 $LAUNCHER_ICON_SIZE = 48
 
+-- Historical extraction-capture model. The live Applications scene builds
+-- its tab model in launcher/behaviour.mix; legacy fixture comparisons keep
+-- this shape so the original renderer oracle stays intact.
 fn launcher($apps, $query, $category, $icons)
   $rows = []
   for each $a in $apps

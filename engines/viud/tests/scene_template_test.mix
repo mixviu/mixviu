@@ -245,7 +245,12 @@ $data = require($root .. "/share/scenes/lib/data.mix")
 $kept = $data.pinned([{id: "dev.mixos.email"}, {id: "firefox"}, {id: "org.mozilla.Thunderbird"}, {id: "xterm"}, {id: "dev.mixosx"}, {}])
 check(deep_eq(map($kept, fn($a) = $a.id), ["dev.mixos.email", "firefox", "org.mozilla.Thunderbird"]), "pinned keeps MixViu apps, Firefox and Thunderbird only")
 check($data.category_from_node("cat_pinned") == "Pinned", "pinned chip node")
-check($models.launcher([], "", "Pinned", {}).chips.cat_pinned.bold, "pinned chip lights")
+-- The legacy model captures above stay as the extraction oracle; the live
+-- launcher now renders three tabs and no freedesktop category chip rows.
+$launcher_source = read_file($root .. "/share/scenes/launcher/scene.mix")
+$launcher_nodes = data_parse(before(after($launcher_source, "```mix\n"), "\n```"))
+check(deep_eq($launcher_nodes.tabs.children, ["tab_mixviu", "tab_craft", "tab_other"]) and $launcher_nodes.tabs.wrap == false, "launcher tabs occupy one row")
+check(not has_key($launcher_nodes, "cats1") and not has_key($launcher_nodes, "cat_pinned"), "launcher category chips removed; shared pinned policy retained")
 $note_model = $models.notes($notes)
 check(length($note_model.rows) == 50 and $note_model.rows[0].id == "55" and $note_model.rows[49].id == "6", "newest-first 50-row cap")
 check($note_model.rows[0].cells[0] == "Notification", "empty application fallback")
