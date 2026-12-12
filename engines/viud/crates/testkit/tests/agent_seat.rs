@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real registry filtering, without a GPU, settingsd or a session desktop.
 use comp_model::agent_seat::{self, Policy};
 use std::{

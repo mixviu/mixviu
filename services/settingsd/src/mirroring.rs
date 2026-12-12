@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The mirror role's Bus half (key space v2 §5.4, ruling F1).
 //!
 //! Topics are node-local, so one authority per machine pushes each revision

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_motion::dispatch;
 use smithay::backend::input::{Event, InputBackend};
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A member call (`$m.name(...)`) on a map holding a function member calls
 //! that member in every mode, `--serve` included. Under serve mode an
 //! extension used to win: a citizen that required a module exporting
