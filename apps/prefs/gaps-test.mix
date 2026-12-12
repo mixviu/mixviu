@@ -3,8 +3,8 @@
 $core=require("core.mix")
 $pages=require("pages.mix")
 $s=$core.initial("example")
-$s.catalog=viu_settings("describe").keys
-$s.catalog_all=$s.catalog
+$s.catalog_all=viu_settings("describe").keys
+$s.catalog=filter($s.catalog_all,fn($k)=not contains($k.path,"<"))
 $s.role="authority";$s.stale=false;$s.incarnation="gaps";$s.revision="1";$s.nav.page="appearance"
 for $case in [{density:"compact",window:"0",panel:"Off"},{density:"comfortable",window:"0",panel:"Off"},{density:"spacious",window:"8",panel:"On"}]
   $s.values=viu_settings("apply",{},{"appearance.density":$case.density},[]).values
