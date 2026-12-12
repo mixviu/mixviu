@@ -65,6 +65,56 @@ impl IngressAuth {
     }
 }
 
+/// Store only our session's authentication result under our authserv-id.
+fn ingress_message(
+    ingress: &IngressAuth,
+    host: &str,
+    data: &[u8],
+    verify: &VerifyResult,
+) -> Vec<u8> {
+    let rendered = ingress_results(ingress, host, verify);
+    let (clean, _) = crate::smtp::headers::strip_own_results(data, host);
+    let mut out = rendered.into_bytes();
+    if ingress.is_local_auth() {
+        out.extend(clean);
+    } else {
+        out.extend(crate::sieve::delivery::strip_hop(&clean));
+    }
+    out
+}
+
+fn ingress_results(ingress: &IngressAuth, host: &str, verify: &VerifyResult) -> String {
+    match ingress {
+        IngressAuth::LocalAuth { email, .. } => format!(
+            "Authentication-Results: {}; auth=pass smtp.auth={}\r\n",
+            header_value_safe(host),
+            auth_property(email)
+        ),
+        IngressAuth::ExternalUnverified => verify.authentication_results_header.rendered.clone(),
+    }
+}
+
+/// RFC 8601 pvalue: only a plain RFC 5322 dot-atom addr-spec stays bare.
+fn auth_property(email: &str) -> String {
+    let value = header_value_safe(email);
+    let atom = |s: &str| {
+        s.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&c))
+        })
+    };
+    if value
+        .split_once('@')
+        .is_some_and(|(local, domain)| atom(local) && atom(domain))
+    {
+        value
+    } else {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
 /// Strip CR / LF / NUL from a value before it is interpolated into an
 /// RFC 5322 header line, defeating header injection. The vacation
 /// auto-reply embeds attacker-influenced values — the envelope sender
@@ -193,14 +243,7 @@ pub async fn deliver(
 
     // Prepend the rendered Authentication-Results header to stored message.
     // The verifier already emits the full header line including trailing CRLF.
-    let ar_rendered = &verify_result.authentication_results_header.rendered;
-    let mut augmented_data = Vec::with_capacity(ar_rendered.len() + data.len());
-    augmented_data.extend_from_slice(ar_rendered.as_bytes());
-    if ingress.is_local_auth() {
-        augmented_data.extend_from_slice(data);
-    } else {
-        augmented_data.extend(crate::sieve::delivery::strip_hop(data));
-    }
+    let augmented_data = ingress_message(ingress, hostname, data, &verify_result);
 
     // --- Parse the message ---
     let parser = MessageParser::default();
@@ -231,6 +274,7 @@ pub async fn deliver(
         &verify_result,
     )
     .await?;
+    enforce_own_dmarc(&state.domains_runtime, ingress, data, &verify_result).await?;
 
     // F3 caps inputs (the 20-attachment lesson, email-gateway-vtoken.md §10):
     // surface attachment count + message size to the inbound filter so the
@@ -446,7 +490,7 @@ pub async fn deliver(
         match sender_account_id {
             Some(_) => {
                 let queue_ms = state.mailstore.clone();
-                let queue_data = data.to_vec();
+                let queue_data = crate::smtp::headers::strip_own_results(data, hostname).0;
                 let put_outcome =
                     tokio::task::spawn_blocking(move || queue_ms.mds().put_blob(&queue_data)).await;
                 let blob_hash = match put_outcome {
@@ -700,9 +744,14 @@ pub async fn deliver(
             raw_data: data,
             remote_ip,
         };
+        let delivery_store =
+            Arc::new(state.mailstore.for_verified_delivery(
+                hostname,
+                ingress_results(ingress, hostname, &verify_result),
+            ));
         let create_outcome = crate::sieve::delivery::deliver(
             &state.db,
-            &state.mailstore,
+            &delivery_store,
             crate::sieve::delivery::Delivery {
                 account,
                 from: mail_from,
@@ -952,6 +1001,23 @@ pub async fn deliver(
     Ok(())
 }
 
+/// All From claims, including every member of every group and repeated field.
+/// Empty groups and display names are not mailbox claims.
+fn from_mailboxes<'a, 'x>(message: &'a mail_parser::Message<'x>) -> Vec<&'a mail_parser::Addr<'x>> {
+    let mut mailboxes = Vec::new();
+    for addresses in message.header_values("From").filter_map(|h| h.as_address()) {
+        match addresses {
+            mail_parser::Address::List(list) => mailboxes.extend(list.iter()),
+            mail_parser::Address::Group(groups) => {
+                for group in groups {
+                    mailboxes.extend(group.addresses.iter());
+                }
+            }
+        }
+    }
+    mailboxes
+}
+
 /// Run the inbound Mix filter script if configured.
 /// Returns Some(mailbox_name) if the filter wants to override routing,
 /// or None to use the default spam-based routing.
@@ -968,14 +1034,8 @@ fn render_header_from(message: &mail_parser::Message<'_>) -> String {
             parts.push(s.to_string());
         }
     };
-    for addr in message.header_values("From").filter_map(|h| h.as_address()) {
-        match addr {
-            mail_parser::Address::List(list) => list.iter().for_each(&mut push_addr),
-            mail_parser::Address::Group(groups) => groups
-                .iter()
-                .flat_map(|g| g.addresses.iter())
-                .for_each(&mut push_addr),
-        }
+    for addr in from_mailboxes(message) {
+        push_addr(addr);
     }
     parts.join(" ")
 }
@@ -995,14 +1055,8 @@ fn canonical_single_from(message: &mail_parser::Message<'_>) -> Option<String> {
             addrs.push(s.to_string());
         }
     };
-    if let Some(from) = message.from() {
-        match from {
-            mail_parser::Address::List(list) => list.iter().for_each(&mut push),
-            mail_parser::Address::Group(groups) => groups
-                .iter()
-                .flat_map(|g| g.addresses.iter())
-                .for_each(&mut push),
-        }
+    for addr in from_mailboxes(message) {
+        push(addr);
     }
     // Exactly one mailbox, or it is ambiguous (zero / many).
     if addrs.len() != 1 {
@@ -1411,7 +1465,11 @@ mod doorway_tests {
                 .await
                 .is_err()
         );
-        enforce_own_spf(&runtime, &external, "other@example.org", raw, &verify).await?;
+        assert!(
+            enforce_own_spf(&runtime, &external, "other@example.org", raw, &verify)
+                .await
+                .is_err()
+        );
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Fail,
             domain: "example.org".into(),
@@ -1441,7 +1499,7 @@ mod doorway_tests {
             ("", "other.example"),
             ("mc@sub.example.com", "example.com"),
         ] {
-            token_spf_preflight(&runtime, &external, from, ehlo, || async {
+            token_spf_preflight(&runtime, &external, from, ehlo, raw, || async {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(verify.clone())
             })
@@ -1454,6 +1512,7 @@ mod doorway_tests {
             &external,
             "mc@example.com",
             "other.example",
+            raw,
             || async {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(verify.clone())
@@ -1485,6 +1544,490 @@ mod doorway_tests {
                 .await
                 .is_err()
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lane_a_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn group_from_claims_on_both_paths() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let external = IngressAuth::ExternalUnverified;
+        for raw in [
+            "From: list: a@example.org;\r\n\r\nx",
+            "From: list: a@example.org, b@passing.example.com;\r\n\r\nx",
+        ] {
+            let v = pass_for("passing.example.com");
+            assert!(
+                enforce_own_dmarc(&runtime, &external, raw.as_bytes(), &v)
+                    .await
+                    .is_err(),
+                "group own claim escaped delivery"
+            );
+            assert!(
+                token_spf_preflight(
+                    &runtime,
+                    &external,
+                    "b@passing.example.com",
+                    "passing.example.com",
+                    raw.as_bytes(),
+                    || async { Ok(v.clone()) }
+                )
+                .await
+                .is_err(),
+                "group own claim escaped preflight"
+            );
+        }
+        let empty = b"From: undisclosed:;\r\n\r\nx";
+        enforce_own_dmarc(&runtime, &external, empty, &verify()).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "b@passing.example.com",
+            "passing.example.com",
+            empty,
+            || async { anyhow::bail!("empty group made a claim") },
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enforce_requires_published_dmarc_even_with_spf_pass() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let raw = b"From: a@example.org\r\n\r\nx";
+        let external = IngressAuth::ExternalUnverified;
+        let mut v = pass_for("example.org");
+        // The mapping regression independently proves no-record + SPF Pass
+        // yields None; that mapped outcome cannot bypass this gate.
+        v.dmarc.outcome = DmarcOutcome::None;
+        v.authentication_results_header
+            .dmarc
+            .as_mut()
+            .unwrap()
+            .result = DmarcOutcome::None;
+        v.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "example.org".into(),
+        };
+        let err = enforce_own_dmarc(&runtime, &external, raw, &v)
+            .await
+            .unwrap_err();
+        assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
+        let err = token_spf_preflight(
+            &runtime,
+            &external,
+            "a@example.org",
+            "example.org",
+            raw,
+            || async { Ok(v.clone()) },
+        )
+        .await
+        .unwrap_err();
+        assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
+        Ok(())
+    }
+
+    async fn own_runtime(
+        domain: &str,
+        mode: &str,
+        subdomains: bool,
+    ) -> Result<Arc<::props::Runtime>> {
+        let runtime = Arc::new(::props::Runtime::new(
+            "maild",
+            crate::props::domains::spec(::props::Hooks::noop()),
+            Arc::new(::props::MemoryStore::new("maild")),
+        ));
+        let mut value = crate::props::domains::defaults_value(domain);
+        if let ::props::value::PropValue::Object(obj) = &mut value {
+            obj.insert(
+                "dmarc_policy".into(),
+                ::props::value::PropValue::String(mode.into()),
+            );
+            obj.insert(
+                "policy_subdomains".into(),
+                ::props::value::PropValue::Bool(subdomains),
+            );
+        }
+        runtime
+            .set(
+                ::props::RecordKey::collection(crate::props::domains::namespace_name(), domain),
+                value,
+                ::props::SetOpts {
+                    expected_version: Some(::props::Version::zero()),
+                    merge: ::props::MergeMode::Replace,
+                    actor: ::props::Actor::service("test")?,
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await?;
+        Ok(runtime)
+    }
+
+    fn pass_for(domain: &str) -> VerifyResult {
+        let mut v = verify();
+        v.dmarc.outcome = DmarcOutcome::Pass;
+        v.authentication_results_header.dmarc = Some(maild_auth::DmarcFields {
+            result: DmarcOutcome::Pass,
+            header_from: domain.into(),
+        });
+        v
+    }
+
+    #[test]
+    fn smtp_auth_property_cannot_inject_results() {
+        for (input, expected) in [
+            ("a.b+tag@example.org", "a.b+tag@example.org"),
+            ("x;y@example.org", "\"x;y@example.org\""),
+            ("x y@example.org", "\"x y@example.org\""),
+            ("x\"y@example.org", "\"x\\\"y@example.org\""),
+            ("x\\y@example.org", "\"x\\\\y@example.org\""),
+            (
+                "\"quoted local\"@example.org",
+                "\"\\\"quoted local\\\"@example.org\"",
+            ),
+        ] {
+            let out = ingress_results(&local(input), "mail.example.org", &verify());
+            assert_eq!(
+                out,
+                format!(
+                    "Authentication-Results: mail.example.org; auth=pass smtp.auth={expected}\r\n"
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_from_pass_is_scoped_to_claimed_domain() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", true).await?;
+        let external = IngressAuth::ExternalUnverified;
+        let mixed = b"From: a@passing.example.com, b@example.org\r\n\r\nx";
+        let v = pass_for("passing.example.com");
+        assert!(
+            enforce_own_dmarc(&runtime, &external, mixed, &v)
+                .await
+                .is_err()
+        );
+        assert!(
+            token_spf_preflight(
+                &runtime,
+                &external,
+                "a@passing.example.com",
+                "passing.example.com",
+                mixed,
+                || async { Ok(v.clone()) }
+            )
+            .await
+            .is_err()
+        );
+        let same = b"From: a@example.org, b@example.org\r\n\r\nx";
+        let v = pass_for("EXAMPLE.ORG.");
+        enforce_own_dmarc(&runtime, &external, same, &v).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "a@example.com",
+            "example.com",
+            same,
+            || async { Ok(v.clone()) },
+        )
+        .await?;
+        let display = b"From: \"user@example.org\" <x@evil.example>\r\n\r\nx";
+        enforce_own_dmarc(&runtime, &external, display, &verify()).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "x@evil.example",
+            "evil.example",
+            display,
+            || async { anyhow::bail!("display name triggered verification") },
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn own_claim_normalisation_on_both_paths() -> Result<()> {
+        async fn check(
+            runtime: &Arc<::props::Runtime>,
+            domain: &str,
+            canonical: &str,
+        ) -> Result<()> {
+            let raw = format!("From: a@{domain}\r\n\r\nx");
+            let message = MessageParser::default()
+                .parse_headers(raw.as_bytes())
+                .unwrap();
+            let claims = from_mailboxes(&message);
+            let claimed = claims
+                .first()
+                .unwrap()
+                .address()
+                .unwrap()
+                .rsplit_once('@')
+                .unwrap()
+                .1;
+            assert_eq!(spf_domain(claimed).as_deref(), Some(canonical));
+            assert!(
+                own_policy(runtime, claimed, "dmarc_policy", "enforce").await?,
+                "canonical policy record not found"
+            );
+            let mut v = verify();
+            v.dmarc.outcome = DmarcOutcome::None;
+            let external = IngressAuth::ExternalUnverified;
+            let error = enforce_own_dmarc(runtime, &external, raw.as_bytes(), &v)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                super::super::session::auth_policy_reply(&error),
+                "550 5.7.1 ownDomainDmarcFail"
+            );
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let error = token_spf_preflight(
+                runtime,
+                &external,
+                "x@example.com",
+                "example.com",
+                raw.as_bytes(),
+                || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(v.clone())
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "policy did not opt in"
+            );
+            assert_eq!(
+                super::super::session::auth_policy_reply(&error),
+                "550 5.7.1 ownDomainDmarcFail"
+            );
+            Ok(())
+        }
+        let runtime = own_runtime("example.org", "enforce", true).await?;
+        for (domain, canonical) in [
+            ("EXAMPLE.ORG", "example.org"),
+            ("Sub.Example.Org", "sub.example.org"),
+            ("EXAMPLE.ORG.", "example.org"),
+            ("Sub.Example.Org.", "sub.example.org"),
+        ] {
+            check(&runtime, domain, canonical).await?;
+        }
+        let idn = own_runtime("xn--bcher-kva.example.org", "enforce", false).await?;
+        check(&idn, "bücher.example.org", "xn--bcher-kva.example.org").await?;
+        let mixed = own_runtime("xn--bcher-kva.example", "enforce", false).await?;
+        check(&mixed, "Bücher.Example", "xn--bcher-kva.example").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn encoded_word_domain_is_literal_on_both_paths() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let raw = b"From: a@=?UTF-8?B?ZXhhbXBsZS5vcmc=?=\r\n\r\nx";
+        let message = MessageParser::default().parse_headers(raw).unwrap();
+        let claims = from_mailboxes(&message);
+        assert_eq!(
+            claims.first().unwrap().address(),
+            Some("a@=?UTF-8?B?ZXhhbXBsZS5vcmc=?=")
+        );
+        assert_eq!(spf_domain("=?UTF-8?B?ZXhhbXBsZS5vcmc=?="), None);
+        let external = IngressAuth::ExternalUnverified;
+        enforce_own_dmarc(&runtime, &external, raw, &verify()).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "x@example.com",
+            "example.com",
+            raw,
+            || async { anyhow::bail!("encoded domain made a claim") },
+        )
+        .await?;
+        Ok(())
+    }
+
+    #[test]
+    fn synthetic_temperror_agrees_on_wire() {
+        let v = verify();
+        assert!(matches!(v.dmarc.outcome, DmarcOutcome::TempError));
+        assert!(
+            v.authentication_results_header
+                .rendered
+                .contains("\tdmarc=temperror ")
+        );
+        assert!(
+            !v.authentication_results_header
+                .rendered
+                .contains("\tdmarc=none ")
+        );
+    }
+
+    #[tokio::test]
+    async fn own_dmarc_errors_defer_or_refuse() -> Result<()> {
+        let runtime = own_runtime("example.org", "enforce", false).await?;
+        let external = IngressAuth::ExternalUnverified;
+        let raw = b"From: a@example.org\r\n\r\nx";
+        for (outcome, code) in [
+            (DmarcOutcome::TempError, "451"),
+            (DmarcOutcome::PermError, "550"),
+        ] {
+            let mut v = verify();
+            v.dmarc.outcome = outcome;
+            let error = enforce_own_dmarc(&runtime, &external, raw, &v)
+                .await
+                .unwrap_err();
+            assert!(super::super::session::auth_policy_reply(&error).starts_with(code));
+            let error = token_spf_preflight(
+                &runtime,
+                &external,
+                "a@example.com",
+                "example.com",
+                raw,
+                || async { Ok(v.clone()) },
+            )
+            .await
+            .unwrap_err();
+            assert!(super::super::session::auth_policy_reply(&error).starts_with(code));
+        }
+        assert!(
+            enforce_own_dmarc(&runtime, &external, &[], &verify())
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    fn verify() -> VerifyResult {
+        synthesize_temperror_verify(
+            "mail.example.org",
+            "192.0.2.1".parse().unwrap(),
+            "a@example.org",
+            "peer.example.org",
+        )
+    }
+    fn local(email: &str) -> IngressAuth {
+        IngressAuth::LocalAuth {
+            account_id: 1,
+            email: email.into(),
+        }
+    }
+    #[test]
+    fn local_auth_records_session_not_mx() {
+        let result = verify();
+        let out = ingress_message(
+            &local("a@example.org"),
+            "mail.example.org",
+            b"From: a@example.org\r\n\r\nbody",
+            &result,
+        );
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with(
+            "Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n"
+        ));
+        assert!(!out.contains("spf="));
+    }
+    #[test]
+    fn forged_results_removed_on_both_ingresses() {
+        let raw = b"Authentication-Results: MAIL.EXAMPLE.ORG; auth=pass\r\n\tsmtp.auth=other@example.org\r\nAuthentication-Results: peer.example.org; spf=pass\r\nFrom: a@example.org\r\n\r\nbody";
+        for ingress in [local("a@example.org"), IngressAuth::ExternalUnverified] {
+            let out = String::from_utf8(ingress_message(
+                &ingress,
+                "mail.example.org",
+                raw,
+                &verify(),
+            ))
+            .unwrap();
+            assert!(
+                !out.contains("other@example.org"),
+                "forged account retained"
+            );
+            assert_eq!(
+                out.to_ascii_lowercase()
+                    .matches("authentication-results: mail.example.org;")
+                    .count(),
+                1
+            );
+            assert!(out.contains("Authentication-Results: peer.example.org; spf=pass\r\n"));
+        }
+    }
+    #[test]
+    fn local_account_header_sanitised_and_mx_fixture_unchanged() {
+        let raw = b"X-Mixos-Sieve-Hop: 9\r\nFrom: a@example.org\r\n\r\nbody\r\n";
+        let verify = verify();
+        let out = ingress_message(
+            &local("a\r\n\0@example.org"),
+            "mail.example.org",
+            raw,
+            &verify,
+        );
+        assert!(out.starts_with(
+            b"Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n"
+        ));
+        let mut old = verify
+            .authentication_results_header
+            .rendered
+            .as_bytes()
+            .to_vec();
+        old.extend(crate::sieve::delivery::strip_hop(raw));
+        assert_eq!(
+            ingress_message(
+                &IngressAuth::ExternalUnverified,
+                "mail.example.org",
+                raw,
+                &verify
+            ),
+            old
+        );
+    }
+    #[tokio::test]
+    async fn own_dmarc_modes_alignment_and_wildcard() -> Result<()> {
+        let external = IngressAuth::ExternalUnverified;
+        let raw = b"From: a@sub.example.org\r\n\r\nx";
+        for mode in ["enforce", "monitor", "off"] {
+            for subdomains in [false, true] {
+                let runtime = own_runtime("example.org", mode, subdomains).await?;
+                let mut v = verify();
+                assert_eq!(
+                    enforce_own_dmarc(&runtime, &external, raw, &v)
+                        .await
+                        .is_err(),
+                    mode == "enforce" && subdomains
+                );
+                let calls = std::sync::atomic::AtomicUsize::new(0);
+                let preflight = token_spf_preflight(
+                    &runtime,
+                    &external,
+                    "other@example.com",
+                    "peer.example.com",
+                    raw,
+                    || async {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(v.clone())
+                    },
+                )
+                .await;
+                let enforced = mode == "enforce" && subdomains;
+                assert_eq!(preflight.is_err(), enforced);
+                assert_eq!(
+                    calls.load(std::sync::atomic::Ordering::SeqCst),
+                    usize::from(enforced)
+                );
+                assert_eq!(
+                    enforce_own_dmarc(&runtime, &external, b"From: a@example.org\r\n\r\nx", &v)
+                        .await
+                        .is_err(),
+                    mode == "enforce"
+                );
+                enforce_own_dmarc(&runtime, &local("a@example.org"), raw, &v).await?;
+                v = pass_for("sub.example.org");
+                enforce_own_dmarc(&runtime, &external, raw, &v).await?;
+            }
+        }
         Ok(())
     }
 }
@@ -1529,6 +2072,8 @@ fn filter_auth(
                 DmarcOutcome::Pass => "pass",
                 DmarcOutcome::Fail { .. } => "fail",
                 DmarcOutcome::None => "none",
+                DmarcOutcome::TempError => "temperror",
+                DmarcOutcome::PermError => "permerror",
             }
             .into(),
         ),
@@ -1536,7 +2081,7 @@ fn filter_auth(
     ]
 }
 
-/// Exact configured domains only. No DNS here: this is the token-path opt-in gate.
+/// Configured domains and explicitly opted-in subdomains. No DNS here.
 fn spf_domain(domain: &str) -> Option<String> {
     // A single trailing root dot spells the same DNS identity. Do not relax
     // SMTP address syntax or accept multiple trailing dots.
@@ -1547,31 +2092,105 @@ pub(crate) async fn strict_own_domain(
     domains: &Arc<::props::Runtime>,
     domain: &str,
 ) -> Result<bool> {
+    own_policy(domains, domain, "spf_policy", "strict").await
+}
+
+async fn own_policy(
+    domains: &Arc<::props::Runtime>,
+    domain: &str,
+    field: &str,
+    enforce: &str,
+) -> Result<bool> {
     let Some(domain) = spf_domain(domain) else {
         return Ok(false);
     };
-    let key =
-        ::props::record::RecordKey::collection(crate::props::domains::namespace_name(), domain);
-    let record = match domains.store().get(&key).await {
-        Ok(record) => record,
-        Err(::props::store::StoreError::NotFound) => return Ok(false),
-        Err(error) => return Err(error.into()),
+    let mut candidate = domain.as_str();
+    loop {
+        let key = ::props::record::RecordKey::collection(
+            crate::props::domains::namespace_name(),
+            candidate,
+        );
+        let record = match domains.store().get(&key).await {
+            Ok(record) => record,
+            Err(::props::store::StoreError::NotFound) => {
+                let Some((_, parent)) = candidate.split_once('.') else {
+                    return Ok(false);
+                };
+                candidate = parent;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let view = crate::props::domains::view(&record.value)?;
+        if !view.enabled || view.role != "authoritative" {
+            return Ok(false);
+        }
+        let obj = record
+            .value
+            .value
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("invalid domain policy"))?;
+        if candidate != domain
+            && obj.get("policy_subdomains") != Some(&::props::value::PropValue::Bool(true))
+        {
+            return Ok(false);
+        }
+        return match obj.get(field) {
+            None => Ok(false),
+            Some(::props::value::PropValue::String(s))
+                if s == enforce
+                    || s == "off"
+                    || (field == "spf_policy" && s == "lenient")
+                    || (field == "dmarc_policy" && s == "monitor") =>
+            {
+                Ok(s == enforce)
+            }
+            _ => anyhow::bail!("invalid domain authentication policy"),
+        };
+    }
+}
+
+/// Only session authentication bypasses this check; header claims never do.
+async fn enforce_own_dmarc(
+    domains: &Arc<::props::Runtime>,
+    ingress: &IngressAuth,
+    data: &[u8],
+    verify: &VerifyResult,
+) -> Result<()> {
+    if ingress.is_local_auth() {
+        return Ok(());
+    }
+    let Some(message) = MessageParser::default().parse_headers(data) else {
+        return Err(crate::sieve::delivery::Rejected("invalidFromHeaders".into()).into());
     };
-    let view = crate::props::domains::view(&record.value)?;
-    if !view.enabled || view.role != "authoritative" {
-        return Ok(false);
+    // Inspect every From mailbox: duplicate/multi-address From cannot hide an
+    // authoritative claim behind an unrelated first address.
+    for address in from_mailboxes(&message)
+        .into_iter()
+        .filter_map(|a| a.address())
+    {
+        if let Some((_, domain)) = address.rsplit_once('@')
+            && own_policy(domains, domain, "dmarc_policy", "enforce").await?
+        {
+            // RFC 7489 §6.6.1 permits conservative handling of multi-From.
+            // Require the evaluated From domain itself, not a pass borrowed
+            // from another mailbox (or a naive public-suffix approximation).
+            let evaluated = verify
+                .authentication_results_header
+                .dmarc
+                .as_ref()
+                .and_then(|d| spf_domain(&d.header_from));
+            if dmarc_aligned_pass(verify) && evaluated == spf_domain(domain) {
+                continue;
+            }
+            if matches!(verify.dmarc.outcome, DmarcOutcome::TempError) {
+                anyhow::bail!("ownDomainDmarcTempError");
+            }
+            // Permerror is no aligned pass and is permanently refused.
+            return Err(crate::sieve::delivery::Rejected("ownDomainDmarcFail".into()).into());
+        }
     }
-    let obj = record
-        .value
-        .value
-        .as_object()
-        .ok_or_else(|| anyhow::anyhow!("invalid domain policy"))?;
-    match obj.get("spf_policy") {
-        None => Ok(false),
-        Some(::props::value::PropValue::String(s)) if s == "strict" => Ok(true),
-        Some(::props::value::PropValue::String(s)) if s == "lenient" || s == "off" => Ok(false),
-        _ => anyhow::bail!("invalid domain SPF policy"),
-    }
+    Ok(())
 }
 
 /// Header From alignment belongs to DMARC, not this SPF identity check.
@@ -1606,6 +2225,12 @@ pub(crate) async fn enforce_own_spf(
         }
         SpfCheck::Helo {
             result: SpfResult::Fail,
+            ..
+        } if !from.is_empty() => anyhow::bail!(
+            "SPF verifier returned a failed HELO identity for a non-empty reverse path"
+        ),
+        SpfCheck::Helo {
+            result: SpfResult::Fail,
             domain,
         } if from.is_empty() => domain,
         _ => return Ok(()),
@@ -1618,6 +2243,7 @@ pub(crate) async fn enforce_own_spf(
 
 /// The verifier closure is never called for non-opted-in senders. In particular,
 /// token validity cannot influence this decision or trigger pre-250 DNS work.
+/// Header-From DMARC enforcement opts in independently of envelope SPF.
 /// Own strict domains opted in: their pre-250 verification reveals only that
 /// the sender claimed our strict domain, never whether the recipient token exists.
 pub(crate) async fn token_spf_preflight<F, Fut>(
@@ -1625,6 +2251,7 @@ pub(crate) async fn token_spf_preflight<F, Fut>(
     ingress: &IngressAuth,
     from: &str,
     ehlo: &str,
+    data: &[u8],
     verify: F,
 ) -> Result<()>
 where
@@ -1642,11 +2269,32 @@ where
     let Some(domain) = domain else {
         return Ok(());
     };
-    if !strict_own_domain(domains, domain).await? {
+    let mut opted_in = strict_own_domain(domains, domain).await?;
+    if let Some(message) = MessageParser::default().parse_headers(data) {
+        for address in from_mailboxes(&message)
+            .into_iter()
+            .filter_map(|a| a.address())
+        {
+            if let Some((_, d)) = address.rsplit_once('@') {
+                opted_in |= own_policy(domains, d, "dmarc_policy", "enforce").await?;
+            }
+        }
+    }
+    if !opted_in {
         return Ok(());
     }
-    let result = verify().await?;
-    enforce_own_spf(domains, ingress, from, &[], &result).await
+    let started = std::time::Instant::now();
+    let result = verify().await;
+    tracing::info!(
+        metric = "maild.token_pre250_auth",
+        elapsed_us = started.elapsed().as_micros() as u64,
+        message_bytes = data.len(),
+        verifier_call_succeeded = result.is_ok(),
+        "token pre-250 DNS and signature/hash work"
+    );
+    let result = result?;
+    enforce_own_spf(domains, ingress, from, data, &result).await?;
+    enforce_own_dmarc(domains, ingress, data, &result).await
 }
 
 async fn run_inbound_filter(
@@ -2009,7 +2657,7 @@ pub(crate) fn synthesize_temperror_verify(
             capped: false,
         },
         dmarc: DmarcResult {
-            outcome: DmarcOutcome::None,
+            outcome: DmarcOutcome::TempError,
             report_record: DmarcReportRecord {
                 org_domain: from_domain,
                 source_ip: peer_ip,
@@ -2164,9 +2812,10 @@ mod sieve_vacation_tests {
             tmp.path().join("blobs").to_str().unwrap(),
         )
         .await?;
-        let store = std::sync::Arc::new(SqliteMailStore::new(std::sync::Arc::new(
-            mds::SqliteCasMds::open(tmp.path().join("mds"))?,
-        )));
+        let store = std::sync::Arc::new(SqliteMailStore::new(
+            std::sync::Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.org",
+        ));
         let inbox = store.create_mailbox(
             1,
             "Inbox",
@@ -2270,7 +2919,7 @@ mod sieve_vacation_tests {
         let tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(
             tmp.path(),
-            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "none" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
+            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "temperror" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
 return "Wrong""#,
         )?;
         let ip = "192.0.2.1".parse()?;

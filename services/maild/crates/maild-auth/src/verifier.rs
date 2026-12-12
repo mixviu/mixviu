@@ -260,7 +260,12 @@ impl Verifier for MailAuthVerifier {
         ar = ar
             .with_arc_result(&arc_out, peer_ip)
             .with_dmarc_result(&dmarc_out);
-        let rendered = format!("Authentication-Results: {ar}\r\n");
+        // Render the mapped outcome, rather than mail-auth's result (which can
+        // say `none` for neutral DKIM / softfail SPF despite a published policy).
+        let rendered = crate::auth_results::correct_dmarc_result(
+            format!("Authentication-Results: {ar}\r\n"),
+            &dmarc_mapped,
+        );
 
         let dkim_fields: Vec<DkimFields> = dkim_mapped
             .signatures
@@ -321,6 +326,115 @@ impl Verifier for MailAuthVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dmarc_record_lookup_distinguishes_transient_from_absent() {
+        use mail_auth::hickory_resolver::{
+            config::{NameServerConfig, ResolverConfig, ResolverOpts},
+            proto::op::{Message, MessageType, OpCode, ResponseCode},
+        };
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
+        for (label, code, temporary) in [
+            ("SERVFAIL", Some(ResponseCode::ServFail), true),
+            ("timeout", None, true),
+            ("NXDOMAIN", Some(ResponseCode::NXDomain), false),
+            ("NODATA", Some(ResponseCode::NoError), false),
+        ] {
+            let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = socket.local_addr().unwrap();
+            let queries = Arc::new(AtomicUsize::new(0));
+            let seen = queries.clone();
+            let server = tokio::spawn(async move {
+                let mut buf = [0_u8; 4096];
+                loop {
+                    let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
+                    let query = Message::from_vec(&buf[..n]).unwrap();
+                    let dmarc = query
+                        .queries
+                        .as_slice()
+                        .iter()
+                        .any(|q| q.name().to_utf8().starts_with("_dmarc."));
+                    let response_code = if dmarc {
+                        seen.fetch_add(1, Ordering::SeqCst);
+                        let Some(code) = code else {
+                            continue;
+                        };
+                        code
+                    } else {
+                        ResponseCode::NXDomain
+                    };
+                    let mut answer =
+                        Message::new(query.metadata.id, MessageType::Response, OpCode::Query);
+                    answer.metadata.response_code = response_code;
+                    answer.metadata.authoritative = true;
+                    answer.metadata.recursion_available = true;
+                    answer.add_queries(query.queries.as_slice().iter().cloned());
+                    socket
+                        .send_to(&answer.to_vec().unwrap(), peer)
+                        .await
+                        .unwrap();
+                }
+            });
+            let mut ns = NameServerConfig::udp(addr.ip());
+            ns.connections[0].port = addr.port();
+            let config = ResolverConfig::from_parts(None, vec![], vec![ns]);
+            let mut options = ResolverOpts::default();
+            options.timeout = Duration::from_millis(100);
+            options.attempts = 1;
+            let resolver = DnsResolver {
+                choice: crate::resolver::ResolverChoice::System,
+                inner: MessageAuthenticator::new(config, options).unwrap(),
+            };
+            let verifier = MailAuthVerifier::new(
+                Arc::new(resolver),
+                VerifierConfig {
+                    host_identity: "mail.example.org".into(),
+                    dmarc_timeout: Duration::from_secs(3),
+                    ..Default::default()
+                },
+            );
+            let result = verifier
+                .verify(
+                    "192.0.2.1".parse().unwrap(),
+                    "a@example.org",
+                    "peer.example.org",
+                    b"From: a@example.org\r\n\r\nbody",
+                )
+                .await;
+            server.abort();
+            let result = result.unwrap();
+            assert!(
+                queries.load(Ordering::SeqCst) > 0,
+                "{label}: no DMARC query"
+            );
+            let token = if temporary {
+                assert!(
+                    matches!(result.dmarc.outcome, DmarcOutcome::TempError),
+                    "lookup {label} must remain temporary: {:?}",
+                    result.dmarc.outcome
+                );
+                "temperror"
+            } else {
+                assert!(
+                    matches!(result.dmarc.outcome, DmarcOutcome::None),
+                    "{label}: {:?}",
+                    result.dmarc.outcome
+                );
+                "none"
+            };
+            assert!(
+                result
+                    .authentication_results_header
+                    .rendered
+                    .contains(&format!("\tdmarc={token} ")),
+                "{label}: {}",
+                result.authentication_results_header.rendered
+            );
+        }
+    }
 
     #[test]
     fn extract_domain_from_address() {

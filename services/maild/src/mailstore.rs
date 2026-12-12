@@ -1668,6 +1668,8 @@ pub trait MailStore: Send + Sync {
 /// SQLite-backed `MailStore` over `mds::SqliteCasMds`.
 pub struct SqliteMailStore {
     mds: Arc<SqliteCasMds>,
+    authserv_id: String,
+    delivery_results: Option<String>,
 }
 
 impl SqliteMailStore {
@@ -1709,8 +1711,63 @@ impl SqliteMailStore {
             .map_err(Into::into)
     }
 
-    pub fn new(mds: Arc<SqliteCasMds>) -> Self {
-        Self { mds }
+    pub fn new(mds: Arc<SqliteCasMds>, hostname: &str) -> Self {
+        Self {
+            mds,
+            authserv_id: hostname.into(),
+            delivery_results: None,
+        }
+    }
+
+    pub(crate) fn authserv_id(&self) -> &str {
+        &self.authserv_id
+    }
+
+    /// Scoped to the current verified SMTP delivery, never selected by a
+    /// protocol client. Imports, APPEND, JMAP and admin submission use None.
+    pub(crate) fn for_verified_delivery(&self, host: &str, results: String) -> Self {
+        Self {
+            mds: self.mds.clone(),
+            authserv_id: host.into(),
+            delivery_results: Some(results),
+        }
+    }
+
+    /// Final boundary for every new visible message, including raw-CAS imports.
+    fn delivery_blob(&self, blob: BlobHash) -> Result<BlobHash> {
+        anyhow::ensure!(
+            !self.authserv_id.trim().is_empty(),
+            "mailstore requires an authserv-id"
+        );
+        let bytes = self.mds.get_blob(&blob)?;
+        let (clean, removed) = crate::smtp::headers::strip_own_results(&bytes, &self.authserv_id);
+        if let Some(results) = &self.delivery_results {
+            // Keep byte-identical SMTP output when its sole own-host header
+            // is exactly the result we wrote in this delivery, in headers
+            // (a matching string in the body is never proof).
+            if removed == 1
+                && mail_parser::MessageParser::default()
+                    .parse_headers(&bytes)
+                    .is_some_and(|m| {
+                        m.headers().iter().any(|h| {
+                            bytes.get(h.offset_field as usize..h.offset_end as usize)
+                                == Some(results.as_bytes())
+                        })
+                    })
+            {
+                return Ok(blob);
+            }
+            // A recipient script removing our result cannot remove provenance:
+            // restore the current delivery's canonical header before storage.
+            let mut data = results.as_bytes().to_vec();
+            data.extend(clean);
+            return Ok(self.mds.put_blob(&data)?);
+        }
+        if removed == 0 {
+            Ok(blob)
+        } else {
+            Ok(self.mds.put_blob(&clean)?)
+        }
     }
 
     pub fn mds(&self) -> &Arc<SqliteCasMds> {
@@ -4058,8 +4115,11 @@ impl MailStore for SqliteMailStore {
         &self,
         account: AccountId,
         mailbox: ContainerId,
-        messages: Vec<EmailImport>,
+        mut messages: Vec<EmailImport>,
     ) -> Result<Vec<(ItemId, MembershipUid)>> {
+        for message in &mut messages {
+            message.blob = self.delivery_blob(message.blob)?;
+        }
         let set = account_id_to_setid(account);
         let mds = &self.mds;
         let result = mds.with_set_tx(&set, |tx| {
@@ -5994,9 +6054,10 @@ impl SqliteMailStore {
         // the tx; this layer just reshapes the messages so JMAP
         // handlers don't have to grep for "add_item_with_memberships:"
         // sentinels. Both layers reject before any write.
-        if mailboxes.is_empty() {
-            return Err(anyhow!("mailboxes must be non-empty"));
-        }
+        #[allow(clippy::get_first)]
+        let first_mailbox = mailboxes
+            .get(0)
+            .ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
         {
             let mut seen: std::collections::HashSet<ContainerId> =
                 std::collections::HashSet::with_capacity(mailboxes.len());
@@ -6011,6 +6072,17 @@ impl SqliteMailStore {
         }
 
         let set = account_id_to_setid(account);
+        // Preserve shape/account errors before inspecting an uploaded blob.
+        // No CAS write is made while holding the set transaction.
+        self.mds
+            .with_set_read(&set, |_| Ok(()))
+            .map_err(|e| match e {
+                mds::Error::SetNotFound(_) => {
+                    anyhow!("mailbox not found: {cid}", cid = first_mailbox.0)
+                }
+                other => anyhow!(other),
+            })?;
+        let blob = self.delivery_blob(blob)?;
         let to_json = serde_json::to_string(&envelope.to)
             .map_err(|e| anyhow!("serialize envelope.to: {e}"))?;
         let cc_json = serde_json::to_string(&envelope.cc)
@@ -6199,8 +6271,8 @@ impl SqliteMailStore {
                 // representative not-found id, matching create_email's
                 // single-mailbox surface and giving the JMAP layer a
                 // concrete id to echo. We've already prevalidated
-                // non-empty above so [0] is safe.
-                Err(anyhow!("mailbox not found: {cid}", cid = mailboxes[0].0))
+                // non-empty above with checked get(0).
+                Err(anyhow!("mailbox not found: {cid}", cid = first_mailbox.0))
             }
             Err(mds::Error::Other(s))
                 if s.starts_with("mailbox not found")

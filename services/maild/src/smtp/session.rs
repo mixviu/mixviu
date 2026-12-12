@@ -434,6 +434,7 @@ where
                         &ingress,
                         session.mail_from.as_deref().unwrap_or(""),
                         session.ehlo_host.as_deref().unwrap_or("unknown"),
+                        &data_buf,
                         || async {
                             Ok(session
                                 .state
@@ -449,12 +450,8 @@ where
                     )
                     .await;
                     if let Err(error) = result {
-                        let reply = if error.is::<crate::sieve::delivery::Rejected>() {
-                            "550 5.7.1 ownDomainSpfFail"
-                        } else {
-                            "451 4.3.0 Authentication policy unavailable"
-                        };
-                        write_line(writer, reply).await?;
+                        let reply = auth_policy_reply(&error);
+                        write_line(writer, &reply).await?;
                         session.reset_transaction();
                         data_buf.clear();
                         continue;
@@ -1290,6 +1287,14 @@ async fn read_line<R: AsyncRead + Unpin>(reader: &mut R, buf: &mut Vec<u8>) -> R
 /// delayed terminator is `TCP_NODELAY`, set on the inbound socket in
 /// `handle` (fatal there when STARTTLS is on offer). (Packet-trace-
 /// confirmed on a live `:25` listener, 2026-06-09.)
+pub(super) fn auth_policy_reply(error: &anyhow::Error) -> String {
+    if let Some(reason) = error.downcast_ref::<crate::sieve::delivery::Rejected>() {
+        format!("550 5.7.1 {}", reason.0)
+    } else {
+        "451 4.3.0 Authentication policy unavailable".into()
+    }
+}
+
 async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> Result<()> {
     let mut framed = String::with_capacity(line.len() + 2);
     framed.push_str(line);

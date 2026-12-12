@@ -154,6 +154,8 @@ pub struct DmarcResult {
 #[derive(Debug, Clone)]
 pub enum DmarcOutcome {
     Pass,
+    TempError,
+    PermError,
     Fail {
         policy: DmarcPolicy,
         alignment: Alignment,

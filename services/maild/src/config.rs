@@ -457,6 +457,10 @@ impl Config {
     /// Resolve logical paths once at the config boundary. Ordinary absolute
     /// and relative paths retain their meaning; logical root escapes refuse.
     pub fn resolve_paths(mut self) -> Result<Self> {
+        anyhow::ensure!(
+            !self.hostname.trim().is_empty(),
+            "invalid config: hostname must not be empty"
+        );
         fn resolve(value: &mut String) -> Result<()> {
             *value = paths::resolve(&*value)
                 .map_err(anyhow::Error::msg)?
@@ -819,6 +823,17 @@ fn parse_canon(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_hostname_is_config_error() {
+        for hostname in ["", " \t"] {
+            let cfg = super::Config {
+                hostname: hostname.into(),
+                ..Default::default()
+            };
+            let error = cfg.resolve_paths().unwrap_err();
+            assert!(error.to_string().contains("hostname must not be empty"));
+        }
+    }
     #[test]
     fn configs_with_removed_operator_lists_still_load() {
         let config: super::Config = ::config::from_conf_mix_str(
