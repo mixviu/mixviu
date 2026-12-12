@@ -56,7 +56,7 @@ fn choose($s,$key)
   else $s.draft_kind="field";$s.draft=json_encode($v) end
   return $s
 end
-fn admitted($s,$key,$value)
+fn admitted($s,$key,$value,$page=nil)
   if $s.busy or $s.uncertain or $s.revision==nil or $s.incarnation==nil or $s.stale or not contains(["authority","mirror"],$s.role) then raise("NOT_WRITABLE","Refresh a reachable non-stale settings authority before writing") end
   $inactive=$writes.inactive($s,$key)
   if $inactive!=nil and not $panel.supports($key) then raise("RETIRED_KEY",$inactive) end
@@ -80,7 +80,7 @@ fn admitted($s,$key,$value)
   if $panel.supports($key) then return {scene:$panel.request($key,$value)} end
   if $value==nil then push($reset,$key) else $changes[$key]=$value end
   -- The Look row controls the three settings-owned panels in one transaction.
-  if $s.nav.page=="appearance" and $key=="shell.panels.bottom.gap" then
+  if ($page ?? $s.nav.page)=="appearance" and $key=="shell.panels.bottom.gap" then
     for $path in slice($look.panel_gap_keys,1)
       if $value==nil then push($reset,$path) else $changes[$path]=$value end
     end

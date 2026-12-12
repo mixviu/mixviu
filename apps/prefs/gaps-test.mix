@@ -34,6 +34,13 @@ end
 -- An authored value keeps Auto's label tied to density; queued density updates
 -- change it immediately, without an app restart or a second table in Mix.
 $s.values={"appearance.density":"compact","window.gaps":12,"shell.panels.bottom.gap":true}
+$s.nav.page="desktop"
+for $value in [true,nil]
+  $search=$core.admitted($s,"shell.panels.bottom.gap",$value,"appearance")
+  if len(keys($search.changes))+len($search.reset)!=3 then raise("GAPS","The Look row must group writes from search results too") end
+end
+$single=$core.admitted($s,"shell.panels.bottom.gap",false,"dock")
+if len(keys($single.changes))!=1 then raise("GAPS","The Dock page must retain its individual panel write") end
 $s.queue_changes={"appearance.density":"spacious"}
 if $pages.described_choices($s,"window.gaps")[0].label!="Auto (8)" then raise("GAPS","Auto label ignored queued density") end
 $s.queue_changes={"appearance.density":nil}
