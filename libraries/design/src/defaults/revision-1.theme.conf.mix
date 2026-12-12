@@ -67,9 +67,15 @@ design: {
     }
   },
   "overrides": {
+    "ocean.dark": {
+      "palette.accent.default": {
+        "l": 0.75,
+        "reason": "Ocean and Forest share base chroma but require different accent endpoints to retain selection floors"
+      }
+    },
     "forest.dark": {
       "palette.accent.default": {
-        "l": 0.72,
+        "l": 0.70,
         "reason": "Ocean and Forest share base chroma but historical accent lightness differs; Ocean selection needs the brighter shared endpoint"
       }
     },
@@ -80,6 +86,10 @@ design: {
       }
     },
     "crimson.light": {
+      "palette.accent.default": {
+        "l": 0.47,
+        "reason": "The shared capped accent curve cannot retain both the Ocean endpoint and the approved Crimson selection and export values"
+      },
       "palette.foreground.default": {
         "c": 0.04,
         "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
@@ -101,6 +111,7 @@ design: {
     },
     "stone.dark": {
       "palette.accent.default": {
+        "l": 0.8,
         "c": 0.03,
         "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
       },
@@ -111,6 +122,7 @@ design: {
     },
     "sunset.dark": {
       "palette.accent.default": {
+        "l": 0.72,
         "c": 0.14,
         "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
       }
@@ -127,7 +139,7 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.4,
         "chroma_scale": 1,
-        "l": 0.87,
+        "l": 0.85,
         "lightness_cap": 1,
         "lightness_chroma_scale": -1
       },
@@ -141,7 +153,7 @@ design: {
       "palette.background.1": {
         "chroma_cap": 0.015,
         "chroma_scale": 1,
-        "l": 0.12
+        "l": 0.10
       },
       "palette.background.2": {
         "chroma_cap": 0.02,
@@ -183,7 +195,7 @@ design: {
       "palette.accent.default": {
         "chroma_cap": 0.2,
         "chroma_scale": 1,
-        "l": 0.26,
+        "l": 0.25,
         "lightness_cap": 0.5,
         "lightness_chroma_scale": 4
       },
