@@ -188,7 +188,7 @@ fn detail_is_read_only_cached_separately_and_invalidated_with_the_record() {
         assert_eq!(role["origin"], "derived");
         assert_eq!(role["oklch"].as_array().unwrap().len(), 3);
         assert!(role["alpha"].as_f64().unwrap() <= 1.0);
-        assert!(design::Colour8::from_hex(role["hex"].as_str().unwrap()).is_ok());
+        assert!(design::Colour8::from_hex(role["hex"].as_str().unwrap()).is_some());
     }
     let mut without_detail = detailed.clone();
     without_detail["palette"]["dark"]
