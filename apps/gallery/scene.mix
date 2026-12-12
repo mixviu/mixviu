@@ -121,7 +121,7 @@ citizen: gallery
 "colours-heading": {"bold":true,"text":"Colours · canonical roles","widget":"text"}
 "colours-status": {"text":"= $model.colours.status ?? 'Open Colours to read the live palette.'","widget":"text","wrap":true}
 "colours-tint-note": {"text":"0 keeps today's tint; 1 requests maximum chroma (C ≤ 0.10, capped by the base). HELD marks contrast or gamut limits.","widget":"text","wrap":true}
-"colours-tint-controls": {"children":["colours-ink-wrap","colours-border-wrap","colours-reset"],"fill":true,"gap":16,"widget":"row"}
+"colours-tint-controls": {"children":["colours-ink-wrap","colours-border-wrap","colours-reset"],"fill":true,"gap":"design.space_lg","widget":"row"}
 "colours-ink-wrap": {"children":["colours-ink"],"fill":true,"widget":"column"}
 "colours-ink": {"definition":{"id":"colours-ink","initial":0,"kind":"slider","label":"Ink tint","properties":{"max":1,"min":0,"step":0.01}},"on_intent":"gallery.tint","widget":"control"}
 "colours-border-wrap": {"children":["colours-border"],"fill":true,"widget":"column"}
