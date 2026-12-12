@@ -1,0 +1,220 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- In-memory view of the matrix citizen. No Matrix protocol or disk state.
+$LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
+$r = require($LIB .. "/runtime.mix")
+$ctx = $r.scene_context("chat")
+$state = {ready: false, queued: false, sequence: 0, selection: 0, configured: false,
+  user: nil, rooms: [], room: nil, rows: [], before: nil, encrypted: false,
+  seen: [], draft: "", dm: "", note: "", loading: false, sending: false}
+
+fn model()
+  $rooms = []
+  for $room in sort_by($state.rooms, fn($v) = ($v.membership == "invite" ? "0" : "1") .. lower($v.name ?? $v.room))
+    $invited = $room.membership == "invite"
+    push($rooms, {id: $room.room, cells: [$room.name ?? $room.room,
+      ($invited ? "Invitation · Join" : "") .. ($room.encrypted == true ? " · Encrypted" : ""),
+      ($room.unread ?? 0) > 0 ? to_string($room.unread) : ""],
+      background: $room.room == $state.room ? "panel.selected" : "panel.raised",
+      color: $room.room == $state.room ? "panel.selected-foreground" : "panel.foreground"})
+  end
+  $rows = []
+  for $row in $state.rows
+    push($rows, {id: $row.event_id, cells: [$row.sender_name ?? $row.sender,
+      date_format($row.ts / 1000, "%H:%M"), $row.text],
+      background: $row.own ? "panel.selected" : "panel.raised",
+      color: $row.own ? "panel.selected-foreground" : "panel.foreground"})
+  end
+  $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
+  return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? "Select a room" : "") : "Matrix is not configured on this desk",
+    rooms: $rooms, rows: $rows, room: $state.room, title: $room.name ?? "Chat", topic: $room.topic ?? "",
+    encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
+    can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
+    earlier: $state.before != nil and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
+end
+fn display()
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
+  return $r.publish_model($ctx, model())
+end
+fn schedule()
+  $state.sequence = $state.sequence + 1
+  $state.ready = $r.ensure_ready($ctx, $state.ready)
+  if $state.ready and not $state.queued then
+    $state.queued = true
+    emit $ctx.citizen chat.refresh
+  end
+end
+fn refresh()
+  $sequence = $state.sequence
+  $status = $r.call("matrix", "matrix.status", {})
+  $rooms = {ok: false}
+  if $status.ok and $status.value.logged_in == true then $rooms = $r.call("matrix", "matrix.rooms", {}) end
+  if $sequence != $state.sequence then return $r.failure("superseded", "A newer room event replaced this snapshot") end
+  $state.configured = $status.ok and $status.value.logged_in == true
+  if not $state.configured then
+    $state.rooms = []; $state.room = nil; $state.rows = []; $state.before = nil
+    $state.selection = $state.selection + 1
+    $state.note = ""
+  elif $rooms.ok then
+    $state.user = $status.value.user
+    $state.rooms = $rooms.value.rooms
+  else
+    $state.note = "Could not load rooms"
+  end
+  return display()
+end
+fn merged_rows($rows)
+  $ids = []; $out = []
+  for $row in $rows
+    if contains($ids, $row.event_id) then continue end
+    push($ids, $row.event_id); push($out, $row)
+  end
+  return sort_by($out, fn($row) = $row.ts)
+end
+fn mark_read()
+  if $state.room == nil or len($state.rows) == 0 then return end
+  $room = $state.room
+  $event_id = $state.rows[len($state.rows) - 1].event_id
+  $out = $r.call("matrix", "matrix.read", {room: $room, event: $event_id})
+  if $out.ok then
+    for $i = 0 to len($state.rooms) - 1
+      if $state.rooms[$i].room == $room then $state.rooms[$i].unread = 0 end
+    end
+  end
+end
+fn load_page($earlier)
+  $selection = $state.selection
+  $room = $state.room
+  if $room == nil or ($earlier and $state.before == nil) then return $r.failure("no_room", "Select a joined room") end
+  if $state.loading then return $r.failure("loading", "A page is already loading") end
+  $params = {room: $room}
+  if $earlier then $params.before = $state.before end
+  $state.loading = true
+  $out = $r.call("matrix", "matrix.timeline", $params)
+  if $selection != $state.selection then return $r.failure("superseded", "A newer room selection replaced this page") end
+  $state.loading = false
+  if not $out.ok then
+    $state.note = "Could not load messages"
+  else
+    $state.encrypted = $out.value.encrypted == true
+    $state.rows = $state.encrypted ? [] : merged_rows(concat($out.value.rows, $state.rows))
+    $state.before = $out.value.before
+    $state.note = ""
+    if not $earlier then mark_read() end
+  end
+  $_ = display()
+  return $out
+end
+fn select_room($room)
+  $matches = filter($state.rooms, fn($v) = $v.room == $room)
+  if len($matches) != 1 then return $r.failure("no_room", "Unknown room") end
+  if $matches[0].membership == "invite" then
+    $out = $r.call("matrix", "matrix.join", {room: $room})
+    if not $out.ok then $state.note = "Could not join room"; $_ = display(); return $out end
+    schedule()
+    $out = refresh()
+    if not $out.ok then return $out end
+  end
+  $state.selection = $state.selection + 1
+  $state.room = $room; $state.rows = []; $state.before = nil; $state.draft = ""
+  $state.encrypted = $matches[0].encrypted == true
+  $state.loading = false
+  return load_page(false)
+end
+
+on chat.refresh async
+  $state.queued = false
+  $r.respond($r.refresh_result(fn() = refresh()))
+end
+on chat.pick async
+  $r.respond(select_room($r.item_id($event)))
+end
+on chat.earlier async
+  $r.respond(load_page(true))
+end
+on chat.edit
+  $value = $r.event_args($event).value
+  if type($value) == "string" then $state.draft = $value end
+  reply(0, "{}")
+end
+on chat.send async
+  $value = $r.event_args($event).value
+  if type($value) != "string" or trim($value) == "" or not model().can_send then
+    $r.respond($r.failure("no_message", "Select a plain-text room and enter a message")); return
+  end
+  $room = $state.room; $selection = $state.selection
+  $state.draft = $value; $state.sending = true
+  $out = $r.call("matrix", "matrix.send", {room: $room, text: $value})
+  $state.sending = false
+  if $out.ok and $selection == $state.selection then
+    $state.rows = merged_rows(concat($state.rows, [{event_id: $out.value.event_id, sender: $state.user, text: $value, ts: time() * 1000, own: true}]))
+    if $state.draft == $value then $state.draft = "" end
+    $state.note = ""
+  elif not $out.ok then
+    $state.note = "Message was not sent"
+  end
+  $_ = display()
+  $r.respond($out)
+end
+on chat.dm async
+  $user = $r.event_args($event).value
+  if type($user) != "string" or trim($user) == "" then $r.respond($r.failure("no_user", "Enter a Matrix user ID")); return end
+  $out = $r.call("matrix", "matrix.dm", {user: $user})
+  if $out.ok then
+    $room = $out.value.room
+    $state.dm = ""
+    schedule()
+    $_ = refresh()
+    $out = select_room($room)
+  else
+    $state.note = "Could not start a direct message"
+    $_ = display()
+  end
+  $r.respond($out)
+end
+on matrix.message async
+  $message = $r.event_args($event)
+  if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
+  $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
+  -- Supersede an in-flight room snapshot before applying the live increment.
+  $state.sequence = $state.sequence + 1
+  if not $state.configured then schedule(); return end
+  for $i = 0 to len($state.rooms) - 1
+    if $state.rooms[$i].room == $message.room then
+      if $message.encrypted == true then $state.rooms[$i].encrypted = true end
+      $state.rooms[$i].last_ts = $message.ts
+      if $message.room != $state.room then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
+    end
+  end
+  if $message.room == $state.room then
+    if $message.encrypted == true then
+      $state.encrypted = true; $state.rows = []; $state.before = nil
+    elif not $state.encrypted and type($message.text) == "string" and type($message.ts) == "number" then
+      $state.rows = merged_rows(concat($state.rows, [merge($message, {own: $message.sender == $state.user})]))
+      mark_read()
+    end
+  end
+  $_ = display()
+end
+on matrix.invite
+  schedule()
+end
+on chat
+  $r.respond($r.popup($ctx, "toggle"))
+end
+on chat.state
+  reply(0, json_encode(model()))
+end
+on bus.connected
+  $state.ready = false
+  schedule()
+end
+on props.changed
+  if $r.event_args($event).path == "services.registered" then schedule() end
+end
+subscribe("matrix.message")
+subscribe("matrix.invite")
+subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
+$state.ready = $r.ready($ctx).ok
+if $state.ready then schedule() end

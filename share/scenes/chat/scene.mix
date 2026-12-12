@@ -1,0 +1,34 @@
+---
+scene: 1
+name: chat
+citizen: scene-chat
+window: {"kind":"edge","edge":"right","title":"Chat","chrome":true}
+model: {"configured":false,"empty":"Matrix is not configured on this desk","rooms":[],"rows":[],"title":"Chat","topic":"","encrypted":false,"encryption_note":"","can_send":false,"earlier":false,"draft":"","dm":"","note":""}
+---
+```mix
+root: {"widget":"column","background":"panel.background","fill":true,"children":["empty","body","note"],"padding_x":"design.tool_margin","padding_y":"design.tool_margin"}
+empty: {"widget":"text","text":"= $model.empty","color":"panel.muted"}
+body: {"widget":"row","fill":true,"hidden":"= not $model.configured","children":["left","right"]}
+left: {"widget":"column","min_width":380,"max_width":380,"children":["rooms_title","rooms","dm"],"padding_x":"design.tool_margin"}
+rooms_title: {"widget":"text","text":"Rooms","bold":true,"color":"panel.foreground"}
+rooms: {"widget":"list","fill":true,"rows":"= $model.rooms","row":"room_row","row_height":52,"on_click":"chat.pick"}
+room_row: {"widget":"row","children":["room_col","unread"],"on_click":"chat.pick","background":"= $item.background","hover":"panel.hover"}
+room_col: {"widget":"column","fill":true,"children":["room_name","room_flags"]}
+room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","elide":true}
+room_flags: {"widget":"text","text":"= $item.cells[1]","color":"= $item.color","elide":true}
+unread: {"widget":"text","text":"= $item.cells[2]","bold":true,"color":"= $item.color"}
+dm: {"widget":"field","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
+right: {"widget":"column","fill":true,"children":["title","topic","encrypted","earlier","timeline","compose"],"padding_x":"design.tool_margin"}
+title: {"widget":"text","text":"= $model.title","bold":true,"color":"panel.foreground"}
+topic: {"widget":"text","text":"= $model.topic","color":"panel.muted","wrap":true}
+encrypted: {"widget":"text","text":"= $model.encryption_note","hidden":"= not $model.encrypted","color":"panel.muted","wrap":true}
+earlier: {"widget":"button","label":"Load earlier","on_click":"chat.earlier","hidden":"= not $model.earlier"}
+timeline: {"widget":"list","fill":true,"rows":"= $model.rows","row":"message","row_height":76,"hidden":"= $model.encrypted"}
+message: {"widget":"column","children":["message_head","message_text"],"background":"= $item.background"}
+message_head: {"widget":"row","children":["sender","time"]}
+sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true}
+time: {"widget":"text","text":"= $item.cells[1]","color":"= $item.color"}
+message_text: {"widget":"text","text":"= $item.cells[2]","color":"= $item.color","wrap":true}
+compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
+note: {"widget":"text","text":"= $model.note","color":"panel.muted","wrap":true}
+```

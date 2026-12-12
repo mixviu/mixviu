@@ -1,0 +1,8 @@
+schema: 1
+name: "chat"
+title: "Chat"
+behaviour: "behaviour.mix"
+description: "Matrix rooms and direct messages"
+recommended: false
+order: 45
+requires: ["matrix"]
