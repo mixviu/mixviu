@@ -278,7 +278,7 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
 }
 
 fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
-    let mut root = json!({"widget":family,"fill":true,"children":["child"]});
+    let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
     root.as_object_mut().unwrap().extend(ports.as_object().unwrap().clone());
     format!(
         "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{}\n```\n",
