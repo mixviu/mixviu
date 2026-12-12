@@ -13,6 +13,8 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
     };
     let before = parse(include_str!("fixtures/s7-editor-before.csv"));
     let changes = parse(include_str!("fixtures/s7-editor-changes.csv"));
+    let fitted = parse(include_str!("fixtures/day2-editor-changes.csv"));
+    let mut fitted_checked = 0;
     assert_eq!(before.len(), 6 * 2 * 45);
     let mut differences = vec![];
     let mut accepted = 0;
@@ -37,12 +39,23 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
             for (name, c) in inventory(&palette) {
                 let key = format!("{},{},{name}", scheme.name(), mode.name());
                 let [r, g, b, a] = c.to_array();
-                let after = format!("{r:02X}{g:02X}{b:02X}{a:02X}");
+                let mut after = format!("{r:02X}{g:02X}{b:02X}{a:02X}");
+                if let Some(change) = fitted.get(&key) {
+                    assert!(!name.starts_with("ansi."));
+                    let (previous, current) = change.split_once("->").unwrap();
+                    assert_eq!(after, current, "day-2 {key}");
+                    after = previous.to_owned();
+                    fitted_checked += 1;
+                }
                 let old = &before[&key];
                 if old != &after {
                     // Main's #616 Round 2 replaces the earlier 6% tint with
                     // hue-only near-black/white. Its background-derived slots
                     // and S7's semantic ink moves are named old/new exceptions.
+                    assert!(
+                        !matches!(name.as_str(), "text" | "caret" | "human_other"),
+                        "unruled {key}: {old}->{after}"
+                    );
                     let pair = format!("{old}->{after}");
                     if changes.get(&key) == Some(&pair) {
                         accepted += 1;
@@ -61,6 +74,7 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
     assert_eq!(checked, before.len());
     assert!(differences.is_empty(), "{}", differences.join("\n"));
     assert_eq!(accepted, changes.len());
+    assert_eq!(fitted_checked, fitted.len());
 }
 
 fn inventory(p: &editor::Palette) -> Vec<(String, egui::Color32)> {

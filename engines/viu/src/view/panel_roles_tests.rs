@@ -251,6 +251,10 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 #[test]
 fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
     let mut differences = Vec::new();
+    let fitted: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/day2-panel-changes.json"
+    )).unwrap();
+    let mut fitted_checked = 0;
     let before = design::parse_design_source(
         design::SourceIdentity::new("frozen-house-panel"),
         include_str!(
@@ -310,7 +314,13 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
                     other => other,
                 };
                 let new = scene_colour(&after, &format!("panel.{alias}")).unwrap().to_array();
-                let old = linear(value.colour).to_array();
+                let mut old = linear(value.colour).to_array();
+                let context_name = format!("{}/{}", scheme.name(), mode.name());
+                if let Some(change) = fitted[&context_name].get(*name) {
+                    assert_eq!(serde_json::json!(old), change[0], "previous {context_name} {name}");
+                    old = serde_json::from_value(change[1].clone()).unwrap();
+                    fitted_checked += 1;
+                }
                 if new != old {
                     differences.push(format!("DAY2_PANEL {}", serde_json::json!({
                         "context":format!("{}/{}",scheme.name(),mode.name()),
@@ -321,6 +331,7 @@ fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
         }
     }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    assert_eq!(fitted_checked, fitted.as_object().unwrap().values().map(|v| v.as_object().unwrap().len()).sum::<usize>());
 }
 
 #[test]
