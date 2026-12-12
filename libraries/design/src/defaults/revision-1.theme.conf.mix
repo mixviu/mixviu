@@ -35,419 +35,192 @@ design: {
     # One base per scheme; compatibility exceptions below are a shrinking ratchet.
     palette: {
   "bases": {
-    "ocean": {
-      "name": "Ocean",
-      "h": 220,
-      "c": 0.12
-    },
     "crimson": {
-      "name": "Crimson",
+      "c": 0.23,
       "h": 25,
-      "c": 0.2
-    },
-    "stone": {
-      "name": "Stone",
-      "h": 60,
-      "c": 0.05
+      "name": "Crimson"
     },
     "forest": {
-      "name": "Forest",
+      "c": 0.12,
       "h": 150,
-      "c": 0.12
-    },
-    "sunset": {
-      "name": "Sunset",
-      "h": 45,
-      "c": 0.16
+      "name": "Forest"
     },
     "mono": {
-      "name": "Mono",
+      "c": 0,
       "h": 0,
-      "c": 0
-    }
-  },
-  "recipe": {
-    "light": {
-      "palette.background.1": {
-        "l": 0.98,
-        "chroma_scale": 1,
-        "chroma_cap": 0.008
-      },
-      "palette.background.2": {
-        "l": 0.96,
-        "chroma_scale": 1,
-        "chroma_cap": 0.012
-      },
-      "palette.background.3": {
-        "l": 0.92,
-        "chroma_scale": 1,
-        "chroma_cap": 0.018
-      },
-      "palette.background.muted": {
-        "l": 0.89,
-        "chroma_scale": 1,
-        "chroma_cap": 0.012
-      },
-      "palette.background.elevated": {
-        "l": 0.85,
-        "chroma_scale": 1,
-        "chroma_cap": 0.018
-      },
-      "palette.foreground.default": {
-        "l": 0.25,
-        "chroma_scale": 0.5,
-        "chroma_cap": 0.4
-      },
-      "palette.foreground.muted": {
-        "l": 0.5,
-        "chroma_scale": 0.5,
-        "chroma_cap": 0.4
-      },
-      "palette.foreground.quiet": {
-        "l": 0.45,
-        "chroma_scale": 0.5,
-        "chroma_cap": 0.4
-      },
-      "palette.accent.default": {
-        "l": 0.5,
-        "chroma_scale": 1,
-        "chroma_cap": 0.4
-      },
-      "palette.accent.hover": {
-        "l": 0.45,
-        "chroma_scale": 1.1666666666666667,
-        "chroma_cap": 0.4
-      }
+      "name": "Mono"
     },
-    "dark": {
-      "palette.background.1": {
-        "l": 0.12,
-        "chroma_scale": 1,
-        "chroma_cap": 0.015
-      },
-      "palette.background.2": {
-        "l": 0.16,
-        "chroma_scale": 1,
-        "chroma_cap": 0.02
-      },
-      "palette.background.3": {
-        "l": 0.22,
-        "chroma_scale": 1,
-        "chroma_cap": 0.025
-      },
-      "palette.background.muted": {
-        "l": 0.26,
-        "chroma_scale": 1,
-        "chroma_cap": 0.02
-      },
-      "palette.background.elevated": {
-        "l": 0.34,
-        "chroma_scale": 1,
-        "chroma_cap": 0.025
-      },
-      "palette.foreground.default": {
-        "l": 0.95,
-        "chroma_scale": 0.16666666666666669,
-        "chroma_cap": 0.4
-      },
-      "palette.foreground.muted": {
-        "l": 0.61,
-        "chroma_scale": 0.33333333333333337,
-        "chroma_cap": 0.4
-      },
-      "palette.foreground.quiet": {
-        "l": 0.65,
-        "chroma_scale": 0.33333333333333337,
-        "chroma_cap": 0.4
-      },
-      "palette.accent.default": {
-        "l": 0.75,
-        "chroma_scale": 1,
-        "chroma_cap": 0.4
-      },
-      "palette.accent.hover": {
-        "l": 0.85,
-        "chroma_scale": 0.8333333333333334,
-        "chroma_cap": 0.4
-      }
+    "ocean": {
+      "c": 0.12,
+      "h": 220,
+      "name": "Ocean"
+    },
+    "stone": {
+      "c": 0.05,
+      "h": 60,
+      "name": "Stone"
+    },
+    "sunset": {
+      "c": 0.16,
+      "h": 45,
+      "name": "Sunset"
     }
   },
   "overrides": {
+    "crimson.dark": {
+      "palette.accent.hover": {
+        "c": 0.25,
+        "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
+      }
+    },
     "crimson.light": {
       "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.04
+        "c": 0.04,
+        "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
       },
       "palette.foreground.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.04
+        "c": 0.04,
+        "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
       },
       "palette.foreground.quiet": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.04
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.47
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.42,
-        "c": 0.22
-      }
-    },
-    "crimson.dark": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.1
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.14
-      },
-      "palette.background.3": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.2
-      },
-      "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.02
-      },
-      "palette.foreground.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.03
-      },
-      "palette.foreground.quiet": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.03
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.63,
-        "c": 0.23
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.7,
-        "c": 0.25
-      }
-    },
-    "stone.light": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.005
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.008
-      },
-      "palette.background.3": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.012
-      },
-      "palette.background.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.008
-      },
-      "palette.background.elevated": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.012
-      },
-      "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.02
-      },
-      "palette.foreground.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.foreground.quiet": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.45
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.35,
-        "c": 0.06
-      }
-    },
-    "stone.dark": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.01
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.012
-      },
-      "palette.background.3": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.background.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.012
-      },
-      "palette.background.elevated": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.01
-      },
-      "palette.foreground.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.foreground.quiet": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.8,
-        "c": 0.03
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.9,
-        "c": 0.02
-      }
-    },
-    "forest.light": {
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.49
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.44
-      }
-    },
-    "forest.dark": {
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.7
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.8
-      }
-    },
-    "sunset.light": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.01
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.background.3": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.02
-      },
-      "palette.background.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.015
-      },
-      "palette.background.elevated": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.02
-      },
-      "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.3
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.52
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.46,
-        "c": 0.18
-      }
-    },
-    "sunset.dark": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.02
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.025
-      },
-      "palette.background.3": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.03
-      },
-      "palette.background.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.025
-      },
-      "palette.background.elevated": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.03
-      },
-      "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.025
-      },
-      "palette.foreground.muted": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.05
-      },
-      "palette.foreground.quiet": {
-        "reason": "Preserve authored neutral ladder",
-        "c": 0.05
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.72,
-        "c": 0.14
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.82,
-        "c": 0.12
+        "c": 0.04,
+        "reason": "Historical ink is less chromatic than the monotone base-chroma recipe"
       }
     },
     "mono.light": {
       "palette.foreground.default": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.2
-      },
-      "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.25
-      },
-      "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.35
+        "l": 0.2,
+        "reason": "Historical mono ink lightness is below the common ink ladder tolerance"
       }
     },
-    "mono.dark": {
-      "palette.background.1": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.1
-      },
-      "palette.background.2": {
-        "reason": "Preserve authored neutral ladder",
-        "l": 0.15
-      },
+    "stone.dark": {
       "palette.accent.default": {
-        "reason": "Preserve authored accent endpoint",
-        "l": 0.85
+        "c": 0.03,
+        "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
       },
       "palette.accent.hover": {
-        "reason": "Preserve authored accent endpoint",
+        "c": 0.02,
+        "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
+      }
+    },
+    "sunset.dark": {
+      "palette.accent.default": {
+        "c": 0.14,
+        "reason": "Historical endpoint lies outside the shared base-chroma curve tolerance"
+      }
+    }
+  },
+  "recipe": {
+    "dark": {
+      "palette.accent.default": {
+        "chroma_cap": 0.4,
+        "chroma_scale": 1,
+        "l": 0.85,
+        "lightness_cap": 1,
+        "lightness_chroma_scale": -1
+      },
+      "palette.accent.hover": {
+        "chroma_cap": 0.4,
+        "chroma_scale": 0.8333333333333334,
+        "l": 0.95,
+        "lightness_cap": 0.92,
+        "lightness_chroma_scale": -1
+      },
+      "palette.background.1": {
+        "chroma_cap": 0.015,
+        "chroma_scale": 1,
+        "l": 0.12
+      },
+      "palette.background.2": {
+        "chroma_cap": 0.02,
+        "chroma_scale": 1,
+        "l": 0.16
+      },
+      "palette.background.3": {
+        "chroma_cap": 0.025,
+        "chroma_scale": 1,
+        "l": 0.22
+      },
+      "palette.background.elevated": {
+        "chroma_cap": 0.025,
+        "chroma_scale": 1,
+        "l": 0.34
+      },
+      "palette.background.muted": {
+        "chroma_cap": 0.02,
+        "chroma_scale": 1,
+        "l": 0.26
+      },
+      "palette.foreground.default": {
+        "chroma_cap": 0.02,
+        "chroma_scale": 0.16666666666666669,
+        "l": 0.95
+      },
+      "palette.foreground.muted": {
+        "chroma_cap": 0.04,
+        "chroma_scale": 0.33333333333333337,
+        "l": 0.61
+      },
+      "palette.foreground.quiet": {
+        "chroma_cap": 0.04,
+        "chroma_scale": 0.33333333333333337,
+        "l": 0.65
+      }
+    },
+    "light": {
+      "palette.accent.default": {
+        "chroma_cap": 0.2,
+        "chroma_scale": 1,
+        "l": 0.25,
+        "lightness_cap": 0.495,
+        "lightness_chroma_scale": 4
+      },
+      "palette.accent.hover": {
+        "chroma_cap": 0.22,
+        "chroma_scale": 1.1666666666666667,
+        "l": 0.33,
+        "lightness_cap": 0.44,
+        "lightness_chroma_scale": 1
+      },
+      "palette.background.1": {
+        "chroma_cap": 0.008,
+        "chroma_scale": 1,
+        "l": 0.98
+      },
+      "palette.background.2": {
+        "chroma_cap": 0.012,
+        "chroma_scale": 1,
+        "l": 0.96
+      },
+      "palette.background.3": {
+        "chroma_cap": 0.018,
+        "chroma_scale": 1,
         "l": 0.92
+      },
+      "palette.background.elevated": {
+        "chroma_cap": 0.018,
+        "chroma_scale": 1,
+        "l": 0.85
+      },
+      "palette.background.muted": {
+        "chroma_cap": 0.012,
+        "chroma_scale": 1,
+        "l": 0.89
+      },
+      "palette.foreground.default": {
+        "chroma_cap": 0.065,
+        "chroma_scale": 0.5,
+        "l": 0.27
+      },
+      "palette.foreground.muted": {
+        "chroma_cap": 0.065,
+        "chroma_scale": 0.5,
+        "l": 0.5
+      },
+      "palette.foreground.quiet": {
+        "chroma_cap": 0.065,
+        "chroma_scale": 0.5,
+        "l": 0.45
       }
     }
   }
