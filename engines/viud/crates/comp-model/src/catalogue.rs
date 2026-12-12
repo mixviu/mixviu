@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The `comp.*` catalogue: 56 commands in three families and 14 topics.
+//! The `comp.*` catalogue: 63 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -308,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_60_commands_and_14_base_topics() {
+    fn the_surface_is_63_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
         assert_eq!(WINDOW_COMMANDS.len(), 30);
         assert_eq!(INPUT_COMMANDS.len(), 6);

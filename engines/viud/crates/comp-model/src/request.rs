@@ -1215,10 +1215,11 @@ pub fn parse_window_command(
         "comp.window.keep_above" | "comp.window.all_workspaces" => {
             let object = args_object(args, &empty, &["id", "on"])?;
             let id = window_arg(object, "id")?
+                .filter(|id| *id > 0)
                 .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
             let on = object
                 .get("on")
-                .map(|_| bool_arg(object, "on", false))
+                .map(|value| value.as_bool().ok_or_else(|| invalid_argument("on", "bool", "true|false")))
                 .transpose()?;
             Ok(WindowCommand::Op(WindowOp::PlacementFlag {
                 id,
@@ -1229,6 +1230,7 @@ pub fn parse_window_command(
         "comp.window.placement_menu" => {
             let object = args_object(args, &empty, &["id"])?;
             let id = window_arg(object, "id")?
+                .filter(|id| *id > 0)
                 .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
             Ok(WindowCommand::Op(WindowOp::PlacementMenu { id }))
         }

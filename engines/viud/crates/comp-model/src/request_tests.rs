@@ -2190,6 +2190,8 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
         }
         for bad in [
             json!({}),
+            json!({"id":0}),
+            json!({"id":7,"on":null}),
             json!({"id":7,"on":1}),
             json!({"id":7,"typo":true}),
         ] {
