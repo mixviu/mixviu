@@ -225,6 +225,7 @@ struct Origin<'a> {
 }
 
 struct Builder<'a> {
+    ctx: &'a egui::Context,
     content: &'a Content,
     styles: TextStyles,
     images: &'a crate::images::Prepared,
@@ -311,15 +312,24 @@ impl<'a> Builder<'a> {
                     .unwrap_or_else(|| style.line(style.node_size(node)))
             }
             "image" => number(node, "h").unwrap_or(16.0),
-            "row" => children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
-                .fold(0.0_f32, f32::max),
+            "row" => {
+                children(node)
+                    .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
+                    .fold(0.0_f32, f32::max)
+                    + self.padding(node, "padding_top")
+                    + self.padding(node, "padding_bottom")
+            }
             "column" => {
                 let heights: Vec<_> = children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .collect();
                 heights.iter().sum::<f32>()
-                    + heights.len().saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+                    + heights.len().saturating_sub(1) as f32
+                        * number(node, "row_gap")
+                            .or(number(node, "gap"))
+                            .unwrap_or(0.0)
+                    + self.padding(node, "padding_top")
+                    + self.padding(node, "padding_bottom")
             }
             _ => 0.0,
         })
@@ -449,6 +459,10 @@ impl<'a> Builder<'a> {
         style
     }
 
+    fn padding(&self, node: &Node, side: &str) -> f32 {
+        viu::view::scene_padding(node, side, self.ctx)
+    }
+
     fn container_style(
         &self,
         nodes: Nodes<'_>,
@@ -491,9 +505,8 @@ impl<'a> Builder<'a> {
                 height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
-        let all = number(node, "padding").unwrap_or(0.0);
-        let mut top = number(node, "padding_top").unwrap_or(all);
-        let mut bottom = number(node, "padding_bottom").unwrap_or(all);
+        let mut top = self.padding(node, "padding_top");
+        let mut bottom = self.padding(node, "padding_bottom");
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
@@ -509,8 +522,8 @@ impl<'a> Builder<'a> {
             }
         }
         style.padding = taffy::Rect {
-            left: length(number(node, "padding_left").unwrap_or(all)),
-            right: length(number(node, "padding_right").unwrap_or(all)),
+            left: length(self.padding(node, "padding_left")),
+            right: length(self.padding(node, "padding_right")),
             top: length(top),
             bottom: length(bottom),
         };
@@ -998,6 +1011,7 @@ pub(super) fn wrap_text(
 /// Lay `content` out on a surface of `size` points.
 pub(crate) fn layout(
     content: &Content,
+    ctx: &egui::Context,
     size: Vec2,
     styles: TextStyles,
     images: &crate::images::Prepared,
@@ -1015,6 +1029,7 @@ pub(crate) fn layout(
     });
     let mut builder = Builder {
         content,
+        ctx,
         styles,
         images,
         tree: TaffyTree::new(),
