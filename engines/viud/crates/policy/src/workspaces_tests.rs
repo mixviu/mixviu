@@ -97,18 +97,32 @@ fn sticky_transients_share_membership_focus_gates_and_move_visibility() {
     assert!(!x11_suspended(&registry, record, 2));
     assert!(!state.window_off_current(&registry, Some(&output), record));
     assert_eq!(
-        switch_allowed_for(&registry, record, SwitchGates {
-            input_presentable: true,
-            ..SwitchGates::default()
-        }),
+        switch_allowed_for(
+            &registry,
+            record,
+            SwitchGates {
+                input_presentable: true,
+                ..SwitchGates::default()
+            }
+        ),
         None,
         "focusing the dialog must not switch back to its stamped workspace"
     );
-    let (_, effects) = state.move_window(
-        &mut registry, Some(&output), dialog, WorkspaceTarget::Index(3), None,
-    ).unwrap();
+    let (_, effects) = state
+        .move_window(
+            &mut registry,
+            Some(&output),
+            dialog,
+            WorkspaceTarget::Index(3),
+            None,
+        )
+        .unwrap();
     assert!(on_workspace(&registry, registry.get(dialog).unwrap(), 2));
-    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Withdraw { id, .. } if *id == dialog)));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Withdraw { id, .. } if *id == dialog))
+    );
     registry.set_all_workspaces(root, false).unwrap();
     assert!(!on_workspace(&registry, registry.get(dialog).unwrap(), 2));
     assert!(on_workspace(&registry, registry.get(dialog).unwrap(), 3));
@@ -221,7 +235,8 @@ fn shrinking_count_strands_windows_and_clamps_current() {
         .unwrap();
     let fourth = window(&mut registry, 2, state.current(out));
     assert_eq!(registry.get(fourth).unwrap().workspace(), Some(4));
-    assert!(!on_workspace(&registry,
+    assert!(!on_workspace(
+        &registry,
         registry.get(first).unwrap(),
         state.current(out)
     ));
@@ -643,7 +658,10 @@ fn ensure_shown_is_inert_unless_the_gate_admits_the_window() {
         assert_eq!(state.current(out), 1);
     }
     registry.set_minimized(a, true).unwrap();
-    assert_eq!(switch_allowed_for(&registry, registry.get(a).unwrap(), open), None);
+    assert_eq!(
+        switch_allowed_for(&registry, registry.get(a).unwrap(), open),
+        None
+    );
     registry.set_minimized(a, false).unwrap();
     let allowed = switch_allowed_for(&registry, registry.get(a).unwrap(), open);
     assert_eq!(allowed, Some(3));

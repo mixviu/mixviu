@@ -151,13 +151,21 @@ pub fn on_workspace<H: Clone + Eq + Hash>(
 /// The suppression decision: a surface off the current workspace gets no
 /// visibility, no frame callbacks and no presentation. Popups and
 /// subsurfaces follow their toplevel through the visibility recompute.
-pub fn suppressed<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+pub fn suppressed<H: Clone + Eq + Hash>(
+    registry: &Registry<H>,
+    record: &SurfaceRecord<H>,
+    current: u32,
+) -> bool {
     !on_workspace(registry, record, current)
 }
 
 /// Whether a frame may present this surface's content (without the
 /// session-lock term).
-pub fn presentable<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+pub fn presentable<H: Clone + Eq + Hash>(
+    registry: &Registry<H>,
+    record: &SurfaceRecord<H>,
+    current: u32,
+) -> bool {
     record.mapped() && !record.minimized() && on_workspace(registry, record, current)
 }
 
@@ -168,7 +176,11 @@ pub fn workspace_movable<H>(record: &SurfaceRecord<H>) -> bool {
 
 /// D15: an X11 window's suspended flag is minimised OR off the current
 /// workspace.
-pub fn x11_suspended<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, current: u32) -> bool {
+pub fn x11_suspended<H: Clone + Eq + Hash>(
+    registry: &Registry<H>,
+    record: &SurfaceRecord<H>,
+    current: u32,
+) -> bool {
     record.minimized() || !on_workspace(registry, record, current)
 }
 
@@ -215,7 +227,11 @@ pub struct SwitchGates {
 /// The one gate on a bring-into-view switch: `Some(workspace)` when a switch to the
 /// window's workspace may run. `None` under a session lock or an exclusive
 /// layer (D18), and for a window that could not take focus once shown.
-pub fn switch_allowed_for<H: Clone + Eq + Hash>(registry: &Registry<H>, record: &SurfaceRecord<H>, gates: SwitchGates) -> Option<u32> {
+pub fn switch_allowed_for<H: Clone + Eq + Hash>(
+    registry: &Registry<H>,
+    record: &SurfaceRecord<H>,
+    gates: SwitchGates,
+) -> Option<u32> {
     if gates.session_lock || gates.exclusive_layer {
         return None;
     }

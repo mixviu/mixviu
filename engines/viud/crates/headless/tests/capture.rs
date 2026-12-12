@@ -5353,8 +5353,14 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     );
     bus.call("comp.window.focus", target(&dr));
     pump_patterns(&mut [&mut a, &mut b]);
-    assert_eq!(at(170, 170, "fullscreen-dialog-above"), vec![0x76, 0x54, 0x32]);
-    assert_eq!(at(110, 110, "fullscreen-owner-active"), vec![0xab, 0xcd, 0xef]);
+    assert_eq!(
+        at(170, 170, "fullscreen-dialog-above"),
+        vec![0x76, 0x54, 0x32]
+    );
+    assert_eq!(
+        at(110, 110, "fullscreen-owner-active"),
+        vec![0xab, 0xcd, 0xef]
+    );
     dialog_top.destroy();
     dialog_xdg.destroy();
     dialog_surface.destroy();
@@ -5376,7 +5382,11 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
         json!({"button":"left","action":"click"}),
     );
     pump_patterns(&mut [&mut a, &mut b]);
-    assert_eq!(a.state.pointer_buttons, ac + 2, "unfocused fullscreen loses the hit tier");
+    assert_eq!(
+        a.state.pointer_buttons,
+        ac + 2,
+        "unfocused fullscreen loses the hit tier"
+    );
     assert_eq!(b.state.pointer_buttons, bc);
     bus.call("comp.window.focus", target(&br));
     pump_patterns(&mut [&mut a, &mut b]);

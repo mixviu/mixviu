@@ -102,9 +102,8 @@ pub fn sync_tiers(lp: &mut Loop) {
         .into_iter()
         .flat_map(|s| s.state.elements())
         .filter(|w| {
-            ident::surface(w).is_some_and(|s| {
-                ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)
-            })
+            ident::surface(w)
+                .is_some_and(|s| ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s))
         })
         .filter_map(|w| SurfaceHandle::of_window(w).and_then(|h| comp.registry.id_for_handle(&h)))
         .flat_map(|id| comp.registry.placement_chain(id))
