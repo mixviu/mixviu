@@ -141,11 +141,11 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     );
     fs::write(
         bus.root.join("etc/theme.conf.mix"),
-        "{scheme: \"crimson\", mode: \"dark\"}\n",
+        design::EMBEDDED_DEFAULT_SOURCE,
     )
     .unwrap();
     let scale = 2.5;
-    let mut process = process::spawn_native_scaled_size(
+    let mut process = process::spawn_session_transitions_size(
         "csd-session-outline",
         &bus.url,
         &bus.root,
@@ -215,7 +215,14 @@ fn session_csd_outline_matches_panel_edge_pixels() {
     let x = (row["window_x"].as_f64().unwrap() * scale).round() as usize;
     let y = (row["window_y"].as_f64().unwrap() * scale).round() as usize;
     let height = (row["window_height"].as_f64().unwrap() * scale).round() as usize;
-    for (scheme, mode) in [("crimson", "dark"), ("ocean", "light")] {
+    for (scheme, mode, attach) in [("crimson", "dark", false), ("crimson", "dark", true), ("ocean", "light", false)] {
+        if attach {
+            let control = process.control.as_ref().unwrap();
+            control.send(b"A").unwrap();
+            let mut ack = [0];
+            control.recv(&mut ack).unwrap();
+            assert_eq!(ack, *b"A");
+        }
         if mode == "light" {
             apply(
                 &bus,
@@ -241,7 +248,7 @@ fn session_csd_outline_matches_panel_edge_pixels() {
             let (w, _, pixels) = ppm(
                 &bus,
                 &process,
-                &format!("session-outline-{scheme}-{mode}"),
+                &format!("session-outline-{scheme}-{mode}-{attach}"),
                 None,
             );
             let outline = &pixels[((y + height / 2) * w + x) * 3..][..3];
@@ -260,12 +267,12 @@ fn session_csd_outline_matches_panel_edge_pixels() {
             let panel_y = (top["height"].as_f64().unwrap() * scale).round() as usize - 1;
             let panel = &pixels[(panel_y * w + 1000) * 3..][..3];
             if outline == &border[..3] && panel == outline {
-                eprintln!("SESSION_OUTLINE {scheme}/{mode} outline={outline:?} panel={panel:?}");
+                eprintln!("SESSION_OUTLINE {scheme}/{mode} attached={attach} outline={outline:?} panel={panel:?}");
                 break;
             }
             assert!(
                 Instant::now() < deadline,
-                "{scheme}/{mode}: outline={outline:?}, panel={panel:?}, border={border:?}; {row}"
+                "{scheme}/{mode} attached={attach}: outline={outline:?}, panel={panel:?}, border={border:?}; {row}"
             );
             thread::sleep(Duration::from_millis(50));
         }

@@ -242,6 +242,11 @@ pub fn install(theme: ChromeTheme) {
     GENERATION.set(GENERATION.get().wrapping_add(1));
 }
 
+/// Seed window chrome when a rendering backend is attached.
+pub fn initialise(style: crate::ChromeStyle) {
+    install(ChromeTheme::load(style));
+}
+
 /// The installed theme, if any (none: no chrome is drawn).
 pub fn installed() -> Option<Rc<ChromeTheme>> {
     THEME.with_borrow(Clone::clone)

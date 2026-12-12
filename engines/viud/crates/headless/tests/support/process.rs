@@ -438,7 +438,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         command
             .args(["--kms", "--kms-confirm", "--bus-service", "comp-headless"])
             .env("MIX_TEST_VIUD_SEAT_INACTIVE", seat.unwrap_or("1"))
-            .env("MIX_VIUD_OFFSCREEN_SIZE", "1280x720")
+            .env("MIX_VIUD_OFFSCREEN_SIZE", size)
             .env("MIX_VIUD_XWAYLAND", "0");
     } else {
         command.args(["--headless", "--size", size]);
@@ -646,11 +646,17 @@ pub fn spawn_size(label: &str, bus: &str, size: &str) -> Process {
 
 #[allow(dead_code)]
 pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &str) -> Process {
-    spawn_native_scaled_size(label, bus, root, size, 1.0)
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
+        size,
+        ..Options::default()
+    })
 }
 
 #[allow(dead_code)]
-pub fn spawn_native_scaled_size(
+pub fn spawn_session_transitions_size(
     label: &str,
     bus: &str,
     root: &std::path::Path,
@@ -661,6 +667,7 @@ pub fn spawn_native_scaled_size(
         label,
         bus: Some(bus),
         native_root: Some(root),
+        seat: Some("transitions"),
         size,
         scale,
         ..Options::default()
