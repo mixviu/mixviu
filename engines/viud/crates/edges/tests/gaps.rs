@@ -5,7 +5,7 @@ use std::time::Duration;
 #[test]
 fn floating_panels_inset_each_screen_edge_and_reserve_the_inset_once() {
     let mut panel = PanelStateMachine::new(
-        PanelConfig::new(40.0, Duration::ZERO, Duration::ZERO).unwrap(),
+        PanelConfig::new(40.0, Duration::ZERO, Duration::from_millis(200)).unwrap(),
         Duration::ZERO,
     )
     .unwrap();
