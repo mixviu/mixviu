@@ -1088,6 +1088,7 @@ fn make_config(root: &std::path::Path) -> Config {
         blob_dir,
         mds_dir,
         hostname: "e2e.test".into(),
+        smtp_inbound_defaulted: false,
         smtp_inbound: Some(ListenSpec::Single("127.0.0.1:0".into())),
         require_starttls_inbound: Vec::new(),
         smtp_smtps: None,
