@@ -285,6 +285,91 @@ mod tests {
         }
     }
     #[test]
+    fn border_tint_writes_only_canonical_roles_and_drives_window_outlines() {
+        for mode in Mode::ALL {
+            for contrast in Contrast::ALL {
+                let before = roles(Scheme::Ocean, mode, contrast, Controls::ZERO);
+                for amount in [0.5, 1.0] {
+                    let after = roles(
+                        Scheme::Ocean,
+                        mode,
+                        contrast,
+                        Controls::new(0.0, amount).unwrap(),
+                    );
+                    assert_eq!(
+                        after.values.keys().collect::<Vec<_>>(),
+                        before.values.keys().collect::<Vec<_>>()
+                    );
+                    let written: BTreeSet<_> = after
+                        .values
+                        .iter()
+                        .filter_map(|(&name, role)| (before.values[&name] != *role).then_some(name))
+                        .collect();
+                    assert_eq!(
+                        written,
+                        BTreeSet::from(["border.strong", "border", "separator"])
+                    );
+                    assert!(
+                        !after
+                            .values
+                            .keys()
+                            .any(|name| name.starts_with("window.border"))
+                    );
+                    assert_eq!(after.window_outline(true), after.colour("border"));
+                    assert_eq!(
+                        after.window_outline(false),
+                        Some(crate::roles::gamma(
+                            after.colour("surface").unwrap(),
+                            after.colour("border").unwrap(),
+                            0.25,
+                        ))
+                    );
+                    for focused in [true, false] {
+                        assert_ne!(
+                            after.window_outline(focused),
+                            before.window_outline(focused)
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn ink_tint_writes_only_ink_roles() {
+        for mode in Mode::ALL {
+            for contrast in Contrast::ALL {
+                let before = roles(Scheme::Ocean, mode, contrast, Controls::ZERO);
+                for amount in [0.5, 1.0] {
+                    let after = roles(
+                        Scheme::Ocean,
+                        mode,
+                        contrast,
+                        Controls::new(amount, 0.0).unwrap(),
+                    );
+                    assert_eq!(
+                        after.values.keys().collect::<Vec<_>>(),
+                        before.values.keys().collect::<Vec<_>>()
+                    );
+                    let written: BTreeSet<_> = after
+                        .values
+                        .iter()
+                        .filter_map(|(&name, role)| (before.values[&name] != *role).then_some(name))
+                        .collect();
+                    assert_eq!(
+                        written,
+                        BTreeSet::from(["ink", "ink.muted", "ink.faint", "hover.ink.muted", "icon"])
+                    );
+                    assert!(
+                        !after
+                            .values
+                            .keys()
+                            .any(|name| name.starts_with("window.border"))
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn settings_amount_is_exact_and_refuses_invalid_values() {
         for value in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
             assert!(Amount::new(value).is_none());
