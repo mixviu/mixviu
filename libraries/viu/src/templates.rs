@@ -121,7 +121,7 @@ fn template_node(
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
     if node.family == "control" {
-        crate::widgets::Widget::decode(&node.ports["definition"])
+        crate::widgets::Widget::decode(node.ports.get("definition").unwrap_or(&Value::Null))
             .and_then(|widget| {
                 if widget.id != id {
                     return Err(format!("control ID {} differs from node {id}", widget.id));
@@ -222,6 +222,9 @@ mod tests {
         assert!(crate::view::SceneView::new(source).is_ok());
         let invalid = source.replace("name: \"copy\"", "name: \"unknown-icon\"");
         let tree = scene::resolve(&scene::parse(&invalid).unwrap()).unwrap();
+        assert!(validate_templates(&tree).is_err());
+        let missing = source.replace("= {id: 'tile', kind: 'button', label: $item.name, initial: '', properties: {style: 'icon', icon: $item.name}}", "= nil");
+        let tree = scene::resolve(&scene::parse(&missing).unwrap()).unwrap();
         assert!(validate_templates(&tree).is_err());
         let wrong_id = source.replace("id: 'tile'", "id: 'different'");
         let tree = scene::resolve(&scene::parse(&wrong_id).unwrap()).unwrap();
