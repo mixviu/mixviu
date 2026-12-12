@@ -603,7 +603,7 @@ fn validate_modifiers(source: &DesignV1Source) -> Vec<DesignDiagnostic> {
             }
             validate_modifier_value(axis, value, &selector_path, &mut diagnostics);
         }
-        if !selectors.insert(block.when.clone()) {
+        if !selectors.insert((block.palette_generated, block.when.clone())) {
             diagnostics.push(DesignDiagnostic::error(
                 "modifier-block-duplicate",
                 format!("{path}.when"),
