@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC integration proof: provision named test helpers, then prove that the
+-- explicit-engine lane cannot call a compiler. Not part of ci.mix all.
+-- Usage: mix tools/ci/mix_stage_proof.mix [--capture|--capture-only] [--replay-601|--replay-only]
+$mix = realpath("/opt/mix/bin/mix") ?? which("mix")
+$capture = contains(args(), "--capture") or contains(args(), "--capture-only")
+fn command($argv)
+  $r = run_argv($argv, {timeout: 7200, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then raise("PROOF", join($argv, " ") .. ": rc " .. $r.exit_code) end
+end
+fn prepare_test($selection, $target, $dest)
+  $r = run_argv(concat(["cargo", "test", "--locked", "--no-run", "--message-format", "json"], $selection), {timeout: 3600, max_output: 64000000})
+  print($r.stderr)
+  if not $r.ok then raise("PROOF", "prepare " .. $target .. ": rc " .. $r.exit_code) end
+  $found = false
+  for $line in lines($r.stdout)
+    if not starts_with($line, "{") then continue end
+    $m = json_parse($line)
+    if $m.reason == "compiler-artifact" and $m.executable != nil and $m.target.name == $target then
+      run_argv_must(["cp", "--", $m.executable, $dest])
+      $found = true
+    end
+  end
+  if not $found then raise("PROOF", "cargo named no " .. $target .. " executable") end
+end
+
+fn replay_601($bin, $env)
+  $root = realpath(".")
+  -- Agent credential fixtures reject every writable ancestor, including /tmp.
+  $work = trim(run_argv_must(["mktemp", "-d", "-p", $root, ".ci-replay-XXXXXXXX"]))
+  -- release_stage_test drops to nobody; its checkout must stay traversable.
+  chmod($work, 0o755)
+  try
+    for $commit in ["6eeb3b2645e72f4e2f6fb8f1dce9342c749a4277", "53fd7d70aabefb7e63a7725367d3f8027f1713a3"]
+      run_argv_must(["git", "fetch", "-q", "origin", $commit], {timeout: 120})
+      $fixture = $work .. "/" .. substr($commit, 0, 8)
+      run_argv_must(["git", "worktree", "add", "--detach", $fixture, $commit], {timeout: 60})
+      try
+        -- New entry points against the historical app/scene specimen.
+        run_argv_must(["cp", "-a", $root .. "/tools/.", $fixture .. "/tools/"])
+        -- Older fixtures resolve target/debug/mix from their own source root.
+        -- Reuse this job's built output without compiling the historical tree.
+        run_argv_must(["ln", "-s", "--", $root .. "/target", $fixture .. "/target"])
+        if starts_with($commit, "6eeb3b26") then
+          $r = run_argv([$mix, "tools/ci.mix", "preflight"], {cwd: $fixture, env: $env, timeout: 60, max_output: 1000000})
+          print($r.stdout .. $r.stderr)
+          if $r.ok or not contains($r.stdout, "apps/volume-lab/lib/pipewire.mix") or not contains($r.stdout, "symlink") then
+            raise("REPLAY_601", "symlink state did not fail at the changed path")
+          end
+        else
+          $r = run_argv([$mix, "tools/ci.mix", "mix", "--engines", $bin, "--base", "HEAD"], {cwd: $fixture, env: $env, timeout: 3600, max_output: 64000000})
+          print($r.stdout .. $r.stderr)
+          $failed = []
+          for $line in lines($r.stdout)
+            if starts_with($line, "SERVICE_TEST ") then
+              $row = json_parse(substr($line, len("SERVICE_TEST ")))
+              if $row.rc != 0 then push($failed, $row.case) end
+            end
+          end
+          for $case in ["engines/viud/tests/scene_template_test.mix", "engines/viud/tests/volume_behaviour_test.mix"]
+            if $r.ok or not contains($failed, $case) then raise("REPLAY_601", "stale test was not exposed: " .. $case) end
+          end
+        end
+        print("REPLAY_601 PASS " .. substr($commit, 0, 8))
+      finally
+        run_argv_must(["git", "worktree", "remove", "--force", $fixture], {timeout: 60})
+      end
+    end
+  finally
+    remove_dir($work)
+  end
+end
+
+command([$mix, "tools/ci.mix", "preflight"])
+command([$mix, "tools/ci/preflight_test.mix"])
+command(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"])
+command(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
+command(["cargo", "build", "--locked", "-p", "viu"])
+command(["cargo", "build", "--locked", "-p", "viud"])
+$bin = realpath("target/debug")
+prepare_test(["-p", "lib-viu", "--test", "app_mix"], "app_mix", $bin .. "/ci-app-mix-tests")
+prepare_test(["-p", "paths", "--lib"], "paths", $bin .. "/ci-paths-tests")
+if $capture then
+  command(["cargo", "build", "--locked", "-p", "testkit", "--bins"])
+  command(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support"])
+  command(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"])
+  run_argv_must(["cp", "--", "target/release/viud", $bin .. "/ci-capture-viud"])
+  prepare_test(["-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"], "capture", $bin .. "/deps/ci-capture-tests")
+end
+$tmp = trim(run_argv_must(["mktemp", "-d"]))
+try
+  $cargo = which("cargo")
+  write_file($tmp .. "/cargo", '#!/usr/bin/env mix
+$a = args()
+if contains(["build", "test", "check", "clippy", "run", "bench", "rustc"], $a[0] ?? "") then
+  eprint("PROOF: explicit --engines attempted cargo " .. join($a, " "))
+  exit(99)
+end
+$r = run_argv(concat([' .. json_encode($cargo) .. '], $a), {stdout: "inherit", stderr: "inherit", timeout: 600})
+exit($r.exit_code ?? 1)
+')
+  chmod($tmp .. "/cargo", 0o755)
+  $env = {PATH: $tmp .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1"}
+  -- Keep the historical negative proofs independent of later capture faults.
+  if contains(args(), "--replay-601") or contains(args(), "--replay-only") then replay_601($bin, $env) end
+  if contains(args(), "--replay-only") then
+    print("REPLAY_601 PASS both historical specimens")
+  elif contains(args(), "--capture-only") then
+    $started = monotonic()
+    $capture_env = merge($env, {MIX_TEST_E2E_EXE: $bin .. "/mix", MIX_TEST_MIX_EXE: $bin .. "/mix", MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_TEST_VIU_EXE: $bin .. "/viu", MIX_TEST_VIUD_EXE: $bin .. "/ci-capture-viud"})
+    for $filter in ["", "review_", "placement_", "moved_window_clip"]
+      $argv = [$bin .. "/deps/ci-capture-tests"]
+      if $filter != "" then $argv = concat($argv, [$filter, "--ignored"]) end
+      $r = run_argv(concat($argv, ["--test-threads=1"]), {env: $capture_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+      if not $r.ok then raise("PROOF", "capture failed: " .. $filter) end
+    end
+    print("CI_CAPTURE_PROOF_SECONDS=" .. round(monotonic() - $started, 3))
+  else
+    -- The lane reports its own total, capture and without-capture durations.
+    $base_args = if $capture then [] else ["--base", "HEAD"] end
+    $r = run_argv(concat([$mix, "tools/ci.mix", "mix", "--engines", $bin], $base_args), {env: $env, timeout: 7200, stdout: "inherit", stderr: "inherit"})
+    if not $r.ok then raise("PROOF", "Mix lane failed: rc " .. $r.exit_code) end
+    print("CI_PROOF_DURATION_MS=" .. $r.duration_ms)
+  end
+finally
+  remove_dir($tmp)
+end
