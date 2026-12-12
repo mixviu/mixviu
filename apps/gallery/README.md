@@ -163,3 +163,21 @@ gallery.widget.toolbar.activate {value:"save"}; disabled Trash refuses.
 Native subwidget IDs include toolbar.copy, toolbar.save and toolbar.trash.
 gallery.describe includes the complete icon name catalogue. The gallery uses
 icons on buttons, menu choices, context actions and virtual list/table/tree rows.
+
+## Colours
+
+The visible Colours tab reads `settings.palette` with `detail:true`. Open it
+through `gallery.execute {id:"colours.page.show"}` or the page tabs. Each
+canonical role has a swatch, hex, OKLCH L/C/H, alpha, origin and pair badges.
+Exact RGBA duplicates appear together with an Identical label. FAIL badges
+retain the declared floor; the page never repairs a value.
+
+The existing `viu.theme.changed` event stores the effective theme and requests
+one fresh detail read while Colours is visible. Changes during a read are
+coalesced; stale replies are discarded. Local Light/Dark/Follow session choices
+use the same path. Reads run in a native job, keeping the controller responsive.
+There are no polling timers, sliders or settings writes. Errors stay visible.
+
+`mix apps/gallery/colours-test.mix` checks grouping, values, failed badges,
+event state, stale replies and errors without a live settings service. The
+same test runs with host bindings under lib-viu app_mix.

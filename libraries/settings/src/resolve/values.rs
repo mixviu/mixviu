@@ -301,6 +301,15 @@ pub fn palette(
     embedded_source: &str,
     mode: Option<Mode>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Vec<Diagnostic>> {
+    palette_with_detail(values, embedded_source, mode, false)
+}
+
+pub fn palette_with_detail(
+    values: &Values,
+    embedded_source: &str,
+    mode: Option<Mode>,
+    detail: bool,
+) -> Result<serde_json::Map<String, serde_json::Value>, Vec<Diagnostic>> {
     registry::validate(values)?;
     let look = Look::of(values);
     let appearance = &look.appearance;
@@ -329,7 +338,9 @@ pub fn palette(
             app: None,
         })
         .map_err(|e| vec![e])?;
-        let palette = if appearance.source.is_none() {
+        let palette = if detail {
+            design::palette::detail_palette(&doc, &context, &look.geometry(), &frosted, appearance.source.is_none())
+        } else if appearance.source.is_none() {
             design::palette::desktop_palette(&doc, &context, &look.geometry(), &frosted)
         } else {
             design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)

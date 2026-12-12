@@ -46,13 +46,11 @@ fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
                 let roles =
                     Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent)
                         .unwrap();
-                let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
                 for name in ["warning", "danger"] {
                     let today = d.chrome.as_ref().unwrap().get(name).unwrap();
                     let passes = |c| {
-                        ["surface", "hover"]
-                            .iter()
-                            .all(|bg| ratio(c, roles.colour(bg).unwrap()) >= floor)
+                        PAIRS.iter().filter(|pair| pair.foreground == name)
+                            .all(|pair| pair.measure(c, roles.colour(pair.background).unwrap()) >= pair.floor_at(contrast))
                     };
                     let expected = (0..=100)
                         .map(|step| gamma(today, roles.colour("ink").unwrap(), step as f32 / 100.0))
@@ -257,7 +255,7 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
                 let anchor = roles.selection.ink.colour;
                 let fill = roles.colour("selected").unwrap();
                 let ink = roles.colour("selected.ink").unwrap();
-                let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                let floor = PAIRS.iter().find(|pair| pair.foreground == "selected.ink" && pair.background == "selected").unwrap().floor_at(contrast);
                 let actual = ratio(ink, fill);
                 let first = (0..=100)
                     .map(|step| gamma(today, anchor, step as f32 / 100.0))
@@ -478,22 +476,10 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                             failures.push(format!("{context}: {name}: {ratios:?}"));
                         }
                     }
-                    for (name, actual, floor) in [
-                        ("ink", ratios[0], 7.0),
-                        (
-                            "ink.muted",
-                            ratios[1],
-                            if contrast == Contrast::High { 7.0 } else { 4.5 },
-                        ),
-                        ("ink.faint", ratios[2], 4.5),
-                        ("danger", ratio(c("danger"), c("surface")), 4.5),
-                        ("warning", ratio(c("warning"), c("surface")), 4.5),
-                        (
-                            "border.strong",
-                            ratio(c("border.strong"), c("surface")),
-                            3.0,
-                        ),
-                    ] {
+                    for pair in PAIRS.iter().filter(|pair| pair.background == "surface" && ["ink", "ink.muted", "ink.faint", "danger", "warning", "border.strong"].contains(&pair.foreground)) {
+                        let name = pair.foreground;
+                        let actual = pair.measure(c(name), c(pair.background));
+                        let floor = pair.floor_at(contrast);
                         if actual < floor {
                             failures.push(format!("{context}: {name} {actual:.9} < {floor}"));
                         }

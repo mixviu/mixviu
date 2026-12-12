@@ -98,6 +98,27 @@ fn motion_page_resolves_and_renders_from_the_real_mix_model() {
     .unwrap();
     view.apply_model(changed).unwrap();
 }
+
+#[test]
+fn colours_page_accepts_resolved_rows_and_renders_swatches() {
+    let (mut runtime, wakes) = gallery();
+    let mut model = call(&mut runtime, &wakes, "gallery.state", json!({})).reply.unwrap().body;
+    model["values"]["motion-pages"] = json!("Colours");
+    model["colours"]["rows"] = json!([{
+        "id":"ink", "hex":"#eeeeeeff", "name":"ink   #eeeeeeff   derived",
+        "lch":"L 0.9   C 0.01   H 20   α 1", "group":"Identical: ink, ink.muted",
+        "badges":"ink / surface ratio 6.25 ≥ 7 FAIL", "failed":true
+    }]);
+    let mut view = viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model).unwrap();
+    let ctx = egui::Context::default();
+    for t in [0., 0.2] {
+        ctx.run_ui(egui::RawInput {
+            time:Some(t), screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.,900.))), ..Default::default()
+        }, |ui| { view.show(ui); }).drop_without_applying_deltas();
+    }
+    assert!(view.geometry.contains_key("colours-list"));
+    assert!(view.geometry.keys().any(|id| id.contains("colours-swatch")), "{:?}", view.geometry.keys());
+}
 #[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
     let (mut runtime, wakes) = gallery();

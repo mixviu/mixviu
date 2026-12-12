@@ -64,6 +64,9 @@ pub struct ModePalette {
     pub fonts: Fonts,
     /// What the GTK and Qt exporters write, from `cosmic.theme`.
     pub toolkit: crate::derive::toolkit::Toolkit,
+    /// Opt-in semantic inspection; legacy exporter replies stay unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::roles::PaletteDetail>,
 }
 
 /// The interface and monospace fonts of one look.
@@ -208,7 +211,7 @@ pub fn mode_palette(
     geometry: &Geometry,
     frosted: &FrostedGlass,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
-    mode_palette_inner(document, context, geometry, frosted, false)
+    mode_palette_inner(document, context, geometry, frosted, false, false)
 }
 
 /// The live built-in desktop palette, including its family-driven tint.
@@ -220,7 +223,19 @@ pub fn desktop_palette(
     frosted: &FrostedGlass,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
     let context = crate::desktop_tint::context(document, context.clone());
-    mode_palette_inner(document, &context, geometry, frosted, true)
+    mode_palette_inner(document, &context, geometry, frosted, true, false)
+}
+
+/// The same palette and defaults, with canonical roles and pair diagnostics.
+pub fn detail_palette(
+    document: &DesignSourceDocument,
+    context: &DesignContext,
+    geometry: &Geometry,
+    frosted: &FrostedGlass,
+    desktop: bool,
+) -> Result<ModePalette, Vec<DesignDiagnostic>> {
+    let context = if desktop { crate::desktop_tint::context(document, context.clone()) } else { context.clone() };
+    mode_palette_inner(document, &context, geometry, frosted, desktop, true)
 }
 
 fn mode_palette_inner(
@@ -229,6 +244,7 @@ fn mode_palette_inner(
     geometry: &Geometry,
     frosted: &FrostedGlass,
     desktop: bool,
+    detail: bool,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
     let compiled = if desktop {
         crate::compile_desktop_context(document, context.clone())
@@ -298,6 +314,7 @@ fn mode_palette_inner(
             },
         },
         fonts,
+        detail: detail.then(|| crate::roles::PaletteDetail::of(&resolved, context.contrast)),
     })
 }
 

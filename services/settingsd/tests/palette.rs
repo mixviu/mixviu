@@ -165,3 +165,45 @@ fn it_refuses_another_binding_and_an_unknown_mode() {
         "served"
     );
 }
+
+#[test]
+fn detail_is_read_only_cached_separately_and_invalidated_with_the_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path(), registry::Values::new());
+    let before = state.accepted.clone();
+    let plain = palette(&mut state, json!({"binding":binding(),"mode":"dark"})).unwrap();
+    let detailed = palette(&mut state, json!({"binding":binding(),"mode":"dark","detail":true})).unwrap();
+    let detail = &detailed["palette"]["dark"]["detail"];
+    assert!(detail["roles"].as_object().unwrap().len() >= 28);
+    assert_eq!(detail["pairs"].as_array().unwrap().len(), design::roles::PAIRS.len());
+    assert!(!detail["duplicates"].as_array().unwrap().is_empty());
+    for role in detail["roles"].as_object().unwrap().values() {
+        assert_eq!(role["origin"], "derived");
+        assert_eq!(role["oklch"].as_array().unwrap().len(), 3);
+        assert!(role["alpha"].as_f64().unwrap() <= 1.0);
+        assert!(design::Colour8::from_hex(role["hex"].as_str().unwrap()).is_ok());
+    }
+    let mut without_detail = detailed.clone();
+    without_detail["palette"]["dark"].as_object_mut().unwrap().remove("detail");
+    assert_eq!(without_detail, plain, "detail must preserve every existing field");
+    assert_eq!(palette(&mut state, json!({"binding":binding(),"mode":"dark"})).unwrap(), plain);
+    assert_eq!(state.accepted.revision, before.revision);
+    assert_eq!(state.accepted.values, before.values);
+    assert_eq!(state.accepted.incarnation, before.incarnation);
+    assert_eq!(palette(&mut state, json!({"binding":binding(),"mode":"auto","detail":true})).unwrap_err()["status"], "validation_failed");
+    assert_eq!(palette(&mut state, json!({"binding":{"instance":"other","profile":"default"},"detail":true})).unwrap_err()["status"], "wrong_target");
+    assert_eq!(palette(&mut state, json!({"binding":binding(),"detail":"yes"})).unwrap_err()["status"], "validation_failed");
+    state.apply(ApplyRequest {
+        binding: binding(), expected_incarnation: state.accepted.incarnation.clone(),
+        expected_revision: state.accepted.revision, operation_id: "detail-contrast".into(),
+        changes: BTreeMap::from([("appearance.contrast".into(),json!("high"))]),
+        reset: vec![], request_digest: None,
+    }).unwrap();
+    let after = palette(&mut state, json!({"binding":binding(),"detail":true})).unwrap();
+    assert_ne!(after["revision"], detailed["revision"]);
+    for mode in ["dark","light"] {
+        assert_eq!(after["palette"][mode]["contrast"], "high");
+        let pairs = after["palette"][mode]["detail"]["pairs"].as_array().unwrap();
+        assert_eq!(pairs.iter().find(|p| p["foreground"] == "selected.ink").unwrap()["floor"], 7.0);
+    }
+}

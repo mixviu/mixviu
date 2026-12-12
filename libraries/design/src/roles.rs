@@ -27,6 +27,86 @@ pub fn ratio(a: LinearRgba, b: LinearRgba) -> f64 {
     contrast_ratio(a.rendered(), b.rendered())
 }
 
+/// A read-side requirement, measured on the quantised colours we draw.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairKind {
+    Contrast,
+    LightnessDelta,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ContrastPair {
+    pub foreground: &'static str,
+    pub background: &'static str,
+    pub floor: f64,
+    pub high_floor: f64,
+    pub kind: PairKind,
+}
+
+impl ContrastPair {
+    pub const fn contrast(foreground: &'static str, background: &'static str, floor: f64, high_floor: f64) -> Self {
+        Self { foreground, background, floor, high_floor, kind: PairKind::Contrast }
+    }
+
+    pub const fn delta(foreground: &'static str, background: &'static str, floor: f64) -> Self {
+        Self { foreground, background, floor, high_floor: floor, kind: PairKind::LightnessDelta }
+    }
+
+    pub fn floor_at(self, contrast: Contrast) -> f64 {
+        if contrast == Contrast::High { self.high_floor } else { self.floor }
+    }
+
+    pub fn measure(self, foreground: LinearRgba, background: LinearRgba) -> f64 {
+        match self.kind {
+            PairKind::Contrast => ratio(foreground, background),
+            PairKind::LightnessDelta => {
+                use crate::colour_model::derivation::linear_srgb_to_oklch;
+                (linear_srgb_to_oklch(foreground.rendered()).0
+                    - linear_srgb_to_oklch(background.rendered()).0).abs()
+            }
+        }
+    }
+}
+
+/// Shared by the desktop floor tests and the Colours inspector. This table
+/// observes defaults; it never repairs them. Fill steps use two OKLCH L
+/// points (0..1), not a WCAG ratio near black. S7 round 3 status inks are
+/// checked on surface and hover; muted hover has its own repaired role.
+pub const PAIRS: &[ContrastPair] = &[
+    ContrastPair::contrast("ink", "surface", 7.0, 7.0),
+    ContrastPair::contrast("ink.muted", "surface", 4.5, 7.0),
+    ContrastPair::contrast("ink.faint", "surface", 4.5, 4.5),
+    ContrastPair::contrast("border.strong", "surface", 3.0, 3.0),
+    ContrastPair::contrast("hover.ink.muted", "hover", 4.5, 4.5),
+    ContrastPair::contrast("selected.ink", "selected", 4.5, 7.0),
+    ContrastPair::contrast("danger", "surface", 4.5, 7.0),
+    ContrastPair::contrast("danger", "hover", 4.5, 7.0),
+    ContrastPair::contrast("warning", "surface", 4.5, 7.0),
+    ContrastPair::contrast("warning", "hover", 4.5, 7.0),
+    ContrastPair::contrast("success", "surface", 4.5, 7.0),
+    ContrastPair::contrast("success", "hover", 4.5, 7.0),
+    ContrastPair::contrast("accent", "surface", 3.0, 3.0),
+    ContrastPair::contrast("accent.hover", "surface", 3.0, 3.0),
+    ContrastPair::contrast("focus", "surface", 3.0, 3.0),
+    ContrastPair::contrast("accent.ink", "surface", 4.5, 7.0),
+    ContrastPair::contrast("accent.ink", "hover", 4.5, 7.0),
+    ContrastPair::contrast("link", "surface", 4.5, 7.0),
+    ContrastPair::contrast("link", "hover", 4.5, 7.0),
+    ContrastPair::contrast("on.accent", "accent", 4.5, 4.5),
+    ContrastPair::contrast("icon", "surface", 4.5, 7.0),
+    ContrastPair::contrast("icon", "hover", 3.0, 3.0),
+    ContrastPair::contrast("highlight.ink", "highlight", 4.5, 7.0),
+    ContrastPair::contrast("ink", "control", 4.5, 7.0),
+    ContrastPair::delta("hover", "surface", 0.02),
+    ContrastPair::delta("raised", "surface", 0.02),
+    ContrastPair::delta("selected", "surface", 0.02),
+];
+
+#[path = "roles_detail.rs"]
+mod detail;
+pub use detail::{PaletteDetail, PairResult, RoleDetail};
+
 fn terminal(mode: Mode) -> Role {
     Role {
         colour: if mode == Mode::Dark {

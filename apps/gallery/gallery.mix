@@ -5,6 +5,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $errors=require("errors.mix")
+$colours=require("colours.mix")
 $choice={mode:$app_mode.load("gallery")};$effective={}
 $widgets = [
  {id:"label",kind:"label",label:"Label",initial:"Shared Viu typography"},
@@ -70,8 +71,17 @@ fn publish_gallery($ctx, $model, $selected=nil)
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   if $rc != 0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
+fn read_colours($s)
+  if ($s.values["motion-pages"] ?? "Widgets")!="Colours" or not $s.colours.pending or $s.colours.owner!=nil then return $s end
+  $job=path_join(dirname(script_path()),"colours-job.mix")
+  $s.colours.owner=$s.colours.serial;$s.colours.pending=false
+  send "viu-local" "jobs.start" body={id:"colours-read",owner:$s.colours.owner,path:$job,source:read_file($job),command:"job.run",args:$colours.request($s.colours,{instance:env("MIX_INSTANCE","desktop"),profile:"default"}),timeout:25}
+  if $rc!=0 then $s.colours=$colours.complete($s.colours,$s.colours.owner,20,{message:to_string($result)}) end
+  return $s
+end
+$state.colours=$colours.initial()
 $ctx = viu_context()
-$actions=[{id:"reset",label:"Reset gallery",keys:[],enabled:true},{id:"motion.page.show",label:"Show Motion page",keys:[],enabled:true},{id:"motion.page.widgets",label:"Show Widgets page",keys:[],enabled:true}]
+$actions=[{id:"reset",label:"Reset gallery",keys:[],enabled:true},{id:"motion.page.show",label:"Show Motion page",keys:[],enabled:true},{id:"motion.page.widgets",label:"Show Widgets page",keys:[],enabled:true},{id:"colours.page.show",label:"Show Colours page",keys:[],enabled:true}]
 for $widget in $catalogue
   for $action in $widget.actions
     push($actions,{id:$widget.id.."."..$action,label:$widget.label..": "..$action,keys:[],enabled:true,widget:$widget.id,action:$action})
@@ -82,8 +92,9 @@ on gallery.execute
   $a = $event.args
   try
     if type($a)!="map" then raise("ARGUMENT","arguments must be an object") end
-    if $a.id=="motion.page.show" or $a.id=="motion.page.widgets" then
-      $state.values["motion-pages"]=if $a.id=="motion.page.show" then "Motion" else "Widgets" end
+    if contains(["motion.page.show","motion.page.widgets","colours.page.show"],$a.id) then
+      $state.values["motion-pages"]=if $a.id=="motion.page.show" then "Motion" elif $a.id=="colours.page.show" then "Colours" else "Widgets" end
+      if $a.id=="colours.page.show" then $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state) end
       publish_gallery($ctx,$state);reply(0,json_encode({executed:$a.id}));return
     end
     if starts_with($a.id ?? "","view.mode.") then
@@ -91,6 +102,7 @@ on gallery.execute
       $selected={mode:$app_mode.choose($a.id)}
       publish_gallery($ctx,$state,$selected)
       $choice.mode=$selected.mode
+      $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
       reply(0,json_encode({executed:$a.id}));return
     end
     if $a.action==nil then
@@ -163,7 +175,16 @@ on gallery.motion
       $state.values[$event.args.id]=$event.args.value
     end
   end
+  if $event.args.id=="motion-pages" and $event.args.value=="Colours" then
+    $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state)
+  end
   publish_gallery($ctx,$state)
+end
+
+on viu.job.completed
+  if $event.args.tag.id!="colours-read" then return end
+  $state.colours=$colours.complete($state.colours,$event.args.tag.owner,$event.args.rc,$event.args.body ?? {})
+  $state=read_colours($state);publish_gallery($ctx,$state)
 end
 
 on gallery.actions
@@ -172,10 +193,12 @@ end
 on viu.frame.intent
   $id=($event.args.value ?? {}).command ?? $event.args.id
   if not starts_with($id ?? "","view.mode.") then return end
-  $choice.mode=$app_mode.choose($id);publish_gallery($ctx,$state)
+  $choice.mode=$app_mode.choose($id)
+  $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
 end
 on viu.theme.changed
-  $effective=$event.args;publish_gallery($ctx,$state)
+  $effective=$event.args
+  $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
 end
 on viu.frame.close
   $state.window_close=true;publish_gallery($ctx,$state)
