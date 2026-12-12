@@ -103,11 +103,29 @@ fn motion_page_resolves_and_renders_from_the_real_mix_model() {
 fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
     let (mut runtime, wakes) = gallery();
     let actions = call(&mut runtime, &wakes, "gallery.actions", json!({}))
-        .reply.unwrap().body;
-    for id in ["motion.page.widgets", "motion.page.show", "colours.page.show", "icons.page.show"] {
-        assert!(actions["actions"].as_array().unwrap().iter().any(|a| a["id"] == id));
+        .reply
+        .unwrap()
+        .body;
+    for id in [
+        "motion.page.widgets",
+        "motion.page.show",
+        "colours.page.show",
+        "icons.page.show",
+    ] {
+        assert!(
+            actions["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["id"] == id)
+        );
     }
-    let opened = call(&mut runtime, &wakes, "gallery.execute", json!({"id":"icons.page.show"}));
+    let opened = call(
+        &mut runtime,
+        &wakes,
+        "gallery.execute",
+        json!({"id":"icons.page.show"}),
+    );
     assert_eq!(opened.reply.unwrap().rc, 0);
     let model = opened.model.unwrap();
     assert_eq!(model["values"]["motion-pages"], "Icons");
@@ -115,8 +133,16 @@ fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
     let rows = model["icons"]["rows"].as_array().unwrap();
     let mut names: Vec<_> = icons::Icon::ALL.iter().map(|icon| icon.name()).collect();
     names.sort_unstable();
-    assert_eq!(rows.iter().map(|row| row["name"].as_str().unwrap()).collect::<Vec<_>>(), names);
-    assert_eq!(model["icons"]["heading"], format!("Icons · {} in the shared catalogue", names.len()));
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        names
+    );
+    assert_eq!(
+        model["icons"]["heading"],
+        format!("Icons · {} in the shared catalogue", names.len())
+    );
     let mut document = scene::parse(include_str!("../../../apps/gallery/scene.mix")).unwrap();
     document.model = Some(model.clone());
     let tree = scene::resolve(&document).unwrap();
@@ -131,30 +157,49 @@ fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
     let mut heights = Vec::new();
     for width in [340., 740.] {
         let mut view = viu::view::SceneView::with_model(
-            include_str!("../../../apps/gallery/scene.mix"), model.clone(),
-        ).unwrap();
+            include_str!("../../../apps/gallery/scene.mix"),
+            model.clone(),
+        )
+        .unwrap();
         let ctx = egui::Context::default();
         toolkit::install(&ctx, &toolkit::Theme::embedded());
         for frame in 0..3 {
-            ctx.run_ui(egui::RawInput {
-                time: Some(frame as f64),
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 820.))),
-                ..Default::default()
-            }, |ui| { view.show(ui); }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 820.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
         }
         let mut previous = egui::Rect::NOTHING;
         let mut lines = 0;
         for name in &names {
             let tile = view.geometry[&format!("{name}#icons-tile")];
             assert!(tile.is_positive(), "missing {name}: {tile:?}");
-            assert!(tile.right() <= width, "tile outside viewport: {name}: {tile:?}");
-            if tile.top() > previous.top() + 1. { lines += 1; }
+            assert!(
+                tile.right() <= width,
+                "tile outside viewport: {name}: {tile:?}"
+            );
+            if tile.top() > previous.top() + 1. {
+                lines += 1;
+            }
             previous = tile;
         }
         assert!(lines > 1, "the catalogue must wrap");
         heights.push(view.geometry["icons-grid"].height());
     }
-    assert!(heights[0] > heights[1], "narrow windows need more tile rows: {heights:?}");
+    assert!(
+        heights[0] > heights[1],
+        "narrow windows need more tile rows: {heights:?}"
+    );
 }
 
 #[test]
@@ -278,69 +323,73 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
     // Preserve the captured 33-row case as the canonical catalogue grows,
     // and exercise every current role as well.
     for count in [33, rows.len()] {
-    let rows = &rows[..count];
-    let mut model = model.clone();
-    model["values"]["motion-pages"] = json!("Colours");
-    model["colours"]["rows"] = json!(rows);
-    model["colours"]["status"] = json!(format!("crimson / dark / normal · {count} roles · read only"));
-    // This is the app host's SceneView, rather than the furniture renderer.
-    let mut view =
-        viu::view::SceneView::with_model(include_str!("../../../apps/gallery/scene.mix"), model)
-            .unwrap();
-    let ctx = egui::Context::default();
-    ctx.global_style_mut(|style| style.animation_time = 0.);
-    let size = egui::vec2(740., 720.); // The captured desk window at logical scale.
-    let mut reached = std::collections::BTreeSet::new();
-    let mut row_heights = std::collections::BTreeSet::new();
-    for frame in 0..100 {
-        let output = ctx.run_ui(
-            egui::RawInput {
-                time: Some(frame as f64),
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                events: if frame < 3 {
-                    Vec::new()
-                } else {
-                    vec![
-                        egui::Event::PointerMoved(egui::pos2(size.x / 2., size.y - 40.)),
-                        egui::Event::MouseWheel {
-                            unit: egui::MouseWheelUnit::Point,
-                            delta: egui::vec2(0., -100.),
-                            modifiers: Default::default(),
-                            source: egui::MouseWheelSource::Wheel,
-                            phase: egui::TouchPhase::Move,
-                        },
-                    ]
+        let rows = &rows[..count];
+        let mut model = model.clone();
+        model["values"]["motion-pages"] = json!("Colours");
+        model["colours"]["rows"] = json!(rows);
+        model["colours"]["status"] = json!(format!(
+            "crimson / dark / normal · {count} roles · read only"
+        ));
+        // This is the app host's SceneView, rather than the furniture renderer.
+        let mut view = viu::view::SceneView::with_model(
+            include_str!("../../../apps/gallery/scene.mix"),
+            model,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.animation_time = 0.);
+        let size = egui::vec2(740., 720.); // The captured desk window at logical scale.
+        let mut reached = std::collections::BTreeSet::new();
+        let mut row_heights = std::collections::BTreeSet::new();
+        for frame in 0..100 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events: if frame < 3 {
+                        Vec::new()
+                    } else {
+                        vec![
+                            egui::Event::PointerMoved(egui::pos2(size.x / 2., size.y - 40.)),
+                            egui::Event::MouseWheel {
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: egui::vec2(0., -100.),
+                                modifiers: Default::default(),
+                                source: egui::MouseWheelSource::Wheel,
+                                phase: egui::TouchPhase::Move,
+                            },
+                        ]
+                    },
+                    ..Default::default()
                 },
-                ..Default::default()
-            },
-            |ui| {
-                view.show(ui);
-            },
-        );
-        if frame >= 2 {
-            let list = view.geometry["colours-list"];
-            assert!(
-                list.height() > size.y,
-                "multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
+                |ui| {
+                    view.show(ui);
+                },
             );
-            let mut previous_bottom = f32::NEG_INFINITY;
-            for row in rows {
-                let id = row["id"].as_str().unwrap();
-                let rect = view.geometry[&format!("{id}#colours-row")];
+            if frame >= 2 {
+                let list = view.geometry["colours-list"];
                 assert!(
-                    rect.top() > previous_bottom,
-                    "overlapping role {id}: {rect:?}"
+                    list.height() > size.y,
+                    "multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
                 );
-                previous_bottom = rect.bottom();
-                row_heights.insert(rect.height().round() as i32);
-                for part in ["group", "name", "lch", "badges"] {
-                    let text = row[part].as_str().unwrap();
-                    let field = view.geometry[&format!("{id}#colours-{part}")];
+                let mut previous_bottom = f32::NEG_INFINITY;
+                for row in rows {
+                    let id = row["id"].as_str().unwrap();
+                    let rect = view.geometry[&format!("{id}#colours-row")];
                     assert!(
-                        rect.expand(0.1).contains_rect(field),
-                        "{id}/{part} escapes its measured row: {field:?} in {rect:?}"
+                        rect.top() > previous_bottom,
+                        "overlapping role {id}: {rect:?}"
                     );
-                    if !text.is_empty()
+                    previous_bottom = rect.bottom();
+                    row_heights.insert(rect.height().round() as i32);
+                    for part in ["group", "name", "lch", "badges"] {
+                        let text = row[part].as_str().unwrap();
+                        let field = view.geometry[&format!("{id}#colours-{part}")];
+                        assert!(
+                            rect.expand(0.1).contains_rect(field),
+                            "{id}/{part} escapes its measured row: {field:?} in {rect:?}"
+                        );
+                        if !text.is_empty()
                         && output.shapes.iter().any(|shape| {
                             matches!(&shape.shape, egui::Shape::Text(t)
                                 if t.galley.text() == text
@@ -349,33 +398,33 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                     {
                         reached.insert((id.to_owned(), part));
                     }
+                    }
                 }
             }
+            output.drop_without_applying_deltas();
+            if rows.iter().all(|row| {
+                ["group", "name", "lch", "badges"].iter().all(|part| {
+                    row[part].as_str().unwrap().is_empty()
+                        || reached.contains(&(row["id"].as_str().unwrap().to_owned(), *part))
+                })
+            }) {
+                break;
+            }
         }
-        output.drop_without_applying_deltas();
-        if rows.iter().all(|row| {
-            ["group", "name", "lch", "badges"].iter().all(|part| {
-                row[part].as_str().unwrap().is_empty()
-                    || reached.contains(&(row["id"].as_str().unwrap().to_owned(), *part))
-            })
-        }) {
-            break;
+        assert!(
+            row_heights.len() >= 3,
+            "exercise mixed measured heights: {row_heights:?}"
+        );
+        for row in rows {
+            for part in ["group", "name", "lch", "badges"] {
+                assert!(
+                    row[part].as_str().unwrap().is_empty()
+                        || reached.contains(&(row["id"].as_str().unwrap().to_owned(), part)),
+                    "{} / {part} was never painted fully inside its clip after scrolling",
+                    row["id"]
+                );
+            }
         }
-    }
-    assert!(
-        row_heights.len() >= 3,
-        "exercise mixed measured heights: {row_heights:?}"
-    );
-    for row in rows {
-        for part in ["group", "name", "lch", "badges"] {
-            assert!(
-                row[part].as_str().unwrap().is_empty()
-                    || reached.contains(&(row["id"].as_str().unwrap().to_owned(), part)),
-                "{} / {part} was never painted fully inside its clip after scrolling",
-                row["id"]
-            );
-        }
-    }
     }
 }
 

@@ -1399,7 +1399,10 @@ fn wrapping_list_keeps_tile_floors_and_gaps_on_both_axes() {
     assert_eq!(c.top() - a.bottom(), 8.);
     for id in ["a", "b", "c", "d"] {
         assert!(row_of(&narrow, "tiles", id).right() <= 80.);
-        assert_eq!(row_of(&wide, "tiles", id).top(), row_of(&wide, "tiles", "a").top());
+        assert_eq!(
+            row_of(&wide, "tiles", id).top(),
+            row_of(&wide, "tiles", "a").top()
+        );
     }
 }
 
