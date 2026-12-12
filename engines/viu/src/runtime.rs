@@ -439,6 +439,18 @@ impl LayerProgram for Program {
         let minimum = content
             .as_ref()
             .and_then(|(_, c)| mount::mount_config(&c.tree))
+            .and_then(|mut config| {
+                let lengths = state
+                    .look
+                    .as_ref()
+                    .map(|look| viu::lengths::Lengths::new(&look.length_style));
+                lengths
+                    .as_ref()
+                    .unwrap_or_else(|| viu::lengths::defaults())
+                    .window(&mut config)
+                    .ok()?;
+                Some(config)
+            })
             .and_then(|c| {
                 c[if self.edge == "left" || self.edge == "right" {
                     "w"
@@ -985,6 +997,7 @@ fn adopt_look(
             .is_some_and(|old| same_look_inputs(old, snapshot))
     {
         let look = appearance::build(snapshot)?;
+        shared.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
         shared.look = Some(Arc::new(look));
         shared.look_revision += 1;
     }
