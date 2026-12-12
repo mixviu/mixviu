@@ -634,31 +634,52 @@ mod tests {
         let mut previous = None;
         let mut pixmap_id = None;
         // Include repeated and restored weights to exercise the file cache.
-        for stroke in [toolkit::icons::stroke_width(&toolkit::Theme::embedded()), 1.5, 2.5, 1.5] {
+        for stroke in [
+            toolkit::icons::stroke_width(&toolkit::Theme::embedded()),
+            1.5,
+            2.5,
+            1.5,
+        ] {
             let images = prepare_with(&tree, &lists, &cache, stroke, |source, _, _| {
                 Some(PathBuf::from(source))
             });
             let mut keys = ["st_notes_i", "st_net_i", "st_vol_i"]
                 .map(|id| key(id, None))
                 .to_vec();
-            keys.extend(["raw", "uri", "alias", "token"].map(|id| {
-                ("tray".into(), id.into(), "tray_icon".into())
-            }));
+            keys.extend(
+                ["raw", "uri", "alias", "token"]
+                    .map(|id| ("tray".into(), id.into(), "tray_icon".into())),
+            );
             for key in keys {
-                let Asset::Svg(svg) = &images[&key] else { panic!("SVG: {key:?}") };
+                let Asset::Svg(svg) = &images[&key] else {
+                    panic!("SVG: {key:?}")
+                };
                 assert!(svg.symbolic, "{key:?}");
-                assert_eq!(svg.bytes.as_ref(), viu::icons::source_at(bell, stroke).as_bytes(), "{key:?}");
+                assert_eq!(
+                    svg.bytes.as_ref(),
+                    viu::icons::source_at(bell, stroke).as_bytes(),
+                    "{key:?}"
+                );
                 assert!(rasterise(svg, 24, 24).is_some());
             }
-            let Asset::Svg(svg) = &images[&key("st_notes_i", None)] else { unreachable!() };
+            let Asset::Svg(svg) = &images[&key("st_notes_i", None)] else {
+                unreachable!()
+            };
             if let Some((old_stroke, old_id)) = previous {
                 assert_eq!(svg.id == old_id, stroke == old_stroke);
             }
             previous = Some((stroke, svg.id));
-            let Asset::Svg(svg) = &images[&("tray".into(), "foreign".into(), "tray_icon".into())] else { panic!("foreign SVG") };
+            let Asset::Svg(svg) = &images[&("tray".into(), "foreign".into(), "tray_icon".into())]
+            else {
+                panic!("foreign SVG")
+            };
             assert_eq!(svg.bytes.as_ref(), foreign_bytes.as_bytes());
             assert!(!svg.symbolic);
-            let Asset::Raster(raster) = &images[&("tray".into(), "pixmap".into(), "tray_icon".into())] else { panic!("tray pixmap") };
+            let Asset::Raster(raster) =
+                &images[&("tray".into(), "pixmap".into(), "tray_icon".into())]
+            else {
+                panic!("tray pixmap")
+            };
             let expected = image::open(&pixmap).unwrap().into_rgba8();
             assert_eq!(raster.rgba.as_ref(), expected.as_raw());
             assert_eq!(*pixmap_id.get_or_insert(raster.id), raster.id);
