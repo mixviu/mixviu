@@ -49,12 +49,12 @@ impl Recipe {
         let mut held = BTreeSet::new();
         let text_floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
         let plans: &[(&str, bool, &[(&str, f64)])] = &[
-            ("ink", true, &[("surface",7.0),("raised",7.0),("hover",7.0),("control",7.0)]),
+            ("ink", true, &[("surface",7.0),("control",text_floor)]),
             ("ink.muted", true, &[("surface",text_floor)]),
             ("ink.faint", true, &[("surface",4.5)]),
             ("hover.ink.muted", true, &[("hover",4.5)]),
             ("icon", true, &[("surface",text_floor),("hover",3.0)]),
-            ("border.strong", false, &[("surface",3.0),("control",3.0)]),
+            ("border.strong", false, &[("surface",3.0)]),
             ("border", false, &[("surface",1.3)]),
             ("separator", false, &[("surface",1.3)]),
             ("window.border", false, &[("surface",2.5)]),

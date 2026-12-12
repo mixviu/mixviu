@@ -51,7 +51,7 @@ fn described_terminal_focus_defaults_match_the_profile() {
 }
 
 fn describe_base() -> Value {
-    json!({"version": CONTRACT_VERSION, "schema": SCHEMA,
+    let mut described = json!({"version": CONTRACT_VERSION, "schema": SCHEMA,
         "implementation": "headless authority; renderer integrations pending",
         "revision_encoding": "canonical decimal u64 string", "max_receipts": MAX_RECEIPTS,
         "receipt_expiry": "missing receipts are unknown; no ordering of opaque operation IDs",
@@ -73,8 +73,6 @@ fn describe_base() -> Value {
             "appearance.font_size": {"type":"number|null", "minimum":crate::model::FONT_SIZE_MIN, "maximum":crate::model::FONT_SIZE_MAX, "unit":"px", "null":"the design's own UI size"},
             "appearance.mono_family": {"type":"string|null", "max_bytes":128, "null":"JetBrains Mono"},
             "appearance.contrast": {"type":"string", "enum":["normal","high"]},
-            "appearance.ink_tint": {"type":"number", "minimum":0, "maximum":1, "default":0},
-            "appearance.border_tint": {"type":"number", "minimum":0, "maximum":1, "default":0},
             "appearance.source": {"type":"string|null", "max_bytes":MAX_SOURCE_BYTES},
             "ui.density": {"type":"number", "minimum":0.5, "maximum":2.0},
             "ui.text_scale": {"type":"number", "minimum":0.5, "maximum":3.0},
@@ -89,7 +87,11 @@ fn describe_base() -> Value {
         "defaults": Desktop::default(), "native_apps": APPS,
         "snapshot_schemas": {"1":"every context carries its design projection (default)",
             "2":"each distinct design projection once, by digest"},
-        "deferred":["renderer application","output overrides","font registration","artifacts","preview","replication","compatibility","policy"]})
+        "deferred":["renderer application","output overrides","font registration","artifacts","preview","replication","compatibility","policy"]});
+    for key in ["appearance.ink_tint", "appearance.border_tint"] {
+        described["fields"][key] = json!({"type":"number", "minimum":0, "maximum":1, "default":0});
+    }
+    described
 }
 
 fn bounded(value: f64, min: f64, max: f64, path: &str) -> Result<(), Diagnostic> {
@@ -155,6 +157,8 @@ pub fn resolve_with_embedded_and_accents(
             }
         }
         bounded(desktop.ui.density, 0.5, 2.0, "ui.density")?;
+        bounded(desktop.appearance.ink_tint, 0.0, 1.0, "appearance.ink_tint")?;
+        bounded(desktop.appearance.border_tint, 0.0, 1.0, "appearance.border_tint")?;
         bounded(desktop.ui.text_scale, 0.5, 3.0, "ui.text_scale")?;
         if desktop.shell.panels.len() > 16
             || desktop.shell.page_order.len() > 64
