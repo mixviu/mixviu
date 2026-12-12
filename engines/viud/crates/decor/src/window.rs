@@ -497,7 +497,7 @@ mod tests {
                 ..Default::default()
             });
             install(ChromeTheme::from_read(
-                ChromeStyle::Mixos,
+                ChromeStyle::Mix,
                 theme.dictionary(),
                 &crate::theme::roles(&theme),
                 crate::layout::DecoFontFamily::Monospace,
