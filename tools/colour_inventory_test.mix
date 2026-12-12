@@ -5,7 +5,9 @@ fn expect_inventory($ok, $message)
 end
 
 fn invoke($script, $root, $options)
-  $argv = ["/usr/local/bin/mix", $script]
+  -- The interpreter running this test (CI passes target/debug/mix): the
+  -- workers have no /usr/local/bin/mix link.
+  $argv = [realpath("/proc/self/exe"), $script]
   for $arg in $options
     push($argv, $arg)
   end
@@ -17,6 +19,13 @@ fn has_record($records, $path, $kind, $fragment)
 end
 
 $script = realpath("tools/colour_inventory.mix")
+-- The scanner spawns rg, which the CBC workers do not have yet. Skip loudly
+-- until rg is provisioned there (provision before you require); a missing
+-- tool must not read as a scanner failure with an empty message.
+if which("rg") == nil then
+  print("::warning::SKIP colour inventory contract tests: rg is not on PATH")
+  exit(0)
+end
 $temp = run_argv_must(["mktemp", "-d", "/var/tmp/colour-inventory-test.XXXXXXXX"])
 $root = trim($temp)
 try

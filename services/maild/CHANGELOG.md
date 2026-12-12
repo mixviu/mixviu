@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- maild SMTP now defaults to loopback (127.0.0.1:2525); set `smtp_inbound` explicitly to listen on other interfaces.
 - Reject malformed JMAP `/set` arguments before any mutation stage. Enforce
   `ifInState` against each method's initial state, aborting stale calls without
   writes. Ignore submission email actions without a successful operation in

@@ -1,0 +1,93 @@
+-- Fixture-only parser, scope, budget and exact-retry tests; under five seconds.
+$steps = require("steps.mix")
+$retry = require("retry.mix")
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+$temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/capture-retry-test-XXXXXX"]))
+try
+  $name = "panel_snapshot::settings_tile_pointer_click_changes_native_settings"
+  $output = "test " .. $name .. " ... FAILED\n\nfailures:\n    " .. $name .. "\n\ntest result: FAILED. 10 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"
+  $first = {ok: false, exit_code: 101, timed_out: false, stdout_truncated: false, stdout: $output}
+  check(deep_eq($steps.failed_tests($output), [$name]), "failure lines and final list must deduplicate")
+  check(deep_eq($steps.failed_tests("failures:\n    " .. $name .. "\n\n"), [$name]), "failure-list-only parsing")
+  $metadata = {workspace_root: "/workspace", packages: [
+    {name: "headless", manifest_path: "/workspace/headless/Cargo.toml", dependencies: [{path: "/workspace/viud"}]},
+    {name: "viud", manifest_path: "/workspace/viud/Cargo.toml", dependencies: []},
+    {name: "unrelated", manifest_path: "/workspace/unrelated/Cargo.toml", dependencies: []}]}
+  $report = $temp .. "/flaky.jsonl"
+  $paths = $temp .. "/changed.txt"
+  write_file($paths, "unrelated/src/lib.rs\n")
+  $policy = $retry.policy($metadata, $report, $paths, "")
+  check($steps.capture_candidate($first, $policy, $report, false) == $name, "unrelated failure must retry")
+  for $path in ["headless/tests/capture.rs", "viud/src/lib.rs", "unknown/code.mix"]
+    write_file($paths, $path .. "\n")
+    $scoped = $retry.policy($metadata, $report, $paths, "")
+    check($steps.capture_candidate($first, $scoped, $report, false) == nil, "changed closure/unknown path must be strict: " .. $path)
+  end
+  check($steps.capture_candidate($first, $policy, $report, true) == nil, "earlier step failure must block retry")
+  $two = $first
+  $two.stdout = replace($output, "1 failed", "2 failed") .. "test other::failure ... FAILED\n"
+  check($steps.capture_candidate($two, $policy, $report, false) == nil, "two failures must be strict")
+  for $field in ["timed_out", "stdout_truncated"]
+    $bad = $first
+    $bad[$field] = true
+    check($steps.capture_candidate($bad, $policy, $report, false) == nil, "partial result must be strict")
+  end
+  $bad = $first
+  $bad.stdout = "test " .. $name .. " ... FAILED\n"
+  check($steps.capture_candidate($bad, $policy, $report, false) == nil, "missing summary must be strict")
+  $bad = $first
+  $bad.exit_code = 1
+  check($steps.capture_candidate($bad, $policy, $report, false) == nil, "crash must be strict")
+  for $strict in [$retry.policy($metadata, "", $paths, ""), $retry.policy($metadata, $report, $paths, "true"), $retry.policy($metadata, $report, "", "")]
+    check($steps.capture_candidate($first, $strict, $report, false) == nil, "unset/hosted/missing controls must be strict")
+  end
+  $cargo = ["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture"]
+  for $harness in [[], ["--ignored"]]
+    check(deep_eq($steps.capture_argv({cargo: $cargo, harness: $harness}, $name),
+      concat(concat($cargo, [$name, "--", "--exact", "--test-threads=1"]), $harness)), "exact retry must preserve features/ignored selection")
+  end
+  -- A pool record blocks capture; a capture record blocks the pool's helper.
+  for $key in ["unrelated/lib", "headless/capture"]
+    write_file($report, "")
+    $retry.record($report, $key, $name, $first, ["--locked"])
+    check(not $retry.available($policy, $report, "unrelated", 1, false), "retry budget must be shared")
+    check($steps.capture_candidate($first, $policy, $report, false) == nil, "used budget must block capture")
+    $record = json_parse(trim(read_file($report)))
+    check(deep_eq(sort(keys($record)), sort(["key", "label", "first_rc", "first_timed_out", "cargo_args", "first_tail"])), "pool report schema changed")
+    -- gate_cbc reads these exact fields after its nonce and CI path prefix.
+    check($record.key == $key and $record.label == $name and $record.first_rc == 101, "hub fields changed")
+  end
+  -- Exercise the production execution path with a fake cargo, including
+  -- real environment propagation, a failed retry and a zero-test retry.
+  $mix = realpath("/proc/self/exe")
+  $dir = dirname(realpath(script_path()))
+  write_file($temp .. "/cargo", "#!" .. $mix .. "\n" .. read_file($dir .. "/capture_fixture.mix"))
+  chmod($temp .. "/cargo", 0o700)
+  write_file($temp .. "/failure.txt", $output)
+  write_file($paths, "unrelated/src/lib.rs\n")
+  $driver = $temp .. "/driver.mix"
+  write_file($driver, '$steps = require(' .. json_encode($dir .. "/steps.mix") .. ")\n" ..
+    '$cargo = ' .. json_encode($cargo) .. "\n" ..
+    '$state = $steps.execute({failed: [], fatal: false}, concat($cargo, ["--", "--test-threads=1"]), {TEST_POOL_JOBS: "same-env"}, {cargo: $cargo, harness: []})' .. "\n" ..
+    '$steps.summary($state)' .. "\n" .. 'if len($state.failed) > 0 then exit(1) end' .. "\n")
+  for $mode in ["pass", "fail", "missing", "hosted", "strict"]
+    write_file($temp .. "/mode", $mode)
+    write_file($temp .. "/calls.jsonl", "")
+    write_file($report, "")
+    $r = run_argv([$mix, $driver], {timeout: 3, env: {PATH: $temp .. ":" .. env("PATH"),
+      TEST_POOL_RETRY_REPORT: (if $mode == "strict" then "" else $report end), TEST_POOL_CHANGED_PATHS_FILE: $paths,
+      GITHUB_ACTIONS: (if $mode == "hosted" then "true" else "" end)}})
+    $calls = map(filter(lines(read_file($temp .. "/calls.jsonl")), fn($l) = trim($l) != ""), fn($l) = json_parse($l))
+    check($r.ok == ($mode == "pass"), "wrong capture verdict: " .. $mode .. " " .. $r.stderr)
+    check(len($calls) == (if contains(["strict", "hosted"], $mode) then 1 else 2 end), "wrong retry count: " .. $mode)
+    check(len(filter($calls, fn($c) = $c.marker != "same-env")) == 0, "retry changed the environment")
+    if len($calls) == 2 then check(deep_eq($calls[1].argv, slice($steps.capture_argv({cargo: $cargo, harness: []}, $name), 1)), "actual retry argv changed") end
+    check((trim(read_file($report)) != "") == ($mode == "pass"), "only a passed retry may publish FLAKY")
+    if $mode == "pass" then check(contains($r.stdout, "::warning::FLAKY:"), "missing FLAKY warning") end
+  end
+  print("capture retry fixtures: PASS")
+finally
+  remove_dir($temp)
+end
