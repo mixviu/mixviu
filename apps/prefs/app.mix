@@ -122,7 +122,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="set" then
     $pages.check_params($params,["key","value"],["key","value"])
     if type($params.key)!="string" then raise("ARGUMENT","key must be a string") end
-    $c=$pages.control_for($s,$params.key);$s=set_prefs($s,$params.key,$params.value)
+    $c=$pages.control_for($s,$params.key);$s=set_prefs($s,$params.key,$params.value,$c.page.id)
   elif $id=="item" then $pages.item_action($s,$params)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
@@ -248,11 +248,11 @@ fn confirm_dialog($s,$answer)
   elif $d.forget_password!=nil then $s=email_task($s,"forget",$d.forget_password,"email.account.password.set",{id:$d.forget_password,password:""},true,nil) end
   return $s
 end
-fn set_prefs($s,$key,$value)
+fn set_prefs($s,$key,$value,$page=nil)
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
-  $request=$core.admitted($admission,$key,$value)
+  $request=$core.admitted($admission,$key,$value,$page)
   if $request.scene!=nil then return $panel.apply_request($s,$request.scene) end
   if $s.look.settings!="missing" then $s.store_error=nil end
   $s.queue_changes=merge($s.queue_changes,$request.changes)
@@ -740,7 +740,7 @@ on prefs.intent
           $list=$pages.stored($state,$r.key) ?? []
           if not contains($list,$v) then $v=concat($list,[$v]) else $v=$list end
         end
-        $state=set_prefs($state,$r.key,$v)
+        $state=set_prefs($state,$r.key,$v,$p.id)
       end
     end
     publish_prefs($state);reply(0,"{}");return
