@@ -20,7 +20,7 @@ fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
         fg.to_srgba8()[..3].try_into().unwrap(),
     )
 }
-fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
+pub(super) fn close_pixel(actual: &[u8], expected: [u8; 3]) -> bool {
     actual
         .iter()
         .copied()
@@ -453,6 +453,13 @@ fn remap_restores_anchors_before_committing_changed_input_regions() {
     pattern.wait_callback(0);
     bus.ready();
     ready(&bus); // Maps and detaches once: layer-shell has reset its anchors.
+    // #549: isolate OSD attach/detach from floating-frame focus decoration.
+    let row = bus.window(&mut pattern);
+    bus.call("comp.window.fullscreen", target(&row));
+    pump_patterns(&mut [&mut pattern]);
+    let callback = pattern.state.callbacks;
+    pattern.commit(true);
+    pattern.wait_callback(callback);
     let (width, _, before) = ppm(&bus, &process, "remap-before", None);
     for margin in [32, 64] {
         call(
@@ -785,13 +792,20 @@ fn caption_records_motion_consumes_clicks_and_fades_to_empty() {
     assert_eq!(
         (reader.width() as usize, reader.height() as usize),
         (width, height),
-        "the listed fullscreen client must retain the output dimensions"
+        "the listed client buffer must retain the output dimensions"
     );
+    // #549: a listed-window recording contains the client buffer only,
+    // whereas `before` includes the new compositor border and shadow.
+    let client_pixels: Vec<u8> = [0x20, 0xd0, 0x40]
+        .into_iter()
+        .cycle()
+        .take(width * height * 3)
+        .collect();
     let mut frames = 0;
     while let Some(frame) = reader.read().unwrap() {
         assert_eq!(
             decoded_rgb(frame.pixels),
-            before,
+            client_pixels,
             "listed-window recording must exclude OSD"
         );
         frames += 1;

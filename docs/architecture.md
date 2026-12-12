@@ -167,3 +167,8 @@ median timings. Do not infer app parity from a synthetic stage-cost proxy.
 Reuse the published native facilities and wire contracts. Introduce no
 parallel broker/transport. Preserve session/output independence and a working
 reference/rollback while new desktop components are developed.
+# Desktop and server kind
+
+`desk-server` uses one node-owned `noded.service`; its single desktop session
+is a local client with separate runtime and state. Plain `desk` nodes keep
+their session broker. See [the kind and operations contract](desk-server.md).

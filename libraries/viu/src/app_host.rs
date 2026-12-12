@@ -67,6 +67,7 @@ struct Host {
     platform_results: std::collections::VecDeque<Value>,
     calls: crate::calls::Calls,
     close_replies: BTreeMap<String, Value>,
+    http_streams: crate::http_stream::Streams,
     timers: crate::timers::Timers,
     timer_results: std::collections::VecDeque<Value>,
     documents: crate::documents::Documents,
@@ -1069,6 +1070,10 @@ impl Host {
                 .runtime
                 .notify("viu.call.cancelled".into(), json!({"token":token}));
         }
+        self.http_streams
+            .deliver(self.runtime.generation(), |body| {
+                self.runtime.notify("viu.http.stream".into(), body).is_ok()
+            });
         let (due, deadline) = self.timers.poll();
         self.timer_results.extend(due);
         if let Some(at) = deadline {
@@ -2573,6 +2578,7 @@ fn create_with_theme(
     let documents = crate::documents::Documents::default();
     let rasters = crate::raster::Rasters::default();
     let terminals = crate::terminal::sessions::Sessions::with_native(wake.clone());
+    let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
     let ui_state = crate::ui_state::UiState::default();
@@ -2603,6 +2609,7 @@ fn create_with_theme(
         ui_state: Some(ui_state.clone()),
         macros: Some(macros.clone()),
         calls: Some(calls.clone()),
+        http_streams: Some(http_streams.clone()),
         timers: Some(timers.clone()),
         documents: Some(documents.clone()),
         rasters: Some(rasters.clone()),
@@ -2612,7 +2619,10 @@ fn create_with_theme(
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
     jobs.set_native_backend(bus.backend_maker());
-    jobs.set_services(services.clone());
+    let mut job_services = services.clone();
+    // Stream events belong to the root evaluator, not short-lived job evaluators.
+    job_services.http_streams = None;
+    jobs.set_services(job_services);
     let mut runtime = Runtime::with_services(
         32,
         wake.clone(),
@@ -2649,6 +2659,7 @@ fn create_with_theme(
         platform_results: Default::default(),
         calls,
         close_replies: Default::default(),
+        http_streams,
         timers,
         timer_results: Default::default(),
         documents,

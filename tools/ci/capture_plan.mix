@@ -1,0 +1,61 @@
+-- The libtest inventory is authoritative, including tests in support modules.
+-- Match the old unignored pass plus its three ignored substring filters.
+fn inventory($ordinary, $ignored)
+  $selected = []
+  for $line in lines($ordinary)
+    if ends_with($line, ": test") then push($selected, substr($line, 0, len($line) - 6)) end
+  end
+  for $line in lines($ignored)
+    if ends_with($line, ": test") then
+      $name = substr($line, 0, len($line) - 6)
+      if any(["review_", "placement_", "moved_window_clip"], fn($f) = contains($name, $f)) then
+        push($selected, $name)
+      end
+    end
+  end
+  return sort(unique($selected))
+end
+
+fn shard($text)
+  if not re_match($text, "^[1-9][0-9]*/[1-9][0-9]*$") then raise("CAPTURE_USAGE", "--shard must be I/N, with 1 <= I <= N") end
+  $parts = map(split($text, "/"), fn($n) = to_number($n))
+  if $parts[0] > $parts[1] then raise("CAPTURE_USAGE", "--shard must have I <= N") end
+  return {index: $parts[0], total: $parts[1]}
+end
+
+fn name_bucket($name, $n)
+  -- Bounded integer arithmetic stays exact in Mix's numeric representation.
+  $hash = 0
+  for $ch in split($name, "")
+    if $ch != "" then $hash = ($hash * 31 + ord($ch)) % 2147483647 end
+  end
+  return $hash % $n
+end
+
+-- Balance the entire frozen measurement snapshot, independently of discovery
+-- order or additions to the live inventory. New names hash to a fixed shard;
+-- they never move existing fixtures. Only N or a deliberate snapshot update
+-- changes a name's assignment. LPT ties use lexical name, then shard index.
+fn assign($names, $n, $weights)
+  $bins = []
+  for $i = 1 to $n
+    push($bins, {names: [], ms: 0})
+  end
+  $membership = {}
+  -- sort_by compares list keys as text. Sort names first, then use its
+  -- stable numeric sort so different digit widths retain duration ordering.
+  $ordered = sort_by(sort(keys($weights)), fn($name) = -$weights[$name])
+  for $name in $ordered
+    $best = 0
+    for $i = 1 to $n - 1
+      if $bins[$i].ms < $bins[$best].ms then $best = $i end
+    end
+    $membership[$name] = $best
+    $bins[$best].ms = $bins[$best].ms + $weights[$name]
+  end
+  for $name in $names
+    $i = $membership[$name] ?? name_bucket($name, $n)
+    $bins[$i].names = concat($bins[$i].names, [$name])
+  end
+  return map($bins, fn($b) = sort($b.names))
+end

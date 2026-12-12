@@ -333,10 +333,17 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 }
 
 /// The bar geometry and state opacities of the installed style.
+///
+/// Solid bars are expressed as egui's floating bar with its full width
+/// allocated beside the content: egui 0.37 paints its non-floating bar at
+/// full opacity regardless of the opacity fields, which made the house bar
+/// near-white. A floating bar honours the dormant/hot/active opacities,
+/// and allocating its width keeps the solid layout (it never overlaps the
+/// content and does not grow on hover).
 pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle {
     let solid = tokens.scroll_bars == design::family::style::ScrollBars::Solid;
     egui::style::ScrollStyle {
-        floating: !solid,
+        floating: true,
         bar_width: if solid {
             tokens.scroll_width
         } else {
@@ -344,10 +351,10 @@ pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle 
         } as f32,
         floating_width: tokens.scroll_width as f32,
         floating_allocated_width: if solid {
-            0.0
+            tokens.scroll_width
         } else {
-            tokens.scroll_allocated as f32
-        },
+            tokens.scroll_allocated
+        } as f32,
         handle_min_length: tokens.scroll_handle_min as f32,
         bar_inner_margin: tokens.scroll_margin as f32,
         bar_outer_margin: tokens.scroll_outer_margin as f32,

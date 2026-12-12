@@ -11,6 +11,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Positive readiness waits observe events. This deadline only catches a stuck
+// fixture; elapsed wall time on a shared builder is not a behaviour assertion.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub async fn ready<T>(description: &str, event: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(READY_TIMEOUT, event)
+        .await
+        .unwrap_or_else(|_| panic!("fixture did not become ready: {description}"))
+}
+
 pub async fn connect(broker: &test_broker::Broker, name: &str) -> SupervisedClient {
     SupervisedClient::connect_options(name, &broker.url)
         .connect()
@@ -189,15 +199,20 @@ impl Service {
         );
     }
     pub async fn wait(&self, command: &str, count: usize) {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while self.count(command) < count {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let mut changes = self.changes.clone();
+        tokio::time::timeout(READY_TIMEOUT, async {
+            loop {
+                changes.borrow_and_update();
+                if self.count(command) >= count {
+                    break;
+                }
+                changes.changed().await.expect("fixture service stopped");
             }
         })
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "waiting for {command} count {count}; calls: {:?}",
+                "fixture did not become ready: {command} count {count}; calls: {:?}",
                 self.calls.lock().unwrap()
             )
         });
@@ -205,12 +220,11 @@ impl Service {
     // Test-only worker command, acknowledged after queued recovery has applied.
     // Counting a request in the stub observes its start, not its completion.
     pub async fn checkpoint(&self, target: &str) {
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
+        let result = ready(
+            "worker checkpoint",
             self.client.call(target, "test.checkpoint", json!({})),
         )
         .await
-        .expect("worker did not settle")
         .unwrap();
         assert_eq!(result, json!({"settled":true}));
     }

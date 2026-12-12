@@ -27,8 +27,8 @@ use crate::{
     layout::{ChromeStyle, DecoFontFamily, DecoFontWeight},
 };
 use design::{
-    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme, Style,
-    TypographyGeneric, TypographyRole,
+    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme, TypographyGeneric,
+    TypographyRole,
 };
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
@@ -75,8 +75,11 @@ fn theme_of(snapshot: &Snapshot, profile: &Profile) -> Result<Theme, Diagnostic>
     let decorations = RequestedDecorations::from_name(&framing.decorations)
         .ok_or_else(|| unsupported("window.decorations", "Unknown decorations"))?;
     let captions = CaptionSide::resolve(&framing.caption_side);
-    // The fixed mixviu form's compatibility spelling in the legacy compiler.
-    let style = Some(Style::Adwaita);
+    let style = Some(
+        design::form::Form::from_name(&profile.appearance.form)
+            .ok_or_else(|| unsupported("appearance.form", "Unknown form"))?
+            .style(),
+    );
     let context = DesignContext {
         scheme: Scheme::from_name(&effective.scheme)
             .ok_or_else(|| unsupported("appearance.scheme", "Unknown scheme"))?,

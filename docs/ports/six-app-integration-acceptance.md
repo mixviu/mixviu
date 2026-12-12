@@ -27,8 +27,8 @@ testing. The checkout stayed clean throughout all sixteen execution groups.
 | backdrop | `3501c2d6d867689d873758b84284e777fa5f68a4db094c5fae36bfba83c01bac` |
 | workshop | `21303df6158fbc7c856aa39525a9bacff31a258f05d03f1b6602de6aeb8e52e6` |
 
-All four engines are together on **cbc2** at
-`/build/es-artifacts/0124e5c58c889f1d93c730b92993e2e74b707464/`:
+All four engines are together on the build farm at
+source `0124e5c58c889f1d93c730b92993e2e74b707464`:
 
 | Engine | SHA256 |
 | --- | --- |
@@ -44,12 +44,12 @@ are `c113aa3b050f968704ae6f4addcb9d61162aabcc68ececa056167f252d37b714`
 and `1b1b11c6c4af334bf7bf818721cd6b400888efeadd855f476f2306279c4ee533`.
 All engine and manifest hashes were checked again when writing the handoff.
 
-| CBC job | Result and scope |
+| CI check | Result and scope |
 | --- | --- |
-| `gold-six-full-20261107-r8-a1` | PASS, detached cbc2: fmt, workspace and isolated-shell Clippy, shell/workspace tests, source-built Mix app policies, bulk tests, P2 furniture, Track A `SMOKE_FAILS=0`, four release builds, empty worker diff |
-| `gold-six-perf-0124e5c58c88-a1` | PASS, detached cbc2: same-worker 2,000-row comparison, 510 checked native samples |
-| `gold-six-focus-test-r8b-a1` | PASS, scoped/light: all seven text-input tests, including title/path Tab retention and Enter cancellation |
-| `gold-six-focus-debug-r8b-a1` | PASS, detached cbc2: debug repair/native Tab witness; final acceptance uses the release bytes above |
+| Full gate | PASS, detached: fmt, workspace and isolated-shell Clippy, shell/workspace tests, source-built Mix app policies, bulk tests, P2 furniture, Track A `SMOKE_FAILS=0`, four release builds, empty worker diff |
+| Performance comparison | PASS, detached: same-worker 2,000-row comparison, 510 checked native samples |
+| Focused text input | PASS, scoped/light: all seven text-input tests, including title/path Tab retention and Enter cancellation |
+| Debug Tab witness | PASS, detached: debug repair/native Tab witness; final acceptance uses the release bytes above |
 
 The complete full-gate log is retained: **1,138,382 bytes / 19,797 lines**,
 SHA256 `fbf2680daba0993899d1be42b5d5b83d1eb838c1cc85123d9a68916efe2b399a`.
@@ -184,7 +184,7 @@ remaining matched cosmetic differences are inspected raster edges.
 
 ## Same-worker 2,000-row comparison
 
-Exact release versus `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`, cbc2,
+Exact release versus `4c1d7153f6e13da0e1f67317af9c3b4518ff5e09`,
 30 warm Latin-rotated rounds, 2,000 actual files, alternating Email order and
 an actual 2,001st refresh witness. All **510** native samples pass row counts,
 sorting/selection/revision and applied-model assertions. All four hashes
@@ -219,7 +219,7 @@ before updating inventory and deriving production. `verify_runtime` stays red.
 
 The private source-keyed archive contains executed recipes/support fixtures,
 all originals/regions/figures, native transcripts, cleanup, raw performance,
-complete CBC logs, inspected sheets, and outside-root Monitor runs with a path
+complete CI logs, inspected sheets, and outside-root Monitor runs with a path
 mapping. Previous failed source-73 appearance retention, source-2894 chrome
 loss, source-5bd Tab focus, concurrent admission and fixture-preparation
 attempts remain retained. Source-5bd's handoff remains NOT_ACCEPTED.
@@ -288,9 +288,9 @@ govern acceptance. Values are normalised SSIM / RMSE; absent regions are 0.
 
 ## Admission repair revalidation — 2026-11-08: ACCEPTED
 
-Exact runtime `e2c3541a498011f549f7c4d60e3d2811851d50c2`. The shared host now retains original native requests/notices in bounded queues until evaluator capacity is available. It does not resend refused requests or enlarge the mailbox. Full detached CBC `gold-six-admission-full-r1-a1` passes fmt, both Clippy profiles, shell/workspace tests (611 result batches), app policies, furniture, Track A (`SMOKE_FAILS=0`), four release builds and empty diff. Complete saved log: 1,120,752 bytes / 19,532 lines, SHA256 `89927054bbcaff20468a5ebac35c260b3b170fbc2b692cf8febc8acf516ed4f8`.
+Exact runtime `e2c3541a498011f549f7c4d60e3d2811851d50c2`. The shared host now retains original native requests/notices in bounded queues until evaluator capacity is available. It does not resend refused requests or enlarge the mailbox. Full detached CI passes fmt, both Clippy profiles, shell/workspace tests (611 result batches), app policies, furniture, Track A (`SMOKE_FAILS=0`), four release builds and empty diff. Complete saved log: 1,120,752 bytes / 19,532 lines, SHA256 `89927054bbcaff20468a5ebac35c260b3b170fbc2b692cf8febc8acf516ed4f8`.
 
-All 16 release-native groups pass with unchanged assertions/deadlines. Ced large passes. Workshop editor runs concurrently with the other fourteen groups and passes New/title/Tab, Unicode editing, undo/redo, Save, integrated Ced Bus/text/window and native Dopus directory/window. No refused request is retried; all 13 owned editor processes exit. CBC `gold-six-native-admission-audit-r1` confirms counts, exact identity and closure. Earlier BUSY/Full and diagnostic failures remain retained.
+All 16 release-native groups pass with unchanged assertions/deadlines. Ced large passes. Workshop editor runs concurrently with the other fourteen groups and passes New/title/Tab, Unicode editing, undo/redo, Save, integrated Ced Bus/text/window and native Dopus directory/window. No refused request is retried; all 13 owned editor processes exit. CI confirms counts, exact identity and closure. Earlier BUSY/Full and diagnostic failures remain retained.
 
 | App | Pairs | Raw exact | Functional revalidation |
 | --- | ---: | ---: | --- |
@@ -358,9 +358,9 @@ Every raw non-zero set follows; region figures are normalised SSIM/RMSE distorti
 | workshop / integration-figures-traffic-narrow | details 0.0109406 / 0.0509248; details_static 0.0110468 / 0.0514735; full 0.00606555 / 0.0378667 | S2 truthful traffic rows only; expanded header/static/controls/status 0 and empty docks whole/all-regions 0 |
 | workshop / integration-figures-traffic-right | details 0.010784 / 0.0500637; details_static 0.0110019 / 0.0506475; full 0.00597892 / 0.0372264 | S2 truthful traffic rows only; expanded header/static/controls/status 0 and empty docks whole/all-regions 0 |
 
-Same-worker `gold-six-perf-e2c3541a4980-a1` passes 510 samples against 4c1d715. ACK median before→after (ms): sort-size 115.6507→114.7186, sort-name 109.1179→108.1466, refresh 98.7981→103.6125, first 62.0501→65.3504, last 64.4634→65.1937, Email 113.3090→117.6564; Email p95 133.7858→141.8773. These are observed shifts, not identical timings or a new tolerance. Final process audit confirms all seven performance processes exited.
+The same-worker performance comparison passes 510 samples against 4c1d715. ACK median before→after (ms): sort-size 115.6507→114.7186, sort-name 109.1179→108.1466, refresh 98.7981→103.6125, first 62.0501→65.3504, last 64.4634→65.1937, Email 113.3090→117.6564; Email p95 133.7858→141.8773. These are observed shifts, not identical timings or a new tolerance. Final process audit confirms all seven performance processes exited.
 
-Four-engine snapshot under `/build/es-artifacts/e2c3541a498011f549f7c4d60e3d2811851d50c2/` on the CBC artifact worker:
+Four-engine snapshot for source `e2c3541a498011f549f7c4d60e3d2811851d50c2` on the CI artifact worker:
 
 - mix: `90591e8aa9aae722374e353c610656cd9c10154e5f02cca6d0d98862debbe9b2`
 - mixd: `dd3ba0f81f73ffb51c00239fe26782bb2128b8c163b6504b8bf78b0379c8cad8`

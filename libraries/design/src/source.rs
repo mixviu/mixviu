@@ -897,6 +897,9 @@ pub fn parse_design_source(
             error.to_string(),
         )
     })?;
+    if let Some(family) = &mut v1.families.style {
+        crate::family::style::retain_legacy(family);
+    }
     // Canonicalise only scheme selectors at the read boundary. The authored
     // source bytes and all arbitrary token names remain unchanged.
     if let Some(style) = v1.families.style.as_mut()

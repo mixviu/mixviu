@@ -269,6 +269,7 @@ fn make_config(root: &std::path::Path) -> Config {
         mds_dir,
         hostname: "e2e.test".into(),
         smtp_inbound: Some(ListenSpec::Single("127.0.0.1:0".into())),
+        smtp_inbound_defaulted: false,
         require_starttls_inbound: Vec::new(),
         smtp_smtps: None,
         sieve_listen: None,

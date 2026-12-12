@@ -42,8 +42,6 @@ pub fn input_received<I: InputBackend>(
     false
 }
 
-const VOLUME_STEP: f64 = 0.05;
-
 /// One bindable shortcut: a stable id (referenced by keybinding.json + the
 /// settings Keys tab), a human label, the built-in default combo, and the action.
 struct Bind {
@@ -148,34 +146,7 @@ fn fixed_handlers() -> Vec<ShortcutHandler<Loop>> {
             combo: shortcut!(Ctrl + Alt + SwitchVt6),
             action: vt(6),
         },
-        // Hardware media/volume keys — functional but not user-configurable.
-        ShortcutHandler {
-            combo: shortcut!(AudioRaiseVolume),
-            action: Box::new(|s| {
-                if let Some(a) = s.inner.kernel.get_mut(&drivers::audio::base::AUDIO_MUT) {
-                    let _ = a.adjust_volume(VOLUME_STEP);
-                }
-                true
-            }),
-        },
-        ShortcutHandler {
-            combo: shortcut!(AudioLowerVolume),
-            action: Box::new(|s| {
-                if let Some(a) = s.inner.kernel.get_mut(&drivers::audio::base::AUDIO_MUT) {
-                    let _ = a.adjust_volume(-VOLUME_STEP);
-                }
-                true
-            }),
-        },
-        ShortcutHandler {
-            combo: shortcut!(AudioMute),
-            action: Box::new(|s| {
-                if let Some(a) = s.inner.kernel.get_mut(&drivers::audio::base::AUDIO_MUT) {
-                    let _ = a.toggle_mute();
-                }
-                true
-            }),
-        },
+        // MPRIS media keys; volume keys use the native key-to-Bus interceptor.
         ShortcutHandler {
             combo: shortcut!(AudioPlay),
             action: Box::new(|s| {

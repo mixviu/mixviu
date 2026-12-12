@@ -39,6 +39,11 @@ $state=$s.session_answer($state,10,{status:"denied"},"Denied")
 if $state.lost or not deep_eq($before.values,$state.values) then raise("TEST","refusal is not absence") end
 $appearance=$s.session_appearance($state.values,"dopus")
 if $appearance.mode!="light" or $appearance.contrast!="high" then raise("TEST","appearance overlay") end
+if $appearance.style!="mixviu" then raise("TEST","default house form") end
+$form=$s.session_appearance(merge($state.values,{"appearance.form":"mixviu","appearance.style":"classic"}),"dopus")
+if $form.style!="mixviu" then raise("TEST","house form ignores retired style") end
+$form=$s.session_appearance(merge($state.values,{"appearance.form":"future-form"}),"dopus")
+if $form.style!="future-form" then raise("TEST","house selection follows appearance.form") end
 $override=$s.session_appearance(merge($state.values,{"state.appearance.mode_override":"dark"}),"dopus")
 if $override.mode!="dark" then raise("TEST","auto mode override must precede daylight") end
 $app=$s.session_appearance(merge($state.values,{"state.appearance.mode_override":"dark","apps.dopus.mode":"light"}),"dopus")

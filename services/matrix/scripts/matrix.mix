@@ -1,0 +1,170 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- mix --serve matrix.mix --name matrix
+$client = require("lib/client.mix")
+$config = require("lib/config.mix")
+$actions = require("lib/actions.mix")
+$transport = require("lib/transport.mix")
+$config_path = (env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mix/matrix.conf.mix")
+-- An installed but unconfigured citizen does nothing. It is not enabled by
+-- a session target or install preset.
+if not is_file($config_path) then exit(0) end
+$C = $config.load($config_path)
+$C.token = $config.token($C)
+$C.http = fn($method, $url, $body, $headers, $opts) = $transport.http($method, $url, $body, $headers, $opts)
+$C.wait = fn($seconds) = sleep($seconds)
+$STATE = (env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/matrix/state.json")
+$S = $client.restore($STATE)
+$S.sync_state = "starting"
+$POLL = nil
+$poll_direct = nil
+$attempt = 0
+$running = false
+$verified = false
+$retry_delay = 1
+
+fn local_task()
+  if len($event.headers ?? {}) != 0 then raise("FORBIDDEN", "local continuation only") end
+end
+
+fn announce($command, $value)
+  return publish($command, json_encode($value), {command: $command})
+end
+
+fn answer($id, $params)
+  global $S
+  try
+    $actions.check_params($id, $params)
+    -- Match existing disclosure citizens: history is for the local operator,
+    -- whose origin is stamped by noded, never supplied in the request body.
+    if $id == "history" and ($event.headers ?? {}).broker_origin != "local" then raise("FORBIDDEN", "history requires the local operator") end
+    if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
+    if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
+    $out = $client.perform($C, $S, $id, $params)
+    if $id == "status" then $out.result.logged_in = $verified end
+    $S = $out.state
+    if not contains(["status", "rooms", "history"], $id) then $client.save($STATE, $S) end
+    if $out.direct_pending == true then
+      $client.direct_put($C, $S)
+      $S.pending_direct = {}
+      $client.save($STATE, $S)
+      if $params.text != nil then
+        $sent = $client.perform($C, $S, "send", {room: $out.result.room, text: $params.text})
+        $out.result.event_id = $sent.result.event_id
+      end
+    end
+    reply(0, json_encode($out.result))
+  catch $message, $err
+    $code = $err.code ?? "MATRIX"
+    $S.last_error = $code
+    -- Codes are ours; never expose parser/transport diagnostics or values.
+    reply(10, json_encode({error_code: $code, message: "Matrix action refused (" .. $code .. ")"}))
+  end
+end
+
+on matrix.actions desc "typed Matrix actions (Bus application contract 1.0)"
+  reply(0, json_encode({actions: $actions.list()}))
+end
+on app.describe
+  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Invites require explicit join"]}))
+end
+on matrix.execute desc "run an action {id, params?}; same implementation as direct commands"
+  $b = $event.args
+  if type($b) != "map" or type($b.id) != "string" or len(filter(keys($b), fn($k) = not contains(["id", "params"], $k))) != 0 then
+    reply(10, json_encode({error_code: "ARGUMENT", message: "expected {id, params?}"}))
+  else
+    answer($b.id, $b.params ?? {})
+  end
+end
+on matrix.send desc "{room, text, thread?, reply_to?}"
+  answer("send", $event.args ?? {})
+end
+on matrix.dm desc "{user, text?}; create or reuse an m.direct room"
+  answer("dm", $event.args ?? {})
+end
+on matrix.rooms desc "joined/invited rooms, including encrypted flags"
+  answer("rooms", $event.args ?? {})
+end
+on matrix.join desc "{room}; explicitly accept an invite or join a room"
+  answer("join", $event.args ?? {})
+end
+on matrix.leave desc "{room}"
+  answer("leave", $event.args ?? {})
+end
+on matrix.history desc "{room, limit?:1..100}; metadata disclosure rows, no message bodies"
+  answer("history", $event.args ?? {})
+end
+on matrix.react desc "{room, event, key}; m.annotation reaction"
+  answer("react", $event.args ?? {})
+end
+on matrix.status desc "logged-in user, sync state, last sync time and last error"
+  answer("status", $event.args ?? {})
+end
+
+-- A single async long poll and a serial commit. HTTP yields to the Bus;
+-- neither a stale whole state nor a stale DM map may replace current state.
+on matrix.poll async
+  local_task()
+  try
+    if $attempt > 0 then $C.wait($retry_delay) end
+    if not $verified then $client.verify($C) end
+    $verified = true
+    $poll_direct = json_encode($S.direct)
+    $POLL = merge($client.poll($C, $S.since), {verified: true})
+  catch $message, $err
+    $POLL = {status: 0, data: {}, headers: {}, error: $err.code ?? "HTTP_TRANSPORT", verified: false}
+  end
+end
+on matrix.poll
+  local_task()
+  try
+    $verified = $POLL.verified
+    if $POLL.status != 200 then
+      $retry_delay = $client.delay($POLL, $attempt)
+      $S.last_error = $client.error_code($POLL)
+      $S.sync_state = "backoff"
+      $attempt = min(5, $attempt + 1)
+    else
+      $batch = $POLL.data
+      if $poll_direct != json_encode($S.direct) then $batch.account_data = {} end
+      $next = $client.batch($S, $batch, $C.user_id, fn($command, $value) = announce($command, $value))
+      $client.save($STATE, $next)
+      $S = $next
+      $attempt = 0
+    end
+  catch $message, $err
+    $S.last_error = $err.code ?? "MATRIX"
+    $S.sync_state = "backoff"
+    $retry_delay = min(30, [1, 2, 4, 8, 16, 30][$attempt])
+    $attempt = min(5, $attempt + 1)
+  end
+  if $running then task_start("matrix.poll", "{}") end
+end
+
+-- systemd calls this before TERM. All durable fields are also checkpointed
+-- at their mutation, so QUIT/TERM/crash cannot lose a committed batch or DM.
+on matrix.stop desc "save state and request graceful shutdown"
+  -- Local operator only (systemd ExecStop runs on this node), like history.
+  if ($event.headers ?? {}).broker_origin != "local" then
+    reply(10, json_encode({error_code: "FORBIDDEN", message: "Matrix action refused (FORBIDDEN)"}))
+    return
+  end
+  $running = false
+  $client.save($STATE, $S)
+  reply(0, "{}")
+  quit()
+end
+on bus.connected
+  if not $running then
+    $running = true
+    task_start("matrix.poll", "{}")
+  end
+end
+on lifecycle.commit
+  -- A reload candidate only reads configuration. Start work once committed,
+  -- after retiring the old poll, and re-read its final durable checkpoint.
+  $S = $client.restore($STATE)
+  $S.sync_state = "starting"
+  $running = true
+  task_start("matrix.poll", "{}")
+end

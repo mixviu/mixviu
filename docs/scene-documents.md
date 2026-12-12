@@ -196,6 +196,11 @@ Window metadata has `kind: edge|dialog|toast` (header defaults to edge),
 header key handled by the core and the loader, not a `window` node port.
 Dialog requires w/h in 240..2048 and forbids edge/panel;
 toast also forbids edge/panel. Window nodes and headers must agree on the authored kind/edge/title/w/h/chrome values (before defaults).
+For toasts, `w` is the width and `h` is the maximum height, not a fixed size.
+The shipped toast caps at 240 logical pixels (`share/scenes/toast/scene.mix`);
+the host also caps it to the output height minus two 16-pixel margins.
+Each `shell.toast.show` supplies the content height, and reloads preserve it
+within the authored cap. Text gives up space before the header and action row.
 Managed pages and edges must be static. The loader reserves dialog/toast for
 the editor and shipped system scenes, and reserves page `scene-editor`.
 (`libraries/scene/src/lib.rs:232`, `libraries/scene/src/lib.rs:249`,

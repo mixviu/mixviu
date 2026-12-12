@@ -11,6 +11,42 @@ const RIGHT: u32 = codes::KEY_RIGHT as u32 + XKB_OFFSET;
 const P: u32 = codes::KEY_P as u32 + XKB_OFFSET;
 
 #[test]
+fn audio_keys_share_grab_commands_without_a_grab_and_survive_reload() {
+    let grab = Resolver::new(inputd_core::default_keymap());
+    let mut layer = UserKeys::default();
+    for reload in [false, true] {
+        if reload {
+            layer.replace(workspace_rows());
+        }
+        for code in [115, 114, 113] {
+            let expected = grab.resolve(code, SideModifiers::NONE, Edge::Press);
+            let press = layer.edge(xkb(code), true, false);
+            assert!(press.took);
+            let fire = press.fire.unwrap();
+            assert_eq!(fire.service, "sound");
+            assert_eq!(fire.command, "sound.execute");
+            assert_eq!(Some(fire.body.clone()), expected.args);
+            assert_eq!(fire.body["params"]["target"], "out");
+            if code == 113 {
+                assert_eq!(fire.body["id"], "toggle_mute");
+                assert!(press.repeat.is_none());
+            } else {
+                assert_eq!(
+                    fire.body["params"]["delta"],
+                    if code == 115 { 5 } else { -5 }
+                );
+                let token = press.repeat.unwrap();
+                assert_eq!(layer.repeat(token), Some(fire));
+            }
+            assert!(layer.edge(xkb(code), false, false).took);
+            layer.reset();
+            assert!(layer.edge(xkb(code), true, true).fire.is_none());
+            layer.reset();
+        }
+    }
+}
+
+#[test]
 fn native_recovery_uses_inputd_defaults_and_survives_user_keymap_reload() {
     let mut layer = UserKeys::default();
     for reload in [false, true] {

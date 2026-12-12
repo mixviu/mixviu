@@ -163,7 +163,14 @@ pub fn resolve_interpreted(
     values: &Values,
     embedded_source: &str,
 ) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
-    resolve_look(Look::of(values), embedded_source)
+    let mut look = Look::of(values);
+    // Interpretation revision 1 sealed the house form as Adwaita. S8a's
+    // live Look uses the MixViu form, but changing either this selection
+    // (including authored style modifiers) or its Effective wire spelling
+    // would invalidate existing stores. Keep the revision-1 interpretation;
+    // followers and palette() still compile the current form from Look.
+    look.appearance.style = Some("adwaita".into());
+    resolve_look(look, embedded_source)
 }
 
 /// Authenticated historical records only: preserve retired inputs for seal verification.

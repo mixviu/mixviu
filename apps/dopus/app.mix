@@ -127,7 +127,7 @@ fn dp_request($request)
         $candidate.reply=if $invalid!=nil then {error_code:"INVALID_ARGUMENT",message:$invalid,reason:nil} else {scheme:$candidate.appearance.scheme,mode:$candidate.appearance.mode} end
       elif $name=="dopus.session" then
         $candidate.window=$a.window ?? {}
-        $appearance={mode:"dark",scheme:"studio",style:"default"}
+        $appearance={mode:"dark",scheme:"mono",style:"default"}
         for $key in keys($a.appearance) $appearance[$key]=$a.appearance[$key] end
         $candidate.appearance_session=$appearance
         for $key in keys($candidate.appearance_choice) $appearance[$key]=$candidate.appearance_choice[$key] end
@@ -302,7 +302,7 @@ on viu.frame.close
 end
 on viu.session
   $state.window=$event.args.state.values ?? {}
-  $state.appearance_session=merge({mode:"dark",scheme:"studio",style:"default"},$event.args.appearance)
+  $state.appearance_session=merge({mode:"dark",scheme:"mono",style:"default"},$event.args.appearance)
   $state.appearance=merge($state.appearance_session,$state.appearance_choice)
   $row_cache=dp_publish($state,$contract,$row_cache)
 end

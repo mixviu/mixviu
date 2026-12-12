@@ -1,0 +1,153 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus/SQLite redaction boundaries, including a non-text error between
+-- two deltas of one secret, permission cards and private resume identities.
+$case = require("fixtures/agentd_case.mix")
+$log = require("../scripts/lib/log.mix")
+$checks = 0
+fn check($name, $ok)
+  if not $ok then raise("TEST", $name) end
+  global $checks
+  $checks = $checks + 1
+  print("PASS " .. $name)
+end
+
+fn check_metadata($source, $events, $expected)
+  for each $kind in ["ready", "resumed", "setting_result", "config_option_update"]
+    $found = filter($events, fn($e) = $e.kind == $kind)
+    check($source .. " includes " .. $kind, len($found) > 0)
+    for each $e in $found
+      if $kind == "setting_result" then
+        $actual = {configOptions: $e.result.configOptions}
+        $want = {configOptions: $expected.configOptions}
+      elif $kind == "config_option_update" then
+        $actual = {configOptions: $e.update.configOptions}
+        $want = {configOptions: $expected.configOptions}
+      else
+        $actual = {modes: $e.modes, models: $e.models, configOptions: $e.config_options}
+        $want = $expected
+      end
+      check($source .. " " .. $kind .. " preserves identifiers and scrubs names/descriptions", deep_eq($actual, $want))
+    end
+  end
+end
+
+$model = "claude-opus-5-5"
+$metadata = {
+  modes: {currentModeId: "acceptEdits", availableModes: [{id: "acceptEdits", name: "acceptEdits", description: $model}]},
+  models: {currentModelId: $model, availableModels: [{modelId: $model, name: $model, description: $model}]},
+  configOptions: [{id: "reasoning_effort", type: "select", name: $model, description: $model, currentValue: $model,
+    options: [{value: $model, name: $model, description: $model},
+      {name: $model, options: [{value: $model, name: $model, description: $model}]}]}]}
+$safe_metadata = {
+  modes: {currentModeId: "acceptEdits", availableModes: [{id: "acceptEdits", name: "[redacted]", description: "[redacted]"}]},
+  models: {currentModelId: $model, availableModels: [{modelId: $model, name: "[redacted]", description: "[redacted]"}]},
+  configOptions: [{id: "reasoning_effort", type: "select", name: "[redacted]", description: "[redacted]", currentValue: $model,
+    options: [{value: $model, name: "[redacted]", description: "[redacted]"},
+      {name: "[redacted]", options: [{value: $model, name: "[redacted]", description: "[redacted]"}]}]}]}
+$t = nil
+try
+  $t = $case.start({FAKE_ACP_SID: "thread-token-88-", FAKE_ACP_PERMISSION_TITLE: "Write my-provider-token", FAKE_ACP_METADATA: json_encode($metadata)}, {
+    PRIVATE_TOKEN: "my-provider-token", PATH_TOKEN: "token-88", KIND_TOKEN: "agent_me", REQUEST_TOKEN: "set-token", MARKER_TOKEN: "redacted",
+    ANTHROPIC_MODEL: $model, MODE_TOKEN: "acceptEdits", OPTION_TOKEN: "reasoning_effort"})
+  $s = $t.session
+  $case.call("agent.session.prompt", {session: $s, content: "SPLITERROR", id: "split-turn"})
+  $case.wait_event($t, "current_mode_update", "split-turn")
+  $r = $case.call("agent.session.set", {session: $s, option: "model", value: "busy", id: "set-token-0"})
+  $error = $case.wait_event($t, "error", "set-token-0")
+  $case.wait_event($t, "stop", "split-turn")
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn")
+  check("error between deltas keeps the prefix private until the secret is complete", len($chunks) == 1 and $chunks[0].update.content.text == "[redacted]" and $error.error.code == -32602)
+  check("error keeps the setting command id intact", $r.rc == 0 and $error.request == "set-token-0")
+  $case.call("agent.session.set", {session: $s, option: "model", value: "ok", id: "set-token-1"})
+  $e = $case.wait_event($t, "setting_result", "set-token-1")
+  check("setting success keeps its own id outside any active turn", $e.request == "set-token-1")
+  $case.call("agent.session.prompt", {session: $s, content: "PARTIALERROR", id: "failed-turn"})
+  $e = $case.wait_event($t, "error", "failed-turn")
+  check("prompt error scrubs nested request headers", $e.error.data.request.headers == "Bearer [redacted]")
+  $case.call("agent.session.prompt", {session: $s, content: "OK", id: "next-turn"})
+  $case.wait_event($t, "stop", "next-turn")
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "failed-turn")
+  check("failed turn flushes its tail with its own request and turn", len($chunks) == 2 and $chunks[0].update.content.text == "partial " and $chunks[1].update.content.text == "m" and $chunks[0].turn == $chunks[1].turn and $chunks[1].seq < $e.seq)
+  $chunks = filter($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "next-turn")
+  check("next turn starts without the previous tail", len($chunks) == 1 and $chunks[0].update.content.text == "OK")
+  $case.call("agent.session.prompt", {session: $s, content: "STDERR", id: "stderr-turn"})
+  $case.wait_event($t, "stop", "stderr-turn")
+  for $i = 1 to 100
+    $tail = $case.call("agent.session.read", {session: $s}).v.stderr_tail
+    if len($tail) > 0 then break end
+    sleep(0.1)
+  end
+  check("stderr tail is scrubbed once at arrival", deep_eq($tail, ["diagnostic:[redacted]"]))
+  $case.call("agent.session.prompt", {session: $s, content: "BADFRAME", id: "bad-frame"})
+  $e = $case.wait_event($t, "protocol_error", "bad-frame")
+  check("protocol-error marker survives the publication boundary", $e.line == "diagnostic:[redacted]")
+  $case.wait_event($t, "stop", "bad-frame")
+  $case.call("agent.session.prompt", {session: $s, content: "PERMISSION", id: "permission-turn"})
+  $card = nil
+  for $i = 1 to 100
+    $view = $case.call("agent.session.read", {session: $s}).v.session
+    if len($view.permissions) > 0 then $card = $view.permissions[0]; break end
+    sleep(0.1)
+  end
+  check("permission card retains routing fields and options", $card != nil and $card.options[0].optionId == "allow" and $card.options[0].kind == "allow_once")
+  check("retained permission card is scrubbed once", $card.title == "Write [redacted]")
+  $case.call("agent.permission.respond", {session: $s, request: $card.request, option: "allow"})
+  $case.wait_event($t, "stop", "permission-turn")
+  $case.call("agent.session.close", {session: $s})
+  for $i = 1 to 100
+    if $case.call("agent.session.read", {session: $s}).v.session.status == "ended" then break end
+    sleep(0.1)
+  end
+  $db = sqlopen($t.db, "ro")
+  $row = $log.session_row($db, $s)
+  check("private resume state keeps the original id and directories", $row.acp == "thread-token-88-1" and deep_eq($row.dirs, [$t.ws .. "/token-88-extra"]))
+  sqlclose($db)
+  $case.call("agent.session.resume", {session: $s})
+  $case.wait_event($t, "resumed")
+  $case.call("agent.session.prompt", {session: $s, content: "after resume", id: "resume-turn"})
+  $case.wait_event($t, "stop", "resume-turn")
+  check("session whose agent id contains a secret resumes and answers", any($case.read_events($t), fn($e) = $e.kind == "agent_message_chunk" and $e.request == "resume-turn" and $e.update.content.text == "echo:after resume"))
+  sleep(0.3)
+  $raw = read_file($t.tmp .. "/raw-events")
+  $stored = json_encode($case.read_events($t))
+  for each $part in ["my-provider-token", "my-provi", "ider-token"]
+    check("stored and published events keep split secret private: " .. $part, not contains($raw, $part) and not contains($stored, $part))
+  end
+  $published = map(filter(lines($raw), fn($l) = $l != ""), fn($l) = json_parse($l))
+  check_metadata("retained", $case.read_events($t), $safe_metadata)
+  check_metadata("published", $published, $safe_metadata)
+  check("published permission card is the retained once-scrubbed copy", any($published, fn($e) = $e.session == $s and $e.title == $card.title and deep_eq($e.options, $card.options)))
+  check("published failed turn tail keeps its request", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "failed-turn" and $e.update.content.text == "m"))
+  check("retained and published diagnostics have one replacement", any($case.read_events($t), fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]") and any($published, fn($e) = $e.request == "stderr-turn" and $e.kind == "agent_message_chunk" and $e.update.content.text == "diagnostic:[redacted]"))
+  check("published event keeps kind, schema keys and command id", any($published, fn($e) = $e.kind == "agent_message_chunk" and $e.request == "split-turn" and $e.update.content.text == "[redacted]") and any($published, fn($e) = $e.kind == "setting_result" and $e.request == "set-token-1"))
+finally
+  $case.stop($t)
+end
+
+-- Waiting/ended are internal lifecycle states, not permission status.
+-- Run the verbatim exit and flush functions with those states. Other exit
+-- dependencies are unreachable behind the guard, and retain_event records
+-- what the actual boundary would write and publish.
+$source = read_file(dirname(realpath($0)) .. "/../scripts/agentd.mix")
+$flush = "fn flush_redaction" .. before(after($source, "fn flush_redaction"), "\n-- Stream scrubbing")
+$exit_fn = "fn session_exited" .. before(after($source, "fn session_exited"), "\non proc.watch_exited")
+$probe = realpath(".") .. "/.agentd-exit-" .. uuid() .. ".mix"
+try
+  write_file($probe, "$a = require(" .. json_encode(realpath(dirname(realpath($0)) .. "/../scripts/lib/agent.mix")) .. ")\n" ..
+    '$S = {}; $retained = []' .. "\n" ..
+    'fn retain_event($id, $e); global $retained; push($retained, $e); end' .. "\n" .. $flush .. $exit_fn .. "\n" ..
+    '$status = args()[0]
+      $r = $a.redact_event({}, {kind: "agent_message_chunk", request: "exit-0", update: {content: {text: "hello my-prov"}}}, ["my-provider-token"])
+      $S.sessions = {probe: {status: $status, redaction: $r.pending, secrets: ["my-provider-token"]}}
+      session_exited("probe", 0, nil, nil)
+      session_exited("probe", 0, nil, nil)
+      print(json_encode($retained))')
+  $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+  for each $status in ["waiting", "ended"]
+    $events = json_parse(run_argv_must([$mix, $probe, $status]))
+    check("exit flushes held text once while " .. $status, len($events) == 1 and $events[0].update.content.text == "my-prov" and $events[0].request == "exit-0")
+  end
+finally
+  remove($probe)
+end
+print(to_string($checks) .. " checks passed")
