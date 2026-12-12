@@ -5341,6 +5341,9 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     bus.call("comp.window.fullscreen", target(&br));
     bus.call("comp.window.focus", target(&br));
     pump_patterns(&mut [&mut a, &mut b]);
+    b.solid_buffer(0xffabcdef);
+    b.commit(true);
+    pump_patterns(&mut [&mut a, &mut b]);
     assert_eq!(at(150, 150, "fullscreen-above"), vec![0xab, 0xcd, 0xef]);
     bus.call("comp.window.unfullscreen", target(&br));
     pump_patterns(&mut [&mut a, &mut b]);
