@@ -16,6 +16,8 @@ pub struct PairResult {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RoleDetail {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     pub hex: String,
     pub oklch: [f64; 3],
     pub alpha: f64,
@@ -26,6 +28,8 @@ pub struct RoleDetail {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct PaletteDetail {
+    pub ink_tint: f64,
+    pub border_tint: f64,
     pub roles: BTreeMap<&'static str, RoleDetail>,
     pub pairs: Vec<PairResult>,
     /// Exact sRGB8 RGBA equality, including alpha; no near-duplicate merging.
@@ -64,6 +68,7 @@ impl PaletteDetail {
                 (
                     name,
                     RoleDetail {
+                        held: roles.tint_held.contains(name),
                         hex: format!("#{r:02x}{g:02x}{b:02x}{a:02x}"),
                         oklch: [l, c, h],
                         alpha: f64::from(a) / 255.0,
@@ -85,6 +90,8 @@ impl PaletteDetail {
             .collect();
         duplicates.sort();
         Self {
+            ink_tint: roles.tint_controls.ink.get(),
+            border_tint: roles.tint_controls.border.get(),
             roles,
             pairs,
             duplicates,

@@ -218,6 +218,8 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
     // The legacy style is consumed below for roundness before it is retired.
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
+    b.set("appearance.ink_tint", json!(appearance.ink_tint));
+    b.set("appearance.border_tint", json!(appearance.border_tint));
     // Radii now come from roundness: a named style maps by its own name, a
     // null style by the scheme's own (F2).
     let style = appearance

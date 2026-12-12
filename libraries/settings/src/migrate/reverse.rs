@@ -83,6 +83,9 @@ pub fn reverse(values: &Values) -> Reversed {
             .to_owned();
     }
     a.contrast = text("appearance.contrast");
+    a.ink_tint = value("appearance.ink_tint").as_f64().unwrap_or_default();
+    a.border_tint = value("appearance.border_tint").as_f64().unwrap_or_default();
+    handled.extend(["appearance.ink_tint".into(), "appearance.border_tint".into()]);
     a.icon_stroke = authored_number("appearance.icon_stroke");
     a.font_family = authored_text("appearance.font_family");
     // A whole number, stored as an integer or a float.

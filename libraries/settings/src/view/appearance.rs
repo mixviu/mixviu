@@ -29,6 +29,10 @@ pub struct Appearance {
     pub control_tint: Option<String>,
     /// `normal` or `high`.
     pub contrast: String,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     /// The geometry axes, as `design::geometry` names them (A4, A5).
     #[serde(with = "roundness_name")]
     pub roundness: Roundness,
@@ -142,6 +146,8 @@ impl View for Appearance {
             text_tint: None,
             control_tint: None,
             contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
             roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
             density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
             frosted: Frosted {
@@ -180,6 +186,8 @@ impl Appearance {
             text_tint: colour_or_auto(r, "appearance.text_tint"),
             control_tint: colour_or_auto(r, "appearance.control_tint"),
             contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
             roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
             density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
             frosted: Frosted {

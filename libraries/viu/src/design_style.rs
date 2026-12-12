@@ -50,6 +50,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         return Err("invalid typography or motion choice".into());
     }
     let mut context = DesignContext {
+        role_tints: design::role_tint::Controls::new(
+            value.get("ink_tint").map_or(Some(0.0), Value::as_f64).ok_or("ink_tint must be a number")?,
+            value.get("border_tint").map_or(Some(0.0), Value::as_f64).ok_or("border_tint must be a number")?,
+        ).ok_or("tint must be finite and in 0..1")?,
         scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("mono"))
             .ok_or("unknown design scheme")?,
         mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))

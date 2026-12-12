@@ -21,6 +21,10 @@ pub(super) const KEYS: &[K] = &[
         LOOK,
     ),
     k("appearance.scheme", Enum(SCHEMES), D::Text("mono"), LOOK),
+    k("appearance.ink_tint", Number { min: 0.0, max: 1.0, step: 0.0 }, D::Number(0.0), &[Paint])
+        .used_when("Tinting semantic ink towards the base hue; 0 retains the recipe, 1 requests maximum chroma"),
+    k("appearance.border_tint", Number { min: 0.0, max: 1.0, step: 0.0 }, D::Number(0.0), &[Paint])
+        .used_when("Tinting semantic outlines towards the base hue; contrast floors take priority"),
     K::new(
         "appearance.form",
         Enum(design::form::Form::NAMES),

@@ -143,6 +143,7 @@ fn compile_selected_using(
             DesignContext {
                 accent: crate::AccentChoice::Auto,
                 tints: crate::Tints::default(),
+                role_tints: crate::role_tint::Controls::ZERO,
                 ..reachable
             }
         };
@@ -417,6 +418,7 @@ fn compile_flat_source_at(
         });
     let compatibility_diagnostics = crate::compat::diagnostics(&defaulted);
 
+    let role_tint = crate::role_tint::Recipe::for_context(source, &context, &colours.value);
     let mapping =
         match crate::mapping::compile_button_mapping_artifacts(source, &colours.value, context) {
             Ok(success) => success,
@@ -449,6 +451,7 @@ fn compile_flat_source_at(
                 button: mapping.value.table,
             },
             ResolvedDictionary {
+                role_tint,
                 defaulted,
                 terminal,
                 colours: colours.value,

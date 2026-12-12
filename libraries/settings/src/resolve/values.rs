@@ -136,6 +136,8 @@ fn look_context(axes: &Axes) -> Result<design::DesignContext, Diagnostic> {
         app: axes.app.map(str::to_owned),
         accent,
         tints,
+        role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)
+            .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
     })
 }
 
@@ -254,6 +256,8 @@ fn resolve_look(
             title_align,
         } = look.framing.clone();
         let effective = Effective {
+            ink_tint: appearance.ink_tint,
+            border_tint: appearance.border_tint,
             scheme: axes.scheme,
             style: appearance.style.clone(),
             mode: axes.mode.name().into(),

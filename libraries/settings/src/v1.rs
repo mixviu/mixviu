@@ -73,6 +73,8 @@ fn describe_base() -> Value {
             "appearance.font_size": {"type":"number|null", "minimum":crate::model::FONT_SIZE_MIN, "maximum":crate::model::FONT_SIZE_MAX, "unit":"px", "null":"the design's own UI size"},
             "appearance.mono_family": {"type":"string|null", "max_bytes":128, "null":"JetBrains Mono"},
             "appearance.contrast": {"type":"string", "enum":["normal","high"]},
+            "appearance.ink_tint": {"type":"number", "minimum":0, "maximum":1, "default":0},
+            "appearance.border_tint": {"type":"number", "minimum":0, "maximum":1, "default":0},
             "appearance.source": {"type":"string|null", "max_bytes":MAX_SOURCE_BYTES},
             "ui.density": {"type":"number", "minimum":0.5, "maximum":2.0},
             "ui.text_scale": {"type":"number", "minimum":0.5, "maximum":3.0},
@@ -370,6 +372,8 @@ pub fn resolve_with_embedded_and_accents(
         }
         let selection = || -> Result<design::DesignContext, Diagnostic> {
             Ok(design::DesignContext {
+                role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)
+                    .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
                 scheme: design::Scheme::from_name(&appearance.scheme)
                     .ok_or_else(|| error("appearance.scheme", "Unknown scheme"))?,
                 mode: design::Mode::from_name(&appearance.mode)
@@ -411,6 +415,8 @@ pub fn resolve_with_embedded_and_accents(
         result.insert(
             context.clone(),
             Effective {
+                ink_tint: appearance.ink_tint,
+                border_tint: appearance.border_tint,
                 scheme: appearance.scheme,
                 style: appearance.style,
                 mode: appearance.mode,
@@ -469,6 +475,12 @@ fn typed<T: serde::de::DeserializeOwned>(path: &str, value: Value) -> Result<T, 
 fn set(desktop: &mut Desktop, path: &str, value: Option<Value>) -> Result<(), Diagnostic> {
     let defaults = Desktop::default();
     match path {
+        "appearance.ink_tint" => {
+            desktop.appearance.ink_tint = typed(path, value.unwrap_or(json!(0.0)))?
+        }
+        "appearance.border_tint" => {
+            desktop.appearance.border_tint = typed(path, value.unwrap_or(json!(0.0)))?
+        }
         "appearance.scheme" => {
             desktop.appearance.scheme =
                 typed(path, value.unwrap_or(json!(defaults.appearance.scheme)))?

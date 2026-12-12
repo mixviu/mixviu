@@ -336,6 +336,8 @@ fn walk(
 /// contrast: repairing body ink must not change these transient fills.
 #[derive(Clone, Debug)]
 pub struct Roles {
+    pub tint_controls: crate::role_tint::Controls,
+    pub tint_held: std::collections::BTreeSet<&'static str>,
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
@@ -722,7 +724,13 @@ impl Roles {
                 }),
             );
         }
+        let tint_held = match d.role_tint {
+            Some(recipe) => recipe.apply(&mut values, contrast)?,
+            None => Default::default(),
+        };
         Ok(Self {
+            tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
+            tint_held,
             scale,
             values,
             selection: selected,

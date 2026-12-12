@@ -675,6 +675,8 @@ pub struct DesignContext {
     pub accent: AccentChoice,
     /// The derived scheme's seeds; every authored scheme ignores them.
     pub tints: Tints,
+    /// Live semantic ink and outline chroma, independent of legacy seeds.
+    pub role_tints: crate::role_tint::Controls,
 }
 
 impl DesignContext {
@@ -696,6 +698,7 @@ impl DesignContext {
                 text_tint: None,
                 control_tint: None,
             },
+            role_tints: crate::role_tint::Controls::ZERO,
         }
     }
 }
