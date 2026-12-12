@@ -104,7 +104,11 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
     fn swatch(shape: &egui::Shape) -> bool {
         match shape {
             egui::Shape::Vec(shapes) => shapes.iter().any(swatch),
-            egui::Shape::Rect(rect) => rect.fill == egui::Color32::from_rgb(238, 238, 238) && (rect.rect.width() - 32.).abs() < 1. && (rect.rect.height() - 32.).abs() < 1.,
+            egui::Shape::Rect(rect) => {
+                rect.fill == egui::Color32::from_rgb(238, 238, 238)
+                    && (rect.rect.width() - 32.).abs() < 1.
+                    && (rect.rect.height() - 32.).abs() < 1.
+            }
             _ => false,
         }
     }
@@ -124,7 +128,7 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
             .unwrap();
     let ctx = egui::Context::default();
     let mut painted_swatch = false;
-    for t in [0., 0.2] {
+    for t in [0., 0.2, 1., 2.] {
         let output = ctx.run_ui(
             egui::RawInput {
                 time: Some(t),

@@ -108,8 +108,12 @@ fn detail_preserves_all_exporter_bytes_in_every_desktop_context() {
                     .remove("detail")
                     .unwrap();
                 assert_eq!(
-                    design::Colour8::from_hex(detail["roles"]["surface"]["hex"].as_str().unwrap()).unwrap().0,
-                    design::Colour8::from_hex(plain[mode]["roles"]["chrome"].as_str().unwrap()).unwrap().0
+                    design::Colour8::from_hex(detail["roles"]["surface"]["hex"].as_str().unwrap())
+                        .unwrap()
+                        .0,
+                    design::Colour8::from_hex(plain[mode]["roles"]["chrome"].as_str().unwrap())
+                        .unwrap()
+                        .0
                 );
                 assert_eq!(
                     detail["pairs"].as_array().unwrap().len(),
