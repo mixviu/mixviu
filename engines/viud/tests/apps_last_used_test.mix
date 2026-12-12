@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Bounded state and pure launcher ordering; no broker or real applications.
+$a = require("../scripts/lib/apps.mix")
+$data = require("../../../share/scenes/lib/data.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-apps-last-used.XXXXXXXX"]))
+fn check($ok, $why)
+  if not $ok then raise("APPS_LAST_USED", $why) end
+end
+try
+  $path = $tmp .. "/apps/last-used.json"
+  check(deep_eq($a.last_used_load($path), {}), "missing file means no history")
+  mkdir(dirname($path))
+  for $bad in ["{torn", "[]", "null", "1", '{"one":"yesterday"}', '{"one":-1}', '{"one":1.5}', '{"":1}', '{"one":1,"two":null}']
+    write_file($path, $bad)
+    check(deep_eq($a.last_used_load($path), {}), "corrupt history ignored: " .. $bad)
+    check(read_file($path) == $bad, "loading must never repair or save")
+  end
+  -- Deliberately seed in non-chronological key order, including >200 ids.
+  $seed = {}
+  for $i = 205 to 1 step -1
+    $seed["app-" .. $i] = $i
+  end
+  write_file($path, json_encode($seed))
+  $loaded = $a.last_used_load($path)
+  check(len(keys($loaded)) == 200 and $loaded["app-5"] == nil and $loaded["app-6"] == 6 and $loaded["app-205"] == 205, "startup keeps newest 200")
+  check(len(keys(json_parse(read_file($path)))) == 205, "startup cap does not save")
+  $marked = $a.last_used_record($path, $loaded, "app-1", 206)
+  check(len(keys($marked)) == 200 and $marked["app-1"] == 206 and $marked["app-6"] == nil and $marked["app-7"] == 7, "launch cap evicts oldest, not first key")
+  check(deep_eq(json_parse(read_file($path)), $marked), "event persists complete capped map")
+  check(deep_eq($a.last_used_load($path), $marked), "fresh load restores saved timestamps")
+  check(stat($path).mode % 0o1000 == 0o600, "history file is private")
+  $again = $a.last_used_record($path, $marked, "app-1", 207)
+  check(len(keys($again)) == 200 and $again["app-1"] == 207, "relaunch updates one id")
+  $ties = {}
+  for $i = 1 to 200
+    $ties["app-" .. $i] = 1
+  end
+  $tied = $a.last_used_record($path, $ties, "zzz-latest", 1)
+  check(len(keys($tied)) == 200 and $tied["zzz-latest"] == 1, "same-second cap retains triggering launch")
+  -- A write failure keeps this generation's history usable after a spawn.
+  write_file($tmp .. "/blocked", "not a directory")
+  check($a.last_used_record($tmp .. "/blocked/state", {}, "one", 1).one == 1, "save failure retains in-memory launch")
+
+  $apps = [{id:"n-z", name:"Zulu"}, {id:"old", name:"a", last_used:1},
+    {id:"tie-z", name:"zebra", last_used:3}, {id:"n-a", name:"alpha"},
+    {id:"tie-a", name:"Alpha", last_used:3}, {id:"zero", name:"Zero", last_used:0},
+    {id:"latest", name:"Zulu", last_used:4}, {id:"tie-a2", name:"alpha", last_used:3}]
+  $before = json_encode($apps)
+  check(deep_eq(map($data.by_recent($apps), fn($app) = $app.id),
+    ["latest", "tie-a", "tie-a2", "tie-z", "old", "zero", "n-a", "n-z"]), "descending recency, case-insensitive ties, then never-used")
+  check(json_encode($apps) == $before, "by_recent leaves input intact")
+  check(deep_eq($data.by_recent([]), []), "empty input")
+  check(deep_eq(map($data.by_recent([{name:"z"}, {name:"B"}, {name:"a"}]), fn($app) = $app.name), ["a", "B", "z"]), "no history sorts by name")
+  print("PASS apps last-used validation, event save, private mode, cap, reload and pure by_recent ordering")
+finally
+  remove_dir($tmp)
+end
