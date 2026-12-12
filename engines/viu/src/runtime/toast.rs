@@ -10,8 +10,17 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
         return None;
     }
     let entry = state.store.scene(&seat.scene)?;
-    let height = state.output_geometry(output).map_or(seat.h, |size| {
-        seat.h.min((size.height() - 2.0 * MARGIN as f32).max(1.0))
+    let lengths = state
+        .look
+        .as_ref()
+        .map(|look| viu::lengths::Lengths::new(&look.length_style));
+    let (w, max_h, _, _) = mount::toast_geometry_with_lengths(
+        entry.tree(),
+        lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults()),
+    );
+    let height = seat.h.min(max_h);
+    let height = state.output_geometry(output).map_or(height, |size| {
+        height.min((size.height() - 2.0 * MARGIN as f32).max(1.0))
     });
     Some((
         seat.scene.clone(),
@@ -22,7 +31,7 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
             frame: None,
             dialog: false,
         }),
-        seat.w as u32,
+        w as u32,
         height.floor() as u32,
     ))
 }
@@ -315,5 +324,47 @@ mod tests {
         let mut state = program.state.lock().unwrap();
         load(&mut state, &source);
         assert_eq!(state.store.toast_seat().unwrap().h, 232.);
+    }
+
+    #[test]
+    fn toast_content_uses_live_design_cap_on_show_and_reload() {
+        let source = source(6, 3, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
+        for (cap, expected) in [(300., 270), (148., 148)] {
+            let mut program = program(768);
+            let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+            look.length_style.tool_bar = cap;
+            {
+                let mut state = program.state.lock().unwrap();
+                state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
+                state.look = Some(Arc::new(look));
+            }
+            present(&mut program, &source, 270., expected, true);
+        }
+    }
+
+    #[test]
+    fn toast_content_live_length_changes_preserve_content_and_output_caps() {
+        let mut program = program(180);
+        let source = source(6, 1, true)
+            .replace("\"h\":240", "\"h\":\"design.tool_bar\"")
+            .replace("\"w\":360", "\"w\":\"design.tools_width\"");
+        let mut state = program.state.lock().unwrap();
+        let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+        look.length_style.tool_bar = 360.;
+        state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
+        state.look = Some(Arc::new(look.clone()));
+        load(&mut state, &source);
+        state.store.set_toast_visible("toast", true, "o_test", Some(232.)).unwrap();
+        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((360, 148)));
+        // A new look resolves the authored width and cap without restoring
+        // the authored height over the accepted content height.
+        look.length_style.tool_bar = 420.;
+        state.look = Some(Arc::new(look.clone()));
+        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((420, 148)));
+        state.outputs["o_test"]["height"] = json!(768);
+        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((420, 232)));
+        look.length_style.tool_bar = 132.;
+        state.look = Some(Arc::new(look));
+        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((240, 132)));
     }
 }
