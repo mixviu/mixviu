@@ -338,7 +338,10 @@ mod tests {
                 before.deco.colors.title_text_focused,
                 after.deco.colors.title_text_focused
             );
-            assert_ne!(before.palette.outline_focused, after.palette.outline_focused);
+            assert_ne!(
+                before.palette.outline_focused,
+                after.palette.outline_focused
+            );
             if before.deco.colors.border_focused.a > 0.0 {
                 assert_ne!(
                     before.deco.colors.border_focused,
