@@ -689,7 +689,11 @@ mod tests {
         for style in [ChromeStyle::Win11, ChromeStyle::Mixos] {
             let theme = ChromeTheme::from_source(style, None).deco;
             let menu_ink = srgba(roles.colour("ink.muted").unwrap());
-            for button in [theme.buttons.close, theme.buttons.minimize, theme.buttons.maximize] {
+            for button in [
+                theme.buttons.close,
+                theme.buttons.minimize,
+                theme.buttons.maximize,
+            ] {
                 assert!(close(button.glyph, menu_ink));
             }
             for button in [theme.buttons.minimize, theme.buttons.maximize] {

@@ -651,7 +651,10 @@ mod tests {
                     .map(|id| ("tray".into(), id.into(), "tray_icon".into())),
             );
             for key in keys {
-                let Asset::Svg(svg) = &images[&key] else {
+                let asset = images.get(&key).unwrap_or_else(|| {
+                    panic!("missing {key:?}; prepared: {:?}", images.keys().collect::<Vec<_>>())
+                });
+                let Asset::Svg(svg) = asset else {
                     panic!("SVG: {key:?}")
                 };
                 assert!(svg.symbolic, "{key:?}");
