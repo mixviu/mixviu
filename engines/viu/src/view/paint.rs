@@ -1054,9 +1054,11 @@ fn paint_image(
     let Some(asset) = scene.images.get(&key).cloned() else {
         // Always visible, in the design foreground, even when no icon theme
         // or application icon is installed.
-        let size = viu::icons::logical_size(number(node, "w")
-            .unwrap_or(16.0)
-            .min(number(node, "h").unwrap_or(16.0)));
+        let size = viu::icons::logical_size(
+            number(node, "w")
+                .unwrap_or(16.0)
+                .min(number(node, "h").unwrap_or(16.0)),
+        );
         toolkit::icons::image_of(ui.ctx(), toolkit::icons::Icon::Image, size, ink)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
         return None;
@@ -1080,7 +1082,10 @@ fn paint_image(
             // Quantise raster dimensions too, so they cannot defeat the logical
             // cache key during animation. Foreign artwork keeps its draw size.
             let (width, height) = if svg.catalogue.is_some() {
-                (viu::icons::logical_size(rect.width()), viu::icons::logical_size(rect.height()))
+                (
+                    viu::icons::logical_size(rect.width()),
+                    viu::icons::logical_size(rect.height()),
+                )
             } else {
                 (rect.width(), rect.height())
             };
@@ -1130,19 +1135,37 @@ mod image_size_tests {
         let node = tree.nodes["root"].clone();
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let mut scene = SceneUi::new(Arc::new(super::super::Content {
-            tree, lists, revision: 1, frame: None, dialog: false,
+            tree,
+            lists,
+            revision: 1,
+            frame: None,
+            dialog: false,
         }));
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(2.5);
         scene.setup(&ctx);
         let mut placed = Placed {
-            parent: None, key: "root".into(), id: "root".into(),
-            source: Source::Tree, rect: Rect::ZERO, cell: false, scroll_ancestors: Vec::new(),
+            parent: None,
+            key: "root".into(),
+            id: "root".into(),
+            source: Source::Tree,
+            rect: Rect::ZERO,
+            cell: false,
+            scroll_ancestors: Vec::new(),
         };
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
                 placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
-                let cache = paint_image(&mut scene, ui, ui.painter(), &placed, &node, placed.rect, Color32::WHITE).unwrap();
+                let cache = paint_image(
+                    &mut scene,
+                    ui,
+                    ui.painter(),
+                    &placed,
+                    &node,
+                    placed.rect,
+                    Color32::WHITE,
+                )
+                .unwrap();
                 let expected = viu::icons::logical_size(size);
                 assert_eq!(cache.3, expected.to_bits());
                 assert_eq!(cache.1, (expected * 2.5).ceil() as u32);
@@ -1153,7 +1176,18 @@ mod image_size_tests {
             for step in 0..8_001 {
                 let size = step as f32 / 100.0;
                 placed.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(size, size));
-                assert!(paint_image(&mut scene, ui, ui.painter(), &placed, &node, placed.rect, Color32::WHITE).is_some());
+                assert!(
+                    paint_image(
+                        &mut scene,
+                        ui,
+                        ui.painter(),
+                        &placed,
+                        &node,
+                        placed.rect,
+                        Color32::WHITE
+                    )
+                    .is_some()
+                );
             }
         });
         output.textures_delta.clear();

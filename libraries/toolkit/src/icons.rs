@@ -154,14 +154,27 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for size in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -1.0] {
                 let expected = icons::logical_size(size);
-                for glyph in [image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE), image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE)] {
+                for glyph in [
+                    image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE),
+                    image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE),
+                ] {
                     assert!(glyph.load_for_size(ui.ctx(), Vec2::splat(expected)).is_ok());
                 }
             }
             for step in 0..10_000 {
                 let size = step as f32 / 100.0;
-                explicit.insert(image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE).uri().unwrap().to_owned());
-                themed.insert(image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE).uri().unwrap().to_owned());
+                explicit.insert(
+                    image(Icon::Bell, DEFAULT_STROKE, size, Color32::WHITE)
+                        .uri()
+                        .unwrap()
+                        .to_owned(),
+                );
+                themed.insert(
+                    image_of(ui.ctx(), Icon::Bell, size, Color32::WHITE)
+                        .uri()
+                        .unwrap()
+                        .to_owned(),
+                );
             }
         });
         output.textures_delta.clear();

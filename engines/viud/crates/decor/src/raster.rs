@@ -492,7 +492,14 @@ mod tests {
         let colour = Srgba::new(1.0, 1.0, 1.0, 1.0);
         for size in [f32::INFINITY, f32::NAN, 0.0, -1.0] {
             let actual = icon_image(icons::Icon::Bell, 40, size, colour, 1.5).unwrap();
-            let expected = icon_image(icons::Icon::Bell, 40, icons::logical_size(size), colour, 1.5).unwrap();
+            let expected = icon_image(
+                icons::Icon::Bell,
+                40,
+                icons::logical_size(size),
+                colour,
+                1.5,
+            )
+            .unwrap();
             assert!(std::rc::Rc::ptr_eq(&actual, &expected));
         }
     }
