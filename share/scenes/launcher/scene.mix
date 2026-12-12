@@ -37,7 +37,8 @@ app_name: {"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cel
 app_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[1]","widget":"text"}
 app_badge: {"bold":true,"color":"panel.foreground","size":11,"text":"= $item.cells[3]","widget":"text"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
-app_details: {"hidden":"= $item.cells[4] != \"craft\"","label":"Details","on_click":"details","widget":"button"}
+app_details: {"align":"center","children":["app_details_t"],"hidden":"= $item.cells[4] != \"craft\"","hover":"panel.hover","on_click":"details","padding":"design.space_sm","widget":"row"}
+app_details_t: {"color":"panel.foreground","text":"Details","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other"],"gap":6,"widget":"row","wrap":false}
 tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
 tab_mixviu_t: {"bold":"= $model.tabs.mixviu.bold","color":"= $model.tabs.mixviu.color","size":12,"text":"MixViu","widget":"text"}
