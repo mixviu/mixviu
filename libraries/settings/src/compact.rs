@@ -59,6 +59,10 @@ pub struct CompactSnapshot {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompactEffective {
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     pub scheme: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -146,6 +150,8 @@ pub fn encode(snapshot: &Snapshot) -> Result<CompactSnapshot, serde_json::Error>
         effective.insert(
             context.clone(),
             CompactEffective {
+                ink_tint: e.ink_tint,
+                border_tint: e.border_tint,
                 scheme: e.scheme.clone(),
                 style: e.style.clone(),
                 mode: e.mode.clone(),
@@ -202,6 +208,8 @@ impl CompactSnapshot {
             effective.insert(
                 context,
                 Effective {
+                    ink_tint: e.ink_tint,
+                    border_tint: e.border_tint,
                     scheme: e.scheme,
                     style: e.style,
                     mode: e.mode,
