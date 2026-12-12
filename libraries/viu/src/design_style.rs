@@ -19,6 +19,29 @@ mod s7_preflight {
     ));
 
     #[test]
+    fn live_tint_inputs_match_toolkit_roles_without_restarting() {
+        use settings::view::View;
+        let values = std::collections::BTreeMap::from([
+            ("appearance.scheme".into(),serde_json::json!("crimson")),
+            ("appearance.ink_tint".into(),serde_json::json!(0.8)),
+            ("appearance.border_tint".into(),serde_json::json!(0.8)),
+        ]);
+        let look = settings::view::Look::of(&values);
+        let theme = toolkit::session_look::look(&look,None).unwrap();
+        let roles = toolkit::style::roles(&theme);
+        let current = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita","ink_tint":0.8,"border_tint":0.8})).unwrap();
+        assert_eq!(current.colours["surface.foreground"],colour(roles.colour("ink").unwrap()));
+        assert_eq!(current.colours["control.border"],colour(roles.colour("border.strong").unwrap()));
+        let reset = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita","ink_tint":0,"border_tint":0})).unwrap();
+        let default = resolve(&serde_json::json!({"scheme":"crimson","mode":"dark","style":"adwaita"})).unwrap();
+        assert_eq!(reset.colours,default.colours);
+        assert_ne!(current.colours["surface.foreground"],default.colours["surface.foreground"]);
+        for value in [serde_json::json!(-0.1),serde_json::json!(1.1),serde_json::json!("0.5")] {
+            assert!(resolve(&serde_json::json!({"ink_tint":value})).is_err());
+        }
+    }
+
+    #[test]
     fn s7_role_look_equality_preflight() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {

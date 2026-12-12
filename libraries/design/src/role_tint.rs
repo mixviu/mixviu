@@ -85,7 +85,12 @@ fn solve(original_l: f64, chroma: f64, hue: f64, surfaces: &[(LinearRgba,f64)]) 
     let mut consider = |l: f64| {
         let colour = from_bytes(oklch_to_linear_srgb(l, chroma, hue, 1.0).unwrap().to_srgba8());
         if !surfaces.iter().all(|&(bg, floor)| ratio(colour,bg) >= floor) { return best.as_ref().map(|b|b.2); }
-        let (_, c, _) = linear_srgb_to_oklch(colour);
+        let (_, c, drawn_hue) = linear_srgb_to_oklch(colour);
+        // Intent is checked on the bytes consumers draw, not just on the
+        // floating-point input; pale colours can shift several degrees.
+        if c > 1e-6 && ((drawn_hue-hue+180.0).rem_euclid(360.0)-180.0).abs() > 2.0 {
+            return best.as_ref().map(|b|b.2);
+        }
         let loss = (chroma-c).max(0.0);
         let full = loss <= 0.001;
         let score = (!full, if full { (l-original_l).abs() } else { loss }, (l-original_l).abs());

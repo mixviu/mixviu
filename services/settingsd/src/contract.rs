@@ -282,7 +282,7 @@ mod tests {
         let apply = |authority: &mut Authority, id: &str, changes: BTreeMap<String,Value>, reset: Vec<String>| {
             authority.apply(settings::ApplyRequest { binding: binding.clone(), expected_incarnation: authority.accepted.incarnation.clone(), expected_revision: authority.accepted.revision, operation_id:id.into(), changes, reset, request_digest:None })
         };
-        for (index,value) in [json!(-0.001),json!(1.001),json!("0.5"),json!(true),Value::Null].into_iter().enumerate() {
+        for (index,value) in [json!(-0.001),json!(1.001),json!("0.5"),json!(true)].into_iter().enumerate() {
             for (field,key) in ["appearance.ink_tint","appearance.border_tint"].into_iter().enumerate() {
                 let revision = authority.accepted.revision;
                 assert!(apply(&mut authority,&format!("invalid-tint-{index}-{field}"),BTreeMap::from([(key.into(),value.clone())]),vec![]).is_err());

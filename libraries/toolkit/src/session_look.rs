@@ -389,6 +389,8 @@ mod tests {
     #[test]
     fn every_axis_reaches_the_theme() {
         let a = Appearance {
+            ink_tint: 0.0,
+            border_tint: 0.0,
             scheme: "forest".into(),
             style: Some("pro".into()),
             mode: "light".into(),
