@@ -588,6 +588,7 @@ mod tests {
             let plain = crate::theme::ChromeTheme::from_read(
                 style,
                 theme.dictionary(),
+                &crate::theme::roles(&theme),
                 crate::layout::DecoFontFamily::SystemUi,
                 crate::layout::DecoFontWeight(700),
                 title.font_size as f32,
@@ -595,6 +596,7 @@ mod tests {
             let enlarged = crate::theme::ChromeTheme::from_read(
                 style,
                 theme.dictionary(),
+                &crate::theme::roles(&theme),
                 crate::layout::DecoFontFamily::SystemUi,
                 crate::layout::DecoFontWeight(700),
                 size,
