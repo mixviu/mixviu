@@ -444,9 +444,9 @@ mod tests {
     }
 
     #[test]
-    fn the_frozen_format_four_default_is_studio() {
+    fn the_retired_format_four_default_selects_mono() {
         let theme = theme(&Appearance::default()).expect("drawable");
-        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
     }
 

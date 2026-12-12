@@ -49,7 +49,7 @@ fn painted_history_and_hover_readout() {
             toolkit::install(
                 ctx,
                 &toolkit::Theme::for_context(design::DesignContext {
-                    scheme: design::Scheme::Studio,
+                    scheme: design::Scheme::Forest,
                     ..Default::default()
                 }),
             );
