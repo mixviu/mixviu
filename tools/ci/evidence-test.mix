@@ -1,0 +1,90 @@
+-- Pure manifest contracts and atomic JSON round trip; no Cargo, under 5 s.
+$e = require("evidence.mix")
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+fn refuses($call, $why)
+  $refused = false
+  try $call() catch $error $refused = true end
+  check($refused, $why)
+end
+$pins = {candidate: "commit", tree: "tree", tools: "tools-tree", toolchain: "rust", features: ["test-hooks"],
+  fixtures: {viud: "sha256"}, environment: {TEST_POOL_JOBS: "hash"}, worker: "worker",
+  recipe: [{name: "a", argv: ["true"]}, {name: "b", argv: ["false"]}], retry_budget: "absent", fixture_sources: "mock-sources"}
+$names = ["a", "b"]
+$twins = [{name: "same", kind: ["lib"]}, {name: "same", kind: ["bin"]}]
+check($e.binary_key("pkg", "same-0123456789abcdef", $twins) == "pkg/same@0123456789abcdef", "partial record lost stable target identity")
+check($e.binary_key("pkg", "same-abcdef0123456789", $twins) != $e.binary_key("pkg", "same-0123456789abcdef", $twins), "lib/bin evidence collided")
+$one = {id: "one", recovery: false}
+$two = {id: "two", recovery: true}
+$m = $e.fresh($pins, $names, $one)
+$pass = $e.entry("a", ["true"], {ok: true, exit_code: 0, duration_ms: 12}, "one", false)
+$fail = $e.entry("b", ["false"], {ok: false, exit_code: 1, duration_ms: 17}, "one", false)
+$m.steps = [$pass, $fail]
+$tmp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/evidence-test-XXXXXX"]))
+try
+  $path = $tmp .. "/manifest.json"
+  write_file($tmp .. "/ci.mix", "trusted entry")
+  mkdir($tmp .. "/ci")
+  write_file($tmp .. "/ci/helper.mix", "trusted helper")
+  $trusted = $e.tools_identity($tmp .. "/ci.mix")
+  write_file($tmp .. "/ci/helper.mix", "changed trusted helper")
+  check($trusted != $e.tools_identity($tmp .. "/ci.mix"), "executing trusted helper change was not pinned")
+  $odd_path = $tmp .. "/fixture with space\nand newline"
+  write_file($odd_path, "fixture")
+  $hashes = $e.file_identities([$odd_path, $tmp .. "/missing"])
+  check($hashes[$odd_path] == hash_sha256("fixture") and $hashes[$tmp .. "/missing"] == "absent", "batch fixture hash lost a path")
+  $e.save($path, $m)
+  check(deep_eq(json_parse(read_file($path)), $m), "manifest round trip")
+  check(trim(run_argv_must(["stat", "-c", "%a", $path])) == "600", "private manifest")
+  for $field in keys($pins)
+    $bad = $pins
+    $bad[$field] = "different"
+    refuses(fn() = $e.resume($m, $bad, $names, $two), "accepted mismatch: " .. $field)
+  end
+  $next = $e.resume($m, $pins, $names, $two)
+  refuses(fn() = $e.resume($next, $pins, $names, {id: "three"}), "second resume accepted")
+  $recovered = $e.entry("b", ["false"], {ok: true, exit_code: 0, duration_ms: 9}, "two", true)
+  $next.steps = $e.merge_entry($next.steps, $recovered)
+  check($e.check_manifest($next, $names, true), "merged manifest incomplete")
+  check(deep_eq(filter($next.steps, fn($s) = $s.name == "a")[0], $pass), "passed evidence changed")
+  check($next.steps[1].run == "two" and $next.steps[1].recovery and deep_eq($next.steps[1].previous, $fail), "recovery history lost")
+  $recovery = join($e.recovery_lines($next, "two"), "\n")
+  check(contains($recovery, "RECOVERY STEP b: rc 1 -> passed (rc 0)") and not contains($recovery, "RECOVERY STEP a:"), "recovery summary hid a previous failure or re-proved pass")
+  refuses(fn() = $e.merge_entry($next.steps, $pass), "passed entry re-proved")
+  $bad = $next
+  $bad.steps = [$pass]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "missing step accepted")
+  $bad.steps = [$pass, $pass, $recovered]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "duplicate step accepted")
+  $bad = $next
+  $bad.steps[0].command = ["different"]
+  refuses(fn() = $e.check_manifest($bad, $names, true), "wrong command accepted")
+  $e.save($path, $next)
+  $e.pool_plan($path, "a", ["pkg/lib", "pkg/target"])
+  $e.binary($path, "a", $e.entry("pkg/lib", ["bin"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
+  check(len(json_parse(read_file($path)).pools.a.entries) == 1, "incremental binary result missing")
+  $incomplete = json_parse(read_file($path))
+  refuses(fn() = $e.check_manifest($incomplete, $names, true), "incomplete pool accepted")
+  $incomplete.pools.a.entries = push($incomplete.pools.a.entries, $incomplete.pools.a.entries[0])
+  refuses(fn() = $e.check_manifest($incomplete, $names), "duplicate pool binary accepted")
+  $zero = $e.entry("zero", [], {ok: false, exit_code: 0, duration_ms: 1}, "one", false)
+  check($zero.rc != 0 and $zero.result == "failed", "failed process with leader rc0 passed")
+  $e.save($path, $m)
+  $e.locked($path, fn($input) = $e.resume($input, $pins, $names, $two))
+  refuses(fn() = $e.locked($path, fn($input) = $e.resume($input, $pins, $names, {id: "three"})), "original manifest reusable after claim")
+  $e.save($path, $e.fresh($pins, $names, $one))
+  $e.pool_plan($path, "a", ["pkg/first"], false)
+  $e.binary($path, "a", $e.entry("pkg/first", ["first"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false))
+  $grown = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached"], true)
+  check($grown.pools.a.selection_complete and $e.passed($grown.pools.a.entries, "pkg/first"), "partial inventory could not grow without losing proof")
+  refuses(fn() = $e.pool_plan($path, "a", ["pkg/first", "pkg/unreached", "pkg/extra"]), "complete inventory silently changed")
+  $pool_pins = $pins
+  $pool_pins.recipe = [{name: "pool", argv: ["mix", "tools/ci/test_pool.mix"]}]
+  $missing_pool = $e.fresh($pool_pins, ["pool"], $one)
+  $missing_pool.steps = [$e.entry("pool", ["mix", "tools/ci/test_pool.mix"], {ok: true, exit_code: 0, duration_ms: 1}, "one", false)]
+  refuses(fn() = $e.check_manifest($missing_pool, ["pool"], true), "missing binary inventory accepted")
+  print("evidence contracts: PASS")
+finally
+  remove_dir($tmp)
+end
