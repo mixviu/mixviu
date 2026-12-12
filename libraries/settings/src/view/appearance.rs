@@ -16,7 +16,11 @@ pub struct Appearance {
     /// one of the other two ([`crate::resolve::values::effective_mode`]).
     pub mode: String,
     pub scheme: String,
-    /// None is the scheme's own style.
+    /// The house form. Kept in the native look even with only one choice.
+    #[serde(default = "house_form")]
+    pub form: String,
+    /// Compiler token-bundle selection, derived from `form` for current looks.
+    /// Historical views retain the saved style for seal verification.
     pub style: Option<String>,
     pub accent: Accent,
     /// The derived scheme's seeds (§3.3 A3); None is `auto`.
@@ -128,7 +132,46 @@ impl View for Appearance {
     fn read(r: &Reader) -> Self {
         Self {
             mode: r.text("appearance.mode"),
+            scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
+            form: r.text("appearance.form"),
+            style: Some(r.text("appearance.form")),
+            accent: Accent::Auto,
+            window_bg: None,
+            container_bg: None,
+            text_tint: None,
+            control_tint: None,
+            contrast: r.text("appearance.contrast"),
+            roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
+            density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
+            frosted: Frosted {
+                thickness: 6,
+                opacity: 0.5,
+                panel: false,
+                applets: false,
+                system: false,
+                windows: false,
+            },
+            font_family: r.opt_text("appearance.font_family"),
+            font_weight: r
+                .opt_int("appearance.font_weight")
+                .and_then(|w| u16::try_from(w).ok()),
+            font_size: r.opt_number("appearance.font_size"),
+            mono_family: r.opt_text("appearance.mono_family"),
+            icon_stroke: r.opt_number("appearance.icon_stroke"),
+            accent_palette: None,
+            export_toolkits: r.bool("appearance.export_toolkits"),
+            export_desktop: r.bool("appearance.export_desktop"),
+            source: r.opt_text("appearance.source"),
+        }
+    }
+}
+
+impl Appearance {
+    pub(crate) fn historical(r: &Reader) -> Self {
+        Self {
+            mode: r.text("appearance.mode"),
             scheme: r.text("appearance.scheme"),
+            form: r.text("appearance.form"),
             style: r.opt_text("appearance.style"),
             accent: Accent::of(&r.text("appearance.accent")),
             window_bg: colour_or_auto(r, "appearance.window_bg"),
@@ -162,6 +205,10 @@ impl View for Appearance {
             source: r.opt_text("appearance.source"),
         }
     }
+}
+
+fn house_form() -> String {
+    design::form::Form::default().name().into()
 }
 
 /// The internal `state.*` keys (§2.17).

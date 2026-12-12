@@ -5,8 +5,8 @@
 //! Weight is a design token: each typography role names a weight, and the
 //! face installed for it is the static Inter instance of that weight
 //! ([`inter_face`]). Changing the design's weights (for example to the light
-//! profile, 300) changes the faces with no code change. egui cannot drive a
-//! variable font's axes, so every weight is its own static file.
+//! profile, 300) changes the faces with no code change. epaint 0.37 supports
+//! variable axes; using them is deferred to font pipeline slice 5.
 //!
 //! Families installed on the context:
 //!
@@ -34,7 +34,8 @@ pub const HEADING: &str = "heading";
 pub use theme::fonts::{CHROME_WEIGHT, INTER_WEIGHTS, inter_face, mono_face, weights};
 /// The font definitions for `theme`.
 pub fn definitions(theme: &Theme) -> FontDefinitions {
-    let (ui, display) = weights(theme);
+    let ui = theme::fonts::resolve(theme, theme::fonts::Role::Body, 1.0).weight;
+    let display = theme::fonts::resolve(theme, theme::fonts::Role::Heading, 1.0).weight;
     let mut fonts = FontDefinitions::default();
     let mut add = |(name, bytes): (&'static str, &'static [u8])| {
         fonts

@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$record = json_parse(read_stdin())
+append_file(env("PROVIDER_TEST_HOOK_LOG"), json_encode($record) .. "\n")
+if args()[0] == "deny" then exit(1) end

@@ -67,6 +67,7 @@ pub struct SceneView {
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
     measurement_nodes: Option<MeasurementNodes>,
+    length_style: Option<design::ResolvedStyle>,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -176,6 +177,7 @@ impl SceneView {
             natural_heights: BTreeMap::new(),
             measurement_hashes: BTreeMap::new(),
             measurement_nodes: None,
+            length_style: None,
             tree,
             bindings,
             model_bytes,
@@ -603,6 +605,11 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        let length_style = toolkit::chrome::Chrome::of(ui.ctx()).style;
+        if self.length_style.as_ref() != Some(&length_style) {
+            self.measurement_nodes = None;
+            self.length_style = Some(length_style);
+        }
         if self.app_key_focus()
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
             && !toolkit::menu::is_open(ui.ctx())
@@ -645,6 +652,13 @@ impl SceneView {
             .is_none_or(|(revision, ..)| *revision != self.revision)
         {
             let mut nodes: BTreeMap<String, Node> = self.tree.nodes.clone().into_iter().collect();
+            let lengths = crate::lengths::Lengths::new(&length_style);
+            for (id, node) in &mut nodes {
+                if let Err(error) = lengths.node(id, node) {
+                    self.focus_error = Some(error.message);
+                    return Vec::new();
+                }
+            }
             let mut alive = BTreeSet::new();
             prepare_measurements(
                 &mut nodes,
@@ -656,6 +670,12 @@ impl SceneView {
             let mut lists = self.lists.clone();
             for (list_id, list) in lists.iter_mut() {
                 for (item_id, nodes) in list.instances.iter_mut() {
+                    for (id, node) in nodes.iter_mut() {
+                        if let Err(error) = lengths.node(id, node) {
+                            self.focus_error = Some(error.message);
+                            return Vec::new();
+                        }
+                    }
                     prepare_measurements(
                         nodes,
                         &format!("{}/{list_id}/{item_id}", self.tree.name),
@@ -1280,12 +1300,12 @@ impl SceneView {
                     },
                     "split"=>self.split(ui,&key,node,nodes,route,depth,events),
                     "grid" => {
-                        let columns=(num(node,"columns").unwrap_or(2.0) as usize).clamp(1, 16);
+                        let columns=grid_columns(node,bounded_layout(ui.available_width(),1e6));
                         let gap=num(node,"column_gap").unwrap_or(12.0);
                         let width=((bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32)/columns as f32).max(num(node,"min_column_width").unwrap_or(0.0));
                         let active:Vec<_>=children(node).collect();
                         let mut widths=vec![width;columns];
-                        if node.ports.get("content_columns")==Some(&Value::Bool(true)){widths.fill(0.);for (i,c) in active.iter().enumerate(){if let Some(child)=nodes.get(*c){widths[i%columns]=widths[i%columns].max(intrinsic_text_width(ui,child,nodes,&self.tree.model,&mut self.numbers,false,0));}}let total=widths.iter().sum::<f32>();let floor=num(node,"min_column_width").unwrap_or(0.);let budget=(bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32).max(floor*columns as f32);for w in &mut widths{*w=if total>0.{floor+(budget-floor*columns as f32)*(*w)/total}else{budget/columns as f32};}}
+                        if text(node,"columns")!="auto" && node.ports.get("content_columns")==Some(&Value::Bool(true)){widths.fill(0.);for (i,c) in active.iter().enumerate(){if let Some(child)=nodes.get(*c){widths[i%columns]=widths[i%columns].max(intrinsic_text_width(ui,child,nodes,&self.tree.model,&mut self.numbers,false,0));}}let total=widths.iter().sum::<f32>();let floor=num(node,"min_column_width").unwrap_or(0.);let budget=(bounded_layout(ui.available_width(),1e6)-gap*(columns-1) as f32).max(floor*columns as f32);for w in &mut widths{*w=if total>0.{floor+(budget-floor*columns as f32)*(*w)/total}else{budget/columns as f32};}}
                         let origin=ui.available_rect_before_wrap().min;
                         let mut top=origin.y;
                         for group in active.chunks(columns) {
@@ -1336,7 +1356,7 @@ impl SceneView {
                     }
                     "text" => {
 
-                        let colour=color(text(node,"color")).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
+                        let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                             let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
@@ -1473,11 +1493,11 @@ impl SceneView {
                             .corner_radius(num(node, "radius").unwrap_or(0.0));
                         let mut response = padded_frame(frame, ui, node, |ui| {
                                 if let Some(width)=frame_width {
-                                    let inner=(width-node_padding(node,"padding_left")-node_padding(node,"padding_right")).max(0.);
+                                    let inner=(width-scene_padding(node,"padding_left")-scene_padding(node,"padding_right")).max(0.);
                                     ui.set_min_width(inner);
                                 }
                                 if let Some(width)=bound_width {
-                                    let inner=(width-node_padding(node,"padding_left")-node_padding(node,"padding_right")).max(0.);
+                                    let inner=(width-scene_padding(node,"padding_left")-scene_padding(node,"padding_right")).max(0.);
                                     ui.set_max_width(inner);
 
                                 }
@@ -1739,7 +1759,7 @@ impl SceneView {
                                     // Remove real layout growth introduced by the assigned last childs justify.
                                     let content=(content-last_layout_growth).max(0.);
                                     if let Some(cache)=last_key {let measured=(bounded_layout(content,1e6),last_natural);if previous_last.is_none_or(|p|(p.0-measured.0).abs()>0.01 || (p.1-measured.1).abs()>0.01){measure_put(ui,cache,measured);ui.ctx().request_discard("last child natural height");}}
-                                    self.natural_heights.insert(id.into(),content+node_padding(node,"padding_top")+node_padding(node,"padding_bottom"));
+                                    self.natural_heights.insert(id.into(),content+scene_padding(node,"padding_top")+scene_padding(node,"padding_bottom"));
                                     ui.spacing_mut().item_spacing.y=old_gap;
                                     if centre {
                                         let changed=ui.ctx().data_mut(|d| {
@@ -1764,6 +1784,10 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            if hit.hovered() && !ui.input(|i| i.pointer.any_down())
+                                && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
+                                ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));
+                            }
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
                             let pointer_press = on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
                             if pointer_press
@@ -2534,7 +2558,6 @@ impl SceneView {
             let requested = placement["size"]
                 .as_f64()
                 .map(|v| v as f32)
-                .or_else(|| design_length(&placement["size"], Some(ui.ctx())))
                 .unwrap_or_else(|| {
                     placement["fraction"].as_f64().unwrap_or(0.2) as f32 * dimension
                 });
@@ -2595,7 +2618,7 @@ impl SceneView {
                 }
                 "bottom" => {
                     rect.min.y = rect.max.y - size;
-                    if placement["size"] == "design.status_height" {
+                    if placement["__status_height"] == true {
                         use egui::emath::GuiRounding;
                         rect = rect.round_ui();
                     }
@@ -2627,7 +2650,7 @@ impl SceneView {
                 self.child_rect(ui, child, rect, nodes, route, depth, events);
             }
 
-            if edge == "bottom" && placement["size"] == "design.status_height" {
+            if edge == "bottom" && placement["__status_height"] == true {
                 // The native panel rounds its frame and integer margins after
                 // applying live scale. Reserve its painted bounds, rather than
                 // leaving a fractional strip between it and the document.
@@ -2730,6 +2753,11 @@ fn validate_controls(
     tree: &ResolvedScene,
     families: Option<&BTreeSet<String>>,
 ) -> Result<(), String> {
+    let mut resolved = tree.clone();
+    crate::lengths::defaults()
+        .scene(&mut resolved)
+        .map_err(|e| e.message)?;
+    let tree = &resolved;
     if let Some(families) = families {
         for node in tree.nodes.values() {
             let weight = num(node, "weight").unwrap_or(
@@ -2902,7 +2930,7 @@ fn validate_controls(
                             if key == "size" && v == "content" && matches!(edge, "top" | "bottom") {
                                 continue;
                             }
-                            if key == "size" && design_length(v, None).is_some() {
+                            if key == "size" && crate::lengths::defaults().token(v).is_some() {
                                 continue;
                             }
                             if v.as_f64().is_none_or(|n| {
@@ -3011,47 +3039,6 @@ fn validate_controls(
     Ok(())
 }
 
-fn design_length(value: &Value, ctx: Option<&egui::Context>) -> Option<f32> {
-    match value.as_str()? {
-        "design.mark_slot" => Some(ctx.map_or(44.0, |ctx| {
-            let c = toolkit::chrome::Chrome::of(ctx);
-            c.metrics.mark + c.metrics.mark_gap + c.metrics.title_bar_margin
-        })),
-        "design.title_bar_height" => {
-            use egui::emath::GuiRounding;
-            Some(ctx.map_or(38.0, |ctx| {
-                crate::window_frame::Metrics::of(ctx).height.round_ui()
-            }))
-        }
-        "design.status_height" => Some(ctx.map_or(30.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.status
-        })),
-        "design.dock_margin" => Some(ctx.map_or(2.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.dock_margin
-        })),
-        "design.collapsed_dock" => Some(ctx.map_or(42.0, |ctx| {
-            let chrome = toolkit::chrome::Chrome::of(ctx);
-            chrome.style.icon_button as f32 + 2.0 * chrome.metrics.dock_margin
-        })),
-        "design.options_height" => Some(ctx.map_or(42.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.options
-        })),
-        "design.tools_width" => Some(ctx.map_or(50.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.tool
-        })),
-        "design.tool_margin" => Some(ctx.map_or(8.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).metrics.bars.tool_margin
-        })),
-        "design.bar_inset" => Some(ctx.map_or(8.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).style.bars_bar_inset as f32
-        })),
-        "design.bar_padding_y" => Some(ctx.map_or(6.0, |ctx| {
-            toolkit::chrome::Chrome::of(ctx).style.bar_padding_y as f32
-        })),
-        _ => None,
-    }
-}
-
 fn band_groups(
     node: &Node,
     caption_width: f32,
@@ -3071,7 +3058,7 @@ fn band_groups(
     }
     children.into_iter().map(|child|{
         let group=groups.get(child).ok_or("band child missing group")?;
-        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else if let Some(length)=design_length(&group[name],ctx){Ok(length)}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
+        let length=|name:&str|if group[name]=="window.captions"{Ok(caption_width)}else if group[name]=="content"{Ok(content_width(child,false))}else if group[name]=="content.minimum"{Ok(content_width(child,true))}else{group[name].as_f64().filter(|n|n.is_finite()&&*n>=0.0&&(*n as f32).is_finite()).map(|n|n as f32).ok_or_else(||format!("band {name} must be a finite nonnegative length, content, or window.captions metric"))};
         let chrome=ctx.map(toolkit::chrome::Chrome::of);
         let align=match group["align"].as_str(){Some("window.captions")=>caption_side,Some("window.menu")=>chrome.as_ref().map_or(Alignment::Left,|c|c.menu_side.alignment()),Some("window.actions")=>chrome.as_ref().map_or(Alignment::Right,|c|c.band.actions.alignment()),Some("window.title")=>chrome.as_ref().map_or(Alignment::Center,|c|c.band.title.alignment(c.band.style.title_alignment())),Some("left")=>Alignment::Left,Some("center")=>Alignment::Center,Some("right")=>Alignment::Right,_=>return Err("band alignment must be left, center, right or a native window alignment".into())};
         let integer=|name:&str|group[name].as_f64().filter(|n|n.is_finite()&&n.fract()==0.0&&(0.0..=255.0).contains(n)).map(|n|n as u8).ok_or_else(||format!("band {name} must be an integer 0..255"));
@@ -3315,7 +3302,7 @@ fn column_inner_height(node: &Node, assigned: Option<f32>) -> Option<f32> {
     num(node, "height")
         .or_else(|| {
             assigned.map(|h| {
-                (h - node_padding(node, "padding_top") - node_padding(node, "padding_bottom"))
+                (h - scene_padding(node, "padding_top") - scene_padding(node, "padding_bottom"))
                     .max(0.)
             })
         })
@@ -3358,6 +3345,9 @@ fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, v
         cache.values.insert(key, value);
     });
 }
+
+#[cfg(test)]
+mod length_tests;
 
 #[cfg(test)]
 mod measurement_cache_tests {
@@ -3586,6 +3576,18 @@ fn finite_available_height(ui: &egui::Ui) -> f32 {
     }
 }
 
+fn grid_columns(node: &Node, available_width: f32) -> usize {
+    if text(node, "columns") == "auto" {
+        let gap = num(node, "column_gap").unwrap_or(12.0);
+        // CSS floors an auto-repeat track to one logical pixel when counting
+        // repetitions, so a zero minimum cannot divide by zero.
+        let minimum = num(node, "min_column_width").unwrap_or(0.0).max(1.0);
+        ((available_width + gap) / (minimum + gap)).floor().max(1.0) as usize
+    } else {
+        (num(node, "columns").unwrap_or(2.0) as usize).clamp(1, 16)
+    }
+}
+
 fn horizontal_spacing(ui: &egui::Ui, node: &Node) -> f32 {
     if node.ports.get("native_spacing") == Some(&Value::Bool(true))
         || text(node, "packing") == "toolbar"
@@ -3733,7 +3735,9 @@ fn intrinsic_text_width(
         widths.iter().sum::<f32>()
             + horizontal_spacing(ui, node) * widths.len().saturating_sub(1) as f32
     } else if node.family == "grid" {
-        let columns = (num(node, "columns").unwrap_or(2.) as usize).clamp(1, 16);
+        // An auto grid can narrow to one track. Its current track count is
+        // chosen only when it has the parent's actual available width.
+        let columns = grid_columns(node, 0.0);
         let mut maxima = vec![num(node, "min_column_width").unwrap_or(0.); columns];
         for (i, w) in widths.iter().enumerate() {
             maxima[i % columns] = maxima[i % columns].max(*w);
@@ -3747,14 +3751,23 @@ fn intrinsic_text_width(
     } else {
         widths.into_iter().fold(0.0_f32, f32::max)
     };
-    (content + node_padding(node, "padding_left") + node_padding(node, "padding_right"))
+    (content + scene_padding(node, "padding_left") + scene_padding(node, "padding_right"))
         .max(num(node, "min_width").unwrap_or(0.))
         .min(num(node, "max_width").unwrap_or(1e6))
 }
 
-fn node_padding(node: &Node, side: &str) -> f32 {
-    num(node, side)
-        .or(num(node, "padding"))
+/// Resolve a scene inset for layout, measurement and paint in both renderers.
+/// A side overrides its axis, which overrides the all-sides padding.
+/// Length tokens must already be resolved by `Lengths` before layout.
+pub fn scene_padding(node: &Node, side: &str) -> f32 {
+    let axis = match side {
+        "padding_left" | "padding_right" => "padding_x",
+        "padding_top" | "padding_bottom" => "padding_y",
+        _ => return 0.0,
+    };
+    [side, axis, "padding"]
+        .into_iter()
+        .find_map(|port| num(node, port))
         .unwrap_or(0.0)
         .clamp(0.0, 1024.0)
 }
@@ -3773,7 +3786,7 @@ fn padded_frame<R>(
         "padding_top",
         "padding_bottom",
     ]
-    .map(|side| node_padding(node, side));
+    .map(|side| scene_padding(node, side));
     // Preserve native frame layout and IDs for the existing integral range.
     if [left, right, top, bottom]
         .iter()
@@ -3792,13 +3805,13 @@ fn padded_frame<R>(
         let outer = ui.available_rect_before_wrap();
         let start = outer.min
             + egui::vec2(
-                node_padding(node, "padding_left"),
-                node_padding(node, "padding_top"),
+                scene_padding(node, "padding_left"),
+                scene_padding(node, "padding_top"),
             );
         let end = outer.max
             - egui::vec2(
-                node_padding(node, "padding_right"),
-                node_padding(node, "padding_bottom"),
+                scene_padding(node, "padding_right"),
+                scene_padding(node, "padding_bottom"),
             );
         let inner = egui::Rect::from_min_max(start, end.max(start));
         let result = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), contents);
@@ -3806,8 +3819,8 @@ fn padded_frame<R>(
             outer.min,
             result.response.rect.max
                 + egui::vec2(
-                    node_padding(node, "padding_right"),
-                    node_padding(node, "padding_bottom"),
+                    scene_padding(node, "padding_right"),
+                    scene_padding(node, "padding_bottom"),
                 ),
         );
         ui.allocate_rect(used, egui::Sense::hover());
@@ -4272,6 +4285,32 @@ mod round7_tests {
                 assert_eq!(child.left() - root.left(), padding, "{family}");
             }
         }
+    }
+
+    #[test]
+    fn axis_padding_is_shared_by_intrinsic_width_and_assigned_height() {
+        let source = "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",padding:2,padding_x:10,padding_y:4,padding_left:0,padding_bottom:1,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\"}\n```\n";
+        let view = SceneView::new(source).unwrap();
+        let nodes: BTreeMap<_, _> = view.tree.nodes.clone().into_iter().collect();
+        let node = &nodes["root"];
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(column_inner_height(node, Some(60.)), Some(55.));
+            let mut numbers = Default::default();
+            let width =
+                intrinsic_text_width(ui, node, &nodes, &view.tree.model, &mut numbers, false, 0);
+            let child = intrinsic_text_width(
+                ui,
+                &nodes["child"],
+                &nodes,
+                &view.tree.model,
+                &mut numbers,
+                false,
+                0,
+            );
+            assert_eq!(width, child + 10.);
+        })
+        .drop_without_applying_deltas();
     }
 }
 

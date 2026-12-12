@@ -17,8 +17,11 @@ use serde::{Deserialize, Serialize};
 /// Entries are checked longest-prefix-first.
 ///
 /// ```text
-/// map: { "/home/user/project": "mixos" }
+/// map: { "/home/user/project": "project" }
 /// ```
+///
+/// The default names only the public checkout. Private workspaces belong in
+/// the user's domains.conf.mix, whose `map` replaces this one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DomainsSettings {
@@ -27,14 +30,7 @@ pub struct DomainsSettings {
 
 impl Default for DomainsSettings {
     fn default() -> Self {
-        let map = BTreeMap::from([
-            ("~/Projects/mixos".into(), "mixos".into()),
-            ("~/Projects/mixviu".into(), "mixviu".into()),
-            ("~/.viu".into(), "viu".into()),
-            ("~/.mix".into(), "mix".into()),
-            ("~/.ns".into(), "ns".into()),
-            ("~/.mc".into(), "mc".into()),
-        ]);
+        let map = BTreeMap::from([("~/Projects/mixviu".into(), "mixviu".into())]);
         Self { map }
     }
 }

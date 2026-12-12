@@ -36,7 +36,6 @@ entries: [
   {"path": "tools/bench/headless_test.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#tools-bench-headless_test-mix"},
   {"path": "tools/ci/lint_ratchet_test.mix", "reason": "Edits a tracked file; run outside the gate.", "todo": "maintainer:TODO-ci-unrun-tests.md#tools-ci-lint_ratchet_test-mix"},
   {"path": "apps/dopus/viewer/core-test.mix", "reason": "Added by #486 without a CI selector; nightly 2026-12-06 debt, register separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#apps-dopus-viewer-core-test-mix"},
-  {"path": "engines/viud/tests/desk_pair_test.mix", "reason": "Added by #494 without a CI selector; nightly 2026-12-06 debt, register separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#engines-viud-tests-desk_pair_test-mix"},
   {"path": "tests/promotion/native_repro.mix", "reason": "Added by #405 without a CI selector; nightly 2026-12-06 debt, register separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#tests-promotion-native_repro-mix"},
   {"path": "tests/promotion/nested.mix", "reason": "Added by #405 without a CI selector; nightly 2026-12-06 debt, register separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#tests-promotion-nested-mix"},
   {"path": "tools/scene_bundle_test.mix", "reason": "Added by #498 without a CI selector; nightly 2026-12-06 debt, register separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#tools-scene_bundle_test-mix"},

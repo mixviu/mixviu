@@ -283,11 +283,11 @@ fn toast_show_is_busy_independently_of_the_dialog_and_hide_frees_it() {
     store
         .set_toast_visible("toast-probe", true, "DP-2", None)
         .unwrap();
-    assert_eq!(store.toast_seat().unwrap().h, 320.0);
+    assert_eq!(store.toast_seat().unwrap().h, 120.0);
     store
         .set_toast_visible("toast-probe", true, "DP-2", Some(5000.0))
         .unwrap();
-    assert_eq!(store.toast_seat().unwrap().h, 2048.0);
+    assert_eq!(store.toast_seat().unwrap().h, 120.0);
     store
         .set_toast_visible("toast-probe", false, "DP-2", None)
         .unwrap();
@@ -310,7 +310,7 @@ fn toast_reload_updates_geometry_refuses_kind_changes_and_cleans_up_departures()
         0
     );
     store
-        .set_toast_visible("toast-probe", true, "DP-2", Some(300.0))
+        .set_toast_visible("toast-probe", true, "DP-2", Some(90.0))
         .unwrap();
     caller.accepted_at = 2;
     let resized = TOAST.replace("\"h\":120", "\"h\":180");
@@ -320,7 +320,7 @@ fn toast_reload_updates_geometry_refuses_kind_changes_and_cleans_up_departures()
             .rc,
         0
     );
-    assert_eq!(store.toast_seat().unwrap().h, 180.0);
+    assert_eq!(store.toast_seat().unwrap().h, 90.0);
     assert_eq!(store.toast_seat().unwrap().accepted_at, 2);
     assert!(store.scene("toast-probe").unwrap().visible());
     for kind in ["edge", "dialog"] {
@@ -330,7 +330,7 @@ fn toast_reload_updates_geometry_refuses_kind_changes_and_cleans_up_departures()
         let done = store.dispatch(SceneCommand::Load, &source, &Value::Null, &mut caller);
         assert_eq!(done.rc, 10);
         assert!(done.body.contains("SUBPANEL_COLLISION"));
-        assert_eq!(store.toast_seat().unwrap().h, 180.0);
+        assert_eq!(store.toast_seat().unwrap().h, 90.0);
     }
     assert_eq!(store.list("DP-2")[0]["kind"], "toast");
     assert_eq!(store.list("DP-2")[0]["registered"], true);

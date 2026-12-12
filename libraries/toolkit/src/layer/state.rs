@@ -129,7 +129,20 @@ struct State<P> {
     fractional: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     cursor_shapes: Option<CursorShapeManager>,
-    /// The pointer and the seat it belongs to.
+    /// The callback's seat context; other seats retain their own devices/state.
+    input: SeatInput,
+    active_seat: Option<wl_seat::WlSeat>,
+    parked_inputs: Vec<(wl_seat::WlSeat, SeatInput)>,
+    program: P,
+    options: LayerOptions,
+    repaint: Sender<Repaint>,
+    handle: LoopHandle<'static, State<P>>,
+    next_id: u64,
+    exit: bool,
+}
+
+// Input devices, focus, holds and repeat timers belong to one Wayland seat.
+struct SeatInput {
     pointer: Option<(wl_pointer::WlPointer, wl_seat::WlSeat)>,
     shape_device: Option<WpCursorShapeDeviceV1>,
     /// The surface the pointer is over, and the serial of its enter.
@@ -154,12 +167,27 @@ struct State<P> {
     /// The surface the held buttons were pressed on: their releases go
     /// there, even after the pointer left it.
     button_target: Option<ObjectId>,
-    program: P,
-    options: LayerOptions,
-    repaint: Sender<Repaint>,
-    handle: LoopHandle<'static, State<P>>,
-    next_id: u64,
-    exit: bool,
+}
+
+impl Default for SeatInput {
+    fn default() -> Self {
+        Self {
+            pointer: None,
+            shape_device: None,
+            pointer_over: None,
+            cursor: egui::CursorIcon::Default,
+            keyboard: None,
+            keyboard_focus: None,
+            modifiers: Modifiers::default(),
+            held: Vec::new(),
+            repeat_info: Some(REPEAT),
+            repeating: None,
+            keymap: None,
+            buttons: Vec::new(),
+            last_pos: egui::Pos2::ZERO,
+            button_target: None,
+        }
+    }
 }
 
 pub(super) fn run<P: LayerProgram + 'static>(
@@ -209,20 +237,9 @@ pub(super) fn run<P: LayerProgram + 'static>(
         fractional: globals.bind(&qh, 1..=1, GlobalData).ok(),
         viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
         cursor_shapes: CursorShapeManager::bind(&globals, &qh).ok(),
-        pointer: None,
-        shape_device: None,
-        pointer_over: None,
-        cursor: egui::CursorIcon::Default,
-        keyboard: None,
-        keyboard_focus: None,
-        modifiers: Modifiers::default(),
-        held: Vec::new(),
-        repeat_info: Some(REPEAT),
-        repeating: None,
-        keymap: None,
-        buttons: Vec::new(),
-        last_pos: egui::Pos2::ZERO,
-        button_target: None,
+        input: SeatInput::default(),
+        active_seat: None,
+        parked_inputs: Vec::new(),
         program,
         options,
         repaint,
@@ -444,31 +461,43 @@ impl<P: LayerProgram + 'static> State<P> {
             .filter(|s| gone(s))
             .map(|s| s.layer.wl_surface().id())
             .collect();
-        // A surface that goes takes its keyboard focus, key repeat and
-        // pointer state with it: no leave event need follow.
-        if self
-            .keyboard_focus
-            .as_ref()
-            .is_some_and(|f| removed.contains(f))
-        {
-            self.keyboard_focus = None;
-            self.held.clear();
-            self.stop_repeat();
-        }
-        if self
-            .pointer_over
-            .as_ref()
-            .is_some_and(|(o, _)| removed.contains(o))
-        {
-            self.pointer_over = None;
-        }
-        if self
-            .button_target
-            .as_ref()
-            .is_some_and(|t| removed.contains(t))
-        {
-            self.button_target = None;
-            self.buttons.clear();
+        let seats: Vec<_> = self
+            .active_seat
+            .iter()
+            .cloned()
+            .chain(self.parked_inputs.iter().map(|(seat, _)| seat.clone()))
+            .collect();
+        for seat in seats {
+            self.select_seat(&seat);
+            // A surface that goes takes its keyboard focus, key repeat and
+            // pointer state with it: no leave event need follow.
+            if self
+                .input
+                .keyboard_focus
+                .as_ref()
+                .is_some_and(|f| removed.contains(f))
+            {
+                self.input.keyboard_focus = None;
+                self.input.held.clear();
+                self.stop_repeat();
+            }
+            if self
+                .input
+                .pointer_over
+                .as_ref()
+                .is_some_and(|(o, _)| removed.contains(o))
+            {
+                self.input.pointer_over = None;
+            }
+            if self
+                .input
+                .button_target
+                .as_ref()
+                .is_some_and(|t| removed.contains(t))
+            {
+                self.input.button_target = None;
+                self.input.buttons.clear();
+            }
         }
         let handle = self.handle.clone();
         let program = &mut self.program;
@@ -541,7 +570,7 @@ impl<P: LayerProgram + 'static> State<P> {
         let at = kinetic::deadline(s.repaint_at, s.kinetic.deadline());
         let armed = s.timer.arm(&handle, at, move |state: &mut Self| {
             let now = Instant::now();
-            let modifiers = input::modifiers(&state.modifiers);
+            let modifiers = input::modifiers(&state.input.modifiers);
             let allowed = state.surfaces.iter().find(|s| s.id == id).is_some_and(|s| {
                 state
                     .program
@@ -736,18 +765,21 @@ impl<P: LayerProgram + 'static> State<P> {
             }
         }
         let over = self
+            .input
             .pointer_over
             .as_ref()
             .is_some_and(|(over, _)| *over == wl.id());
-        if over && cursor != self.cursor {
-            self.cursor = cursor;
+        if over && cursor != self.input.cursor {
+            self.input.cursor = cursor;
             self.set_cursor();
         }
     }
 
     fn set_cursor(&self) {
-        if let (Some(device), Some((_, serial))) = (&self.shape_device, &self.pointer_over) {
-            device.set_shape(*serial, input::shape(self.cursor));
+        if let (Some(device), Some((_, serial))) =
+            (&self.input.shape_device, &self.input.pointer_over)
+        {
+            device.set_shape(*serial, input::shape(self.input.cursor));
         }
     }
 
@@ -779,10 +811,10 @@ impl<P: LayerProgram + 'static> State<P> {
         // Accepted policy: keys also drop live drag samples. A key in the
         // release frame therefore suppresses that gesture's pending fling.
         self.cancel_kinetic();
-        let Some(focus) = self.keyboard_focus.clone() else {
+        let Some(focus) = self.input.keyboard_focus.clone() else {
             return;
         };
-        let modifiers = input::modifiers(&self.modifiers);
+        let modifiers = input::modifiers(&self.input.modifiers);
         let text = event.utf8.as_deref();
         let code = event.raw_code;
         // A key sends the logical key its press resolved to, for its repeats
@@ -790,16 +822,20 @@ impl<P: LayerProgram + 'static> State<P> {
         // may have changed since the press.
         let logical = if pressed && !repeat {
             let key = input::key(event.keysym.raw(), text);
-            self.held.retain(|(c, _)| *c != code);
+            self.input.held.retain(|(c, _)| *c != code);
             if let Some(key) = key {
-                self.held.push((code, key));
+                self.input.held.push((code, key));
             }
             key
         } else if pressed {
-            self.held.iter().find(|(c, _)| *c == code).map(|(_, k)| *k)
+            self.input
+                .held
+                .iter()
+                .find(|(c, _)| *c == code)
+                .map(|(_, k)| *k)
         } else {
-            let at = self.held.iter().position(|(c, _)| *c == code);
-            at.map(|at| self.held.remove(at).1)
+            let at = self.input.held.iter().position(|(c, _)| *c == code);
+            at.map(|at| self.input.held.remove(at).1)
         };
         if let Some(key) = logical {
             self.push_to(
@@ -813,7 +849,7 @@ impl<P: LayerProgram + 'static> State<P> {
                 },
             );
         }
-        if pressed && let Some(text) = input::typed(text, &self.modifiers) {
+        if pressed && let Some(text) = input::typed(text, &self.input.modifiers) {
             self.push_to(&focus, egui::Event::Text(text));
         }
     }
@@ -1499,8 +1535,8 @@ impl<P: LayerProgram + 'static> SeatHandler for State<P> {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
-        // Only the seat that owns a device takes it away; another seat that
-        // has one then takes over.
+        self.select_seat(&seat);
+        // Only the seat that owns a device takes it away.
         if capability == Capability::Pointer {
             self.drop_pointer(&seat);
         }
@@ -1511,40 +1547,105 @@ impl<P: LayerProgram + 'static> SeatHandler for State<P> {
     }
 
     fn remove_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.select_seat(&seat);
         self.drop_pointer(&seat);
         self.drop_keyboard(&seat);
+        self.input = SeatInput::default();
+        self.active_seat = None;
+        self.parked_inputs.retain(|(owner, _)| owner != &seat);
         self.adopt_devices(qh, &seat);
     }
 }
 
 impl<P: LayerProgram + 'static> State<P> {
+    fn select_seat(&mut self, seat: &wl_seat::WlSeat) {
+        if self.active_seat.as_ref() == Some(seat) {
+            return;
+        }
+        let mut incoming = self
+            .parked_inputs
+            .iter()
+            .position(|(owner, _)| owner == seat)
+            .map(|index| self.parked_inputs.swap_remove(index).1)
+            .unwrap_or_default();
+        std::mem::swap(&mut self.input, &mut incoming);
+        if let Some(previous) = self.active_seat.replace(seat.clone()) {
+            self.parked_inputs.push((previous, incoming));
+        }
+    }
+
+    fn select_pointer(&mut self, pointer: &wl_pointer::WlPointer) -> bool {
+        let seat = std::iter::once(&self.input)
+            .chain(self.parked_inputs.iter().map(|(_, input)| input))
+            .find_map(|input| {
+                input
+                    .pointer
+                    .as_ref()
+                    .filter(|(device, _)| device == pointer)
+                    .map(|(_, seat)| seat.clone())
+            });
+        if let Some(seat) = seat {
+            self.select_seat(&seat);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn select_keyboard(&mut self, keyboard: &wl_keyboard::WlKeyboard) -> bool {
+        let seat = std::iter::once(&self.input)
+            .chain(self.parked_inputs.iter().map(|(_, input)| input))
+            .find_map(|input| {
+                input
+                    .keyboard
+                    .as_ref()
+                    .filter(|(device, _)| device == keyboard)
+                    .map(|(_, seat)| seat.clone())
+            });
+        if let Some(seat) = seat {
+            self.select_seat(&seat);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn keyboard_focused(&self, surface: &ObjectId) -> bool {
+        std::iter::once(&self.input)
+            .chain(self.parked_inputs.iter().map(|(_, input)| input))
+            .any(|input| input.keyboard_focus.as_ref() == Some(surface))
+    }
+
     fn attach_pointer(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
-        if self.pointer.is_some() {
+        self.select_seat(seat);
+        if self.input.pointer.is_some() {
             return;
         }
         if let Ok(pointer) = self.seat.get_pointer(qh, seat) {
             if let Some(shapes) = &self.cursor_shapes {
-                self.shape_device = Some(shapes.get_shape_device(&pointer, qh));
+                self.input.shape_device = Some(shapes.get_shape_device(&pointer, qh));
             }
-            self.pointer = Some((pointer, seat.clone()));
+            self.input.pointer = Some((pointer, seat.clone()));
         }
     }
 
     fn attach_keyboard(&mut self, qh: &QueueHandle<Self>, seat: &wl_seat::WlSeat) {
-        if self.keyboard.is_some() || self.options.keyboard == super::KeyboardInteractivity::None {
+        self.select_seat(seat);
+        if self.input.keyboard.is_some()
+            || self.options.keyboard == super::KeyboardInteractivity::None
+        {
             return;
         }
         // Repeat is ours (one loop timer), not sctk's: it ends with the
         // key, the focus or the keyboard, whichever goes first.
-        self.keyboard = self
+        self.input.keyboard = self
             .seat
             .get_keyboard::<Self, Self>(qh, seat, None)
             .ok()
             .map(|keyboard| (keyboard, seat.clone()));
     }
 
-    /// Any remaining seat with a pointer or keyboard supplies the one that
-    /// is missing (the capability callbacks fire only on change).
+    /// Bind every remaining seat's devices; existing bindings are retained.
     fn adopt_devices(&mut self, qh: &QueueHandle<Self>, gone: &wl_seat::WlSeat) {
         for seat in self.seat.seats() {
             if &seat == gone {
@@ -1566,6 +1667,7 @@ impl<P: LayerProgram + 'static> State<P> {
     /// where it last was (egui keeps them down through `PointerGone`).
     fn drop_pointer(&mut self, seat: &wl_seat::WlSeat) {
         if !self
+            .input
             .pointer
             .as_ref()
             .is_some_and(|(_, owner)| owner == seat)
@@ -1573,24 +1675,24 @@ impl<P: LayerProgram + 'static> State<P> {
             return;
         }
         self.cancel_kinetic();
-        if let Some(device) = self.shape_device.take() {
+        if let Some(device) = self.input.shape_device.take() {
             device.destroy();
         }
-        if let Some((pointer, _)) = self.pointer.take() {
+        if let Some((pointer, _)) = self.input.pointer.take() {
             pointer.release();
         }
-        let held = std::mem::take(&mut self.buttons);
-        let over = self.pointer_over.take().map(|(o, _)| o);
+        let held = std::mem::take(&mut self.input.buttons);
+        let over = self.input.pointer_over.take().map(|(o, _)| o);
         // Releases go where the buttons were pressed, even if the pointer
         // has left that surface since.
-        let released_on = self.button_target.take().or_else(|| over.clone());
+        let released_on = self.input.button_target.take().or_else(|| over.clone());
         if let Some(target) = released_on.clone() {
-            let modifiers = input::modifiers(&self.modifiers);
+            let modifiers = input::modifiers(&self.input.modifiers);
             for button in held {
                 self.push_to(
                     &target,
                     egui::Event::PointerButton {
-                        pos: self.last_pos,
+                        pos: self.input.last_pos,
                         button,
                         pressed: false,
                         modifiers,
@@ -1618,6 +1720,7 @@ impl<P: LayerProgram + 'static> State<P> {
     /// repeat.
     fn drop_keyboard(&mut self, seat: &wl_seat::WlSeat) {
         if !self
+            .input
             .keyboard
             .as_ref()
             .is_some_and(|(_, owner)| owner == seat)
@@ -1625,16 +1728,17 @@ impl<P: LayerProgram + 'static> State<P> {
             return;
         }
         self.stop_repeat();
-        self.keymap = None;
-        if let Some((keyboard, _)) = self.keyboard.take() {
+        self.input.keymap = None;
+        if let Some((keyboard, _)) = self.input.keyboard.take() {
             keyboard.release();
         }
-        self.held.clear();
-        self.modifiers = Modifiers::default();
-        if let Some(focus) = self.keyboard_focus.take() {
-            self.push_to(&focus, egui::Event::WindowFocused(false));
+        self.input.held.clear();
+        self.input.modifiers = Modifiers::default();
+        if let Some(focus) = self.input.keyboard_focus.take() {
+            let focused = self.keyboard_focused(&focus);
+            self.push_to(&focus, egui::Event::WindowFocused(focused));
             if let Some(s) = self.by_wl(&focus) {
-                s.focused = false;
+                s.focused = focused;
             }
         }
     }
@@ -1651,6 +1755,7 @@ impl<P: LayerProgram + 'static> State<P> {
         // XKB's. With no keymap yet (a compositor out of protocol order)
         // keys repeat, unlike sctk's default: deliberate, as before.
         if self
+            .input
             .keymap
             .as_ref()
             .is_some_and(|k| !k.key_repeats(KeyCode::new(event.raw_code + 8)))
@@ -1658,7 +1763,7 @@ impl<P: LayerProgram + 'static> State<P> {
             return;
         }
         self.stop_repeat();
-        let Some((delay, interval)) = self.repeat_info else {
+        let Some((delay, interval)) = self.input.repeat_info else {
             return;
         };
         let code = event.raw_code;
@@ -1669,10 +1774,19 @@ impl<P: LayerProgram + 'static> State<P> {
             .as_deref()
             .is_some_and(|t| !t.is_empty() && !t.chars().any(char::is_control));
         let event = event.clone();
+        let Some(seat) = self.active_seat.clone() else {
+            return;
+        };
         let armed = self
             .handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
-                if state.repeating.as_ref().is_some_and(|(c, _, _)| *c == code) {
+                state.select_seat(&seat);
+                if state
+                    .input
+                    .repeating
+                    .as_ref()
+                    .is_some_and(|(c, _, _)| *c == code)
+                {
                     state.key(&event, true, true);
                     TimeoutAction::ToDuration(interval)
                 } else {
@@ -1680,12 +1794,12 @@ impl<P: LayerProgram + 'static> State<P> {
                 }
             });
         if let Ok(timer) = armed {
-            self.repeating = Some((code, timer, types));
+            self.input.repeating = Some((code, timer, types));
         }
     }
 
     fn stop_repeat(&mut self) {
-        if let Some((_, timer, _)) = self.repeating.take() {
+        if let Some((_, timer, _)) = self.input.repeating.take() {
             self.handle.remove(timer);
         }
     }
@@ -1696,9 +1810,12 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
+        pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
+        if !self.select_pointer(pointer) {
+            return;
+        }
         for event in events {
             let wl = event.surface.id();
             // Logical pixels to egui points, at that surface's zoom.
@@ -1709,21 +1826,26 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
             );
             match event.kind {
                 PointerEventKind::Enter { serial } => {
-                    self.pointer_over = Some((wl.clone(), serial));
-                    self.last_pos = pos;
-                    self.cursor = egui::CursorIcon::Default;
+                    self.input.pointer_over = Some((wl.clone(), serial));
+                    self.input.last_pos = pos;
+                    self.input.cursor = egui::CursorIcon::Default;
                     self.set_cursor();
                     self.push_to(&wl, egui::Event::PointerMoved(pos));
                 }
                 PointerEventKind::Leave { .. } => {
                     self.cancel_kinetic();
-                    if self.pointer_over.as_ref().is_some_and(|(o, _)| *o == wl) {
-                        self.pointer_over = None;
+                    if self
+                        .input
+                        .pointer_over
+                        .as_ref()
+                        .is_some_and(|(o, _)| *o == wl)
+                    {
+                        self.input.pointer_over = None;
                     }
                     self.push_to(&wl, egui::Event::PointerGone);
                 }
                 PointerEventKind::Motion { .. } => {
-                    self.last_pos = pos;
+                    self.input.last_pos = pos;
                     self.push_to(&wl, egui::Event::PointerMoved(pos));
                 }
                 PointerEventKind::Press { button, .. }
@@ -1731,14 +1853,14 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                     self.cancel_kinetic();
                     if let Some(button) = input::button(button) {
                         let pressed = matches!(event.kind, PointerEventKind::Press { .. });
-                        self.buttons.retain(|b| *b != button);
+                        self.input.buttons.retain(|b| *b != button);
                         if pressed {
-                            self.buttons.push(button);
-                            self.button_target = Some(wl.clone());
-                        } else if self.buttons.is_empty() {
-                            self.button_target = None;
+                            self.input.buttons.push(button);
+                            self.input.button_target = Some(wl.clone());
+                        } else if self.input.buttons.is_empty() {
+                            self.input.button_target = None;
                         }
-                        let modifiers = input::modifiers(&self.modifiers);
+                        let modifiers = input::modifiers(&self.input.modifiers);
                         self.push_to(
                             &wl,
                             egui::Event::PointerButton {
@@ -1757,7 +1879,7 @@ impl<P: LayerProgram + 'static> PointerHandler for State<P> {
                     source,
                     ..
                 } => {
-                    let modifiers = input::modifiers(&self.modifiers);
+                    let modifiers = input::modifiers(&self.input.modifiers);
                     // A wheel's detents scroll by lines; a touchpad's
                     // continuous motion by points.
                     let (unit, delta) = if horizontal.discrete != 0 || vertical.discrete != 0 {
@@ -1820,13 +1942,16 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
-        self.keyboard_focus = Some(surface.id());
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
+        self.input.keyboard_focus = Some(surface.id());
         let allowed = self.input_allowed(&surface.id());
         if let Some(s) = self.by_wl(&surface.id()) {
             s.focused = true;
@@ -1839,20 +1964,24 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if self.keyboard_focus.as_ref() == Some(&surface.id()) {
-            self.keyboard_focus = None;
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
+        if self.input.keyboard_focus.as_ref() == Some(&surface.id()) {
+            self.input.keyboard_focus = None;
             // Keys held now are released elsewhere: their releases never come.
-            self.held.clear();
+            self.input.held.clear();
             self.stop_repeat();
         }
         let allowed = self.input_allowed(&surface.id());
+        let focused = self.keyboard_focused(&surface.id());
         if let Some(s) = self.by_wl(&surface.id()) {
-            s.focused = false;
-            s.events.push(egui::Event::WindowFocused(false));
+            s.focused = focused;
+            s.events.push(egui::Event::WindowFocused(focused));
             s.dirty |= allowed;
         }
     }
@@ -1861,12 +1990,15 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
         self.key(&event, true, false);
-        if self.keyboard_focus.is_some() {
+        if self.input.keyboard_focus.is_some() {
             self.start_repeat(&event);
         }
     }
@@ -1875,10 +2007,13 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
         // Compositor repeats replace our local timer.
         self.stop_repeat();
         self.key(&event, true, true);
@@ -1888,11 +2023,15 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
         if self
+            .input
             .repeating
             .as_ref()
             .is_some_and(|(code, _, _)| *code == event.raw_code)
@@ -1906,14 +2045,17 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         keymap: Keymap<'_>,
     ) {
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
         use xkbcommon::xkb;
         // A running repeat was armed under the old keymap: it stops.
         self.stop_repeat();
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        self.keymap = xkb::Keymap::new_from_string(
+        self.input.keymap = xkb::Keymap::new_from_string(
             &context,
             keymap.as_string(),
             xkb::KEYMAP_FORMAT_TEXT_V1,
@@ -1925,12 +2067,15 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         info: RepeatInfo,
     ) {
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
         // New settings apply from the next press; a running repeat stops.
         self.stop_repeat();
-        self.repeat_info = match info {
+        self.input.repeat_info = match info {
             RepeatInfo::Repeat { rate, delay } => Some((
                 Duration::from_millis(u64::from(delay)),
                 Duration::from_secs(1) / rate.get(),
@@ -1943,20 +2088,28 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
+        keyboard: &wl_keyboard::WlKeyboard,
         _: u32,
         modifiers: Modifiers,
         _: RawModifiers,
         _: u32,
     ) {
-        self.modifiers = modifiers;
+        if !self.select_keyboard(keyboard) {
+            return;
+        }
+        self.input.modifiers = modifiers;
         // A repeating key that types text would keep typing what it typed
         // under the old modifiers: stop it. Backspace, arrows and the like
         // repeat on.
-        if self.repeating.as_ref().is_some_and(|(_, _, types)| *types) {
+        if self
+            .input
+            .repeating
+            .as_ref()
+            .is_some_and(|(_, _, types)| *types)
+        {
             self.stop_repeat();
         }
-        if let Some(focus) = self.keyboard_focus.clone() {
+        if let Some(focus) = self.input.keyboard_focus.clone() {
             let m = input::modifiers(&modifiers);
             self.push_to(&focus, egui::Event::ModifiersChanged(m));
         }

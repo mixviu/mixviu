@@ -568,6 +568,7 @@ fn make_outbound_config(root: &std::path::Path, dkim_domains: Vec<DkimDomainConf
         // host on *both* sessions instead of silently masking one.
         hostname: "outbound-e2e.test".into(),
         // Inbound disabled — this test only enqueues directly.
+        smtp_inbound_defaulted: false,
         smtp_inbound: None,
         require_starttls_inbound: Vec::new(),
         smtp_smtps: None,

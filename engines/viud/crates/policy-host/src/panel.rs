@@ -207,9 +207,18 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         ));
     }
     if focus {
-        panels
-            .focus_owed
-            .insert(key.clone(), (request.sender.clone(), request.generation));
+        panels.focus_owed.insert(
+            key.clone(),
+            (
+                request.sender.clone(),
+                request.generation,
+                if request.seat.as_deref() == Some("agent") {
+                    surfaces::SeatKind::Agent
+                } else {
+                    surfaces::SeatKind::Human
+                },
+            ),
+        );
     } else if reporting && request.mode.as_deref() != Some("pinned") {
         panels.focus_owed.remove(&key);
     }
@@ -337,8 +346,13 @@ fn service_panel_focus(lp: &mut Loop) {
         if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp) {
             continue;
         }
-        if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-            if keyboard.is_grabbed() || lp.state.seat.seat.input_method().keyboard_grabbed() {
+        if claim.2 == surfaces::SeatKind::Agent && lp.inner.comp.injection.agent_pointer.is_none() {
+            continue;
+        }
+        if let Some(seat) = world::comp::injection::seat(lp, claim.2)
+            && let Some(keyboard) = seat.get_keyboard()
+        {
+            if keyboard.is_grabbed() || seat.input_method().keyboard_grabbed() {
                 continue;
             }
             keyboard.set_focus(
@@ -354,6 +368,15 @@ fn service_panel_focus(lp: &mut Loop) {
 /// verdicts that changed, run the stalled-owner checks and return the
 /// earliest deadline.
 fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    let agent = lp.state.seat.agent.as_ref();
+    let agent_pointer = agent
+        .and_then(|seat| seat.get_pointer())
+        .and_then(|pointer| pointer.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
+    let agent_keyboard = agent
+        .and_then(|seat| seat.get_keyboard())
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     let pointer = lp
         .state
         .seat
@@ -380,6 +403,16 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 corners.engaged() == Some(corner),
             )
         });
+    let agent = lp
+        .inner
+        .comp
+        .corners
+        .for_seat_mut(surfaces::SeatKind::Agent);
+    let agent_corner = agent
+        .output()
+        .zip(agent.contact())
+        .map(|(output, corner)| (output.to_string(), corner, agent.engaged() == Some(corner)));
+    let corners: Vec<_> = corner.into_iter().chain(agent_corner).collect();
     // Every layer the holder state names, looked up once: `None` once gone.
     let ids: BTreeSet<SurfaceId> = lp
         .inner
@@ -441,20 +474,23 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
             panel.probe = None;
             panel.stall();
         }
-        let on_hotspot = corner.as_ref().filter(|(corner_output, corner, _)| {
-            corner.summoned_edge() == edge.as_str() && corner_output == output
-        });
+        let on_hotspot: Vec<_> = corners
+            .iter()
+            .filter(|(corner_output, corner, _)| {
+                corner.summoned_edge() == edge.as_str() && corner_output == output
+            })
+            .collect();
         let over = |target: Option<SurfaceId>| {
             target.is_some_and(|target| {
                 panel.id == Some(target) || panel.held.values().any(|(_, id)| *id == target)
             })
         };
         let seen = Membership {
-            dwelled: on_hotspot.is_some_and(|(_, _, engaged)| *engaged),
-            hotspot: on_hotspot.is_some(),
-            surface: over(pointer),
+            dwelled: on_hotspot.iter().any(|(_, _, engaged)| *engaged),
+            hotspot: !on_hotspot.is_empty(),
+            surface: over(pointer) || over(agent_pointer),
             // A stopped owner's keyboard focus is about to be taken away.
-            focused: !panel.stalled && over(keyboard),
+            focused: !panel.stalled && (over(keyboard) || over(agent_keyboard)),
         };
         panel.observe(seen, now);
         panel.expire(now);

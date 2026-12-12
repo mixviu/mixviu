@@ -1,7 +1,10 @@
 -- Four-engine gate (mix, mixd, viu, viud). Run on CBC only, through
 -- cbc-build.mix --repo mixviu --commit SHA -- mix tools/cutover_gate.mix [MODE]
---   gate: fmt, clippy, tests per engine boundary, the viud egui check and a
---         release build of each engine with its size, then the release set
+--   gate [--full-lto]: fmt, clippy, tests per engine boundary, the viud egui
+--         check and a release build of each engine with its size (profile
+--         release-fast: no LTO, quick, for daily golds that are replaced in a
+--         day or two; --full-lto builds the fat-LTO release profile, for
+--         public releases), then the release set
 --         /build/cutover-artifacts/<sha>/ (release-set.conf.mix plus apps.tar)
 --         (tools/apps_bundle.mix), then the env.mx smoke check: the bundle's
 --         env.mx is a root 0644 member listed in its manifest, carries the
@@ -19,6 +22,9 @@
 --   lock: re-resolve the workspace packages only and print the Cargo.lock
 --         diff, then restore the tree (apply the diff locally).
 $mode = args()[0] ?? "gate"
+-- Release-set profile: release-fast unless a public release asks for LTO.
+$release_profile = if $mode == "gate" and (args()[1] ?? "") == "--full-lto" then "release" else "release-fast" end
+$release_dir = "target/" .. $release_profile
 $failed = []
 $quarantine_records = []
 $totals = {passed: 0, failed: 0, ignored: 0, filtered: 0, quarantined: {passed: 0, failed: 0, ignored: 0}}
@@ -261,9 +267,9 @@ try
   $release = require("release_set.mix")
   $sizes = {}
   for $binary in $release.binaries()
-    $r = gate_step(["cargo", "build", "--release", "--locked", "-p", $binary.package, "--bin", $binary.name], "2")
+    $r = gate_step(["cargo", "build", "--profile", $release_profile, "--locked", "-p", $binary.package, "--bin", $binary.name], "2")
     if $r.ok then
-      $sizes[$binary.name] = stat("target/release/" .. $binary.name).size
+      $sizes[$binary.name] = stat($release_dir .. "/" .. $binary.name).size
     else
       push($failed, "release " .. $binary.package)
     end
@@ -276,8 +282,8 @@ try
     $sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
     $art = "/build/cutover-artifacts/" .. $sha
     mkdir($art, {parents: true})
-    for $binary in $release.binaries() copy("target/release/" .. $binary.name, $art .. "/" .. $binary.name) end
-    $b = gate_step(["target/release/mix", "tools/apps_bundle.mix", $art .. "/apps.tar", "--mix", "target/release/mix", "--assets", asset_store()], "2")
+    for $binary in $release.binaries() copy($release_dir .. "/" .. $binary.name, $art .. "/" .. $binary.name) end
+    $b = gate_step([$release_dir .. "/mix", "tools/apps_bundle.mix", $art .. "/apps.tar", "--mix", $release_dir .. "/mix", "--assets", asset_store()], "2")
     if $b.ok then
       $sums = $release.checksums($art)
       write_file($art .. "/SHA256SUMS", $sums)
@@ -286,7 +292,7 @@ try
       -- stamped with the release engines' commit and supplying a defaulted
       -- setting, checked in the unpacked bundle with mix in bin/.
       print("STEP_BEGIN env.mx smoke check")
-      $bad = env_mx_bundle_probe($art .. "/apps.tar", "target/release/mix")
+      $bad = env_mx_bundle_probe($art .. "/apps.tar", $release_dir .. "/mix")
       print("STEP_RC=" .. (if len($bad) == 0 then "0" else "1" end) .. " env.mx smoke check")
       if len($bad) != 0 then push($failed, "env.mx") end
     else

@@ -644,6 +644,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Event Loop start");
     let mut tiling_wakeup = policy_host::tiling::Wakeup::default();
     let tiling_handle = event_loop.handle();
+    event_loop.handle().insert_idle(|_| {
+        // The listener is registered and the loop has dispatched its sources.
+        // Clients may connect now, even with no active VT or displayed frame.
+        if slots::sdnotify::socket_ready_once() {
+            info!("sd_notify: READY=1 Wayland socket accepting clients");
+        }
+    });
     event_loop.run(None, &mut state, move |state| {
         #[cfg(all(feature = "backend-headless", feature = "test-support"))]
         headless::wire::fixture_remove_second_output(state);
@@ -835,6 +842,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // display and has programmed its own mode, so there is nothing of ours to put back.
     //
     // `try_borrow` because panicking here would replace one bad exit with another.
+    if let Err(error) = policy_host::remember::snapshot(&state) {
+        warn!("window snapshot at shutdown: {error}");
+    }
     if let Err(error) = world::comp::blank::set(&mut state, false, "shutdown") {
         warn!("panel unblank at shutdown: {error}");
     }

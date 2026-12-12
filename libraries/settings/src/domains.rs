@@ -503,6 +503,10 @@ mod tests {
         for def in registry::keys().iter().filter(|d| !d.is_live()) {
             let changes = registry::tests::sample_batch(def).into_iter().collect();
             let next = registry::apply(&Values::new(), &changes, &[]).unwrap();
+            if matches!(def.kind, registry::Kind::Enum(names) if names.len() == 1) {
+                assert!(next.is_empty(), "the sole form is always the default");
+                continue;
+            }
             for plan in [
                 ChangePlan::of_values(&Values::new(), &next),
                 ChangePlan::of_values(&next, &Values::new()),

@@ -361,6 +361,10 @@ impl CornerTopic {
     }
 
     pub fn into_record(self, event_seq: u64) -> ObservationRecord {
+        self.into_record_on(event_seq, surfaces::SeatKind::Human)
+    }
+
+    pub fn into_record_on(self, event_seq: u64, seat: surfaces::SeatKind) -> ObservationRecord {
         match self {
             Self::Input {
                 output,
@@ -369,6 +373,7 @@ impl CornerTopic {
                 button,
                 consumed,
             } => ObservationRecord::CornerInput {
+                seat,
                 output,
                 corner,
                 phase,
@@ -381,6 +386,7 @@ impl CornerTopic {
                 corner,
                 dwell_ms,
             } => ObservationRecord::CornerEntered {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -391,6 +397,7 @@ impl CornerTopic {
                 corner,
                 dwell_ms,
             } => ObservationRecord::CornerLeft {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -401,6 +408,7 @@ impl CornerTopic {
                 corner,
                 dwell_ms,
             } => ObservationRecord::CornerClicked {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -414,6 +422,7 @@ impl CornerTopic {
                 kind,
                 modifiers,
             } => ObservationRecord::CornerClickedV2 {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -845,7 +854,7 @@ mod tests {
         assert_eq!(record.topic_suffix(), "corner.entered");
         assert_eq!(
             record.wire().body,
-            r#"{"corner":"tl","dwell_ms":200,"event_seq":9,"output":"o_dp_1"}"#
+            r#"{"corner":"tl","dwell_ms":200,"event_seq":9,"output":"o_dp_1","seat":"human"}"#
         );
     }
 }

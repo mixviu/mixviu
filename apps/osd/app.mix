@@ -70,11 +70,13 @@ end
 fn action_rows()
   $id={type:"string",minLength:1,maxLength:128}
   $text={type:"string",maxLength:8192}
-  $scene={type:"object",additionalProperties:false,required:["kind","text"],properties:{kind:{enum:["title","caption","card"]},text:$text,title:$text,width:{type:"number",minimum:32,maximum:2048},height:{type:"number",minimum:24,maximum:1024}}}
   $coordinate={type:"number",minimum:-32768,maximum:32768}
+  $point={type:"object",additionalProperties:false,required:["x","y"],properties:{x:$coordinate,y:$coordinate}}
+  $rect={type:"object",additionalProperties:false,required:["x","y","w","h"],properties:{x:$coordinate,y:$coordinate,w:{type:"number",minimum:1,maximum:32768},h:{type:"number",minimum:1,maximum:32768}}}
+  $scene={type:"object",additionalProperties:false,required:["kind"],properties:{kind:{enum:["title","caption","card","highlight","arrow","step"]},text:$text,title:$text,size:{enum:["normal","large"]},rect:$rect,dim:{type:"boolean"},from:$point,to:$point,width:{type:"number",minimum:32,maximum:2048},height:{type:"number",minimum:24,maximum:1024}}}
   $margin={type:"number",minimum:0,maximum:4096}
   $anchor={oneOf:[
-    {type:"object",additionalProperties:false,required:["output","edge"],properties:{output:{type:"string",minLength:1,maxLength:128},edge:{enum:["top","bottom","left","right","top-left","top-right","bottom-left","bottom-right"]},margin:{oneOf:[$margin,{type:"object",additionalProperties:false,properties:{top:$margin,right:$margin,bottom:$margin,left:$margin}}]}}},
+    {type:"object",additionalProperties:false,required:["output","edge"],properties:{output:{type:"string",minLength:1,maxLength:128},edge:{enum:["center","top","bottom","left","right","top-left","top-right","bottom-left","bottom-right"]},margin:{oneOf:[$margin,{type:"object",additionalProperties:false,properties:{top:$margin,right:$margin,bottom:$margin,left:$margin}}]}}},
     {type:"object",additionalProperties:false,required:["window"],properties:{window:{type:"object",additionalProperties:false,required:["id","generation"],properties:{id:{type:"integer",minimum:1},generation:{type:"integer",minimum:1}}},offset:{type:"object",additionalProperties:false,properties:{x:$coordinate,y:$coordinate}}}}
   ]}
   $motion={enum:[nil,"fade","up","down","left","right","pop"]}

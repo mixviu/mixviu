@@ -5,7 +5,7 @@
 //! images (`tests/snapshots/*.png`). Regenerate with `UPDATE_SNAPSHOTS=1`
 //! and look at the images before committing them.
 
-use design::{DesignContext, Mode};
+use design::{DesignContext, Mode, Scheme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use toolkit::action::{Action, Registry, always};
@@ -64,6 +64,45 @@ fn panel(theme: &Theme, name: &str) {
 
 /// The panel, optionally with the top-bar menu `open` clicked open.
 fn panel_with(theme: &Theme, name: &str, open: Option<&str>) {
+    let mut harness = panel_harness(theme, open);
+    let authored = Theme::from_source_in(
+        "panel-before-tint",
+        design::EMBEDDED_DEFAULT_SOURCE,
+        DesignContext {
+            scheme: theme.scheme(),
+            mode: theme.mode(),
+            ..DesignContext::revision_one()
+        },
+    )
+    .unwrap();
+    let before = panel_harness(&authored, open);
+    let geometry = |h: &Harness<'_>| {
+        h.ctx
+            .tessellate(h.output().shapes.clone(), h.output().pixels_per_point)
+            .into_iter()
+            .map(|clipped| match clipped.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => (
+                    clipped.clip_rect,
+                    mesh.texture_id,
+                    mesh.indices,
+                    mesh.vertices
+                        .into_iter()
+                        .map(|v| (v.pos, v.uv))
+                        .collect::<Vec<_>>(),
+                ),
+                egui::epaint::Primitive::Callback(_) => panic!("unexpected panel paint callback"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        geometry(&harness),
+        geometry(&before),
+        "{name}: tint changes no painted geometry or glyph position"
+    );
+    harness.snapshot(name);
+}
+
+fn panel_harness(theme: &Theme, open: Option<&str>) -> Harness<'static> {
     let strings = Strings::new(FTL);
     let commands = registry();
     let state = Demo::default();
@@ -89,7 +128,7 @@ fn panel_with(theme: &Theme, name: &str, open: Option<&str>) {
         harness.get_by_label(menu).click();
         harness.run();
     }
-    harness.snapshot(name);
+    harness
 }
 
 fn contents(ui: &mut egui::Ui, strings: &Strings) {
@@ -122,7 +161,10 @@ fn contents(ui: &mut egui::Ui, strings: &Strings) {
 #[test]
 fn panel_light() {
     panel(
-        &Theme::for_context(DesignContext::revision_one()),
+        &Theme::for_context(DesignContext {
+            scheme: Scheme::Ocean,
+            ..DesignContext::revision_one()
+        }),
         "panel_light",
     );
 }
@@ -132,6 +174,7 @@ fn menu_open_dark() {
     panel_with(
         &Theme::for_context(DesignContext {
             mode: Mode::Dark,
+            scheme: Scheme::Ocean,
             ..DesignContext::revision_one()
         }),
         "menu_open_dark",
@@ -144,6 +187,7 @@ fn panel_dark() {
     panel(
         &Theme::for_context(DesignContext {
             mode: Mode::Dark,
+            scheme: Scheme::Ocean,
             ..DesignContext::revision_one()
         }),
         "panel_dark",

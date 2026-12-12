@@ -292,6 +292,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "human",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: HUMAN_SEAT_NAME,
                         keyboard_focus: Some(SeatFocusSnapshot {
                             id: 2,
@@ -312,6 +314,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "agent",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: AGENT_SEAT_NAME,
                         keyboard_focus: None,
                         pointer_focus: None,
@@ -708,8 +712,8 @@ fn descriptor_volatility_matches_the_path_rule() {
     }
     // + 8: the four `input.corners.enforced.*` and four `held.*` counts.
     // + 3: the `dmabuf.*` import ledger.
-    // + 13: per-seat observations and last input origin.
-    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 13);
+    // + 15: per-seat observations (including colour and label) and last input origin.
+    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 15);
 }
 
 #[test]

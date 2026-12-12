@@ -1,3 +1,8 @@
+-- host: viu
+-- Lint vocabulary for imported Viu-facing helpers; this headless test runs
+-- under tree-built mix, not viu. The header does not choose an executable.
+-- /proc/self/exe reuses that same mix for child fixtures and installers,
+-- including the shared bundle harness, without depending on PATH or gold.
 -- Deterministic parser and icon-resolver tests against a fixture tree under
 -- a temp dir; no Bus, no desktop effects, no fixture app is ever launched.
 $a = require("../scripts/lib/apps.mix")
@@ -325,35 +330,11 @@ try
   check($a.find_app($negative, "mixviu.gallery.native").id == "mixviu.gallery.native", "reference gallery resolves only its own ID")
   check(deep_eq($data.pinned([{id:"firefox"}, {id:"dev.mixos.prefs"}, {id:"mixviu.ced"}, {id:"dev.mix.prefs"}]), [{id:"firefox"}, {id:"dev.mixos.prefs"}]), "main launcher pins unchanged")
 
-  -- #300 ships apps/<app>/<id>.desktop, already rendered for /opt/mix.
-  -- TryExec is optional in the desktop-entry spec and absent in these entries;
-  -- when supplied it must name the same launcher. No binaries are launched.
-  $aliases = []
-  for each $i in load_data($root .. "/share/icons/manifest.conf.mix").icons
-    push($aliases, $i.name)
-  end
-  $shipped = 0
-  $seen_apps = []
-  for $path in glob($root .. "/apps/*/*.desktop")
-    $app = basename(dirname($path))
-    check(not contains($seen_apps, $app), $app .. ": duplicate shipped entry")
-    push($seen_apps, $app)
-    $shipped = $shipped + 1
-    $keys = {}
-    for each $line in split(before(read_file($path) .. "\n[Desktop Action", "\n[Desktop Action"), "\n")
-      if contains($line, "=") and not starts_with($line, "#") then $keys[before($line, "=")] = after($line, "=") end
-    end
-    $bin = "/opt/mix/bin/" .. $app
-    check(starts_with($keys.Exec ?? "", $bin) and (($keys.Exec ?? "") == $bin or starts_with($keys.Exec, $bin .. " ")), $app .. ": Exec must run " .. $bin)
-    check($keys.TryExec == nil or $keys.TryExec == $bin, $app .. ": TryExec must be " .. $bin)
-    check(contains($aliases, $keys.Icon ?? "") or contains(["dev.mixos-symbolic", "utilities-terminal"], $keys.Icon), $app .. ": unknown shipped Icon: " .. to_string($keys.Icon))
-    $id = (contains(["ced", "term", "deck", "bustap", "calc"], $app) ? "mixviu." : "dev.mixos.") .. $app
-    check(basename($path) == $id .. ".desktop", $app .. ": desktop filename must be the app ID")
-    check($keys.StartupWMClass == $id, $app .. ": StartupWMClass must be the app ID")
-  end
-  check($shipped >= 11, "expected at least 11 shipped entries, found " .. to_string($shipped))
+  -- Check the inventory and real launcher output from apps_bundle.
+  $shipped = require("lib/shipped_entries.mix")
+  $shipped_files = $shipped.verify($root, $tmp, $a)
 
-  print("PASS apps scan filters, locale precedence, subdir ids, dir precedence, queries, Exec quoting and field codes, icon exact/closest/scaled/inherit/hicolor/pixmap/absolute resolution, theme cache, XWayland launch DISPLAY, watch placement, shipped entries")
+  print("PASS apps scan filters, locale precedence, subdir ids, dir precedence, queries, Exec quoting and field codes, icon exact/closest/scaled/inherit/hicolor/pixmap/absolute resolution, theme cache, XWayland launch DISPLAY, watch placement, shipped entries=" .. to_string(len($shipped_files)))
 finally
   if starts_with($tmp, "/tmp/mix-apps-lib-test.") then
     $_remove = run_argv_must(["rm", "-rf", "--", $tmp])

@@ -973,7 +973,10 @@ mod tests {
 
     #[test]
     fn hue_schemes_read_their_palette_back_from_the_pair_style() {
-        let t = Theme::for_context(DesignContext::revision_one());
+        let t = Theme::for_context(DesignContext {
+            style: Some(design::Style::Plain),
+            ..DesignContext::revision_one()
+        });
         let chrome = Chrome::for_theme(&t);
         assert_eq!(chrome.style.widgets, Widgets::Pairs);
         assert_eq!(
@@ -989,7 +992,12 @@ mod tests {
     fn the_plain_style_is_the_pair_style_geometry() {
         for scheme in Scheme::REVISION_ONE {
             for mode in Mode::ALL {
-                let t = theme(scheme, mode);
+                let t = Theme::for_context(DesignContext {
+                    scheme,
+                    mode,
+                    style: Some(design::Style::Plain),
+                    ..DesignContext::default()
+                });
                 let derived = Metrics::from_egui(&crate::style::pair_style(&t), &t.style());
                 assert_eq!(
                     Chrome::for_theme(&t).metrics,

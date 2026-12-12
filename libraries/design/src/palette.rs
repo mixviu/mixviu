@@ -208,14 +208,43 @@ pub fn mode_palette(
     geometry: &Geometry,
     frosted: &FrostedGlass,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
-    let design = match compile_design(document, context.clone()) {
+    mode_palette_inner(document, context, geometry, frosted, false)
+}
+
+/// The live built-in desktop palette, including its family-driven tint.
+/// Custom sources and historical interpretations use `mode_palette`.
+pub fn desktop_palette(
+    document: &DesignSourceDocument,
+    context: &DesignContext,
+    geometry: &Geometry,
+    frosted: &FrostedGlass,
+) -> Result<ModePalette, Vec<DesignDiagnostic>> {
+    let context = crate::desktop_tint::context(document, context.clone());
+    mode_palette_inner(document, &context, geometry, frosted, true)
+}
+
+fn mode_palette_inner(
+    document: &DesignSourceDocument,
+    context: &DesignContext,
+    geometry: &Geometry,
+    frosted: &FrostedGlass,
+    desktop: bool,
+) -> Result<ModePalette, Vec<DesignDiagnostic>> {
+    let compiled = if desktop {
+        crate::compile_desktop_context(document, context.clone())
+    } else {
+        compile_design(document, context.clone())
+    };
+    let design = match compiled {
         DesignCompileResult::Success(success) => success.candidate,
         DesignCompileResult::Fatal(failure) => return Err(failure.diagnostics),
     };
     let fonts = Fonts::of(&design);
     let dictionary = design.dictionary();
     let roles = roles_of(dictionary);
-    let builder = if context.scheme.is_derived() {
+    let builder = if context.scheme.is_derived()
+        || (desktop && crate::desktop_tint::is_family(context.scheme))
+    {
         crate::seeds::seeds_for(context)
     } else {
         crate::seeds::seeds_of(dictionary).unwrap_or_else(|| crate::seeds::seeds_for(context))

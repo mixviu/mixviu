@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn names_are_machine_names() {
-        for name in ["desk12", "desk-2"] {
+        for name in ["beta12", "beta-2"] {
             assert!(valid_name(name));
         }
         for name in ["", "12desk", "Desk", "desk_12", "desk/12", "../host"] {

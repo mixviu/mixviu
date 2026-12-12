@@ -231,14 +231,21 @@ const KNOWN_MIX_FLAGS: &[&str] = &[
     "-V",
 ];
 
-fn warn_trailing_flag_args(script_args: &[String]) {
-    for a in script_args {
-        if KNOWN_MIX_FLAGS.contains(&a.as_str()) {
-            eprintln!(
-                "mix: warning: '{a}' after the source is a script argument, not a flag — \
-                 mix flags go BEFORE the script/-c source"
-            );
-        }
+fn trailing_flag_args(
+    script_args: &[String],
+    version_flag_script: bool,
+) -> impl Iterator<Item = &str> {
+    script_args.iter().map(String::as_str).filter(move |a| {
+        KNOWN_MIX_FLAGS.contains(a) && !(version_flag_script && matches!(*a, "--version" | "-V"))
+    })
+}
+
+fn warn_trailing_flag_args(script_args: &[String], version_flag_script: bool) {
+    for a in trailing_flag_args(script_args, version_flag_script) {
+        eprintln!(
+            "mix: warning: '{a}' after the source is a script argument, not a flag — \
+             mix flags go BEFORE the script/-c source"
+        );
     }
 }
 
@@ -2671,7 +2678,10 @@ fn real_main() -> i32 {
                 }
                 let code = &args[i];
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(
+                    &script_args,
+                    mix::parse_script_header(code).version_flag_script,
+                );
                 if let Some(exit) = exec_lint_gate(code, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2835,7 +2845,10 @@ fn real_main() -> i32 {
                     return 1;
                 };
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(
+                    &script_args,
+                    mix::parse_script_header(&source).version_flag_script,
+                );
                 if let Some(exit) = exec_lint_gate(&source, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2917,7 +2930,10 @@ fn real_main() -> i32 {
                     return code;
                 }
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(
+                    &script_args,
+                    mix::parse_script_header(&source).version_flag_script,
+                );
                 return run_source(
                     &source,
                     Some(filename),
@@ -2931,6 +2947,40 @@ fn real_main() -> i32 {
 
     // If we get here with no script, start REPL
     repl::run_repl()
+}
+
+#[cfg(test)]
+mod trailing_flag_tests {
+    use super::{KNOWN_MIX_FLAGS, trailing_flag_args};
+
+    #[test]
+    fn script_version_flag_opt_out_only_suppresses_version_flags() {
+        let args: Vec<String> = KNOWN_MIX_FLAGS.iter().map(|a| (*a).to_owned()).collect();
+        let warnings: Vec<&str> = trailing_flag_args(&args, true).collect();
+        let expected: Vec<&str> = KNOWN_MIX_FLAGS
+            .iter()
+            .copied()
+            .filter(|a| !matches!(*a, "--version" | "-V"))
+            .collect();
+        assert_eq!(warnings, expected);
+        assert!(warnings.contains(&"--no-lint"));
+    }
+
+    #[test]
+    fn without_opt_out_all_known_flags_warn() {
+        let args: Vec<String> = KNOWN_MIX_FLAGS.iter().map(|a| (*a).to_owned()).collect();
+        assert_eq!(
+            trailing_flag_args(&args, false).collect::<Vec<_>>(),
+            KNOWN_MIX_FLAGS
+        );
+    }
+
+    #[test]
+    fn ordinary_script_arguments_do_not_warn() {
+        let args = vec!["value".to_owned(), "--version=1.2.3".to_owned()];
+        assert_eq!(trailing_flag_args(&args, false).count(), 0);
+        assert_eq!(trailing_flag_args(&args, true).count(), 0);
+    }
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $custom=require("custom.mix")
-$s={values:{"apps_startup.entries":["org.example.Term.desktop","firefox.desktop"],"apps_startup.place.firefox.desktop":{workspace:4,placement:"maximized"}}}
+$s={catalog:[],ui:{},values:{"apps_startup.entries":["org.example.Term.desktop","firefox.desktop"],"apps_startup.place.firefox.desktop":{workspace:4,placement:"maximized"}}}
 $rows=$custom.startup($s)[0].rows
-if len($rows)!=3 or $rows[1].title!="firefox.desktop" or not contains($rows[1].value,"4") or not contains($rows[1].value,"Maximised") then raise("STARTUP_PREFS","placement must be visible") end
-for $row in $rows if $row.kind!="info" then raise("STARTUP_PREFS","startup placement is read-only") end end
-if $custom.startup({values:{}})[0].rows[0].id!="startup.empty" then raise("STARTUP_PREFS","empty state") end
+if len($rows)!=5 or $rows[1].title!="firefox.desktop" or not contains($rows[1].value,"4") or not contains($rows[1].value,"Maximised") then raise("STARTUP_PREFS","placement must be visible") end
+for $row in slice($rows,0,3) if $row.kind!="info" then raise("STARTUP_PREFS","startup placement is read-only") end end
+if $custom.startup({catalog:[],ui:{},values:{}})[0].rows[0].id!="startup.empty" then raise("STARTUP_PREFS","empty state") end
 print("PASS startup read-only fields")

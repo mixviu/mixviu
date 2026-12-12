@@ -36,6 +36,7 @@ mix = ["verified"]
 verified = ["dep:config"]
 
 [dependencies]
+fonts.workspace = true
 # The two locked hashes every file carries; both are checked on `verify`.
 blake3 = { version = "=1.8.7" }
 sha2 = { version = "=0.10.9" }

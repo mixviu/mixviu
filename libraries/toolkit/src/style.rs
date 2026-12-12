@@ -36,7 +36,9 @@
 //! | faces and weights | [`crate::fonts`]: each role's weight selects its static face |
 
 use crate::theme::Theme;
-use design::{LinearRgba, Mode, ResolvedColours, TypographyRole};
+#[cfg(test)]
+use design::TypographyRole;
+use design::{LinearRgba, Mode, ResolvedColours};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, Visuals};
 
 /// A design colour (linear-light sRGB) as the egui colour it renders as.
@@ -148,21 +150,6 @@ pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
     ))
 }
 
-/// Scale the interface's text to the session's font size, when it names one.
-/// Every style but the monospace one moves by the same ratio, so the headings
-/// keep their place above the body. The design's own size changes nothing.
-fn apply_interface_size(style: &mut Style, theme: &Theme) {
-    let ratio = theme.interface_size_scale();
-    if (ratio - 1.0).abs() < f32::EPSILON {
-        return;
-    }
-    for (text, font) in style.text_styles.iter_mut() {
-        if *text != TextStyle::Monospace {
-            font.size *= ratio;
-        }
-    }
-}
-
 /// The pair-based style of the table above, for any scheme. The chrome
 /// palette of a hue scheme is read back from it, and a chrome scheme falls
 /// back on it for any role its design leaves out.
@@ -181,30 +168,26 @@ pub fn pair_style(theme: &Theme) -> Style {
     spacing.interact_size = egui::Vec2::splat(tokens.interact as f32);
     spacing.window_margin = Margin::same(tokens.window_margin as i8);
     spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
-    let typography = theme.typography();
-    let ui = design::active_typography(Some(typography), TypographyRole::Ui);
-    let small = design::active_typography(Some(typography), TypographyRole::Small);
-    let display = design::active_typography(Some(typography), TypographyRole::UiDisplay);
-    let body = ui.font_size as f32;
+    let role = |r| theme::fonts::resolve(theme, r, theme.ui().text_scale as f32);
+    let ui = role(theme::fonts::Role::Body);
+    let small = role(theme::fonts::Role::Caption);
+    let display = role(theme::fonts::Role::Heading);
     let text = |size: f32| FontId::new(size, FontFamily::Proportional);
-    style.text_styles.insert(TextStyle::Body, text(body));
-    style.text_styles.insert(TextStyle::Button, text(body));
+    style.text_styles.insert(TextStyle::Body, text(ui.size));
+    style.text_styles.insert(TextStyle::Button, text(ui.size));
+    style.text_styles.insert(TextStyle::Small, text(small.size));
     style
         .text_styles
-        .insert(TextStyle::Small, text(small.font_size as f32));
-    style.text_styles.insert(
-        TextStyle::Heading,
-        crate::fonts::heading(display.font_size as f32),
-    );
-    let mono = design::active_typography(Some(typography), TypographyRole::Mono);
+        .insert(TextStyle::Heading, crate::fonts::heading(display.size));
+    let mono = role(theme::fonts::Role::Mono);
+    // Retain the existing mono size policy until the terminal slice.
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new(mono.font_size as f32, FontFamily::Monospace),
+        FontId::new(
+            mono.size / theme.interface_size_scale(),
+            FontFamily::Monospace,
+        ),
     );
-    for font in style.text_styles.values_mut() {
-        font.size *= theme.ui().text_scale as f32;
-    }
-    apply_interface_size(&mut style, theme);
 
     for widget in [
         &mut style.visuals.widgets.noninteractive,
@@ -350,10 +333,17 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
 }
 
 /// The bar geometry and state opacities of the installed style.
+///
+/// Solid bars are expressed as egui's floating bar with its full width
+/// allocated beside the content: egui 0.37 paints its non-floating bar at
+/// full opacity regardless of the opacity fields, which made the house bar
+/// near-white. A floating bar honours the dormant/hot/active opacities,
+/// and allocating its width keeps the solid layout (it never overlaps the
+/// content and does not grow on hover).
 pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle {
     let solid = tokens.scroll_bars == design::family::style::ScrollBars::Solid;
     egui::style::ScrollStyle {
-        floating: !solid,
+        floating: true,
         bar_width: if solid {
             tokens.scroll_width
         } else {
@@ -361,10 +351,10 @@ pub fn scroll_style(tokens: &design::ResolvedStyle) -> egui::style::ScrollStyle 
         } as f32,
         floating_width: tokens.scroll_width as f32,
         floating_allocated_width: if solid {
-            0.0
+            tokens.scroll_width
         } else {
-            tokens.scroll_allocated as f32
-        },
+            tokens.scroll_allocated
+        } as f32,
         handle_min_length: tokens.scroll_handle_min as f32,
         bar_inner_margin: tokens.scroll_margin as f32,
         bar_outer_margin: tokens.scroll_outer_margin as f32,

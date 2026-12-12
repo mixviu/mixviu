@@ -241,7 +241,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
 /// coordinates and the camera is applied at render time — so it goes in
 /// unprojected.
 fn _apply_toplevel_drag_moves(state: &mut Loop) {
-    for (surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
+    for (_, surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
         // Resolved across ALL worlds, and mapped into the one that actually holds
         // it. A drag can outlive the world it started in, and every `space_state`
         // accessor is bound to `spawn_target` — so after a switch the carried
@@ -309,16 +309,23 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     //
     // Resolved BEFORE the restore below, because it decides whether the restore's
     // verdict may be honoured at all.
-    let carried = state
-        .state
-        .toplevel_drag
-        .carried_with_offset()
-        .filter(|(surface, _)| find::is_surface(&window, surface))
-        .and_then(|(_, offset)| {
-            let pointer = state.state.seat.seat.get_pointer()?;
-            let at = pointer.current_location() - offset.to_f64();
-            Some((at.x, at.y))
-        });
+    let carried = [
+        world::comp::injection::SeatKind::Human,
+        world::comp::injection::SeatKind::Agent,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        let (surface, offset) = state.state.toplevel_drag.carried_with_offset(kind)?;
+        if !find::is_surface(&window, &surface) {
+            return None;
+        }
+        let seat = match kind {
+            world::comp::injection::SeatKind::Human => Some(&state.state.seat.seat),
+            world::comp::injection::SeatKind::Agent => state.state.seat.agent.as_ref(),
+        }?;
+        let at = seat.get_pointer()?.current_location() - offset.to_f64();
+        Some((at.x, at.y))
+    });
 
     // The slot we lock the window to. For X11 this is its CONFIGURE size, not its
     // `geometry`: smithay subtracts `_GTK_FRAME_EXTENTS` from the latter, so locking

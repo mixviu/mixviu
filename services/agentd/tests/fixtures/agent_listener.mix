@@ -9,6 +9,7 @@
 $file = env("AGENT_EVENTS")
 
 fn eargs()
+  if env("AGENT_RAW_EVENTS") != "" then append_file(env("AGENT_RAW_EVENTS"), json_encode($event.args) .. "\n") end
   if type($event.args) == "map" then return $event.args end
   return {}
 end

@@ -120,6 +120,8 @@ cleanup. Keep these commands in one REPL so the process IDs remain available.
 
 ## Where next
 
+Check the [laptop services safety map](services.md) before starting more services.
+
 Read `mix man overview` and `mix man syntax` (also available in the
 [manual](../engines/mix/README.md)), then the [architecture](architecture.md) and
 [contributor guide](../CONTRIBUTING.md).

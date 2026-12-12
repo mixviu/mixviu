@@ -374,8 +374,7 @@ impl Document {
     pub fn add(&mut self, shape: Shape) -> Result<u64, String> {
         shape.validate()?;
         let shape = if shape.kind == Kind::Text {
-            let face =
-                super::paint::Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))?;
+            let face = super::paint::Face::new(::fonts::inter_face(400).1)?;
             let fitted = super::paint::fit_text(shape, &face)?;
             let (left, top, right, bottom) = fitted.bounds();
             if left < 0.0

@@ -17,3 +17,7 @@ on apps.launch
   trace("launch",$event.args)
   reply(0,"{}")
 end
+
+on comp.windows.remembered
+  reply(0,json_encode({apps:{}}))
+end

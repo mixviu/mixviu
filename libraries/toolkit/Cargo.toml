@@ -20,6 +20,7 @@ contract = "none"
 mod_module_files = "deny"
 
 [dependencies]
+fonts.workspace = true
 motion = { path = "../motion" }
 theme.workspace = true
 files.workspace = true
