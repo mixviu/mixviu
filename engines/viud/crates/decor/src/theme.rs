@@ -688,6 +688,13 @@ mod tests {
         let roles = dictionary_roles(design.dictionary());
         for style in [ChromeStyle::Win11, ChromeStyle::Mixos] {
             let theme = ChromeTheme::from_source(style, None).deco;
+            let menu_ink = srgba(roles.colour("ink.muted").unwrap());
+            for button in [theme.buttons.close, theme.buttons.minimize, theme.buttons.maximize] {
+                assert!(close(button.glyph, menu_ink));
+            }
+            for button in [theme.buttons.minimize, theme.buttons.maximize] {
+                assert!(close(button.glyph_hover, menu_ink));
+            }
             let hover = theme.buttons.close.fill_hover;
             assert!(close(
                 Srgba::new(hover.r, hover.g, hover.b, 1.0),

@@ -1018,6 +1018,55 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
 #[cfg(test)]
 mod caption_stroke_tests {
     #[test]
+    fn caption_glyphs_follow_menu_title_ink_in_each_pointer_state() {
+        use egui::{Color32, Event, PointerButton, RawInput, Shape};
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            crate::install(&ctx, &crate::Theme::for_context(design::DesignContext {
+                mode,
+                ..Default::default()
+            }));
+            let chrome = crate::chrome::Chrome::of(&ctx);
+            for caption in [super::Caption::Minimize, super::Caption::Maximize, super::Caption::Close] {
+                for state in 0..3 {
+                    let at = if state == 0 { egui::pos2(150.0, 80.0) } else { egui::pos2(30.0, 20.0) };
+                    let mut output = None;
+                    for frame in 0..2 {
+                        let mut events = vec![Event::PointerMoved(at)];
+                        if frame == 0 {
+                            events.push(Event::PointerButton {
+                                pos: at,
+                                button: PointerButton::Primary,
+                                pressed: state == 2,
+                                modifiers: Default::default(),
+                            });
+                        }
+                        output = Some(ctx.run_ui(RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 100.0))),
+                            events,
+                            ..Default::default()
+                        }, |ui| {
+                            super::caption_button(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(60.0, 40.0)), caption, &chrome);
+                        }));
+                    }
+                    let expected = if matches!(caption, super::Caption::Close) && state > 0 {
+                        chrome.palette.caption_close_text
+                    } else {
+                        chrome.palette.text_dim
+                    };
+                    let strokes: Vec<Color32> = output.unwrap().shapes.iter().filter_map(|shape| match &shape.shape {
+                        Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                        Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+                        _ => None,
+                    }).collect();
+                    assert!(!strokes.is_empty());
+                    assert!(strokes.iter().all(|ink| *ink == expected), "{mode:?}/{caption:?}/{state}: {strokes:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn settings_repaint_caption_pixels_in_every_style() {
         use egui_kittest::Harness;
         for style in std::iter::once(None)
