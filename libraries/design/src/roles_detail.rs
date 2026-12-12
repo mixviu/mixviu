@@ -109,7 +109,10 @@ mod tests {
 
     impl KnownMiss {
         fn key(&self) -> String {
-            format!("{}: {} on {}", self.context, self.foreground, self.background)
+            format!(
+                "{}: {} on {}",
+                self.context, self.foreground, self.background
+            )
         }
     }
 
@@ -137,7 +140,12 @@ mod tests {
         }
         for miss in misses {
             let Some(entry) = remaining.remove(&miss.key()) else {
-                errors.push(format!("new miss: {} {:.9} < {}", miss.key(), miss.value, miss.floor));
+                errors.push(format!(
+                    "new miss: {} {:.9} < {}",
+                    miss.key(),
+                    miss.value,
+                    miss.floor
+                ));
                 continue;
             };
             // Baseline values are recorded to nine decimals. This tolerance
@@ -148,12 +156,20 @@ mod tests {
             {
                 errors.push(format!(
                     "changed miss: {} {:.9} < {} (baseline {:.9} < {}; {})",
-                    miss.key(), miss.value, miss.floor, entry.value, entry.floor, entry.reason
+                    miss.key(),
+                    miss.value,
+                    miss.floor,
+                    entry.value,
+                    entry.floor,
+                    entry.reason
                 ));
             }
         }
         for entry in remaining.into_values() {
-            errors.push(format!("stale baseline entry (pair now passes or was removed): {}; remove it", entry.key()));
+            errors.push(format!(
+                "stale baseline entry (pair now passes or was removed): {}; remove it",
+                entry.key()
+            ));
         }
         errors
     }
@@ -164,14 +180,30 @@ mod tests {
         assert!(baseline_errors(&known, &known).is_empty());
         let mut changed = known.clone();
         changed[0].context = "Ocean/Light/Normal".into();
-        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("new miss:")));
+        assert!(
+            baseline_errors(&known, &changed)
+                .iter()
+                .any(|e| e.starts_with("new miss:"))
+        );
         changed = known.clone();
         changed[0].value -= 0.01;
-        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("changed miss:")));
+        assert!(
+            baseline_errors(&known, &changed)
+                .iter()
+                .any(|e| e.starts_with("changed miss:"))
+        );
         changed = known.clone();
         changed[0].floor -= 0.1;
-        assert!(baseline_errors(&known, &changed).iter().any(|e| e.starts_with("changed miss:")));
-        assert!(baseline_errors(&known, &known[1..]).iter().any(|e| e.starts_with("stale baseline entry")));
+        assert!(
+            baseline_errors(&known, &changed)
+                .iter()
+                .any(|e| e.starts_with("changed miss:"))
+        );
+        assert!(
+            baseline_errors(&known, &known[1..])
+                .iter()
+                .any(|e| e.starts_with("stale baseline entry"))
+        );
     }
 
     #[test]
@@ -246,6 +278,10 @@ mod tests {
             }
         }
         let errors = baseline_errors(&baseline(), &failures);
-        assert!(errors.is_empty(), "Pair floor ratchet:\n{}", errors.join("\n"));
+        assert!(
+            errors.is_empty(),
+            "Pair floor ratchet:\n{}",
+            errors.join("\n")
+        );
     }
 }
