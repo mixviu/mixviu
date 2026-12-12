@@ -51,7 +51,7 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
             command_name,
             &["body"],
             &if *command_name == "settings.palette" {
-                "Read palette {binding, mode?, detail?:bool}; detail adds canonical hex/OKLCH/alpha/origin, pair measurements/pass/fail and exact duplicate groups per mode".into()
+                format!("Desktop settings contract {}; read palette {{binding, mode?, detail?:bool}}; detail adds canonical hex/OKLCH/alpha/origin, pair measurements/pass/fail and exact duplicate groups per mode", settings::CONTRACT_VERSION)
             } else { format!("Desktop settings contract {}", settings::CONTRACT_VERSION) },
             !matches!(
                 *command_name,

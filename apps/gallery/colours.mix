@@ -5,7 +5,9 @@ fn initial()
 end
 fn changed($s,$effective,$mode)
   $s.serial=$s.serial+1
-  $s.mode=$mode ?? $effective.mode
+  -- Follow session is normally nil; also accept the action's session label.
+  $resolved=if $mode=="session" then $effective.mode else $mode ?? $effective.mode end
+  $s.mode=if contains(["dark","light"],$resolved) then $resolved else nil end
   $s.pending=true;$s.rows=[];$s.identity=nil
   $s.status="Reading colours…"
   return $s
@@ -52,8 +54,9 @@ fn complete($s,$owner,$rc,$answer)
     return $s
   end
   $mode=$s.mode ?? "dark"
-  $palette=$answer.palette[$mode]
-  if type($palette.detail)!="map" then
+  $palettes=$answer.palette
+  $palette=if type($palettes)=="map" then $palettes[$mode] else nil end
+  if type($palette)!="map" or type($palette.detail)!="map" then
     $s.status="Colours unavailable: settingsd has no palette detail."
     return $s
   end
