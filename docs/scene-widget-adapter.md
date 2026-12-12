@@ -209,3 +209,15 @@ also cancels them. No idle polling, reconnect or silence timer is added;
 those policies belong to the app.
 
 Scene roles `design.accent_button` and `design.accent_button_text` expose the design derivation’s strong accent button and its own ink, seeded with the installed theme’s resolved accent. They follow `appearance.accent` without changing `auto`. The existing row/column `outline` accepts these roles too.
+
+## Runtime catalogue tiles
+
+Embedded Mix `viu_icons()` accepts no arguments and returns every shared
+`Icon::ALL` catalogue name. It is read only; callers choose sorting and
+composition. The host rejects arguments rather than silently ignoring them.
+
+Scene lists accept `flow: "wrap"` to lay template instances across the
+available width, with `gap` between both columns and rows. Instances retain
+their natural width and wrap onto subsequent lines. Item-bound `control`
+definitions are validated after instantiation, including their node ID,
+widget properties and model. Every instance uses its own UI scope.

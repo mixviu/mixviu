@@ -45,6 +45,7 @@ fn nested_list(line: usize) -> Diagnostic {
 }
 
 fn prepare_lists(tree: &ResolvedScene) -> Result<PreparedLists, Diagnostic> {
+    viu::lengths::validate(tree)?;
     // Resolved expressions were already policy-checked by scene core.
     let set = BindingSet::from_resolved(tree);
     let mut evaluation = TemplateEvaluation::new(&tree.model);
@@ -116,6 +117,7 @@ fn template_node(
         return Err(nested_list(template.line));
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
+    viu::lengths::defaults().node(id, &mut node.clone())?;
     let port = match node.family.as_str() {
         "text" => Some("text"),
         "image" => Some("src"),

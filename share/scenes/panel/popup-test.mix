@@ -4,6 +4,7 @@ $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $source = read_file($root .. "/share/scenes/panel/behaviour.mix")
 $tables = "$POPUPS = " .. before(after($source, "$POPUPS = "), "\n\n-- The panel's own settings")
 $toggle = "fn toggle_popup(" .. before(after($source, "fn toggle_popup("), "\non launcher async")
+$apply = "fn apply_scenes(" .. before(after($source, "fn apply_scenes("), "\nfn sync_popups()")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-popup.XXXXXXXX"]))
 try
   $probe = $tables .. '
@@ -12,7 +13,7 @@ fn check($ok)
 end
 $ctx = {loader:"scenes"}
 $state = {open:{}}
-$calls = {rows:[], missing:false, installed:false, open:false}
+$calls = {rows:[], missing:false, installed:false, open:false, tab:"mixviu", starting:false}
 fn fake_call($target, $command, $args)
   $calls.rows = concat($calls.rows, [{command:$command,args:$args}])
   if $command == "scenes.install" then
@@ -20,13 +21,18 @@ fn fake_call($target, $command, $args)
     return {ok:true,value:{}}
   end
   if $calls.missing and not $calls.installed then return {ok:false,code:"SCENES_NOT_FOUND"} end
-  $calls.open = not $calls.open
+  if $command == "launcher.tab" then
+    if $calls.starting then return {ok:false,absent:true} end
+    $calls.tab = $args.tab
+    return {ok:true,value:{}}
+  end
+  $calls.open = $command == "scenes.open" ? true : not $calls.open
   return {ok:true,value:{open:$calls.open}}
 end
 $r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e}
 fn loader_error($out) = $out.code
 fn schedule() end
-' .. $toggle .. '
+' .. $toggle .. $apply .. '
 for $missing in [false,true]
   $calls.rows = []
   $calls.missing = $missing
@@ -43,7 +49,33 @@ for $missing in [false,true]
   $out = toggle_popup("settings", {})
   check($out.ok and not $state.open.settings)
 end
+for $missing in [false,true]
+  $calls.rows=[]
+  $calls.missing=$missing
+  $calls.installed=false
+  $calls.open=false
+  $out=toggle_popup("apps_panel", {output:"o_example"})
+  check($out.ok and $state.open.apps_panel and $calls.tab=="craft")
+  check($calls.rows[0].command=="scenes.open" and $calls.rows[0].args.name=="launcher")
+  if $missing then check(deep_eq($calls.rows[1].args,{template:"launcher",name:"launcher",enable:true})) end
+  $last=$calls.rows[len($calls.rows)-1]
+  check($last.command=="launcher.tab" and deep_eq($last.args,{tab:"craft"}))
+  $out=toggle_popup("apps_panel", {})
+  check($out.ok and $calls.open) -- grid switches/open Craft, including an already open launcher
+  $out=toggle_popup("launcher", {})
+  check($out.ok and not $calls.open and $calls.tab=="craft") -- logos remember the last tab
+end
+$calls.starting=true
+$calls.missing=false
+$out=toggle_popup("apps_panel", {})
+check($out.ok and $state.craft_pending)
+apply_scenes({scenes:[{name:"launcher",open:true,ready:false}]})
+check($state.craft_pending)
+$calls.starting=false
+apply_scenes({scenes:[{name:"launcher",open:true,ready:true}]})
+check(not $state.craft_pending and $calls.tab=="craft")
 print("PASS Settings toggles quoin-settings; first click installs template settings")
+print("PASS grid opens the same left launcher on Craft; launcher logo retains the tab")
 '
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})

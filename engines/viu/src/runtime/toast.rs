@@ -2,12 +2,26 @@
 //! Native presentation of the existing Mix-authored toast seat.
 use super::*;
 
+const MARGIN: i32 = 16;
+
 fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u32)> {
     let seat = state.store.toast_seat()?;
     if seat.output != output && seat.output != comp_model::snapshot::output_key(output) {
         return None;
     }
     let entry = state.store.scene(&seat.scene)?;
+    let lengths = state
+        .look
+        .as_ref()
+        .map(|look| viu::lengths::Lengths::new(&look.length_style));
+    let (w, max_h, _, _) = mount::toast_geometry_with_lengths(
+        entry.tree(),
+        lengths.as_ref().unwrap_or_else(|| viu::lengths::defaults()),
+    );
+    let height = seat.h.min(max_h);
+    let height = state.output_geometry(output).map_or(height, |size| {
+        height.min((size.height() - 2.0 * MARGIN as f32).max(1.0))
+    });
     Some((
         seat.scene.clone(),
         Arc::new(Content {
@@ -17,8 +31,8 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
             frame: None,
             dialog: false,
         }),
-        seat.w as u32,
-        seat.h as u32,
+        w as u32,
+        height.floor() as u32,
     ))
 }
 
@@ -51,7 +65,7 @@ impl LayerProgram for ToastProgram {
             visible: candidate.is_some(),
             exclusive_zone: Some(-1),
             size: candidate.map(|(_, _, w, h)| (w, h)),
-            margin: Some((16, 16, 16, 16)),
+            margin: Some((MARGIN, MARGIN, MARGIN, MARGIN)),
             ..Default::default()
         }
     }
@@ -159,4 +173,213 @@ pub(super) fn start(
             std::process::exit(1);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
+
+    fn source(body_lines: usize, summary_lines: usize, actions: bool) -> String {
+        let model = json!({
+            "app":"Dev ship", "more":"", "summary":"Restart?",
+            "summary_lines":["Restart desk4 for a dev ship?", "A longer summary", "Last summary line"],
+            "summary_shown":(0..3).map(|i| i < summary_lines).collect::<Vec<_>>(),
+            "has_body":body_lines > 0,
+            "lines":["First body line", "Second body line", "Third body line", "Fourth body line", "Fifth body line", "Sixth body line"],
+            "line_shown":(0..6).map(|i| i < body_lines).collect::<Vec<_>>(),
+            "labels":["Restart now", "Cancel", "", ""],
+            "shown":[actions, actions, false, false]
+        });
+        let old = SOURCE
+            .lines()
+            .find(|line| line.starts_with("model:"))
+            .unwrap();
+        SOURCE.replace(old, &format!("model: {model}"))
+    }
+
+    fn load(state: &mut State, source: &str) {
+        let result = state.store.dispatch(
+            SceneCommand::Load,
+            source,
+            &Value::Null,
+            &mut SceneMount {
+                output: "o_test",
+                owner: "loader",
+                accepted_at: 1,
+            },
+        );
+        assert_eq!(result.rc, 0, "{}", result.body);
+    }
+
+    fn program(output_height: u32) -> ToastProgram {
+        let mut state = State::new();
+        state.outputs = json!({"o_test":{"name":"test", "width":1280, "height":output_height}});
+        let (send, _) = tokio::sync::mpsc::unbounded_channel();
+        ToastProgram {
+            state: Arc::new(Mutex::new(state)),
+            send,
+            views: BTreeMap::new(),
+        }
+    }
+
+    fn present(
+        program: &mut ToastProgram,
+        source: &str,
+        requested: f32,
+        expected: u32,
+        actions: bool,
+    ) {
+        {
+            let mut state = program.state.lock().unwrap();
+            load(&mut state, source);
+            state
+                .store
+                .set_toast_visible("toast", true, "o_test", Some(requested))
+                .unwrap();
+            // A late loader snapshot must keep the size of the notification
+            // just shown, including when a short notice replaces a question.
+            load(&mut state, source);
+        }
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 360,
+            height: 132,
+            scale: 2.5,
+        };
+        let size = program.presentation(&ctx, &info).size.unwrap();
+        assert_eq!(size, (360, expected));
+        let window =
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(window),
+                    ..Default::default()
+                },
+                |ui| {
+                    program.show(
+                        ui,
+                        &SurfaceInfo {
+                            width: size.0,
+                            height: size.1,
+                            ..info.clone()
+                        },
+                    );
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let layout = program.views["test"].1.layout();
+        if actions && layout.lists.contains_key("t_text") {
+            assert!(layout.lists["t_text"].rect.bottom() <= layout.nodes["t_actions"].top());
+        }
+        for id in if actions {
+            vec!["t_close", "b0", "b1"]
+        } else {
+            vec!["t_close"]
+        } {
+            let rect = layout.nodes[id];
+            assert!(
+                window.contains_rect(rect),
+                "{id}: {rect:?} outside {window:?}"
+            );
+            assert!(rect.height() >= 24., "{id} shrank: {rect:?}");
+        }
+    }
+
+    #[test]
+    fn toast_content_six_body_lines_and_two_actions_fit_then_shrink_and_grow() {
+        let mut program = program(768);
+        present(&mut program, &source(6, 1, true), 232., 232, true);
+        present(&mut program, &source(0, 1, false), 78., 78, false);
+        present(&mut program, &source(6, 1, true), 232., 232, true);
+    }
+
+    #[test]
+    fn toast_content_long_card_is_capped_with_full_controls() {
+        present(&mut program(768), &source(6, 3, true), 270., 240, true);
+    }
+
+    #[test]
+    fn toast_content_output_height_caps_before_controls() {
+        present(&mut program(180), &source(6, 1, true), 232., 148, true);
+        present(&mut program(120), &source(6, 3, true), 270., 88, true);
+    }
+
+    #[test]
+    fn toast_content_legacy_authored_height_is_a_cap() {
+        let source = source(6, 1, true).replace("\"h\":240", "\"h\":132");
+        present(&mut program(768), &source, 232., 132, true);
+    }
+
+    #[test]
+    fn toast_content_reload_keeps_requested_height() {
+        let mut program = program(768);
+        let source = source(6, 1, true);
+        present(&mut program, &source, 232., 232, true);
+        let mut state = program.state.lock().unwrap();
+        load(&mut state, &source);
+        assert_eq!(state.store.toast_seat().unwrap().h, 232.);
+    }
+
+    #[test]
+    fn toast_content_uses_live_design_cap_on_show_and_reload() {
+        let source = source(6, 3, true).replace("\"h\":240", "\"h\":\"design.tool_bar\"");
+        for (cap, expected) in [(300., 270), (148., 148)] {
+            let mut program = program(768);
+            let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+            look.length_style.tool_bar = cap;
+            {
+                let mut state = program.state.lock().unwrap();
+                state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
+                state.look = Some(Arc::new(look));
+            }
+            present(&mut program, &source, 270., expected, true);
+        }
+    }
+
+    #[test]
+    fn toast_content_live_length_changes_preserve_content_and_output_caps() {
+        let program = program(180);
+        let source = source(6, 1, true)
+            .replace("\"h\":240", "\"h\":\"design.tool_bar\"")
+            .replace("\"w\":360", "\"w\":\"design.tools_width\"");
+        let mut state = program.state.lock().unwrap();
+        let mut look = (*crate::appearance::fixture("dark", 1.)).clone();
+        look.length_style.tool_bar = 360.;
+        state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
+        state.look = Some(Arc::new(look.clone()));
+        load(&mut state, &source);
+        state
+            .store
+            .set_toast_visible("toast", true, "o_test", Some(232.))
+            .unwrap();
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((360, 148))
+        );
+        // A new look resolves the authored width and cap without restoring
+        // the authored height over the accepted content height.
+        look.length_style.tool_bar = 420.;
+        state.look = Some(Arc::new(look.clone()));
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((420, 148))
+        );
+        state.outputs["o_test"]["height"] = json!(768);
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((420, 232))
+        );
+        look.length_style.tool_bar = 132.;
+        state.look = Some(Arc::new(look));
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((240, 132))
+        );
+    }
 }

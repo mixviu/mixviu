@@ -24,6 +24,15 @@ example `{template:"launcher",name:"preview-launcher"}`) to try one beside the
 running panel. See [the loader manual](../../docs/scene-documents.md) and
 [quoin-panel](panel/).
 
+Applications is the single left-edge `launcher`: MixViu (default), Craft,
+and Other tabs, with search confined to the active tab and Craft view.
+The grid button opens Craft; either launcher logo retains the last tab.
+Craft keeps Installed/Available views, per-row Details and release actions.
+Each tab uses last-used order when the panel opens, with names breaking ties
+and sorting apps with no launch history. Refreshes preserve the open order.
+The former right-edge `quoin-apps` template is retired. The shared pinned
+helper and freedesktop category labels remain for other consumers.
+
 The panel's buttons are icon-only; names and details are in their tooltips
 (`lib/models.mix`). The furniture host preserves window thumbnail metadata
 only when viud advertises `capture_window_max` in `comp.info` (reported as
@@ -138,6 +147,17 @@ checkout, and reloads every enabled scene:
 It needs write access to the catalogue. A host where a file there is
 root-owned needs root for that file, and the script stops on the error
 rather than skipping it.
+
+`install.mix` and `sync.mix` ship the same set, which `catalogue.mix`
+derives from this directory: every `*.mix` directly in `lib/` and in each
+scene directory, minus tests (`*-test.mix`, `*_test.mix`, `tests/`). A new
+helper ships without a list edit. A catalogue written by an older
+`install.mix` can lack helpers that scenes now require (`lib/pipewire.mix`,
+`lib/popup-menu.mix`, `lib/volume-view.mix`, `lib/volume-nodes.mix`,
+`settings/state.mix`); `sync.mix` counts a missing file as changed, so one
+`sync.mix --apply` (or a fresh `install.mix`) repairs it.
+`catalogue-test.mix` installs into a temp directory and checks that every
+`require` in the install resolves.
 
 The steps it runs, for reference:
 

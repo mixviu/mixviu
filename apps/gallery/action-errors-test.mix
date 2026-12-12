@@ -13,6 +13,7 @@ $ctx={}
 $actions=[]
 $catalogue=[{id:"field",actions:["set"]}]
 $app_mode=require(MODE_MODULE)
+$pages=require(PAGES_MODULE)
 $errors=require(ERROR_MODULE)
 fn viu_widget_admit($widget,$model,$action,$value)
   raise("ARGUMENT","invalid widget value")
@@ -31,6 +32,7 @@ $event={args:INPUT}
 test_execute()
 '
 $fixture=replace($fixture,"MODE_MODULE",json_encode(path_join($root,"../../libraries/viu/mix/app-mode.mix")))
+$fixture=replace($fixture,"PAGES_MODULE",json_encode(path_join($root,"pages.mix")))
 $fixture=replace($fixture,"ERROR_MODULE",json_encode(path_join($root,"errors.mix")))
 $fixture=replace($fixture,"BODY",$body)
 $cases=[
