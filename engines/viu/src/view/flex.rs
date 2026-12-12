@@ -71,6 +71,13 @@ pub(crate) struct TextStyle {
 }
 
 impl TextStyle {
+    pub fn node_size(&self, node: &Node) -> f32 {
+        if flag(node, "__design_size") {
+            number(node, "size").unwrap_or(self.size)
+        } else {
+            self.size(number(node, "size"))
+        }
+    }
     pub fn size(&self, authored: Option<f32>) -> f32 {
         authored.map_or(self.size, |size| size * self.scale)
     }
@@ -301,18 +308,27 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(style.size(number(node, "size"))))
+                    .unwrap_or_else(|| style.line(style.node_size(node)))
             }
             "image" => number(node, "h").unwrap_or(16.0),
-            "row" => children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
-                .fold(0.0_f32, f32::max),
+            "row" => {
+                children(node)
+                    .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
+                    .fold(0.0_f32, f32::max)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
+            }
             "column" => {
                 let heights: Vec<_> = children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .collect();
                 heights.iter().sum::<f32>()
-                    + heights.len().saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+                    + heights.len().saturating_sub(1) as f32
+                        * number(node, "row_gap")
+                            .or(number(node, "gap"))
+                            .unwrap_or(0.0)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
             }
             _ => 0.0,
         })
@@ -484,9 +500,8 @@ impl<'a> Builder<'a> {
                 height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
-        let all = number(node, "padding").unwrap_or(0.0);
-        let mut top = number(node, "padding_top").unwrap_or(all);
-        let mut bottom = number(node, "padding_bottom").unwrap_or(all);
+        let mut top = viu::view::scene_padding(node, "padding_top");
+        let mut bottom = viu::view::scene_padding(node, "padding_bottom");
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
@@ -502,8 +517,8 @@ impl<'a> Builder<'a> {
             }
         }
         style.padding = taffy::Rect {
-            left: length(number(node, "padding_left").unwrap_or(all)),
-            right: length(number(node, "padding_right").unwrap_or(all)),
+            left: length(viu::view::scene_padding(node, "padding_left")),
+            right: length(viu::view::scene_padding(node, "padding_right")),
             top: length(top),
             bottom: length(bottom),
         };
@@ -628,7 +643,7 @@ impl<'a> Builder<'a> {
             "list" => return self.list(id, node, style, &key, depth),
             "text" => {
                 let mono = flag(node, "mono");
-                let size = self.text_style(mono).size(number(node, "size"));
+                let size = self.text_style(mono).node_size(node);
                 let leaf = Leaf::Text {
                     text: port_text(node, "text").to_owned(),
                     size,
@@ -686,7 +701,8 @@ impl<'a> Builder<'a> {
             return None;
         }
         let data = self.content.lists.get(id)?;
-        let horizontal = port_text(node, "flow") == "horizontal";
+        let wrap = port_text(node, "flow") == "wrap";
+        let horizontal = wrap || port_text(node, "flow") == "horizontal";
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height").unwrap_or(24.0);
         let gap = number(node, "gap").unwrap_or(0.0);
@@ -743,7 +759,7 @@ impl<'a> Builder<'a> {
                 // keeps it.
                 let floor = instance.get(&template).map_or(0.0, width_floor);
                 floors += floor;
-                cell_style.flex_shrink = 1.0;
+                cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
                 cell_style.min_size.width = lpa(floor);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
@@ -769,9 +785,13 @@ impl<'a> Builder<'a> {
         style.display = Display::Flex;
         if horizontal {
             style.flex_direction = FlexDirection::Row;
+            if wrap {
+                style.flex_wrap = FlexWrap::Wrap;
+                style.align_content = AlignContent::FLEX_START;
+            }
             style.gap = Size {
                 width: length(gap),
-                height: zero(),
+                height: if wrap { length(gap) } else { zero() },
             };
             style.align_items =
                 match if node.family == "row" && node.ports.contains_key("cross_align") {
@@ -784,7 +804,7 @@ impl<'a> Builder<'a> {
                     "end" => AlignItems::FLEX_END,
                     _ => AlignItems::FLEX_START,
                 };
-            if !node.ports.contains_key("min_width") {
+            if !wrap && !node.ports.contains_key("min_width") {
                 let gaps = gap * cells.len().saturating_sub(1) as f32;
                 style.min_size.width = lpa(floors + gaps);
             }

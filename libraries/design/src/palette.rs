@@ -35,8 +35,8 @@ use crate::derive::primitives::over;
 use crate::derive::{DerivedTheme, FrostedGlass, Seeds, derive};
 use crate::geometry::Geometry;
 use crate::{
-    DesignCompileResult, DesignContext, DesignDiagnostic, DesignSourceDocument, Mode,
-    ResolvedDictionary, SrgbColour, compile_design,
+    DesignCompileResult, DesignContext, DesignDiagnostic, DesignSourceDocument, Mode, SrgbColour,
+    compile_design,
 };
 
 /// Both modes of one look.
@@ -64,6 +64,9 @@ pub struct ModePalette {
     pub fonts: Fonts,
     /// What the GTK and Qt exporters write, from `cosmic.theme`.
     pub toolkit: crate::derive::toolkit::Toolkit,
+    /// Opt-in semantic inspection; legacy exporter replies stay unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<crate::roles::PaletteDetail>,
 }
 
 /// The interface and monospace fonts of one look.
@@ -208,7 +211,7 @@ pub fn mode_palette(
     geometry: &Geometry,
     frosted: &FrostedGlass,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
-    mode_palette_inner(document, context, geometry, frosted, false)
+    mode_palette_inner(document, context, geometry, frosted, false, false)
 }
 
 /// The live built-in desktop palette, including its family-driven tint.
@@ -220,7 +223,23 @@ pub fn desktop_palette(
     frosted: &FrostedGlass,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
     let context = crate::desktop_tint::context(document, context.clone());
-    mode_palette_inner(document, &context, geometry, frosted, true)
+    mode_palette_inner(document, &context, geometry, frosted, true, false)
+}
+
+/// The same palette and defaults, with canonical roles and pair diagnostics.
+pub fn detail_palette(
+    document: &DesignSourceDocument,
+    context: &DesignContext,
+    geometry: &Geometry,
+    frosted: &FrostedGlass,
+    desktop: bool,
+) -> Result<ModePalette, Vec<DesignDiagnostic>> {
+    let context = if desktop {
+        crate::desktop_tint::context(document, context.clone())
+    } else {
+        context.clone()
+    };
+    mode_palette_inner(document, &context, geometry, frosted, desktop, true)
 }
 
 fn mode_palette_inner(
@@ -229,6 +248,7 @@ fn mode_palette_inner(
     geometry: &Geometry,
     frosted: &FrostedGlass,
     desktop: bool,
+    detail: bool,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
     let compiled = if desktop {
         crate::compile_desktop_context(document, context.clone())
@@ -241,7 +261,6 @@ fn mode_palette_inner(
     };
     let fonts = Fonts::of(&design);
     let dictionary = design.dictionary();
-    let roles = roles_of(dictionary);
     let builder = if context.scheme.is_derived()
         || (desktop && crate::desktop_tint::is_family(context.scheme))
     {
@@ -255,6 +274,19 @@ fn mode_palette_inner(
         .resolve(context.mode)
         .or_else(|| crate::resolved_accent_of(dictionary))
         .unwrap_or(theme.accent.base);
+    let resolved = crate::roles::Roles::resolve_with_override(
+        dictionary,
+        context.mode,
+        context.contrast,
+        crate::scale::DEFAULT_STRENGTH,
+        accent.to_linear(),
+        context
+            .accent
+            .resolve(context.mode)
+            .map(SrgbColour::to_linear),
+    )
+    .map_err(|message| vec![DesignDiagnostic::error("palette-roles", "roles", message)])?;
+    let roles = roles_of(&resolved);
     let swatches = BasePalette::builtin(context.mode, context.contrast).swatches();
     let [r0, xs, s, m, l, xl] = geometry.roundness.radii().map(|r| [f64::from(r); 4]);
     Ok(ModePalette {
@@ -286,17 +318,54 @@ fn mode_palette_inner(
             },
         },
         fonts,
+        detail: detail.then(|| crate::roles::PaletteDetail::of(&resolved, context.contrast)),
     })
 }
 
-/// The compiled chrome roles, as 8-bit sRGB.
-pub fn roles_of(dictionary: &ResolvedDictionary) -> BTreeMap<String, SrgbColour> {
-    dictionary
-        .chrome
-        .iter()
-        .flat_map(|chrome| chrome.iter())
-        .map(|(role, colour)| (role.to_owned(), SrgbColour::from_linear(colour)))
-        .collect()
+/// Stable exporter names projected from semantic roles. `field` is a
+/// resting control; text wells and containers share the desktop surface.
+pub fn roles_of(roles: &crate::roles::Roles) -> BTreeMap<String, SrgbColour> {
+    [
+        ("chrome", "surface"),
+        ("canvas", "surface"),
+        ("canvas_dot", "separator"),
+        ("dock", "surface"),
+        ("card", "surface"),
+        ("card_border", "border"),
+        ("tab_strip", "surface"),
+        ("field", "control"),
+        ("field_border", "border.strong"),
+        ("hover", "hover"),
+        ("pressed", "pressed"),
+        ("row_selected", "selected"),
+        ("text", "ink"),
+        ("text_dim", "ink.muted"),
+        ("text_faint", "ink.faint"),
+        ("icon", "icon"),
+        ("accent", "accent"),
+        ("accent_soft", "selected"),
+        ("accent_border", "accent"),
+        ("accent_text", "selected.ink"),
+        ("menu_highlight", "highlight"),
+        ("menu_highlight_text", "highlight.ink"),
+        ("separator", "separator"),
+        ("shadow", "shadow"),
+        ("scrim", "scrim"),
+        ("primary_bg", "accent"),
+        ("primary_text", "on.accent"),
+        ("danger", "danger"),
+        ("warning", "warning"),
+        ("caption_close", "danger"),
+        ("caption_close_text", "on.accent"),
+    ]
+    .into_iter()
+    .map(|(export, role)| {
+        (
+            export.to_owned(),
+            SrgbColour::from_linear(roles.colour(role).expect("complete semantic roles")),
+        )
+    })
+    .collect()
 }
 
 /// Every role, opaque: composited over the surface it is drawn on.
@@ -324,5 +393,7 @@ fn flatten(role: &str, roles: &BTreeMap<String, SrgbColour>, depth: usize) -> Sr
     over(colour, flatten(base, roles, depth + 1))
 }
 
+#[cfg(test)]
+mod s7_tests;
 #[cfg(test)]
 mod tests;

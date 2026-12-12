@@ -48,7 +48,7 @@ fn pro<S: 'static>(
     state: S,
     app: impl FnMut(&mut egui::Ui, &mut S) + 'static,
 ) -> Harness<'static, S> {
-    harness(Scheme::Pro, Mode::Light, state, app)
+    harness(Scheme::Ocean, Mode::Light, state, app)
 }
 
 /// Press at `from`, move to `to` in steps, release there.
@@ -473,7 +473,7 @@ struct Dock {
 
 #[test]
 fn panel_groups_select_and_collapse_from_their_tabs_in_both_styles() {
-    for (scheme, mode) in [(Scheme::Pro, Mode::Light), (Scheme::Studio, Mode::Dark)] {
+    for (scheme, mode) in [(Scheme::Ocean, Mode::Light), (Scheme::Forest, Mode::Dark)] {
         let mut h = harness(scheme, mode, Dock::default(), |ui, s| {
             let r = panel::group(ui, "dock", &["Layers", "Channels", "Paths"], |ui, tab| {
                 ui.label(["Layer body", "Channel body", "Path body"][tab]);
@@ -505,7 +505,7 @@ struct Column {
 
 #[test]
 fn dragging_a_group_by_its_strip_reorders_the_dock() {
-    for (scheme, mode) in [(Scheme::Pro, Mode::Light), (Scheme::Studio, Mode::Dark)] {
+    for (scheme, mode) in [(Scheme::Ocean, Mode::Light), (Scheme::Forest, Mode::Dark)] {
         let state = Column {
             order: vec![0, 1, 2],
             strips: vec![Rect::NOTHING; 3],
@@ -550,7 +550,7 @@ fn stacked_groups_keep_their_own_scroll_and_widget_ids_across_a_reorder() {
         order: vec![0, 1],
         strips: vec![Rect::NOTHING; 2],
     };
-    let mut h = harness(Scheme::Pro, Mode::Light, state, |ui, s| {
+    let mut h = harness(Scheme::Ocean, Mode::Light, state, |ui, s| {
         let names = ["Alpha", "Beta"];
         let order = s.order.clone();
         let strips = &mut s.strips;
@@ -637,8 +637,8 @@ fn document_tabs_select_and_close() {
         },
     ];
     for (scheme, mode, second) in [
-        (Scheme::Pro, Mode::Dark, "Photo @ 50% (RGB/16)  •"),
-        (Scheme::Studio, Mode::Light, "Photo  •"),
+        (Scheme::Ocean, Mode::Dark, "Photo  •"),
+        (Scheme::Forest, Mode::Light, "Photo  •"),
     ] {
         let docs = docs.clone();
         let mut h = harness(scheme, mode, Docs::default(), move |ui, s| {
@@ -651,11 +651,7 @@ fn document_tabs_select_and_close() {
         h.get_by_label(second).click();
         h.run();
         assert_eq!(h.state().selected, 1, "{scheme:?}");
-        let close = if scheme == Scheme::Pro {
-            "Close Untitled @ 100% (RGB/8)"
-        } else {
-            "Close Untitled"
-        };
+        let close = "Close Untitled";
         h.get_by_label(close).click();
         h.run();
         assert_eq!(h.state().closed, [0], "{scheme:?}");
@@ -1192,7 +1188,7 @@ fn the_right_hand_group_gives_way_link_first_then_icons_and_the_combo_shrinks() 
 fn title_bar_controls_never_overlap_the_caption_buttons() {
     for width in [760.0, 1100.0, 1700.0] {
         let builder = test_harness::configure(Harness::builder()).with_size(vec2(width, 300.0));
-        let h = fixture::harness(builder, &fixture::theme(Scheme::Pro, Mode::Light));
+        let h = fixture::harness(builder, &fixture::theme(Scheme::Ocean, Mode::Light));
         let minimize = h.get_by_label("Minimize").rect();
         let help = h.get_by_label("Help").rect();
         let Some(combo) = h.query_by_role(Role::ComboBox) else {
