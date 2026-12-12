@@ -761,14 +761,22 @@ end
             let stderr = dir.0.join("citizen.stderr");
             calls.spawn(async move {
                 let result = call(&peer, cmd, json!({})).await.unwrap_or_else(|e| {
-                    panic!("{cmd}: {e}; citizen stderr: {}", std::fs::read_to_string(stderr).unwrap_or_default())
+                    panic!(
+                        "{cmd}: {e}; citizen stderr: {}",
+                        std::fs::read_to_string(stderr).unwrap_or_default()
+                    )
                 });
                 (cmd, result)
             });
         }
         for (phase, count) in [("headers", 1), ("body", 2)] {
             for _ in 0..5 {
-                assert_eq!(observed.recv().await.unwrap(), phase, "citizen stderr: {}", dir.read("citizen.stderr"));
+                assert_eq!(
+                    observed.recv().await.unwrap(),
+                    phase,
+                    "citizen stderr: {}",
+                    dir.read("citizen.stderr")
+                );
             }
             let ping = tokio::time::timeout(
                 Duration::from_millis(400),

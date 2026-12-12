@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Scoped HTTP response reads. Dropping the future drops the response/socket;
-//! no reader thread or handle can outlive the evaluator that called it.
+//! Scoped asynchronous HTTP reads and Class C buffered exchanges. Dropping a
+//! reqwest future closes its response/socket. Ordinary buffered workers own
+//! Rust records only and finish under their configured ureq timeout, even if
+//! the waiting invocation is cancelled.
 use super::*;
 use crate::evaluator::Evaluator;
 use std::future::Future;
