@@ -550,7 +550,9 @@ impl LayerProgram for Program {
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
         let strip = if fully_visible {
-            design::roles::window_border(theme.dictionary(), theme.mode())
+            toolkit::style::roles(&theme)
+                .colour("border")
+                .expect("panel border role")
         } else {
             design::surface::shared(&theme.dictionary().colours, theme.mode()).1
         };

@@ -134,13 +134,13 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
         }
     }
     assert_eq!(checked, before.len());
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
     assert_eq!(
         accepted,
         changes.len(),
         "every named old/new pair is exercised"
     );
     assert!(floors.is_empty(), "DECOR_FLOORS\n{}", floors.join("\n"));
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
 fn inventory(chrome: &ChromeTheme) -> Vec<(String, Srgba)> {
@@ -188,8 +188,8 @@ fn inventory(chrome: &ChromeTheme) -> Vec<(String, Srgba)> {
     for (name, c) in [
         ("border", p.border),
         ("ring", p.ring),
-        ("window_border", p.window_border),
-        ("window_border_inactive", p.window_border_inactive),
+        ("outline_focused", p.outline_focused),
+        ("outline_unfocused", p.outline_unfocused),
     ] {
         out.push((format!("palette.{name}"), c));
     }
