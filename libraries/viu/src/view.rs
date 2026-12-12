@@ -3302,9 +3302,8 @@ fn column_inner_height(node: &Node, assigned: Option<f32>) -> Option<f32> {
     num(node, "height")
         .or_else(|| {
             assigned.map(|h| {
-                (h - scene_padding(node, "padding_top")
-                    - scene_padding(node, "padding_bottom"))
-                .max(0.)
+                (h - scene_padding(node, "padding_top") - scene_padding(node, "padding_bottom"))
+                    .max(0.)
             })
         })
         .map(|h| bounded_layout(h, 1e6))
