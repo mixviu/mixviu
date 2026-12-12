@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn toast_content_live_length_changes_preserve_content_and_output_caps() {
-        let mut program = program(180);
+        let program = program(180);
         let source = source(6, 1, true)
             .replace("\"h\":240", "\"h\":\"design.tool_bar\"")
             .replace("\"w\":360", "\"w\":\"design.tools_width\"");
@@ -354,17 +354,32 @@ mod tests {
         state.store.lengths = Some(viu::lengths::Lengths::new(&look.length_style));
         state.look = Some(Arc::new(look.clone()));
         load(&mut state, &source);
-        state.store.set_toast_visible("toast", true, "o_test", Some(232.)).unwrap();
-        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((360, 148)));
+        state
+            .store
+            .set_toast_visible("toast", true, "o_test", Some(232.))
+            .unwrap();
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((360, 148))
+        );
         // A new look resolves the authored width and cap without restoring
         // the authored height over the accepted content height.
         look.length_style.tool_bar = 420.;
         state.look = Some(Arc::new(look.clone()));
-        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((420, 148)));
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((420, 148))
+        );
         state.outputs["o_test"]["height"] = json!(768);
-        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((420, 232)));
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((420, 232))
+        );
         look.length_style.tool_bar = 132.;
         state.look = Some(Arc::new(look));
-        assert_eq!(content(&state, "test").map(|(_, _, w, h)| (w, h)), Some((240, 132)));
+        assert_eq!(
+            content(&state, "test").map(|(_, _, w, h)| (w, h)),
+            Some((240, 132))
+        );
     }
 }

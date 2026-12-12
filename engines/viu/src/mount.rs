@@ -60,6 +60,7 @@ pub fn is_overlay(tree: &ResolvedScene) -> bool {
 
 /// Toast width, maximum height, title and optional frame. Authored `h` is a
 /// cap, not the displayed height. Toasts have no chrome by default.
+#[cfg(test)]
 pub fn toast_geometry(tree: &ResolvedScene) -> (f32, f32, Option<String>, bool) {
     toast_geometry_with_lengths(tree, viu::lengths::defaults())
 }
