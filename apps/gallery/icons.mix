@@ -1,0 +1,8 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Runtime catalogue projection; never duplicate the shared icon list here.
+fn catalogue()
+  $names=sort_by(viu_icons(),fn($name)=$name)
+  return {count:len($names),heading:"Icons · "..to_string(len($names)).." in the shared catalogue",rows:map($names,fn($name)={id:$name,name:$name,tooltip:$name,cells:[]})}
+end
+return {catalogue:catalogue}

@@ -1431,7 +1431,13 @@ impl SceneView {
                                 }
                             }
                         };
-                        if horizontal {
+                        if text(node, "flow") == "wrap" {
+                            let gap = num(node, "gap").unwrap_or(0.);
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                                ui.horizontal_wrapped(|ui| draw(ui));
+                            });
+                        } else if horizontal {
                             ui.horizontal(|ui| draw(ui));
                         } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
                             draw(ui);

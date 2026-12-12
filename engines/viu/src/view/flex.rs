@@ -701,7 +701,8 @@ impl<'a> Builder<'a> {
             return None;
         }
         let data = self.content.lists.get(id)?;
-        let horizontal = port_text(node, "flow") == "horizontal";
+        let wrap = port_text(node, "flow") == "wrap";
+        let horizontal = wrap || port_text(node, "flow") == "horizontal";
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height").unwrap_or(24.0);
         let gap = number(node, "gap").unwrap_or(0.0);
@@ -758,7 +759,7 @@ impl<'a> Builder<'a> {
                 // keeps it.
                 let floor = instance.get(&template).map_or(0.0, width_floor);
                 floors += floor;
-                cell_style.flex_shrink = 1.0;
+                cell_style.flex_shrink = if wrap { 0.0 } else { 1.0 };
                 cell_style.min_size.width = lpa(floor);
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
@@ -784,9 +785,12 @@ impl<'a> Builder<'a> {
         style.display = Display::Flex;
         if horizontal {
             style.flex_direction = FlexDirection::Row;
+            if wrap {
+                style.flex_wrap = taffy::FlexWrap::Wrap;
+            }
             style.gap = Size {
                 width: length(gap),
-                height: zero(),
+                height: if wrap { length(gap) } else { zero() },
             };
             style.align_items =
                 match if node.family == "row" && node.ports.contains_key("cross_align") {
@@ -799,7 +803,7 @@ impl<'a> Builder<'a> {
                     "end" => AlignItems::FLEX_END,
                     _ => AlignItems::FLEX_START,
                 };
-            if !node.ports.contains_key("min_width") {
+            if !wrap && !node.ports.contains_key("min_width") {
                 let gaps = gap * cells.len().saturating_sub(1) as f32;
                 style.min_size.width = lpa(floors + gaps);
             }
