@@ -80,9 +80,16 @@ fn queue_tint($s,$key,$value)
     if not contains(["ink_tint","border_tint"],$key) or type($value)!="number" or $value<0 or $value>1 then raise("TINT_VALUE","Tint must be a number in 0..1") end
     $current=controls($s)
     if $current[$key]==$value then return $s end
-    $s.tint.queue[$key]=$value;$s.tint.intent[$key]=$value
+    $flying=contains(keys($s.tint.inflight),$key)
+    $settling=if $flying then $s.tint.inflight[$key] ?? 0 else $s.tint.confirmed[$key] end
+    if $value==$settling then
+      $s.tint.queue=delete($s.tint.queue,$key)
+      if $flying then $s.tint.intent[$key]=$value else $s.tint.intent=delete($s.tint.intent,$key) end
+    else
+      $s.tint.queue[$key]=$value;$s.tint.intent[$key]=$value
+    end
   end
-  $s.tint.status="Applying tint…"
+  $s.tint.status=if $s.tint.owner!=nil or len(keys($s.tint.queue))>0 then "Applying tint…" else "Live tint · contrast floors take priority." end
   return $s
 end
 fn take_write($s)

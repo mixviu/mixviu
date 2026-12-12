@@ -6,6 +6,11 @@ fn check($ok,$message)
 end
 $s=$c.initial()
 check(deep_eq($c.queue_tint($s,"ink_tint",0),$s),"unchanged confirmed values never queue a write")
+$cancel=$c.queue_tint($s,"ink_tint",0.8);$cancel=$c.queue_tint($cancel,"ink_tint",0)
+check(len(keys($cancel.tint.queue))==0 and $c.controls($cancel).ink_tint==0,"returning to the confirmed value cancels an unwritten drag")
+check(not contains($cancel.tint.status,"Applying"),"cancelled unwritten drags do not leave a pending status")
+$cancel=$c.take_write($c.queue_tint($s,"ink_tint",1));$cancel=$c.queue_tint($cancel,"ink_tint",0.8);$cancel=$c.queue_tint($cancel,"ink_tint",1)
+check(len(keys($cancel.tint.queue))==0 and $c.controls($cancel).ink_tint==1,"returning to the in-flight value cancels a redundant follow-up")
 for $i=1 to 100 $s=$c.queue_tint($s,"ink_tint",$i/100) end
 $s=$c.queue_tint($s,"border_tint",0.7)
 check(deep_eq($c.queue_tint($s,"ink_tint",1),$s),"repeated drag values add no work")
