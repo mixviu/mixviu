@@ -786,7 +786,8 @@ impl<'a> Builder<'a> {
         if horizontal {
             style.flex_direction = FlexDirection::Row;
             if wrap {
-                style.flex_wrap = taffy::FlexWrap::Wrap;
+                style.flex_wrap = FlexWrap::Wrap;
+                style.align_content = AlignContent::FLEX_START;
             }
             style.gap = Size {
                 width: length(gap),
