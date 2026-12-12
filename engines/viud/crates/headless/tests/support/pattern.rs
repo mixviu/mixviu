@@ -753,6 +753,7 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    #[allow(dead_code)] // Shared client; only the placement capture uses transients.
     pub fn transient_for(&mut self, parent: &Pattern) {
         self._top.set_parent(Some(&parent._top));
         self.surface.commit();
