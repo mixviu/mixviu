@@ -66,7 +66,9 @@ pub(crate) fn request(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
 async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResult<Value> {
     // Resolve slots before parsing options: ordinary calls must not load a CA
     // twice (or otherwise alter the established path's observable behaviour).
-    if !conditional_cap_engaged(name, &args, "idle_timeout") {
+    let idle = conditional_cap_engaged(name, &args, "idle_timeout");
+    let class_c = eval.in_class_c_handler();
+    if !idle && !class_c {
         return Ok(call_builtin(name, args)?.unwrap_or(Value::Nil));
     }
     let (method, url, body, headers, opts) = match name {
@@ -108,6 +110,22 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
             )
         }
     };
+    if !idle {
+        // Keep the ordinary ureq result/error contract. Only owned Rust
+        // input/output records cross the worker boundary, never Mix Values.
+        let body = body.as_ref().filter(|value| name != "http_request" || !matches!(value, Value::Nil)).map(|value| {
+            let (text, bytes) = http_body_from(value);
+            match bytes {
+                Some(bytes) => http_buffered::Body::Bytes(bytes),
+                None => http_buffered::Body::Text(text.unwrap_or_default()),
+            }
+        });
+        let request = http_buffered::Request { method, url, body, headers, opts };
+        let outcome = eval.await_with_class_c_yield(tokio::task::spawn_blocking(move || request.execute()))
+            .await?
+            .map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}")))?;
+        return Ok(outcome.into_value());
+    }
     perform(eval, &method, &url, body.as_ref(), &headers, opts, None).await
 }
 
@@ -329,7 +347,10 @@ async fn perform(
                     }
                 };
             }
-            let response = match io_wait(request.send(), &flag, deadline).await {
+            let response = match eval
+                .await_with_class_c_yield(io_wait(request.send(), &flag, deadline))
+                .await?
+            {
                 Ok(Ok(response)) => response,
                 Err((code, error)) => {
                     failure(&mut map, code, error);
@@ -455,7 +476,10 @@ async fn perform(
             return Ok(());
         }
         loop {
-            let chunk = match io_wait(response.chunk(), &flag, deadline).await {
+            let chunk = match eval
+                .await_with_class_c_yield(io_wait(response.chunk(), &flag, deadline))
+                .await?
+            {
                 Ok(Ok(chunk)) => chunk,
                 Err((code, error)) => {
                     failure(&mut map, code, error);

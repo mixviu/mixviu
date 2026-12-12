@@ -27,6 +27,9 @@ pub(crate) mod http_async;
 #[cfg(feature = "http")]
 #[path = "http_files.rs"]
 mod http_files;
+#[cfg(feature = "http")]
+#[path = "http_buffered.rs"]
+mod http_buffered;
 
 /// Magnitude of a negative signed index, saturated to `usize`. The one
 /// safe spelling: `(-idx)` overflows at `i64::MIN` (debug panic, release
@@ -22041,83 +22044,6 @@ fn response_is_bodyless(method: &str, status: u16) -> bool {
     method == "HEAD" || (100..200).contains(&status) || status == 204 || status == 304
 }
 
-#[cfg(feature = "http")]
-fn finalise_http_response(
-    method: &str,
-    status: u16,
-    resp: ureq::Response,
-    map: &mut indexmap::IndexMap<String, Value>,
-) {
-    use std::io::Read;
-    // A HEAD response mirrors the headers a GET would return — including
-    // `Content-Encoding: gzip` — but the server MUST NOT send a body
-    // (RFC 9110 §9.3.2). `ureq` correctly forces a HEAD body to zero length
-    // (`std::io::empty()`), but then wraps that empty reader in a gzip/brotli
-    // decoder because of the `Content-Encoding` header; draining it makes the
-    // decoder read a compression header that never arrives, so `read_to_end`
-    // returns `UnexpectedEof` and an otherwise-fine HEAD collapses to the
-    // transport-error shape (`{status: 0, error: "http: body read failed:
-    // unexpected end of file"}`). Real servers (example.com, github.com) send
-    // `Content-Encoding` on HEAD and trip this; a plain Content-Length HEAD
-    // does not. A bodyless response is an empty body, not a failure: skip the
-    // drain for HEAD and report the real status with an empty body. `method`
-    // reaches here already upper-cased by every caller.
-    //
-    // The same holds for 1xx, 204 and 304 on any method (RFC 9110 §6.4.1):
-    // GitHub's API answers an `If-None-Match` GET with a 304 that carries
-    // `Content-Encoding: gzip`, and the drain failed exactly as HEAD did,
-    // which made ETag polling impossible.
-    if response_is_bodyless(method, status) {
-        http_body_into_map(status, Vec::new(), map);
-        return;
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    match resp
-        .into_reader()
-        .take(MAX_HTTP_BODY_BYTES + 1)
-        .read_to_end(&mut buf)
-    {
-        Ok(_) if buf.len() as u64 > MAX_HTTP_BODY_BYTES => {
-            map.insert("status".into(), Value::Number(0.0));
-            map.insert(
-                "error".into(),
-                Value::String(format!(
-                    "http: response body exceeds the {} byte cap (64 MiB)",
-                    MAX_HTTP_BODY_BYTES
-                )),
-            );
-            map.insert("error_code".into(), Value::String("HTTP_BODY_LIMIT".into()));
-        }
-        Ok(_) => {
-            if map.contains_key("bytes_received") {
-                map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
-            }
-            http_body_into_map(status, buf, map);
-        }
-        Err(e) => {
-            if map.contains_key("bytes_received") {
-                map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
-            }
-            // Only the explicit traversal's outcome normaliser names a
-            // failed hop; this finaliser also serves the default path.
-            http_os_errno_into_map(map, &e);
-            map.insert("status".into(), Value::Number(0.0));
-            // A timeout while draining the body is a timeout, not a
-            // generic body error (codex convergence review).
-            let code = if e.kind() == std::io::ErrorKind::TimedOut {
-                "HTTP_TIMEOUT"
-            } else {
-                "HTTP_BODY"
-            };
-            map.insert(
-                "error".into(),
-                Value::String(format!("http: body read failed: {e}")),
-            );
-            map.insert("error_code".into(), Value::String(code.into()));
-        }
-    }
-}
-
 /// HTTP request body — `Text` sends as UTF-8 string, `Bytes` sends raw
 /// bytes via `ureq::send_bytes`. Constructed by the caller from a
 /// `Value::Bytes` (raw upload) or any other value coerced via
@@ -22288,84 +22214,22 @@ fn http_dispatch(
     headers: &[(String, String)],
     opts: &HttpOpts,
 ) -> Value {
-    if !is_http_token(method) {
-        let mut map = indexmap::IndexMap::new();
-        map.insert("status".into(), Value::Number(0.0));
-        map.insert(
-            "error".into(),
-            Value::String(format!(
-                "http: invalid request method {:?} (must be an RFC 7230 token)",
-                method
-            )),
-        );
-        // Keep the v2 shape consistent even on this pre-flight reject.
-        map.insert("error_code".into(), Value::String("HTTP_PROTOCOL".into()));
-        map.insert("duration_ms".into(), Value::Number(0.0));
-        if opts.max_redirects.is_some() {
-            http_explicit_outcome(&mut map, url);
-        }
-        return Value::map(map);
-    }
-    if let Some(limit) = opts.max_redirects {
-        return http_dispatch_explicit(method, url, body, headers, opts, limit);
-    }
-    let mut req = http_agent_builder(opts.insecure, opts.ca_agent.as_ref())
-        .build()
-        .request(method, url);
-    if opts.timeout_s > 0 {
-        // Total-request deadline (connect + transfer), like ssh_run's
-        // wall-clock bound.
-        req = req.timeout(std::time::Duration::from_secs(opts.timeout_s));
-    }
-    for (k, v) in headers {
-        req = req.set(k, v);
-    }
-    let started = std::time::Instant::now();
-    let result = match body {
-        Some(HttpBody::Text(b)) => req.send_string(b),
-        Some(HttpBody::Bytes(b)) => req.send_bytes(b),
-        None => req.call(),
-    };
-    let mut map = indexmap::IndexMap::new();
-    match result {
-        Ok(resp) => {
-            let status = resp.status();
-            http_response_meta_into_map(&resp, &mut map);
-            finalise_http_response(method, status, resp, &mut map);
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            // A 4xx/5xx is a real HTTP response — keep its status, body,
-            // headers, and final_url (D8: error:nil, not a transport
-            // failure).
-            http_response_meta_into_map(&resp, &mut map);
-            finalise_http_response(method, code, resp, &mut map);
-        }
-        Err(e) => {
-            http_os_errno_into_map(&mut map, &e);
-            // Transport failure (connect refused, TLS, timeout, DNS).
-            map.insert("status".into(), Value::Number(0.0));
-            map.insert("error".into(), Value::String(e.to_string()));
-            map.insert(
-                "error_code".into(),
-                Value::String(http_transport_error_code(&e).into()),
-            );
-        }
-    }
-    // ureq labels redirect failures with the original URL. Do not expose
-    // that as the failed hop, including body-read failures on this path.
-    map.shift_remove("failed_url");
-    // v2 additive fields present on every path (0.30.0).
-    map.entry("duration_ms".into())
-        .or_insert_with(|| Value::Number(started.elapsed().as_millis() as f64));
-    map.entry("error_code".into()).or_insert(Value::Nil);
-    map.entry("error".into()).or_insert(Value::Nil);
-    Value::map(map)
+    http_buffered::Request {
+        method: method.into(),
+        url: url.into(),
+        body: body.map(|body| match body {
+            HttpBody::Text(text) => http_buffered::Body::Text(text.into()),
+            HttpBody::Bytes(bytes) => http_buffered::Body::Bytes(bytes.into()),
+        }),
+        headers: headers.to_vec(),
+        opts: opts.clone(),
+    }.execute().into_value()
 }
 
 /// Extract response headers (lowercase names → list-of-string values,
 /// preserving repeated fields) and the final URL (after redirects) into
 /// the result map — the D8 v2 response-completeness additions. Called
-/// BEFORE `finalise_http_response` consumes the response reader.
+/// BEFORE consuming the response reader.
 #[cfg(feature = "http")]
 fn http_response_meta_into_map(resp: &ureq::Response, map: &mut indexmap::IndexMap<String, Value>) {
     map.insert(
@@ -22391,12 +22255,18 @@ fn http_os_errno_into_map(
     map: &mut indexmap::IndexMap<String, Value>,
     error: &(dyn std::error::Error + 'static),
 ) {
+    if let Some(errno) = http_os_errno(error) {
+        map.insert("os_errno".into(), Value::Number(errno as f64));
+    }
+}
+
+#[cfg(feature = "http")]
+fn http_os_errno(error: &(dyn std::error::Error + 'static)) -> Option<i32> {
     let mut current = Some(error);
     while let Some(error) = current {
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
             if let Some(errno) = io.raw_os_error() {
-                map.insert("os_errno".into(), Value::Number(errno as f64));
-                return;
+                return Some(errno);
             }
             if let Some(inner) = io.get_ref() {
                 current = Some(inner);
@@ -22405,18 +22275,7 @@ fn http_os_errno_into_map(
         }
         current = error.source();
     }
-}
-
-#[cfg(feature = "http")]
-fn http_ureq_failure_details(
-    map: &mut indexmap::IndexMap<String, Value>,
-    error: &ureq::Error,
-    requested: &str,
-) {
-    // This helper is used only by explicit traversal: the caller owns the
-    // current hop, rather than trusting ureq's original-request error URL.
-    map.insert("failed_url".into(), Value::String(requested.into()));
-    http_os_errno_into_map(map, error);
+    None
 }
 
 #[cfg(feature = "http")]
@@ -22453,111 +22312,6 @@ fn http_explicit_outcome(map: &mut indexmap::IndexMap<String, Value>, current: &
     } else {
         map.shift_remove("failed_url");
     }
-}
-
-/// Only explicit limits enter this path. In particular, omitted limits retain
-/// ureq's original response-counted budget and original error text.
-#[cfg(feature = "http")]
-fn http_dispatch_explicit(
-    method: &str,
-    url: &str,
-    mut body: Option<HttpBody<'_>>,
-    headers: &[(String, String)],
-    opts: &HttpOpts,
-    limit: u64,
-) -> Value {
-    let started = std::time::Instant::now();
-    let agent = http_agent_builder(opts.insecure, opts.ca_agent.as_ref())
-        .redirects(0)
-        .build();
-    let mut method = method.to_string();
-    let mut current = url.to_string();
-    let mut headers = headers.to_vec();
-    let mut followed = 0;
-    let mut map = indexmap::IndexMap::new();
-    map.insert("bytes_received".into(), Value::Number(0.0));
-    loop {
-        let mut request = agent.request(&method, &current);
-        if opts.timeout_s > 0 {
-            let remaining = std::time::Duration::from_secs(opts.timeout_s)
-                .checked_sub(started.elapsed())
-                .filter(|d| !d.is_zero());
-            let Some(remaining) = remaining else {
-                map.insert("status".into(), Value::Number(0.0));
-                map.insert("error_code".into(), Value::String("HTTP_TIMEOUT".into()));
-                map.insert(
-                    "error".into(),
-                    Value::String("HTTP whole-call timeout expired".into()),
-                );
-                break;
-            };
-            request = request.timeout(remaining);
-        }
-        for (key, value) in &headers {
-            request = request.set(key, value);
-        }
-        let response = match body {
-            Some(HttpBody::Text(text)) => request.send_string(text),
-            Some(HttpBody::Bytes(bytes)) => request.send_bytes(bytes),
-            None => request.call(),
-        };
-        let response = match response {
-            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            Err(error) => {
-                http_ureq_failure_details(&mut map, &error, &current);
-                map.insert("status".into(), Value::Number(0.0));
-                map.insert(
-                    "error_code".into(),
-                    Value::String(http_transport_error_code(&error).into()),
-                );
-                map.insert("error".into(), Value::String(error.to_string()));
-                break;
-            }
-        };
-        let status = response.status();
-        http_response_meta_into_map(&response, &mut map);
-        // Preserve the caller's spelling of the first URL for no-follow.
-        map.insert("final_url".into(), Value::String(current.clone()));
-        if limit == 0 {
-            finalise_http_response(&method, status, response, &mut map);
-            break;
-        }
-        let location = response.header("location");
-        match http_async::redirect_hop(status, location, &current, &mut method, &mut headers) {
-            Ok(Some((next, discard))) => {
-                if followed == limit {
-                    http_redirect_limit(&mut map, location.unwrap_or_default());
-                    break;
-                }
-                if discard {
-                    body = None;
-                }
-                current = next;
-                followed += 1;
-            }
-            Ok(None) => {
-                finalise_http_response(&method, status, response, &mut map);
-                break;
-            }
-            Err(error) => {
-                map.insert("status".into(), Value::Number(0.0));
-                map.insert("error_code".into(), Value::String("HTTP_PROTOCOL".into()));
-                map.insert("error".into(), Value::String(error));
-                break;
-            }
-        }
-    }
-    map.insert(
-        "duration_ms".into(),
-        Value::Number(started.elapsed().as_millis() as f64),
-    );
-    map.entry("error_code".into()).or_insert(Value::Nil);
-    map.entry("error".into()).or_insert(Value::Nil);
-    http_explicit_outcome(&mut map, &current);
-    if matches!(map.get("status"), Some(Value::Number(n)) if *n != 0.0) {
-        map.shift_remove("bytes_received");
-    }
-    Value::map(map)
 }
 
 /// Classify a ureq transport error into a stable HTTP_* code (D8) from
@@ -22681,7 +22435,7 @@ fn http_map_is_opts(m: &indexmap::IndexMap<String, Value>) -> bool {
 /// Parsed http opts: wall-clock timeout, `curl -k`-style verification
 /// bypass, and an optional private-CA agent (`ca_file`/`ca_pem`, 0.29.0).
 #[cfg(feature = "http")]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct HttpOpts {
     max_redirects: Option<u64>,
     timeout_s: u64,

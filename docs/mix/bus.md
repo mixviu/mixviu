@@ -722,11 +722,19 @@ Bus self-emits. A task is a local continuation, not a separate service or
 transport, and does not provide exactly-once remote effects.
 
 A trailing `async` on the handler header marks it **Class C** — the dispatch
-*yields* at every `send`/`reply`/`sleep_ms` so concurrent invocations interleave
+*yields* at every `send`/`reply`/`sleep`/`sleep_ms`, and while `http_get`,
+`http_post`, `http_request` or `http_stream` waits for network I/O, so concurrent invocations interleave
 instead of head-of-line-blocking each other behind a slow downstream call. Plain
 (non-`async`) handlers are **Class S**: run-to-completion, one at a time. Use
-`async` only when a handler makes a slow/remote downstream `send` and the citizen
-serves concurrent callers.
+`async` when a handler makes a slow downstream Bus or HTTP call and the citizen
+serves concurrent callers. HTTP result shapes and errors are unchanged. Streaming
+callbacks run on the evaluation thread with dispatch admission reacquired.
+Plain scripts, serial handlers and the init body keep their existing HTTP behaviour.
+`http_get_file`, `http_put_file` and `http_post_multipart` remain blocking.
+
+Never assign a whole pre-wait state copy after an HTTP yield, just as with `send`:
+another handler may have changed shared state while the request was in flight.
+Read current state after the call and update only the fields you own.
 
 ```mix
 on aggregate.report async
