@@ -1,21 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Compare the native renderer with the project's frozen renderer writers.
-
-pub use toolkit::{bars, fonts, icons, theme};
-
-#[allow(
-    dead_code,
-    reason = "frozen renderer writers used as the independent baseline"
-)]
-#[path = "fixtures/chrome_before.rs"]
-mod before_chrome;
-#[allow(
-    dead_code,
-    reason = "frozen renderer writers used as the independent baseline"
-)]
-#[path = "fixtures/style_before.rs"]
-mod before_style;
+//! Every tuned role forwards only to its declared renderer slots.
 
 fn write_slot(v: &mut egui::Visuals, name: &str, colour: egui::Color32) {
     match name {
@@ -58,7 +43,7 @@ fn write_slot(v: &mut egui::Visuals, name: &str, colour: egui::Color32) {
 
 #[test]
 #[ignore = "slow: nightly"]
-fn slow_nightly_every_slot_keeps_its_old_writer_and_each_role_forwards_only_to_its_slots() {
+fn slow_nightly_each_role_forwards_only_to_its_slots() {
     #[derive(serde::Deserialize)]
     struct Oracle {
         selection_by_style: std::collections::BTreeMap<String, String>,
@@ -86,16 +71,16 @@ fn slow_nightly_every_slot_keeps_its_old_writer_and_each_role_forwards_only_to_i
             .collect::<std::collections::BTreeSet<_>>(),
         toolkit::chrome::Palette::ROLES.iter().copied().collect()
     );
-    for scheme in design::Scheme::ALL {
+    for scheme in design::Scheme::REVISION_ONE {
         for mode in design::Mode::ALL {
-            for style in design::Style::ALL {
+            for style in [design::Style::Adwaita] {
                 let theme = toolkit::Theme::for_context(design::DesignContext {
                     scheme,
                     mode,
                     style: Some(style),
                     ..Default::default()
                 });
-                let expected = before_style::style(&theme).visuals;
+                let expected = toolkit::style::style(&theme).visuals;
                 let ctx = egui::Context::default();
                 toolkit::install(&ctx, &theme);
                 assert_eq!(

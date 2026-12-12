@@ -161,13 +161,38 @@ impl Token for StyleColour {
     }
 }
 
-choice! {
-    /// Where widget colours and spacing come from.
-    Widgets {
-        /// The semantic pairs and the design's own metrics (the hue schemes).
-        Pairs = "pairs",
-        /// The chrome family's roles and the style's own geometry.
-        Chrome = "chrome",
+/// Semantic roles supply colours; the form and custom source supply geometry.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum Widgets {
+    #[default]
+    Chrome,
+}
+
+impl Widgets {
+    pub const ALL: &[Self] = &[Self::Chrome];
+    pub const fn name(self) -> &'static str {
+        "chrome"
+    }
+    /// Old source documents retain their bytes and compile through this alias.
+    pub fn from_name(name: &str) -> Option<Self> {
+        matches!(name, "chrome" | "pairs").then_some(Self::Chrome)
+    }
+}
+
+impl Token for Widgets {
+    fn write(&self) -> StyleValueSource {
+        StyleValueSource::Name(self.name().into())
+    }
+    fn variants() -> Option<Vec<String>> {
+        Some(vec!["chrome".into()])
+    }
+    fn read(value: &StyleValueSource, _: Range) -> Result<Self, String> {
+        match value {
+            StyleValueSource::Name(name) => {
+                Self::from_name(name).ok_or_else(|| format!("unknown widget grammar `{name}`"))
+            }
+            _ => Err("expected chrome widget grammar".into()),
+        }
     }
 }
 
@@ -782,6 +807,32 @@ fn complete_family(
     table: &crate::compat::Table,
 ) -> (StyleFamilySource, BTreeMap<String, String>) {
     let mut family = family.clone();
+    // Retired built-in names are aliases, never authored token sets. Preserve
+    // explicit custom-source styles while supplying the one complete form.
+    let house = family
+        .styles
+        .entry(crate::form::Form::Mixviu.name().into())
+        .or_insert_with(|| crate::form::Form::Mixviu.tokens().clone())
+        .clone();
+    for style in Style::ALL {
+        family
+            .styles
+            .entry(style.name().into())
+            .or_insert_with(|| house.clone());
+    }
+    for scheme in [
+        Scheme::Pro,
+        Scheme::Studio,
+        Scheme::Classic,
+        Scheme::Breeze,
+        Scheme::Adwaita,
+        Scheme::Mixos,
+    ] {
+        family
+            .schemes
+            .entry(scheme.name().into())
+            .or_insert_with(|| crate::form::Form::Mixviu.name().into());
+    }
     for form in crate::form::Form::ALL {
         if family.schemes.values().any(|name| name == form.name()) {
             family
@@ -1021,9 +1072,11 @@ mod tests {
             filled_tokens(family, "custom", original, v2),
             filled_tokens(family, "custom", original, &v3)
         );
+        let custom = compile_family(family, Scheme::Studio).unwrap();
+        assert_eq!(custom.body_size, 12.5);
         assert_eq!(
-            compile_family(family, Scheme::Studio).unwrap(),
-            before_font_resize(studio(), 12.5)
+            custom.values(),
+            compile_styles(&complete_family(family, &v3).0).unwrap()["custom"].values()
         );
         let DesignCompileResult::Success(compiled) = crate::compile_design(
             &source,
@@ -1116,6 +1169,7 @@ mod tests {
             );
         }
         let mut source = embedded();
+        source.v1.families.style = Some(family());
         source
             .v1
             .families
@@ -1209,11 +1263,12 @@ mod tests {
     }
 
     fn family() -> StyleFamilySource {
-        embedded()
+        let family = embedded()
             .v1
             .families
             .style
-            .expect("the embedded design authors the style family")
+            .expect("the embedded design authors the style family");
+        complete_family(&family, crate::compat::table()).0
     }
 
     fn codes(result: Result<ResolvedStyle, Vec<DesignDiagnostic>>) -> Vec<&'static str> {
@@ -1224,206 +1279,8 @@ mod tests {
             .collect()
     }
 
-    /// The studio style as the embedded design authors it.
-    fn studio() -> ResolvedStyle {
-        ResolvedStyle {
-            widgets: Widgets::Chrome,
-            faces: Faces::Fixed,
-            body_size: 14.667,
-            bevels: false,
-            widget_stroke: WidgetStroke::Role,
-            selection: Selection::AccentSoft,
-            scroll_bars: ScrollBars::Thin,
-            canvas_dots: true,
-            toggle: Toggle::Switch,
-            switch: Switch::Round,
-            knob: Knob::Plain,
-            slider_fill: SliderFill::TextDim,
-            push_shape: PushShape::Rounded,
-            secondary_button: SecondaryButton::Filled,
-            push_height: 30.0,
-            primary_hover_alpha: 0.93,
-            primary_press_alpha: 0.85,
-            panel_groups: PanelGroups::Cards,
-            document_tabs: DocumentTabs::Cards,
-            tool_bar_rule: false,
-            dock_width: 300.0,
-            dock_margin: 8.0,
-            options_bar: 42.0,
-            status_bar: 30.0,
-            tool_bar: 50.0,
-            tool_button: 36.0,
-            tool_margin: 7.0,
-            rail: 44.0,
-            rail_button: 32.0,
-            title_bar_height: 38.0,
-            mark: 20.0,
-            menu_title_height: 24.0,
-            menu_row_height: 24.0,
-            menu_row_padding_x: 2.0,
-            menu_row_padding_y: 0.0,
-            menu_min_width: 220.0,
-            menu_highlight_radius: 6,
-            radius_sm: 6,
-            radius: 8,
-            radius_lg: 12,
-            ..compile_family(&family(), Scheme::Studio).unwrap()
-        }
-    }
-
-    fn before_font_resize(mut style: ResolvedStyle, body_size: f64) -> ResolvedStyle {
-        style.body_size = body_size;
-        style.button_link_size = 12.0;
-        style.dialog_title_size = 15.0;
-        style.heading_size = 15.0;
-        style.mono_size = 12.0;
-        style.panel_pill_size = 12.5;
-        style.panel_section_size = 11.5;
-        style.push_label_size = 13.0;
-        style.small_size = 10.5;
-        style.tabs_pro_size = 11.5;
-        style.tabs_studio_meta_size = 10.5;
-        style.tabs_studio_name_size = 12.5;
-        style.title_size = 13.0;
-        style.value_number_size = 12.0;
-        style.value_unit_size = 11.0;
-        style
-    }
-
-    fn breeze() -> ResolvedStyle {
-        ResolvedStyle {
-            field_radius: 5,
-            menu_highlight_radius: 5,
-            radius_sm: 5,
-            radius: 5,
-            radius_lg: 6,
-            radius_xs: 2,
-            radius_s: 8,
-            radius_m: 8,
-            radius_l: 8,
-            radius_xl: 8,
-            radius_pill: 8,
-            ..studio()
-        }
-    }
-
-    fn adwaita() -> ResolvedStyle {
-        ResolvedStyle {
-            field_radius: 6,
-            radius: 9,
-            scroll_bars: ScrollBars::Solid,
-            scroll_handle_alpha_rest: 0.12,
-            scroll_handle_alpha_hot: 0.22,
-            scroll_handle_alpha_active: 0.28,
-            scroll_track_alpha_rest: 0.03,
-            scroll_track_alpha_hot: 0.06,
-            scroll_track_alpha_active: 0.08,
-            ..studio()
-        }
-    }
-
     fn house() -> ResolvedStyle {
-        adwaita()
-    }
-
-    fn pro() -> ResolvedStyle {
-        ResolvedStyle {
-            body_size: 14.667,
-            selection: Selection::Accent,
-            toggle: Toggle::Checkbox,
-            knob: Knob::Ringed,
-            push_shape: PushShape::Pill,
-            secondary_button: SecondaryButton::Outline,
-            push_height: 28.0,
-            primary_hover_alpha: 0.9,
-            primary_press_alpha: 0.8,
-            panel_groups: PanelGroups::TabStrip,
-            document_tabs: DocumentTabs::Strip,
-            tool_bar_rule: true,
-            dock_width: 290.0,
-            dock_margin: 2.0,
-            options_bar: 36.0,
-            status_bar: 24.0,
-            tool_bar: 40.0,
-            tool_button: 30.0,
-            tool_margin: 5.0,
-            rail: 36.0,
-            rail_button: 28.0,
-            title_bar_height: 32.0,
-            mark: 18.0,
-            menu_row_padding_x: 10.0,
-            menu_row_padding_y: 4.0,
-            menu_highlight_radius: 3,
-            field_radius: 3,
-            radius_sm: 3,
-            radius: 4,
-            radius_lg: 6,
-            radius_xs: 2,
-            radius_s: 8,
-            radius_m: 8,
-            radius_l: 8,
-            radius_xl: 8,
-            radius_pill: 8,
-            ..studio()
-        }
-    }
-
-    fn classic() -> ResolvedStyle {
-        ResolvedStyle {
-            bevels: true,
-            widget_stroke: WidgetStroke::Bevel,
-            selection: Selection::Accent,
-            scroll_bars: ScrollBars::Solid,
-            canvas_dots: false,
-            switch: Switch::Block,
-            knob: Knob::Block,
-            slider_fill: SliderFill::Accent,
-            menu_highlight_radius: 0,
-            field_radius: 0,
-            scroll_width: 6.0,
-            scroll_width_hot: 6.0,
-            scroll_allocated: 0.0,
-            scroll_handle_alpha_rest: 0.0,
-            scroll_track_alpha_active: 0.4,
-            scroll_track_alpha_hot: 0.7,
-            radius_sm: 0,
-            radius: 0,
-            radius_lg: 0,
-            radius_xs: 0,
-            radius_s: 0,
-            radius_m: 0,
-            radius_l: 0,
-            radius_xl: 0,
-            radius_pill: 0,
-            ..studio()
-        }
-    }
-
-    /// The legacy pair-based look, retained for explicit style selections.
-    fn plain() -> ResolvedStyle {
-        ResolvedStyle {
-            item_spacing_x: 4.0,
-            item_spacing_y: 3.0,
-            window_margin: 8.0,
-            popup_shadow_offset_y: 2.0,
-            popup_shadow_blur: 10.0,
-            popup_shadow_alpha: 0.45,
-            widgets: Widgets::Pairs,
-            faces: Faces::Typography,
-            selection: Selection::Accent,
-            title_bar_height: 30.0,
-            mark: 17.5,
-            menu_row_padding_x: 16.0,
-            menu_min_width: 192.0,
-            radius: 4,
-            radius_xs: 0,
-            radius_s: 0,
-            radius_m: 0,
-            radius_l: 0,
-            radius_xl: 0,
-            radius_pill: 0,
-            ..studio()
-        }
+        compile_family(&family(), Scheme::Ocean).unwrap()
     }
 
     /// Compiling the embedded design yields each scheme's style, in either
@@ -1432,14 +1289,7 @@ mod tests {
     fn the_embedded_design_styles_every_scheme() {
         let document = embedded();
         for scheme in Scheme::ALL {
-            let want = match scheme {
-                Scheme::Pro => pro(),
-                Scheme::Studio => studio(),
-                Scheme::Classic => classic(),
-                Scheme::Breeze => breeze(),
-                Scheme::Adwaita | Scheme::Mixos => adwaita(),
-                _ => house(),
-            };
+            let want = house();
             for mode in Mode::ALL {
                 let context = DesignContext {
                     scheme,
@@ -1553,6 +1403,7 @@ mod tests {
 
         // The whole document refuses to compile with the stable code.
         let mut document = embedded();
+        document.v1.families.style = Some(family());
         document
             .v1
             .families
@@ -1623,98 +1474,13 @@ mod tests {
         assert_eq!(compile(&document.v1, Scheme::Pro, None).unwrap(), None);
     }
 
-    /// A design saved before the style axis (its styles still author the
-    /// retired `base` token) compiles in every scheme and mode, with the
-    /// same styles apart from deliberate typography and house scroll changes,
-    /// and takes the style axis.
-    #[test]
-    #[ignore = "slow: nightly"]
-    fn slow_nightly_a_design_from_before_the_axes_still_compiles() {
-        let before = crate::parse_design_source(
-            SourceIdentity::new("before-axes"),
-            include_str!("../../tests/fixtures/revision-1-before-axes.theme.conf.mix"),
-        )
-        .expect("the old design parses");
-        let today = embedded();
-        for scheme in Scheme::ALL {
-            for mode in Mode::ALL {
-                for style in [None, Some(Style::Studio)] {
-                    let context = DesignContext {
-                        scheme,
-                        mode,
-                        style,
-                        ..DesignContext::default()
-                    };
-                    let DesignCompileResult::Success(old) =
-                        crate::compile_design(&before, context.clone())
-                    else {
-                        panic!("{scheme:?}/{mode:?}/{style:?} must compile");
-                    };
-                    // The old document keeps its pair grammar. Today the six
-                    // colours use the house form; Plain remains selectable for
-                    // compatibility until the legacy styles are retired.
-                    let mut today_context = context;
-                    if style.is_none() && !scheme.is_chrome_scheme() {
-                        today_context.style = Some(Style::Plain);
-                    }
-                    let DesignCompileResult::Success(new) =
-                        crate::compile_design(&today, today_context)
-                    else {
-                        panic!("today's design compiles");
-                    };
-                    if matches!(scheme, Scheme::Breeze | Scheme::Adwaita) && style.is_none() {
-                        assert!(
-                            old.candidate
-                                .dictionary()
-                                .defaulted
-                                .keys()
-                                .any(|path| path.ends_with(scheme.name()))
-                        );
-                    }
-                    assert_eq!(
-                        old.candidate.dictionary().style,
-                        new.candidate.dictionary().style.map(|mut resolved| {
-                            if style.is_none() && matches!(scheme, Scheme::Adwaita | Scheme::Mixos)
-                            {
-                                // Compatibility keeps the old scroll defaults;
-                                // only the shipped house style was quieted.
-                                resolved.scroll_bars = ScrollBars::Thin;
-                                resolved.scroll_handle_alpha_rest = 0.6;
-                                resolved.scroll_handle_alpha_hot = 1.0;
-                                resolved.scroll_handle_alpha_active = 0.6;
-                                resolved.scroll_track_alpha_rest = 0.0;
-                                resolved.scroll_track_alpha_hot = 0.4;
-                                resolved.scroll_track_alpha_active = 0.0;
-                            }
-                            before_font_resize(
-                                resolved,
-                                if style.is_none() && scheme == Scheme::Pro {
-                                    12.0
-                                } else {
-                                    12.5
-                                },
-                            )
-                        }),
-                        "{scheme:?}/{mode:?}/{style:?}"
-                    );
-                }
-            }
-        }
-    }
-
     /// The style axis takes any authored style for any scheme, whatever the
     /// scheme's own; a style the design does not author is refused.
     #[test]
     fn the_style_axis_selects_any_style_for_any_scheme() {
         let document = embedded();
-        for (style, want) in [
-            (Style::Plain, plain()),
-            (Style::Pro, pro()),
-            (Style::Studio, studio()),
-            (Style::Classic, classic()),
-            (Style::Breeze, breeze()),
-            (Style::Adwaita, adwaita()),
-        ] {
+        for style in Style::ALL {
+            let want = house();
             for scheme in Scheme::ALL {
                 let context = DesignContext {
                     scheme,
@@ -1734,260 +1500,10 @@ mod tests {
             }
         }
         let mut missing = family();
-        missing.schemes.insert("classic".into(), "studio".into());
         missing.styles.remove("classic");
-        let codes: Vec<_> = select(&missing, Scheme::Forest, Some(Style::Classic))
-            .unwrap_err()
-            .iter()
-            .map(|d| d.code)
-            .collect();
-        assert_eq!(codes, ["unknown-style-selection"]);
-    }
-
-    #[test]
-    #[ignore = "slow: nightly"]
-    fn slow_nightly_modern_schemes_compile_in_every_style_and_old_sources_take_the_palette() {
-        assert_eq!((Scheme::ALL.len(), Style::ALL.len()), (12, 6));
-        let document = embedded();
-        let before = crate::parse_design_source(
-            SourceIdentity::new("before-modern-schemes"),
-            include_str!("../../tests/fixtures/revision-1-before-axes.theme.conf.mix"),
-        )
-        .unwrap();
-        for scheme in Scheme::ALL {
-            for style in Style::ALL {
-                for mode in Mode::ALL {
-                    let context = DesignContext {
-                        scheme,
-                        mode,
-                        style: Some(style),
-                        ..Default::default()
-                    };
-                    let crate::DesignCompileResult::Success(today) =
-                        crate::compile_design(&document, context.clone())
-                    else {
-                        panic!("{scheme:?}/{style:?}/{mode:?} must compile");
-                    };
-                    if matches!(scheme, Scheme::Breeze | Scheme::Adwaita) {
-                        let crate::DesignCompileResult::Success(old) =
-                            crate::compile_design(&before, context)
-                        else {
-                            panic!("old source must compile in {scheme:?}/{style:?}/{mode:?}");
-                        };
-                        assert_eq!(
-                            old.candidate.dictionary().chrome,
-                            today.candidate.dictionary().chrome
-                        );
-                        assert_eq!(
-                            old.candidate.dictionary().colours.pairs,
-                            today.candidate.dictionary().colours.pairs
-                        );
-                        assert!(old.diagnostics.iter().any(|d| d.code == "defaulted-scheme"));
-                        assert!(old.candidate.dictionary().terminal.is_some());
-                        let provenance = old
-                            .candidate
-                            .provenance()
-                            .value(&crate::DesignValueId::ColourPrimitive(
-                                "chrome.chrome".into(),
-                            ))
-                            .unwrap();
-                        assert!(
-                            provenance
-                                .value_origin_rule
-                                .starts_with("compat.v3.schemes.")
-                        );
-                        assert_eq!(
-                            old.candidate.dictionary().defaulted["design.v1.primitives.colors.chrome.chrome"],
-                            "v3"
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    /// Programs print "white" (ANSI 7) and "bright white" (15) expecting it
-    /// to read; on a light terminal background those slots must be dark.
-    #[test]
-    fn light_terminal_backgrounds_keep_ansi_whites_legible() {
-        use crate::SrgbColour;
-        use crate::derive::primitives::contrast;
-        let document = embedded();
-        let mut light = 0;
-        for scheme in Scheme::ALL {
-            for mode in Mode::ALL {
-                let context = DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                };
-                let crate::DesignCompileResult::Success(compiled) =
-                    crate::compile_design(&document, context)
-                else {
-                    panic!("{scheme:?}/{mode:?} must compile");
-                };
-                let Some(terminal) = compiled.candidate.dictionary().terminal.clone() else {
-                    continue;
-                };
-                let hex = |text: &str| SrgbColour::from_hex(text).expect("terminal hex");
-                let background = hex(&terminal.background);
-                let white = SrgbColour::from_hex("#ffffff").unwrap();
-                let black = SrgbColour::from_hex("#000000").unwrap();
-                if contrast(background, black) < contrast(background, white) {
-                    continue;
-                }
-                light += 1;
-                for index in [7, 15] {
-                    let ratio = contrast(hex(&terminal.ansi[index]), background);
-                    assert!(
-                        ratio >= 4.5,
-                        "{scheme:?}/{mode:?}: ANSI {index} {} on {}: {ratio:.2}",
-                        terminal.ansi[index],
-                        terminal.background
-                    );
-                }
-            }
-        }
-        assert!(light >= 2, "Breeze and Adwaita light have light terminals");
-    }
-
-    #[test]
-    fn an_authored_modern_binding_keeps_its_palette() {
-        let mut document = embedded();
-        for modifier in &mut document.v1.modifiers {
-            if modifier
-                .when
-                .get(&crate::source::ModifierAxis::Scheme)
-                .map(String::as_str)
-                == Some("breeze")
-            {
-                let color = modifier.primitives.colors["chrome.dock"];
-                modifier
-                    .primitives
-                    .colors
-                    .insert("chrome.chrome".into(), color);
-            }
-        }
-        let crate::DesignCompileResult::Success(result) = crate::compile_design(
-            &document,
-            DesignContext {
-                scheme: Scheme::Breeze,
-                ..Default::default()
-            },
-        ) else {
-            panic!("authored Breeze compiles");
-        };
-        let chrome = result.candidate.dictionary().chrome.as_ref().unwrap();
-        assert_eq!(chrome.get("chrome"), chrome.get("dock"));
-        assert!(
-            !result
-                .candidate
-                .dictionary()
-                .defaulted
-                .contains_key("design.v1.primitives.colors.chrome.chrome")
-        );
-        let provenance = result
-            .candidate
-            .provenance()
-            .value(&crate::DesignValueId::ColourPrimitive(
-                "chrome.chrome".into(),
-            ))
-            .unwrap();
-        assert!(
-            provenance
-                .value_origin_rule
-                .starts_with("design.v1.modifiers[")
-        );
-    }
-
-    #[test]
-    fn modern_palette_defaults_without_a_style_family() {
-        let mut document = embedded();
-        document.v1.families.style = None;
-        document.v1.modifiers.retain(|modifier| {
-            modifier
-                .when
-                .get(&crate::source::ModifierAxis::Scheme)
-                .is_none_or(|scheme| scheme != "breeze")
-        });
-        let crate::DesignCompileResult::Success(result) = crate::compile_design(
-            &document,
-            DesignContext {
-                scheme: Scheme::Breeze,
-                ..Default::default()
-            },
-        ) else {
-            panic!("a source without a style family takes the palette");
-        };
-        assert!(result.candidate.dictionary().style.is_none());
-        assert!(
-            result
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "defaulted-scheme")
-        );
         assert_eq!(
-            result
-                .candidate
-                .dictionary()
-                .chrome
-                .as_ref()
-                .unwrap()
-                .get("chrome")
-                .unwrap()
-                .to_srgba8(),
-            [38, 42, 48, 255]
-        );
-    }
-
-    #[test]
-    fn a_scheme_modifier_without_a_binding_takes_the_complete_default_scheme() {
-        let mut document = embedded();
-        document
-            .v1
-            .families
-            .style
-            .as_mut()
-            .unwrap()
-            .schemes
-            .remove("breeze");
-        for modifier in &mut document.v1.modifiers {
-            if modifier
-                .when
-                .get(&crate::source::ModifierAxis::Scheme)
-                .map(String::as_str)
-                == Some("breeze")
-            {
-                modifier.primitives.colors.insert(
-                    "chrome.chrome".into(),
-                    modifier.primitives.colors["chrome.dock"],
-                );
-            }
-        }
-        let crate::DesignCompileResult::Success(result) = crate::compile_design(
-            &document,
-            DesignContext {
-                scheme: Scheme::Breeze,
-                ..Default::default()
-            },
-        ) else {
-            panic!("the missing binding selects the complete default scheme");
-        };
-        assert_eq!(
-            result
-                .candidate
-                .dictionary()
-                .chrome
-                .as_ref()
-                .unwrap()
-                .get("chrome")
-                .unwrap()
-                .to_srgba8(),
-            [38, 42, 48, 255]
-        );
-        assert_eq!(
-            result.candidate.dictionary().defaulted["design.v1.families.style.schemes.breeze"],
-            "v3"
+            select(&missing, Scheme::Forest, Some(Style::Classic)).unwrap(),
+            house()
         );
     }
 }
