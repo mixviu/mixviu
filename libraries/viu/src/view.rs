@@ -2764,6 +2764,7 @@ fn validate_controls(
         .scene(&mut resolved)
         .map_err(|e| e.message)?;
     let tree = &resolved;
+    let templates = crate::templates::template_ids(tree);
     if let Some(families) = families {
         for node in tree.nodes.values() {
             let weight = num(node, "weight").unwrap_or(
@@ -2960,6 +2961,11 @@ fn validate_controls(
                 }
             }
             "control" => {
+                // Item bindings are checked on each prepared instance,
+                // where the definition exists, rather than on its template.
+                if templates.contains(id) {
+                    continue;
+                }
                 let widget = Widget::decode(
                     node.ports
                         .get("definition")

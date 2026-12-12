@@ -122,7 +122,7 @@ fn icons_page_renders_the_live_catalogue_as_wrapping_themed_buttons() {
     let tree = scene::resolve(&document).unwrap();
     let prepared = viu::templates::validate_templates(&tree).unwrap();
     for name in &names {
-        let definition = &prepared["icons-grid"].instances[*name]["icons-tile"].ports["definition"];
+        let definition = &prepared["icons-grid"].instances[*name]["icons-button"].ports["definition"];
         assert_eq!(definition["properties"]["icon"], *name);
         assert_eq!(definition["properties"]["tooltip"], *name);
         assert_eq!(definition["label"], *name);

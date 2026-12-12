@@ -120,6 +120,21 @@ fn template_node(
         return Err(nested_list(template.line));
     }
     let mut node = template_instantiate_with(id, template, set, item, evaluation)?;
+    if node.family == "control" {
+        crate::widgets::Widget::decode(&node.ports["definition"])
+            .and_then(|widget| {
+                if widget.id != id {
+                    return Err(format!("control ID {} differs from node {id}", widget.id));
+                }
+                widget.validate_model(&tree.model)
+            })
+            .map_err(|message| Diagnostic {
+                severity: Severity::Error,
+                code: "invalid-template".into(),
+                line: node.line,
+                message,
+            })?;
+    }
     crate::lengths::defaults().node(id, &mut node.clone())?;
     let port = match node.family.as_str() {
         "text" => Some("text"),
@@ -194,6 +209,21 @@ pub fn text<'a>(node: &'a Node, port: &str) -> &'a str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_bound_controls_are_validated_after_instantiation() {
+        let source = "---\nscene: 1\nname: controls\ncitizen: c\n---\n```mix\nroot: {widget: \"list\", row: \"tile\", row_height: 30, rows: [{id: \"a\", cells: [], name: \"copy\"}]}\ntile: {widget: \"control\", definition: \"= {id: 'tile', kind: 'button', label: $item.name, initial: '', properties: {style: 'icon', icon: $item.name}}\"}\n```\n";
+        let tree = scene::resolve(&scene::parse(source).unwrap()).unwrap();
+        let lists = validate_templates(&tree).unwrap();
+        assert_eq!(lists["root"].instances["a"]["tile"].ports["definition"]["label"], "copy");
+        assert!(crate::view::SceneView::new(source).is_ok());
+        let invalid = source.replace("name: \"copy\"", "name: \"unknown-icon\"");
+        let tree = scene::resolve(&scene::parse(&invalid).unwrap()).unwrap();
+        assert!(validate_templates(&tree).is_err());
+        let wrong_id = source.replace("id: 'tile'", "id: 'different'");
+        let tree = scene::resolve(&scene::parse(&wrong_id).unwrap()).unwrap();
+        assert!(validate_templates(&tree).is_err());
+    }
 
     #[test]
     fn cells_substitute_and_unresolvable_tokens_stay_literal() {
