@@ -9,7 +9,7 @@
 //!
 //! Examples:
 //!   ~/Projects/mixviu/engines → "mixviu"  (via settings map)
-//!   ~/.example/some/deep/path → "example" (via settings map)
+//!   ~/.example/some/deep/path → "example" (via a user-supplied map)
 //!   ~/.gh/wg-admin/src       → "gh/wg-admin" (via CLAUDE.md walk)
 //!   /tmp/random              → "general"
 
