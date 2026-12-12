@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The sealed format is untouched by the in-memory accent sidecar. The digests
 //! below pin the serialised bytes of the default desktop's `Snapshot` and
 //! `Effective`. A change to `Snapshot` or `Effective` that alters those bytes
@@ -280,7 +280,7 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
         design::Scheme::Classic,
         design::Scheme::Breeze,
         design::Scheme::Adwaita,
-        design::Scheme::Mixos,
+        design::Scheme::Mix,
     ]) {
         for mode in design::Mode::ALL {
             let context = design::DesignContext {
@@ -407,7 +407,7 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
                 let tokens = dictionary.style.as_mut().unwrap();
                 if style == Some(design::Style::Adwaita)
                     || (style.is_none()
-                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mixos))
+                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mix))
                 {
                     use design::family::style::ScrollBars;
                     assert_eq!(tokens.scroll_bars, ScrollBars::Solid);

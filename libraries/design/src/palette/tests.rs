@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Export data and the retained COSMIC derivation. The semantic colour
 //! projection's frozen twelve-context oracle lives in `s7_tests`.
 
@@ -29,7 +29,7 @@ fn palette_of(context: DesignContext) -> Palette {
 #[test]
 fn derived_palette_is_the_derivation_itself() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..DesignContext::default()
     });
     for mode in [&palette.dark, &palette.light] {
@@ -73,7 +73,7 @@ fn authored_palette_is_closest_and_reports_the_axis_accent() {
 #[test]
 fn theme_palette_carries_all_32_colours_by_name() {
     let palette = palette_of(DesignContext {
-        scheme: Scheme::Mixos,
+        scheme: Scheme::Mix,
         ..DesignContext::default()
     });
     let json = serde_json::to_value(&palette).unwrap();

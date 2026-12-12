@@ -300,7 +300,7 @@ mod tests {
         use settings::registry::theming;
         for scheme in [
             "ocean", "crimson", "stone", "forest", "sunset", "mono", "adwaita", "breeze", "pro",
-            "studio", "classic", "mixos",
+            "studio", "classic", "mix",
         ] {
             let root = tempfile::tempdir().unwrap();
             let mut record = old(registry::Values::new());

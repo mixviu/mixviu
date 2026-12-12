@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- ssdp: dlnad's discovery socket (UDP 239.255.255.250:1900 on one
 -- interface). Kept apart for discovery transport ownership; dlnad requires
 -- this module only when SSDP is enabled. HTTP streaming also requires the

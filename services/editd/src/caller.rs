@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Caller identity and origin derivation (plan §4.3, D12).
 //!
 //! noded strips client `broker_*`/`mesh_from` headers
-//! (`mixos-noded/src/subscription.rs` `RESERVED_HEADERS`), stamps
+//! (`mix-noded/src/subscription.rs` `RESERVED_HEADERS`), stamps
 //! `broker_origin` from the source socket, sets `from` to the caller's
 //! REGISTERED service name (removed for anonymous connections), and stamps
 //! `broker_peer` + `broker_service` for admitted mesh callers.

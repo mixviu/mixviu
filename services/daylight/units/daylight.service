@@ -8,7 +8,7 @@
 # (Restart=on-failure leaves it stopped).
 [Unit]
 Description=MixViu daylight (sunrise and sunset for mode auto)
-Documentation=https://mixos.dev/daylight/
+Documentation=https://mixviu.ai/daylight/
 # The broker is the system noded.service, which a user unit cannot order
 # after or want; `mix --serve` is supervised and keeps retrying until the
 # broker answers. The After= covers a user-manager noded where there is one.

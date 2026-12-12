@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Prepare the global profile once; each output fits it in its existing model.
 //!
 //! Each enabled `shell.panels.<panel>` record owns its edge: `dock`

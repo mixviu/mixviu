@@ -758,7 +758,7 @@ design: {
     "background": "#0f0d0e",
     "cursor": "invert"
   },
-  "mixos.light": {
+  "mix.light": {
     "ansi": [
       "#393a3d",
       "#ff1261",
@@ -781,7 +781,7 @@ design: {
     "background": "#0f0d0e",
     "cursor": "invert"
   },
-  "mixos.dark": {
+  "mix.dark": {
     "ansi": [
       "#393a3d",
       "#ff1261",
