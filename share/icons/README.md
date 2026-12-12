@@ -6,7 +6,7 @@ and third-party caption buttons. It holds:
 - `manifest.conf.mix`: the finite catalogue, strict data loaded with `load_data`
   and never executed. Schema 1, family `lucide`, release `1.54.0`, stroke width
   `1.5` on the 24-unit canvas.
-- `lucide/*.svg`: the 31 upstream SVGs, copied byte for byte. Each is pinned by
+- `lucide/*.svg`: the 36 upstream SVGs, copied byte for byte. Each is pinned by
   its SHA-256 in the manifest.
 - `scalable/actions/window-{minimize,maximize,restore,close}-symbolic.svg`:
   four original MixViu caption glyphs, under MIT OR Apache-2.0. The manifest's
@@ -103,7 +103,12 @@ through the apps citizen (`engines/viud/scripts/lib/apps.mix`):
 - Panel status icons: the scene models' `PANEL_THEMED_ICONS` with `-symbolic`
   appended, except `start-here-kde`, which is the KDE launcher and not a bundle name.
 - `application-x-executable-symbolic`, the window fallback.
-- MixViu application aliases (`dev.mixos.<app>-symbolic`).
+- MixViu application aliases (`mixviu.<app>-symbolic` and
+  `dev.mixos.<app>-symbolic`). Each `apps/*/*.desktop` entry uses its own
+  Lucide artwork. The M mark belongs to the launcher. The read-only data test
+  `engines/viud/tests/app_icons_test.mix` checks resolution and uniqueness,
+  and runs through the existing outline-alias CI test. New source provenance
+  is pinned in `provenance/app-icons.conf.mix`.
 - Firefox (`firefox-symbolic` → `globe`) and Thunderbird
   (`org.mozilla.Thunderbird-symbolic`, `thunderbird-symbolic` → `mail`).
 

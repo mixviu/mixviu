@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Read-only data check: no desktop, Bus, installed theme or temporary files.
+$repo = dirname(dirname(dirname(dirname(script_path()))))
+$bundle = $repo .. "/share/icons"
+$manifest = load_data($bundle .. "/manifest.conf.mix")
+$entries = sort(glob($repo .. "/apps/*/*.desktop"))
+$seen_names = {}
+$seen_sources = {}
+$seen_hashes = {}
+fn check($ok, $message)
+  if not $ok then raise("APP_ICONS", $message) end
+end
+check(len($entries) > 0, "no app desktop entries found")
+for $path in $entries
+  $entry = ini_parse(read_file($path))["Desktop Entry"]
+  $name = $entry.Icon
+  check(type($name) == "string" and ends_with($name, "-symbolic"), $path .. ": Icon must be symbolic")
+  check($name != "dev.mixos-symbolic", $path .. ": the M mark belongs to the launcher")
+  $aliases = filter($manifest.icons, fn($icon) = $icon.name == $name)
+  check(len($aliases) == 1, $path .. ": Icon must resolve through exactly one manifest alias: " .. $name)
+  $alias = $aliases[0]
+  check($alias.context == "apps", $path .. ": Icon must be in the apps context")
+  check(has_key($manifest.sources, $alias.source), $path .. ": missing Lucide source: " .. $alias.source)
+  $source = $manifest.sources[$alias.source]
+  check($source.file == "lucide/" .. $alias.source .. ".svg", $path .. ": source must be a shipped Lucide SVG")
+  $svg = $bundle .. "/" .. $source.file
+  check(is_file($svg), $path .. ": missing SVG: " .. $svg)
+  $digest = hash_file($svg, "sha256")
+  check($digest == $source.sha256, $path .. ": SVG differs from its manifest hash")
+  check(not has_key($seen_names, $name), $path .. ": shared icon name: " .. $name)
+  check(not has_key($seen_sources, $alias.source), $path .. ": shared Lucide source: " .. $alias.source)
+  check(not has_key($seen_hashes, $digest), $path .. ": shared SVG artwork: " .. $source.file)
+  $seen_names[$name] = $path
+  $seen_sources[$alias.source] = $path
+  $seen_hashes[$digest] = $path
+end
+print("PASS app icons: " .. to_string(len($entries)) .. " distinct symbolic Lucide SVGs")
