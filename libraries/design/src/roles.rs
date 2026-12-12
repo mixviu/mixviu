@@ -119,6 +119,8 @@ pub const PAIRS: &[ContrastPair] = &[
     ContrastPair::contrast("icon", "surface", 4.5, 7.0),
     ContrastPair::contrast("icon", "hover", 3.0, 3.0),
     ContrastPair::contrast("highlight.ink", "highlight", 4.5, 7.0),
+    // S7 kept muted menu text unchanged and recorded its 4.5 floor misses.
+    ContrastPair::contrast("ink.muted", "highlight", 4.5, 4.5),
     ContrastPair::contrast("ink", "control", 4.5, 7.0),
     ContrastPair::delta("hover", "surface", 0.02),
     ContrastPair::delta("raised", "surface", 0.02),
