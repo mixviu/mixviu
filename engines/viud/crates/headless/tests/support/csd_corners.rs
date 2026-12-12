@@ -115,7 +115,22 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     let row = bus.window_for("csd-live-opaque", &mut [&mut opaque]);
     let x = row["window_x"].as_u64().unwrap() as usize;
     let y = row["window_y"].as_u64().unwrap() as usize;
-    // #549: the square outer pixel is the full Mono/light border (154);
+    let theme = theme::theme::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Mono,
+        mode: design::Mode::Light,
+        ..Default::default()
+    });
+    let roles = design::roles::Roles::resolve(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        design::scale::DEFAULT_STRENGTH,
+        theme.accent().unwrap().to_linear(),
+    )
+    .unwrap();
+    let [r, g, b, _] = roles.panel("border").unwrap().to_srgba8();
+    let square_border = [r, g, b];
+    // #549: the square outer pixel uses the panel edge's border role;
     // the rounded-away pixel exposes the shadow (15,17,21), not the client.
     // Same already-running compositor and client throughout both applies.
     for roundness in ["square", "round"] {
@@ -126,7 +141,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             let (w, _, pixels) = ppm(&bus, &process, roundness, None);
             let corner = &pixels[(y * w + x) * 3..][..3];
             if (roundness == "round" && super::osd::close_pixel(corner, [15, 17, 21]))
-                || (roundness == "square" && corner == [154, 154, 154])
+                || (roundness == "square" && corner == square_border)
             {
                 break;
             }
