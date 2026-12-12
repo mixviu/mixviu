@@ -112,6 +112,18 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
             _ => false,
         }
     }
+    fn paint_witness(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    paint_witness(shape, out);
+                }
+            }
+            egui::Shape::Rect(rect) => out.push(format!("rect {:?} {:?}", rect.fill, rect.rect)),
+            egui::Shape::Text(text) => out.push(format!("text {:?}", text.galley.text())),
+            _ => {}
+        }
+    }
     let (mut runtime, wakes) = gallery();
     let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
         .reply
@@ -128,6 +140,7 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
             .unwrap();
     let ctx = egui::Context::default();
     let mut painted_swatch = false;
+    let mut witness = Vec::new();
     for t in [0., 0.2, 1., 2.] {
         let output = ctx.run_ui(
             egui::RawInput {
@@ -143,10 +156,14 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
             },
         );
         painted_swatch |= output.shapes.iter().any(|shape| swatch(&shape.shape));
+        witness.clear();
+        for shape in &output.shapes {
+            paint_witness(&shape.shape, &mut witness);
+        }
         output.drop_without_applying_deltas();
     }
     assert!(view.geometry.contains_key("colours-list"));
-    assert!(painted_swatch, "resolved swatch pixels must be painted");
+    assert!(painted_swatch, "resolved swatch pixels must be painted: {witness:?}; rows={:?}", view.model()["colours"]["rows"]);
 }
 #[test]
 fn gallery_discovery_uses_the_admission_table_and_shared_action_ids() {
