@@ -20,7 +20,7 @@ for $tile in $state.icons.rows
   $previous=$tile.name
 end
 $root=dirname(script_path())
-$nodes=json_parse(split(split(read_file($root.."/scene.mix"),"```mix\n")[1],"```")[0])
+$nodes=data_parse(split(split(read_file($root.."/scene.mix"),"```mix\n")[1],"```")[0])
 check(deep_eq($nodes["motion-pages"].definition.properties.choices,["Widgets","Motion","Colours","Icons"]),"fourth tab")
 check($nodes["icons-grid"].rows=='= $model.icons.rows' and $nodes["icons-grid"].flow=="wrap","runtime rows wrap")
 check($nodes["icons-grid"].gap=="design.space_md" and $nodes["icons-grid"].row_height=="design.icon_button","design metrics")
