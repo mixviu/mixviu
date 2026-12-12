@@ -417,7 +417,7 @@ pub struct StyleFamilySource {
 
 /// One authored style token: a flag, a number or a name. The compiler types
 /// it against the token's declaration.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum StyleValueSource {
     Flag(bool),
