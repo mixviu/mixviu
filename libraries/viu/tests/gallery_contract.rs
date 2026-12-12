@@ -244,6 +244,8 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0., -100.),
                             modifiers: Default::default(),
+                            source: egui::MouseWheelSource::Wheel,
+                            phase: egui::TouchPhase::Move,
                         },
                     ]
                 },
