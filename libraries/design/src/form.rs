@@ -14,6 +14,17 @@ impl Form {
     pub const ALL: [Self; 1] = [Self::Mixviu];
     pub const NAMES: &'static [&'static str] = &["mixviu"];
 
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|form| form.name() == name)
+    }
+
+    /// Select this form through the compiler's token-bundle axis.
+    pub const fn style(self) -> crate::Style {
+        match self {
+            Self::Mixviu => crate::Style::Mixviu,
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Mixviu => "mixviu",

@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real production apps citizen, private broker and harmless fixture children.
+$bins = require("../../../tests/lib/binaries.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+$mix = $bins.binary("mix")
+$noded = $bins.binary("noded")
+$script = realpath(dirname($0) .. "/../scripts/apps.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-apps-recent-bus.XXXXXXXX"]))
+$bus = nil
+$svc = nil
+fn check($ok, $why)
+  if not $ok then
+    if is_file($tmp .. "/service.log") then eprint(read_file($tmp .. "/service.log")) end
+    raise("APPS_LAST_USED_BUS", $why)
+  end
+end
+fn rpc($verb, $body = {})
+  send apps $verb timeout=0.5 body=json_encode($body)
+  return {rc:$rc, body:$result}
+end
+fn stop_service()
+  global $svc
+  if $svc == nil then return end
+  if process_alive($svc) then kill($svc, 15) end
+  $until = monotonic() + 1
+  while process_alive($svc) and monotonic() < $until
+    sleep(0.005)
+  end
+  if process_alive($svc) then kill($svc, 9) end
+  $svc = nil
+end
+fn start_service()
+  global $svc
+  $svc = spawn([$mix, "--serve", $script, "--name", "apps"],
+    {detach:true, clear_env:true, env:$citizen_env, stdout:{file:$tmp .. "/service.log"}, stderr:"stdout"})
+  $until = monotonic() + 1
+  while monotonic() < $until
+    if rpc("apps.list").rc == 0 then return end
+    sleep(0.005)
+  end
+  check(false, "citizen did not register")
+end
+fn listed($id)
+  $r = rpc("apps.list")
+  check($r.rc == 0, "list succeeds")
+  return filter($r.body, fn($app) = $app.id == $id)[0]
+end
+try
+  chmod($tmp, 0o711)
+  mkdir($tmp .. "/data/applications", {parents:true})
+  for $id in ["one", "two", "dev.mix.term", "broken"]
+    $exec = $id == "broken" ? $tmp .. "/no-such-executable" : "/usr/bin/true"
+    write_file($tmp .. "/data/applications/" .. $id .. ".desktop",
+      "[Desktop Entry]\nType=Application\nName=" .. $id .. "\nExec=" .. $exec .. "\nCategories=Utility;\n")
+  end
+  $bus = $pb.start({dir:$tmp .. "/bus", name:"recent-" .. uuid(), noded:$noded})
+  $conf = json_parse(read_file($bus.conf))
+  $conf.noded.account = trim(run_argv_must(["id", "-un"]))
+  write_file($bus.conf, json_encode($conf))
+  $citizen_env = merge($pb.client_env($bus), {HOME:$tmp, PATH:"/usr/bin:/bin", MIX_STATS:"off",
+    MIX_VAR:$tmp .. "/var", XDG_DATA_HOME:$tmp .. "/data", XDG_DATA_DIRS:$tmp .. "/empty"})
+  $path = $tmp .. "/var/apps/last-used.json"
+  start_service()
+  check(not has_key(listed("one"), "last_used") and not exists($path), "never launched: absent field, no startup save")
+  $before = floor(time())
+  check(rpc("apps.start", {id:"one"}).rc == 0, "START succeeds")
+  $first = listed("one").last_used
+  check(type($first) == "number" and $first >= $before and $first <= floor(time()), "START records epoch seconds in list")
+  check(json_parse(read_file($path)).one == $first, "START persisted before replying")
+  check(rpc("apps.launch", {id:"two"}).rc == 0, "LAUNCH succeeds")
+  check(json_parse(read_file($path)).two == listed("two").last_used, "LAUNCH uses same recording path")
+  check(rpc("apps.start", {id:"mixviu.term"}).rc == 0, "compatibility alias starts")
+  check(listed("dev.mix.term").last_used != nil, "resolved desktop id receives recency")
+  $saved = read_file($path)
+  for $request in [{id:"missing"}, {id:"broken"}, {id:1}]
+    check(rpc("apps.start", $request).rc != 0, "failed launch refused")
+    check(read_file($path) == $saved, "failed launch does not change history")
+  end
+  check(not has_key(listed("broken"), "last_used"), "failed spawn absent from list history")
+  check(not has_key(rpc("apps.get", {id:"one"}).body, "last_used"), "get does not expose new history")
+  check(rpc("apps.reload").rc == 0 and listed("one").last_used == $first, "registry rescan retains recency")
+  stop_service()
+  start_service()
+  check(listed("one").last_used == $first and read_file($path) == $saved, "restart loads without saving")
+  stop_service()
+  write_file($path, "{corrupt")
+  start_service()
+  check(not has_key(listed("one"), "last_used") and read_file($path) == "{corrupt", "corrupt history neither fails startup nor writes")
+  check(rpc("apps.launch", {id:"one"}).rc == 0 and len(keys(json_parse(read_file($path)))) == 1, "next successful launch replaces corrupt history")
+  print("PASS apps START/LAUNCH record, apps.list, aliases, failures, rescan, restart and corrupt-file recovery")
+finally
+  stop_service()
+  if $bus != nil then $pb.stop($bus) end
+  remove_dir($tmp)
+end

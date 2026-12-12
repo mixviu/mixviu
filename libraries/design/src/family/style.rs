@@ -11,8 +11,8 @@
 //!
 //! ```text
 //! style: {
-//!   schemes: { ocean: "mixviu", ..., pro: "pro" },
-//!   styles: { plain: { toggle: "switch", title_bar_height: 30.0, ... }, pro: { ... } }
+//!   schemes: { ocean: "mixviu", ... },
+//!   styles: {} // built-in forms supply their complete token sets
 //! }
 //! ```
 //!
@@ -834,12 +834,10 @@ fn complete_family(
             .or_insert_with(|| crate::form::Form::Mixviu.name().into());
     }
     for form in crate::form::Form::ALL {
-        if family.schemes.values().any(|name| name == form.name()) {
-            family
-                .styles
-                .entry(form.name().into())
-                .or_insert_with(|| form.tokens().clone());
-        }
+        family
+            .styles
+            .entry(form.name().into())
+            .or_insert_with(|| form.tokens().clone());
     }
     let mut provenance = BTreeMap::new();
     for (version, entries) in &table.versions {
@@ -1360,6 +1358,9 @@ mod tests {
     #[test]
     fn a_probe_form_changes_geometry_without_changing_colours() {
         let mut document = embedded();
+        let house = compile(&document.v1, Scheme::Crimson, None)
+            .unwrap()
+            .unwrap();
         let family = document.v1.families.style.as_mut().unwrap();
         let mut probe = crate::form::Form::Mixviu.tokens().clone();
         probe.insert("title_bar_height".into(), StyleValueSource::Number(48.0));
@@ -1376,7 +1377,7 @@ mod tests {
             compile(&document.v1, Scheme::Crimson, None)
                 .unwrap()
                 .unwrap(),
-            house()
+            house
         );
     }
 

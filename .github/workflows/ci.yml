@@ -72,6 +72,33 @@ jobs:
               - '!docs/**'
               - '!LICENSE-*'
 
+  preflight:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    # The published bootstrap binary targets Arch's glibc, as do the engines.
+    container:
+      image: archlinux:base-devel@sha256:2de80105abb49f813a85393c6758a4334deb6bcec4a2411bd2f059c0bee6ee4c
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - name: Bootstrap dependencies
+        run: pacman -Syu --noconfirm --needed git curl
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - run: mkdir -p /opt/mix/bin
+      - name: Download pinned Mix bootstrap
+        run: curl -fL --retry 3 -o /opt/mix/bin/mix https://github.com/mixviu/mixviu/releases/download/nightly-20261207/mix-1.0.0-preview.1-nightly.20261207-x86_64-linux
+      - name: Verify Mix bootstrap
+        run: sha256sum -c .github/mix-bootstrap.sha256
+      - run: chmod +x /opt/mix/bin/mix
+      - run: ln -s /opt/mix/bin/mix /usr/local/bin/mix
+      - run: mix tools/ci.mix preflight
+
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true'

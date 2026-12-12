@@ -8,8 +8,8 @@
 //! 2. Walk up from path looking for CLAUDE.md, derive domain from relative path
 //!
 //! Examples:
-//!   ~/.mixos/src/crates/foo → "mixos"  (via settings map)
-//!   ~/.example/some/deep/path     → "example"      (via settings map)
+//!   ~/Projects/mixviu/engines → "mixviu"  (via settings map)
+//!   ~/.example/some/deep/path → "example" (via a user-supplied map)
 //!   ~/.gh/wg-admin/src       → "gh/wg-admin" (via CLAUDE.md walk)
 //!   /tmp/random              → "general"
 
@@ -113,18 +113,18 @@ mod tests {
             .unwrap()
             .home_dir()
             .to_path_buf();
-        for (path, domain) in [
-            ("Projects/mixos/src", "mixos"),
-            ("Projects/mixviu/libraries", "mixviu"),
-            (".viu/_doc", "viu"),
-            (".mix/_doc", "mix"),
-            (".ns/_doc", "ns"),
-            (".mc/_doc", "mc"),
-        ] {
-            assert_eq!(settings.resolve(&home.join(path)).as_deref(), Some(domain));
-        }
-        assert_eq!(settings.resolve(&home.join(".mix-other")), None);
-        assert_eq!(settings.resolve(&home.join("Projects/mixos-old")), None);
+        assert_eq!(
+            settings
+                .resolve(&home.join("Projects/mixviu/libraries"))
+                .as_deref(),
+            Some("mixviu")
+        );
+        assert_eq!(
+            settings.map.len(),
+            1,
+            "defaults name only the public checkout"
+        );
         assert_eq!(settings.resolve(&home.join("Projects/mixviu-old")), None);
+        assert_eq!(settings.resolve(&home.join(".example/_doc")), None);
     }
 }

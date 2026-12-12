@@ -1,0 +1,169 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Cargo-free checks. Inputs are repository paths; never execute lint inputs.
+fn changed_paths($base = nil)
+  $ref = $base ?? trim(run_argv_must(["git", "merge-base", "origin/main", "HEAD"]))
+  return filter(split(run_argv_must(["git", "diff", "--name-only", "-z", $ref, "HEAD", "--"], {timeout: 15}), "\0"), fn($p) = $p != "")
+end
+
+fn plain_file($file)
+  $probe = if starts_with($file, "/") then "" else realpath(".") end
+  for $part in split($file, "/")
+    if $part == "" then continue end
+    $probe = $probe .. "/" .. $part
+    if exists($probe, {follow_symlinks: false}) and stat($probe, {follow_symlinks: false}).is_symlink then
+      raise("PREFLIGHT_SYMLINK", $file .. ": symlink at " .. replace($probe, realpath(".") .. "/", ""))
+    end
+  end
+  if not is_file($file) then raise("PREFLIGHT_FILE", $file .. ": expected a regular file") end
+end
+
+-- No cwd fallback for the static require closure, including commented imports.
+fn require_closure($tools = "tools")
+  $root = realpath($tools) .. "/"
+  $queue = [$root .. "ci.mix", $root .. "ci/preflight.mix"]
+  $seen = []
+  while len($queue) > 0
+    $file = $queue[0]
+    $queue = slice($queue, 1)
+    if contains($seen, $file) then continue end
+    push($seen, $file)
+    plain_file($file)
+    for $m in re_find(read_file($file), 'require\("([^"\n]+)"\)')
+      $target = dirname($file) .. "/" .. $m.groups[0]
+      plain_file($target)
+      if not starts_with(realpath($target), $root) then raise("PREFLIGHT_REQUIRE", $file .. ": require outside tools: " .. $m.groups[0]) end
+      push($queue, realpath($target))
+    end
+  end
+end
+
+fn counts($diagnostics, $prefix = "", $skew = {})
+  $contracts = require("preflight_contracts.mix")
+  $out = {}
+  for $d in $diagnostics
+    if $d.severity != "error" and $d.severity != "warning" then continue end
+    if $contracts.excuse($d, $skew) != nil then continue end
+    $file = if $prefix == "" then $d.file else replace($d.file, $prefix, "") end
+    if not has_key($out, $file) then $out[$file] = {} end
+    $out[$file][$d.code] = ($out[$file][$d.code] ?? 0) + 1
+  end
+  return $out
+end
+
+-- Use the same analyser/context on both sides of the ratchet. Fixtures are
+-- linted too; existing diagnostics may stay, new files start at zero.
+fn changed_lint($mix, $base, $files)
+  if len($files) == 0 then
+    print("preflight lint: PASS no changed .mix files")
+    return true
+  end
+  $context = require("lint_context.mix")
+  $contracts = require("preflight_contracts.mix")
+  $source = ""
+  for $file in ["libraries/mix/src/builtins.rs", "libraries/mix/src/builtins_hof.rs"]
+    $source = $source .. run_argv_must(["git", "show", $base .. ":" .. $file], {timeout: 10})
+  end
+  $skew = $contracts.skewed(json_parse(run_argv_must([$mix, "builtins", "--json"])), $source)
+  $before = trim(run_argv_must(["mktemp", "-d"], {timeout: 5}))
+  try
+    $old_files = []
+    for $file in $files
+      $r = run_argv(["git", "show", $base .. ":" .. $file], {timeout: 10})
+      if $r.ok then
+        mkdir(dirname($before .. "/" .. $file), {parents: true})
+        write_file($before .. "/" .. $file, $r.stdout)
+        push($old_files, $before .. "/" .. $file)
+      end
+    end
+    $old = counts($context.report($mix, $old_files).diagnostics, $before .. "/", $skew)
+    $now = counts($context.report($mix, $files).diagnostics, "", $skew)
+    $bad = false
+    for $file in $files
+      $problems = []
+      for $code in keys($now[$file] ?? {})
+        $was = ($old[$file] ?? {})[$code] ?? 0
+        if $now[$file][$code] > $was then push($problems, $code .. " " .. $was .. " -> " .. $now[$file][$code]) end
+      end
+      print("preflight lint " .. $file .. ": " .. (len($problems) == 0 ? "PASS" : "FAIL " .. join($problems, ", ")))
+      if len($problems) > 0 then $bad = true end
+    end
+    return not $bad
+  finally
+    remove_dir($before)
+  end
+end
+
+fn scene_smoke($mix)
+  if is_file("share/scenes/catalogue-test.mix") then
+    return run_argv([$mix, "share/scenes/catalogue-test.mix"], {timeout: 30, max_output: 1000000})
+  end
+  $dir = trim(run_argv_must(["mktemp", "-d"], {timeout: 5}))
+  try
+    $r = run_argv([$mix, "share/scenes/install.mix", $dir], {timeout: 10})
+    if not $r.ok then return $r end
+    $libs = sort(glob($dir .. "/lib/*.mix"))
+    if len($libs) == 0 then raise("PREFLIGHT_SCENES", "share/scenes/install.mix: no installed lib/*.mix") end
+    for $file in $libs
+      $r = run_argv([$mix, "-c", 'require(' .. json_encode($file) .. ')'], {cwd: $dir, timeout: 5})
+      if not $r.ok then
+        $r.stderr = "share/scenes/lib/" .. basename($file) .. ": installed require failed: " .. $r.stderr
+        return $r
+      end
+    end
+    return $r
+  finally
+    remove_dir($dir)
+  end
+end
+
+fn outcome($rule, $r)
+  print("preflight " .. $rule .. ": " .. ($r.ok ? "PASS" : "FAIL " .. replace(trim($r.stdout .. " " .. $r.stderr), "\n", " | ")))
+  return $r.ok
+end
+
+fn check($mix, $base = nil, $driver = nil)
+  $started = monotonic()
+  -- A trusted copy may check another worktree. Keep its registry driver and
+  -- static imports beside this entry point, never dispatch to the input tree.
+  $driver = $driver ?? dirname(dirname(realpath($0))) .. "/ci.mix"
+  $ref = $base ?? trim(run_argv_must(["git", "merge-base", "origin/main", "HEAD"]))
+  $files = []
+  $ok = true
+  -- Refuse links before any registry, vocabulary or lint source is read.
+  try
+    for $file in changed_paths($ref)
+      if ends_with($file, ".mix") and run_argv(["git", "cat-file", "-e", "HEAD:" .. $file], {timeout: 5}).ok then
+        plain_file($file)
+        push($files, $file)
+      end
+    end
+    for $file in ["etc/env.conf.mix", "libraries/paths/src/env_names.rs", "share/layout/templates.mx", "libraries/viu/src/runtime.rs", "libraries/mix/src/builtins.rs", "libraries/mix/src/builtins_hof.rs"]
+      plain_file($file)
+    end
+    require_closure(dirname($driver))
+    print("preflight symlinks + require closure: PASS")
+  catch $message
+    print("preflight symlinks + require closure: FAIL " .. $message)
+    return false
+  end
+  $r = run_argv([$mix, $driver, "env-registry"], {timeout: 30, max_output: 1000000})
+  if not outcome("etc/env.conf.mix env-registry", $r) then $ok = false end
+  try
+    if not changed_lint($mix, $ref, $files) then $ok = false end
+  catch $message
+    print("preflight changed .mix lint: FAIL " .. replace($message, "\n", " | "))
+    $ok = false
+  end
+  try
+    if not outcome("share/scenes/install.mix staged require", scene_smoke($mix)) then $ok = false end
+  catch $message
+    print("preflight share/scenes/install.mix staged require: FAIL " .. replace($message, "\n", " | "))
+    $ok = false
+  end
+  print("preflight: " .. ($ok ? "PASS" : "FAIL") .. " in " .. round(monotonic() - $started, 3) .. "s")
+  return $ok
+end
+
+if ends_with(script_path() ?? "", "/preflight.mix") then
+  exit(check(args()[0], args()[1] ?? nil) ? 0 : 1)
+end

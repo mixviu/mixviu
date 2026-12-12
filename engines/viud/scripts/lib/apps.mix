@@ -584,9 +584,49 @@ fn resolve_handler($apps, $mime, $paths)
   return nil
 end
 
-fn project_list($entry)
+-- Local per-user MRU state, separate from the operator history rows. Saves
+-- happen only on successful launches; loading never repairs or writes files.
+fn last_used_trim($history, $latest = nil)
+  -- Within one epoch second, retain the app that triggered this save.
+  $ids = sort_by(sort(keys($history)), fn($id) = $id == $latest ? 0 : 1)
+  $ids = sort_by($ids, fn($id) = 0 - $history[$id])
+  $out = {}
+  for $id in slice($ids, 0, 200)
+    $out[$id] = $history[$id]
+  end
+  return $out
+end
+
+fn last_used_load($path)
+  try
+    $history = json_parse(read_file($path))
+    if type($history) != "map" then return {} end
+    for $id, $ts in $history
+      if $id == "" or not is_int($ts) or $ts < 0 then return {} end
+    end
+    return last_used_trim($history)
+  catch $unreadable
+    return {}
+  end
+end
+
+fn last_used_record($path, $history, $id, $now)
+  $history[$id] = $now
+  $history = last_used_trim($history, $id)
+  try
+    mkdir(dirname($path), {parents: true})
+    write_atomic($path, json_encode($history), {durability: "full", mode: 0o600})
+  catch $why
+    -- A disk failure must not turn an already spawned app into a failed
+    -- launch. Retain this generation's updated state and diagnose locally.
+    eprint("apps: last-used save failed: " .. to_string($why))
+  end
+  return $history
+end
+
+fn project_list($entry, $last_used = nil)
   -- The apps.list projection: the launcher/taskbar fields.
-  return {
+  $out = {
     id: $entry.id,
     name: $entry.name,
     generic_name: $entry.generic_name,
@@ -597,6 +637,8 @@ fn project_list($entry)
     terminal: $entry.terminal,
     path: $entry.path
   }
+  if $last_used != nil then $out.last_used = $last_used end
+  return $out
 end
 
 fn match_query($entry, $query)
