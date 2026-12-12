@@ -1073,6 +1073,7 @@ mod caption_stroke_tests {
                                 );
                             },
                         ));
+                        output.as_mut().unwrap().textures_delta.clear();
                     }
                     let expected = if matches!(caption, super::Caption::Close) && state > 0 {
                         chrome.palette.caption_close_text

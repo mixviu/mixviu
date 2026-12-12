@@ -652,7 +652,10 @@ mod tests {
             );
             for key in keys {
                 let asset = images.get(&key).unwrap_or_else(|| {
-                    panic!("missing {key:?}; prepared: {:?}", images.keys().collect::<Vec<_>>())
+                    panic!(
+                        "missing {key:?}; prepared: {:?}",
+                        images.keys().collect::<Vec<_>>()
+                    )
                 });
                 let Asset::Svg(svg) = asset else {
                     panic!("SVG: {key:?}")
