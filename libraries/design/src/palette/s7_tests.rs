@@ -9,8 +9,10 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
         serde_json::from_str(include_str!("../../tests/fixtures/s7-export-before.json")).unwrap();
     let changes: serde_json::Value =
         serde_json::from_str(include_str!("../../tests/fixtures/s7-export-changes.json")).unwrap();
-    let fitted: serde_json::Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/day2-export-changes.json")).unwrap();
+    let fitted: serde_json::Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/day2-export-changes.json"
+    ))
+    .unwrap();
     let document = crate::parse_design_source(
         crate::SourceIdentity::new("embedded"),
         crate::EMBEDDED_DEFAULT_SOURCE,
