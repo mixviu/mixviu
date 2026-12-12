@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused CBC runner: real Viu bindings, each Prefs script alone and 8-wide.+$build=run_argv(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--no-run","--message-format=json"],{timeout:1800,max_output:16000000})
+print($build.stderr)
+if not $build.ok then print($build.stdout);exit($build.exit_code ?? 124) end
+$exe=nil
+for $line in lines($build.stdout)
+  if not starts_with($line,"{") then continue end
+  $artifact=json_parse($line)
+  if $artifact.reason=="compiler-artifact" and $artifact.target.name=="app_mix" and $artifact.executable!=nil then $exe=$artifact.executable end
+end
+if $exe==nil then raise("PREFS_TEST","Cargo did not report the app test executable") end
+$scripts=sort(glob("apps/prefs/*-test.mix"))
+$jobs=map($scripts,fn($path)={argv:[$exe,"--exact","every_app_mix_test_runs_with_real_host_bindings","--nocapture"],env:{MIX_TEST_VIU_APP_SCRIPT:realpath($path)},timeout:5,max_output:1000000})
+for $width in [1,8]
+  $results=run_parallel($jobs,{max:$width})
+  for $i=0 to len($results)-1
+    $r=$results[$i]
+    print({script:$scripts[$i],pool:$width,rc:$r.exit_code,duration_ms:$r.duration_ms})
+    print($r.stdout);print($r.stderr)
+    if not $r.ok then exit($r.exit_code ?? 124) end
+  end
+end
