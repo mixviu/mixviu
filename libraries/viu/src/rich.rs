@@ -1501,6 +1501,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gold_frame_action_icons_use_menu_title_ink_at_fractional_scale() {
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            toolkit::install(&ctx, &toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Crimson, mode, ..Default::default()
+            }));
+            ctx.set_pixels_per_point(2.5);
+            let ink = toolkit::chrome::Chrome::of(&ctx).palette.text_dim;
+            let mut widget = Widget::new("actions", "command-bar", "", json!([
+                {"id":"layout", "label":"Layout", "icon":"layout-grid", "enabled":true},
+                {"id":"search", "label":"Search", "icon":"search", "enabled":true},
+                {"id":"keys", "label":"Keys", "icon":"keyboard", "enabled":true},
+                {"id":"theme", "label":"Theme", "icon":"sun", "enabled":true}
+            ]));
+            widget.properties = json!({"style":"gold", "hostable":false});
+            let mut widgets = crate::widgets::Widgets::default();
+            for state in 0..4 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 40.0))),
+                    ..Default::default()
+                };
+                if state > 1 {
+                    let pos = widgets.geometry["actions.command.search"].center();
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    if state == 3 {
+                        input.events.push(egui::Event::PointerButton {
+                            pos, button:egui::PointerButton::Primary, pressed:true, modifiers:Default::default()
+                        });
+                    }
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    widgets.begin_frame();
+                    widgets.widget(ui, &widget, &json!({}));
+                });
+                let meshes = output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Mesh(mesh) => Some(mesh), _ => None
+                }).collect::<Vec<_>>();
+                assert_eq!(meshes.len(), 4, "{mode:?}/{state}");
+                assert!(meshes.iter().all(|m| m.vertices.iter().all(|v| v.color == ink)));
+                output.textures_delta.clear();
+            }
+        }
+    }
+
+    #[test]
     fn gold_shortcut_grid_reaches_the_live_widget_renderer() {
         let rows: Vec<_> = (0..23)
             .map(|i| {
