@@ -142,10 +142,16 @@ fn batch($s, $b, $user, $announce)
     $r = $b.rooms.join[$id]
     $meta = merge({name: $id, membership: "join", encrypted: false}, $s.rooms[$id] ?? {})
     $meta.membership = "join"
+    $unread = ($r.unread_notifications ?? {}).notification_count
+    if type($unread) == "number" then $meta.unread = $unread end
     $events = concat(($r.state ?? {}).events ?? [], ($r.timeline ?? {}).events ?? [])
     for $e in $events
       if $e.type == "m.room.encryption" or $e.type == "m.room.encrypted" then $meta.encrypted = true end
       if $e.type == "m.room.name" and type(($e.content ?? {}).name) == "string" then $meta.name = $e.content.name end
+      if $e.type == "m.room.topic" and type(($e.content ?? {}).topic) == "string" then $meta.topic = $e.content.topic end
+    end
+    for $e in ($r.timeline ?? {}).events ?? []
+      if type($e.origin_server_ts) == "number" then $meta.last_ts = max($meta.last_ts ?? 0, $e.origin_server_ts) end
     end
     $s.rooms[$id] = $meta
     for $e in ($r.timeline ?? {}).events ?? []
@@ -171,6 +177,8 @@ fn batch($s, $b, $user, $announce)
     $was_invited = ($s.rooms[$id] ?? {}).membership == "invite"
     $s.rooms[$id] = merge($s.rooms[$id] ?? {}, {name: $id, membership: "invite", encrypted: false})
     for $e in ($b.rooms.invite[$id].invite_state ?? {}).events ?? []
+      if $e.type == "m.room.name" and type(($e.content ?? {}).name) == "string" then $s.rooms[$id].name = $e.content.name end
+      if $e.type == "m.room.encryption" then $s.rooms[$id].encrypted = true end
       if not $was_invited and $e.type == "m.room.member" and $e.state_key == $user and ($e.content ?? {}).membership == "invite" then
         -- Stripped invite state has no event_id. Membership transitions let
         -- a leave followed by a new invite from the same sender publish again.
@@ -209,7 +217,14 @@ fn perform($c, $s, $id, $p)
   end
   if $id == "rooms" then
     $rows = []
-    for $r in sort(keys($s.rooms)) push($rows, merge({room: $r}, $s.rooms[$r])) end
+    for $r in sort(keys($s.rooms))
+      $meta = $s.rooms[$r]
+      $row = {room: $r, name: $meta.name, membership: $meta.membership, encrypted: $meta.encrypted == true}
+      for $key in ["unread", "last_ts", "topic"]
+        if has_key($meta, $key) then $row[$key] = $meta[$key] end
+      end
+      push($rows, $row)
+    end
     return {state: $s, result: {rooms: $rows}}
   end
   if $id == "dm" then
@@ -246,6 +261,13 @@ fn perform($c, $s, $id, $p)
     $s.rooms = delete($s.rooms, $rid)
   elif $id == "history" then
     $result = history($c, $rid, $p.limit ?? 20, ($s.rooms[$rid] ?? {}).encrypted == true)
+  elif $id == "timeline" then
+    if ($s.rooms[$rid] ?? {}).membership != "join" then raise("NOT_JOINED", "timeline requires a joined room") end
+    $result = timeline($c, $s, $rid, $p)
+  elif $id == "read" then
+    if ($s.rooms[$rid] ?? {}).membership != "join" then raise("NOT_JOINED", "read requires a joined room") end
+    $_ = api($c, "POST", "/rooms/" .. url_encode($rid) .. "/receipt/m.read/" .. url_encode($p.event), {})
+    $result = {}
   else
     raise("UNKNOWN_ACTION", "unknown matrix action")
   end
@@ -260,6 +282,26 @@ fn perform($c, $s, $id, $p)
     $result = {}
   end
   return {state: $s, result: $result}
+end
+
+fn timeline($c, $s, $rid, $p)
+  if $s.rooms[$rid].encrypted == true then return {encrypted: true, rows: []} end
+  $limit = $p.limit ?? 30
+  $path = "/rooms/" .. url_encode($rid) .. "/messages?dir=b&limit=" .. to_string($limit)
+  if $p.before != nil then $path = $path .. "&from=" .. url_encode($p.before) end
+  $page = api($c, "GET", $path, {})
+  $rows = []
+  for $e in reverse(slice($page.chunk ?? [], 0, $limit))
+    -- Fail closed if encryption appeared after the latest sync.
+    if $e.type == "m.room.encrypted" or $e.type == "m.room.encryption" then return {encrypted: true, rows: []} end
+    if $e.type != "m.room.message" or type(($e.content ?? {}).body) != "string" or type($e.event_id) != "string" or type($e.sender) != "string" or type($e.origin_server_ts) != "number" then continue end
+    $row = {event_id: $e.event_id, sender: $e.sender, text: $e.content.body, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}
+    $rel = $e.content["m.relates_to"] ?? {}
+    if $rel.rel_type == "m.thread" and type($rel.event_id) == "string" then $row.thread = $rel.event_id end
+    if type(($rel["m.in_reply_to"] ?? {}).event_id) == "string" then $row.reply_to = $rel["m.in_reply_to"].event_id end
+    push($rows, $row)
+  end
+  return {rows: $rows, before: if type($page.end) == "string" then $page.end else nil end}
 end
 
 fn direct_put($c, $s)

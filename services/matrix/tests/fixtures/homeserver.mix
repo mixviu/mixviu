@@ -17,7 +17,7 @@ fn http($method, $url, $body, $headers, $opts)
       $data = {retry_after_ms: 20, error: "fixture-token-never-log-this"}
     elif not contains($path, "since=") then
       $data = {next_batch: "batch-1", rooms: {join: {
-        "!room:example.org": {state: {events: [{type: "m.room.name", content: {name: "Community"}}]}, timeline: {events: [
+        "!room:example.org": {unread_notifications: {notification_count: 3}, state: {events: [{type: "m.room.name", content: {name: "Community"}}, {type: "m.room.topic", content: {topic: "Community topic"}}]}, timeline: {events: [
           {type: "m.room.message", sender: "@person:example.org", event_id: "$message", origin_server_ts: 1000, content: {body: "hello"}},
           {type: "m.room.message", sender: "@agent:example.org", event_id: "$echo", origin_server_ts: 1001, content: {body: "our echo"}}
         ]}},
@@ -50,7 +50,14 @@ fn http($method, $url, $body, $headers, $opts)
     $data = {}
   elif contains($path, "/messages?") then
     $data = {chunk: [{type: "m.room.message", event_id: "$historic", sender: "@person:example.org", origin_server_ts: 1000,
-      content: {body: "history body must not appear"}}], end: "older"}
+      unsigned: {secret: "never project"}, content: {body: "history body must not appear", "m.relates_to": {rel_type: "m.thread", event_id: "$root", "m.in_reply_to": {event_id: "$parent"}}}},
+      {type: "m.room.message", event_id: "$older-own", sender: "@agent:example.org", origin_server_ts: 900, content: {body: "older own message"}},
+      {type: "m.room.topic", event_id: "$topic", content: {topic: "not a message"}}], end: "older", extra: "never project"}
+    if contains($path, "from=older") then
+      $data = {chunk: [{type: "m.room.message", event_id: "$earliest", sender: "@person:example.org", origin_server_ts: 800, content: {body: "earliest message"}}]}
+    end
+  elif contains($path, "/receipt/m.read/") then
+    $data = {extra: "never project"}
   elif starts_with($path, "/join/") then
     $data = {room_id: "!invite:example.org"}
   elif ends_with($path, "/leave") then

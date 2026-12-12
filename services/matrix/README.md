@@ -27,6 +27,8 @@ the direct verbs use the same validation and implementation:
 | `matrix.join` / `join` | `room` |
 | `matrix.leave` / `leave` | `room` |
 | `matrix.history` / `history` | `room, limit?` (1–100, default 20) |
+| `matrix.timeline` / `timeline` | `room, limit?, before?` (1–100, default 30) |
+| `matrix.read` / `read` | `room, event` |
 | `matrix.react` / `react` | `room, event, key` |
 | `matrix.status` / `status` | none |
 
@@ -38,6 +40,15 @@ restricted to broker-stamped local callers, like `apps.history`.
 in M2a. `app.describe` also states these limits. Errors return rc 10 with
 `{error_code, message}`; remote error bodies and transport diagnostics are
 never forwarded.
+
+Timeline is a local-operator-only display query for joined rooms. It returns
+`{rows, before}` with message rows oldest first within the page, each containing
+`event_id, sender, text, ts, own` and optional `thread, reply_to`. The `before`
+cursor goes back as `before` on the next call. Encrypted rooms return
+`{encrypted: true, rows: []}` without decryption or a message request. The read
+action is also local-only: it posts an `m.read` receipt and returns `{}`.
+`matrix.rooms` includes `unread`, `last_ts` and `topic` when supplied by sync;
+these fields cause no extra requests.
 
 Events use matching topic and command names:
 

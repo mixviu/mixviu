@@ -37,13 +37,13 @@ fn answer($id, $params)
     $actions.check_params($id, $params)
     -- Match existing disclosure citizens: history is for the local operator,
     -- whose origin is stamped by noded, never supplied in the request body.
-    if $id == "history" and ($event.headers ?? {}).broker_origin != "local" then raise("FORBIDDEN", "history requires the local operator") end
+    $actions.check_origin($id, $event.headers ?? {})
     if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
     if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
     if $id == "status" then $out.result.logged_in = $verified end
     $S = $out.state
-    if not contains(["status", "rooms", "history"], $id) then $client.save($STATE, $S) end
+    if not contains(["status", "rooms", "history", "timeline", "read"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
       $client.direct_put($C, $S)
       $S.pending_direct = {}
@@ -66,7 +66,7 @@ on matrix.actions desc "typed Matrix actions (Bus application contract 1.0)"
   reply(0, json_encode({actions: $actions.list()}))
 end
 on app.describe
-  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Invites require explicit join"]}))
+  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Timeline and read receipts require the local operator", "Invites require explicit join"]}))
 end
 on matrix.execute desc "run an action {id, params?}; same implementation as direct commands"
   $b = $event.args
@@ -96,6 +96,12 @@ on matrix.history desc "{room, limit?:1..100}; metadata disclosure rows, no mess
 end
 on matrix.react desc "{room, event, key}; m.annotation reaction"
   answer("react", $event.args ?? {})
+end
+on matrix.timeline desc "{room, limit?:1..100, before?}; local-only message bodies, oldest first"
+  answer("timeline", $event.args ?? {})
+end
+on matrix.read desc "{room, event}; local-only m.read receipt"
+  answer("read", $event.args ?? {})
 end
 on matrix.status desc "logged-in user, sync state, last sync time and last error"
   answer("status", $event.args ?? {})

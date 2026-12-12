@@ -61,6 +61,19 @@ end
 mkdir($tmp .. "/config/mix", {parents: true})
 mkdir($tmp .. "/state", {parents: true})
 try
+  for $verb in ["timeline", "read"]
+    for $headers in [{}, {broker_origin: "mesh"}, {broker_origin: "localish", from: "matrix"}]
+      $refused = false
+      try
+        $actions.check_origin($verb, $headers)
+      catch $message, $error
+        $refused = $error.code == "FORBIDDEN"
+      end
+      check($verb .. " refuses non-local stamped origin " .. json_encode($headers), $refused)
+    end
+    $actions.check_origin($verb, {broker_origin: "local"})
+    check($verb .. " admits local operator", true)
+  end
   $inv = {next_batch: "invited", rooms: {invite: {"!again:example.org": {invite_state: {events: [
     {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}
   ]}}}}}
@@ -136,9 +149,25 @@ try
   $h = call("matrix.history", {room: "community", limit: 100})
   check("history envelope has metadata only", $h.rc == 0 and $h.v.rows[0].class == "operator" and $h.v.rows[0].source == "matrix" and $h.v.rows[0].ref.event == "$historic" and not contains(json_encode($h.v), "history body"))
   check("history limit capped", call("matrix.history", {room: "community", limit: 101}).rc != 0)
+  $room = filter(call("matrix.rooms").v.rooms, fn($r) = $r.room == "!room:example.org")[0]
+  check("rooms use sync unread, timestamp and topic", $room.unread == 3 and $room.last_ts == 1001 and $room.topic == "Community topic")
+  $timeline = call("matrix.timeline", {room: "community"})
+  check("timeline has message bodies oldest first and own flag", $timeline.rc == 0 and len($timeline.v.rows) == 2 and $timeline.v.rows[0].event_id == "$older-own" and $timeline.v.rows[0].own and not $timeline.v.rows[1].own and $timeline.v.rows[1].text == "history body must not appear")
+  check("timeline projects promised fields and relations", deep_eq(sort(keys($timeline.v)), ["before", "rows"]) and deep_eq(sort(keys($timeline.v.rows[1])), ["event_id", "own", "reply_to", "sender", "text", "thread", "ts"]) and $timeline.v.rows[1].thread == "$root" and $timeline.v.rows[1].reply_to == "$parent")
+  check("timeline default limit is 30", any(requests(), fn($r) = ends_with($r.path, "/messages?dir=b&limit=30")))
+  $older = call("matrix.execute", {id: "timeline", params: {room: "community", limit: 100, before: "older"}})
+  check("timeline execute paginates with from cursor", $older.rc == 0 and $older.v.rows[0].event_id == "$earliest" and $older.v.before == nil)
+  check("timeline limit capped and integer checked", call("matrix.timeline", {room: "community", limit: 101}).rc != 0 and call("matrix.timeline", {room: "community", limit: 0}).rc != 0 and call("matrix.timeline", {room: "community", limit: 1.5}).rc != 0)
+  $count_before = len(requests())
+  check("encrypted timeline refuses bodies without HTTP", deep_eq(call("matrix.timeline", {room: "!encrypted:example.org"}).v, {encrypted: true, rows: []}) and len(requests()) == $count_before)
+  check("timeline requires a joined room", call("matrix.timeline", {room: "!invite:example.org"}).v.error_code == "NOT_JOINED")
+  $receipt = call("matrix.read", {room: "community", event: "$historic"})
+  check("read receipt success is projected to empty object", $receipt.rc == 0 and deep_eq($receipt.v, {}))
+  check("read uses POST m.read receipt", any(requests(), fn($r) = $r.method == "POST" and $r.path == "/rooms/" .. url_encode("!room:example.org") .. "/receipt/m.read/" .. url_encode("$historic") and deep_eq($r.body, {})))
+  check("read validates event and execute parity", call("matrix.read", {room: "community"}).rc != 0 and call("matrix.execute", {id: "read", params: {room: "community", event: "$historic"}}).rc == 0)
   check("execute refuses unknown fields", call("matrix.execute", {id: "status", extra: true}).rc != 0)
   check("execute query parity", deep_eq(call("matrix.execute", {id: "rooms"}).v, call("matrix.rooms").v))
-  check("all eight actions have schemas", len(call("matrix.actions").v.actions) == 8 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 8)
+  check("all ten actions have schemas", len(call("matrix.actions").v.actions) == 10 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 10)
   check("encrypted send refused", call("matrix.send", {room: "!encrypted:example.org", text: "never send"}).rc != 0)
   check("reaction succeeds", call("matrix.react", {room: "community", event: '$message', key: "+1"}).rc == 0)
   $joined = call("matrix.join", {room: "!invite:example.org"})
