@@ -901,7 +901,11 @@ pub fn parse_design_source(
         )
     })?;
     crate::palette_recipe::expand(&mut v1).map_err(|message| {
-        DesignSourceError::new(&identity, DesignSourceErrorCode::InvalidVersionedSource, message)
+        DesignSourceError::new(
+            &identity,
+            DesignSourceErrorCode::InvalidVersionedSource,
+            message,
+        )
     })?;
     let legacy = strict::from_value(&value).map_err(|error| {
         DesignSourceError::new(

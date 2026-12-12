@@ -57,6 +57,7 @@ pub mod geometry;
 mod mapping;
 mod mapping_model;
 pub mod palette;
+pub mod palette_recipe;
 mod projection;
 mod recipe;
 mod recipe_compiler;
@@ -72,7 +73,6 @@ pub mod title_band;
 #[cfg(test)]
 mod trial;
 mod tunable;
-pub mod palette_recipe;
 mod typography;
 
 pub use tunable::{Tunable, TunableRange, tunables};
