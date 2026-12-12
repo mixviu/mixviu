@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix");$actions=require("actions.mix");$view=require("model.mix")
 $ctx=viu_context()
-$state={calc:$core.fresh(),appearance:{scheme:"studio",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
+$state={calc:$core.fresh(),appearance:{scheme:"mono",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
 fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
 end

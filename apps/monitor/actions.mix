@@ -48,7 +48,7 @@ fn menus($s,$actions=nil)
       $is_theme=starts_with($a.id,"view.theme.") or starts_with($a.id,"view.mode.") or starts_with($a.id,"view.style.") or starts_with($a.id,"view.decorations.") or starts_with($a.id,"view.captions.")
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}
       if $is_theme then
-        $tg=if starts_with($a.id,"view.theme.") then (if contains(["pro","studio","classic","breeze","adwaita","mixos"],slice($a.id,11)) then 1 elif $a.id=="view.theme.session" then 2 else 0 end) elif starts_with($a.id,"view.mode.") then 3 elif starts_with($a.id,"view.style.") then 4 else 5 end
+        $tg=if starts_with($a.id,"view.theme.") then (if $a.id=="view.theme.session" then 2 else 0 end) elif starts_with($a.id,"view.mode.") then 3 elif starts_with($a.id,"view.style.") then 4 else 5 end
         if $theme_group!=nil and $theme_group!=$tg then push($theme,{separator:true}) end
         push($theme,$row);$theme_group=$tg
       else
@@ -69,7 +69,7 @@ fn toolbar($s,$actions=nil)
   return $out
 end
 fn theme_edit($choice,$args)
-  $allowed={scheme:["ocean","crimson","stone","forest","sunset","mono","pro","studio","classic","breeze","adwaita","mixos"],mode:["light","dark"],style:["own","plain","pro","studio","classic","breeze","adwaita"],decorations:["auto","csd","ssd"],caption_side:["auto","left","center","right"]}
+  $allowed={scheme:["ocean","crimson","stone","forest","sunset","mono"],mode:["light","dark"],style:[],decorations:["auto","csd","ssd"],caption_side:["auto","left","center","right"]}
   for $key in ["scheme","style","mode","decorations","caption_side"]
     if contains(keys($args),$key) then
       $v=$args[$key]
