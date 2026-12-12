@@ -1,0 +1,44 @@
+-- Which socket the hostd client dials (hostd.mix default_socket, #639).
+-- A desk session sets MIX_RUN to <prefix>/run/session/N; the socket unit
+-- listens under <prefix>/run/hostd. Each case loads the real client in a
+-- child mix with a temporary prefix and reads $SOCKET:
+--   prefixed socket present -> <prefix>/run/hostd/hostd.sock
+--   prefixed socket absent  -> the resolver's answer (the session run dir)
+--   MIX_HOSTD_SOCKET set    -> the override, whatever exists
+-- The volume-lab copy must stay byte-identical to the scenes copy.
+--   mix share/scenes/lib/hostd-socket-test.mix
+fn check($ok, $what)
+  if not $ok then raise("HOSTD_SOCKET_TEST", $what) end
+end
+$root = dirname(dirname(dirname(dirname(realpath($0)))))
+$libs = [$root .. "/share/scenes/lib/hostd.mix", $root .. "/apps/volume-lab/lib/hostd.mix"]
+check(read_file($libs[0]) == read_file($libs[1]), "apps/volume-lab/lib/hostd.mix differs from share/scenes/lib/hostd.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/hostd-socket-test.XXXXXXXX"]))
+$session = $tmp .. "/run/session/1"
+$prefixed = $tmp .. "/run/hostd/hostd.sock"
+mkdir($session, {parents: true})
+mkdir($tmp .. "/run/hostd", {parents: true})
+
+fn socket_for($lib, $extra)
+  $env = merge({MIX_PREFIX: $tmp, MIX_RUN: $session, MIX_HOSTD_SOCKET: ""}, $extra)
+  $src = '$hd = require(env("HOSTD_TEST_LIB")); print($hd.SOCKET)'
+  $r = run_argv(["mix", "-c", $src], {env: merge($env, {HOSTD_TEST_LIB: $lib}), timeout: 10})
+  check($r.exit_code == 0, "child mix failed: " .. $r.stderr)
+  return trim($r.stdout)
+end
+
+try
+  for $lib in $libs
+    $got = socket_for($lib, {})
+    check($got != $prefixed and starts_with($got, $session .. "/"), "no prefixed socket: want the resolver path under the session, got " .. $got)
+    write_file($prefixed, "")
+    $got = socket_for($lib, {})
+    check($got == $prefixed, "prefixed socket present: want " .. $prefixed .. ", got " .. $got)
+    $got = socket_for($lib, {MIX_HOSTD_SOCKET: $tmp .. "/override.sock"})
+    check($got == $tmp .. "/override.sock", "MIX_HOSTD_SOCKET must win, got " .. $got)
+    remove($prefixed)
+  end
+finally
+  run_argv(["rm", "-rf", $tmp])
+end
+print("hostd-socket-test: ok")

@@ -259,10 +259,14 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
     });
     trim_legacy_receipts(&mut receipts);
     // Pre-S4 compilers require every scheme binding to name an authored
-    // style. The built-in house form is the same Adwaita token set. Project
-    // only our shipped pin; an authored appearance.source remains opaque.
+    // style. Materialise the retained bundles before projecting the built-in
+    // form to the older spelling. Project only our shipped pin; an authored
+    // appearance.source remains opaque.
     let embedded_source = if source.embedded_source == settings::EMBEDDED_DEFAULT_SOURCE {
-        source.embedded_source.replace("\"mixviu\"", "\"adwaita\"")
+        let mut embedded: Value = strict::from_str(&source.embedded_source)?;
+        embedded["design"]["v1"]["families"]["style"] =
+            strict::from_str(design::compat::RETIRED_STYLE_SOURCE)?;
+        strict::to_string_pretty(&embedded)?.replace("\"mixviu\"", "\"adwaita\"")
     } else {
         source.embedded_source.clone()
     };
