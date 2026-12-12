@@ -12,7 +12,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/_web/brand/favicon-32-dark.png?v=adbeaa7141" media="(prefers-color-scheme: dark)">
     <link rel="apple-touch-icon" sizes="180x180" href="/_web/brand/apple-touch-icon.png?v=edebfa3825">
     <title>mix-mcp — MixViu</title>
-    <link rel="canonical" href="https://mixos.dev/mix-mcp/">
+    <link rel="canonical" href="https://mixviu.ai/mix-mcp/">
     <link rel="alternate" type="text/markdown" href="/mix-mcp/README.md" title="Markdown source">
     <meta name="mixos-build" content="7af43e1ca197">
     <link rel="preload" href="/_web/fonts/sans.woff2?v=22f05185ef" as="font" type="font/woff2" crossorigin>
@@ -226,7 +226,7 @@
                         <a href="https://mixos.au/"><i data-lucide="globe"></i> mixos.au</a>
                         <a href="https://mixos.nexus/"><i data-lucide="share-2"></i> mixos.nexus</a>
                         <div class="sidebar-divider"></div>
-                        <a href="mailto:mc@mixos.dev"><i data-lucide="mail"></i> mc@mixos.dev</a>
+                        <a href="mailto:mc@mixviu.ai"><i data-lucide="mail"></i> mc@mixviu.ai</a>
                     </nav>
                 </div>
             </div>
@@ -243,7 +243,7 @@
 from the environment registry, or explicit registered overrides. Paths are
 resolved by <code>paths</code>; script execution uses the prefix's <code>bin/mix</code>.</p>
 <p><code>mix-mcp</code> is an MCP stdio server for agents. Install the binary at
-<code>&lt;prefix&gt;/bin/mix-mcp</code> and keep the <code>mcpServers</code> key <code>mixos</code> at cutover. Renaming it changes every <code>mcp__&lt;key&gt;__*</code> permission rule.</p>
+<code>&lt;prefix&gt;/bin/mix-mcp</code> and keep the <code>mcpServers</code> key <code>mix</code> at cutover. Renaming it changes every <code>mcp__&lt;key&gt;__*</code> permission rule.</p>
 <h2 id="connection">Connection</h2>
 <p>The server starts without a Bus connection. The first Bus tool connects
 using <code>libraries/bus</code>. <code>MIX_NODED_URL</code> overrides the node configuration URL;
@@ -279,7 +279,7 @@ is to refuse it and list the candidates tried. Calls are never replayed after
 reconnecting.</p>
 <pre><code class="language-json">{
   "mcpServers": {
-    "mixos": {
+    "mix": {
       "command": "&lt;prefix&gt;/bin/mix-mcp",
       "env": {
         "MIX_NODED_URL": "ws://192.0.2.10:4200/ws",
@@ -291,7 +291,7 @@ reconnecting.</p>
 }
 </code></pre>
 <h2 id="tools">Tools</h2>
-<p>Each name below is exposed as <code>mcp__mixos__&lt;name&gt;</code> in Claude Code.</p>
+<p>Each name below is exposed as <code>mcp__mix__&lt;name&gt;</code> in Claude Code.</p>
 <ul>
 <li><code>bus_call</code>, <code>bus_list_services</code>, <code>bus_node_info</code>, <code>bus_list_peers</code>, <code>noded_ping</code>
 (<code>bus_list_peers</code> leaves retired mesh members out unless <code>include_retired: true</code>)</li>

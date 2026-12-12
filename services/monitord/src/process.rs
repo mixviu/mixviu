@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The process table: one scan of `/proc/<pid>`, CPU shares between two
 //! scans, and the table sorted, filtered or laid out as a tree.
 //!

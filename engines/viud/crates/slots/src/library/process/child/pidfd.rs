@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A file descriptor per child, so a child's exit is an ordinary event.
 //!
 //! The alternative it replaces is `waitpid(-1)`, which collects ANY child of this

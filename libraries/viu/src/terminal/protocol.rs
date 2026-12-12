@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Gold's typed terminal control contract and child refusal relay.
 //! Transport authority comes only from VerifiedCommand, never a request body.
 //! Application layout and mutations remain owned by Mix.
