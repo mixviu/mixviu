@@ -24,7 +24,8 @@ $nodes=json_parse(split(split(read_file($root.."/scene.mix"),"```mix\n")[1],"```
 check(deep_eq($nodes["motion-pages"].definition.properties.choices,["Widgets","Motion","Colours","Icons"]),"fourth tab")
 check($nodes["icons-grid"].rows=='= $model.icons.rows' and $nodes["icons-grid"].flow=="wrap","runtime rows wrap")
 check($nodes["icons-grid"].gap=="design.space_md" and $nodes["icons-grid"].row_height=="design.icon_button","design metrics")
-check(contains($nodes["icons-button"].definition,"tooltip: $item.tooltip") and contains($nodes["icons-button"].definition,"label: $item.tooltip"),"rendered IconButton tooltip is the catalogue name")
+-- The native icon style uses label for both its tooltip and accessible name.
+check(contains($nodes["icons-button"].definition,"label: $item.tooltip"),"rendered IconButton tooltip is the catalogue name")
 $contract=json_parse(read_file($root.."/contract.json"))
 for $action in $pages.actions()
   check(contains($contract.actions,$action.id),"page action declared in contract")
