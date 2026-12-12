@@ -3,44 +3,47 @@ scene: 1
 name: launcher
 citizen: scene-launcher
 window: {"chrome":false,"edge":"left","kind":"edge","title":"Applications","w":440}
-model: {"category":"Pinned","chips":{"cat_all":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_audiovideo":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_development":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_game":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_graphics":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_network":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_office":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_pinned":{"background":"panel.selected","bold":true,"color":"panel.selected-foreground"},"cat_settings":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_system":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"cat_utility":{"background":"panel.raised","bold":false,"color":"panel.foreground"}},"count":"0 applications","query":"","rows":[]}
+model: {"chips":{"available":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"installed":{"background":"panel.selected","bold":true,"color":"panel.selected-foreground"}},"count":"0 apps","craft_hidden":true,"empty":true,"empty_text":"No MixViu apps installed","query":"","rows":[],"sel":{"hidden":true,"icon":"","libs":"","libs_hidden":true,"name":"","primary":"Open","primary_hidden":true,"remove_hidden":true,"sub":"","update":"Update","update_hidden":true},"status":"","tab":"mixviu","tabs":{"craft":{"background":"panel.raised","bold":false,"color":"panel.foreground"},"mixviu":{"background":"panel.selected","bold":true,"color":"panel.selected-foreground"},"other":{"background":"panel.raised","bold":false,"color":"panel.foreground"}},"view":"installed"}
 ---
 ```mix
-root: {"background":"panel.background","enter":"menu","exit":"menu","children":["head","search","cats1","cats2","cats3","list"],"fill":true,"gap":10,"padding":16,"widget":"column"}
+root: {"background":"panel.background","children":["head","search","tabs","views","status","details","empty","list"],"enter":"menu","exit":"menu","fill":true,"gap":10,"padding":16,"widget":"column"}
 head: {"align":"center","children":["head_t","head_fill","head_n"],"gap":8,"widget":"row"}
 head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Applications","widget":"text"}
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"}
 search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","widget":"field","width":380}
-list: {"fill":true,"gap":2,"on_click":"launch","row":"app_row","row_height":46,"rows":"= $model.rows","widget":"list"}
-app_row: {"align":"center","children":["app_icon","app_col"],"gap":12,"height":46,"hover":"panel.hover","padding":8,"radius":8,"widget":"row"}
+views: {"align":"center","children":["view_installed","view_available"],"gap":6,"hidden":"= $model.craft_hidden","widget":"row"}
+view_installed: {"align":"center","background":"= $model.chips.installed.background","children":["view_installed_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"view","padding":10,"radius":14,"widget":"row"}
+view_installed_t: {"bold":"= $model.chips.installed.bold","color":"= $model.chips.installed.color","size":12,"text":"Installed","widget":"text"}
+view_available: {"align":"center","background":"= $model.chips.available.background","children":["view_available_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"view","padding":10,"radius":14,"widget":"row"}
+view_available_t: {"bold":"= $model.chips.available.bold","color":"= $model.chips.available.color","size":12,"text":"Available","widget":"text"}
+status: {"color":"panel.muted","elide":true,"hidden":"= $model.status == \"\"","size":11,"text":"= $model.status","widget":"text"}
+details: {"background":"panel.raised","children":["d_head","d_libs","d_actions"],"gap":8,"hidden":"= $model.sel.hidden","padding":12,"radius":10,"widget":"column"}
+d_head: {"align":"center","children":["d_icon","d_col"],"gap":12,"widget":"row"}
+d_icon: {"h":40,"src":"= $model.sel.icon","w":40,"widget":"image"}
+d_col: {"children":["d_name","d_sub"],"fill":true,"gap":2,"widget":"column"}
+d_name: {"bold":true,"color":"panel.foreground","elide":true,"size":15,"text":"= $model.sel.name","widget":"text"}
+d_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $model.sel.sub","widget":"text"}
+d_libs: {"color":"panel.foreground","hidden":"= $model.sel.libs_hidden","size":11,"text":"= $model.sel.libs","widget":"text","wrap":true}
+d_actions: {"align":"center","children":["b_primary","b_update","b_remove"],"gap":8,"widget":"row"}
+b_primary: {"hidden":"= $model.sel.primary_hidden","label":"= $model.sel.primary","on_click":"primary","tone":"primary","widget":"button"}
+b_update: {"hidden":"= $model.sel.update_hidden","label":"= $model.sel.update","on_click":"update","widget":"button"}
+b_remove: {"hidden":"= $model.sel.remove_hidden","label":"Remove","on_click":"remove","tone":"danger","widget":"button"}
+list: {"fill":true,"gap":2,"on_click":"pick","row":"app_row","row_height":52,"rows":"= $model.rows","widget":"list"}
+app_row: {"align":"center","children":["app_icon","app_col","app_badge","app_details"],"gap":12,"height":52,"hover":"panel.hover","padding":8,"radius":8,"widget":"row"}
 app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
 app_name: {"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[0]","widget":"text"}
 app_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[1]","widget":"text"}
-cats1: {"align":"center","children":["cat_pinned","cat_all","cat_network","cat_office"],"gap":6,"widget":"row"}
-cat_pinned: {"align":"center","background":"= $model.chips.cat_pinned.background","children":["cat_pinned_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_pinned_t: {"bold":"= $model.chips.cat_pinned.bold","color":"= $model.chips.cat_pinned.color","size":12,"text":"Pinned","widget":"text"}
-cat_all: {"align":"center","background":"= $model.chips.cat_all.background","children":["cat_all_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_all_t: {"bold":"= $model.chips.cat_all.bold","color":"= $model.chips.cat_all.color","size":12,"text":"All","widget":"text"}
-cat_network: {"align":"center","background":"= $model.chips.cat_network.background","children":["cat_network_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_network_t: {"bold":"= $model.chips.cat_network.bold","color":"= $model.chips.cat_network.color","size":12,"text":"Internet","widget":"text"}
-cat_office: {"align":"center","background":"= $model.chips.cat_office.background","children":["cat_office_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_office_t: {"bold":"= $model.chips.cat_office.bold","color":"= $model.chips.cat_office.color","size":12,"text":"Office","widget":"text"}
-cat_development: {"align":"center","background":"= $model.chips.cat_development.background","children":["cat_development_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_development_t: {"bold":"= $model.chips.cat_development.bold","color":"= $model.chips.cat_development.color","size":12,"text":"Development","widget":"text"}
-cat_graphics: {"align":"center","background":"= $model.chips.cat_graphics.background","children":["cat_graphics_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_graphics_t: {"bold":"= $model.chips.cat_graphics.bold","color":"= $model.chips.cat_graphics.color","size":12,"text":"Graphics","widget":"text"}
-cats2: {"align":"center","children":["cat_development","cat_graphics","cat_audiovideo","cat_game"],"gap":6,"widget":"row"}
-cats3: {"align":"center","children":["cat_system","cat_utility","cat_settings"],"gap":6,"widget":"row"}
-cat_audiovideo: {"align":"center","background":"= $model.chips.cat_audiovideo.background","children":["cat_audiovideo_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_audiovideo_t: {"bold":"= $model.chips.cat_audiovideo.bold","color":"= $model.chips.cat_audiovideo.color","size":12,"text":"Media","widget":"text"}
-cat_game: {"align":"center","background":"= $model.chips.cat_game.background","children":["cat_game_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_game_t: {"bold":"= $model.chips.cat_game.bold","color":"= $model.chips.cat_game.color","size":12,"text":"Games","widget":"text"}
-cat_system: {"align":"center","background":"= $model.chips.cat_system.background","children":["cat_system_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_system_t: {"bold":"= $model.chips.cat_system.bold","color":"= $model.chips.cat_system.color","size":12,"text":"System","widget":"text"}
-cat_utility: {"align":"center","background":"= $model.chips.cat_utility.background","children":["cat_utility_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_utility_t: {"bold":"= $model.chips.cat_utility.bold","color":"= $model.chips.cat_utility.color","size":12,"text":"Utilities","widget":"text"}
-cat_settings: {"align":"center","background":"= $model.chips.cat_settings.background","children":["cat_settings_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"cat","padding":10,"radius":14,"widget":"row"}
-cat_settings_t: {"bold":"= $model.chips.cat_settings.bold","color":"= $model.chips.cat_settings.color","size":12,"text":"Settings","widget":"text"}
+app_badge: {"bold":true,"color":"panel.foreground","size":11,"text":"= $item.cells[3]","widget":"text"}
+empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
+app_details: {"align":"center","children":["app_details_t"],"hidden":"= $item.cells[4] != \"craft\"","hover":"panel.hover","on_click":"details","padding":"design.space_sm","widget":"row"}
+app_details_t: {"color":"panel.foreground","text":"Details","widget":"text"}
+tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other"],"gap":6,"widget":"row","wrap":false}
+tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_mixviu_t: {"bold":"= $model.tabs.mixviu.bold","color":"= $model.tabs.mixviu.color","size":12,"text":"MixViu","widget":"text"}
+tab_craft: {"align":"center","background":"= $model.tabs.craft.background","children":["tab_craft_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_craft_t: {"bold":"= $model.tabs.craft.bold","color":"= $model.tabs.craft.color","size":12,"text":"Craft","widget":"text"}
+tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
+tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.color","size":12,"text":"Other","widget":"text"}
 ```
