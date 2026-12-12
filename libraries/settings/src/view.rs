@@ -5,9 +5,10 @@
 //! decoded from the values with the registry's defaults filled, so a key
 //! that was never authored reads as its default.
 //!
-//! Every stored registry key is read by exactly one view, unless it is
-//! `export_only` (read by the Mix exporters over the Bus) or live (never
-//! stored): the coverage test below proves it by recording each read.
+//! Each stored registry key has an owning view, unless it is `export_only`
+//! (read by the Mix exporters over the Bus) or live (never stored). Gap views
+//! also depend on density, and panel insets depend on the window gap. The
+//! coverage test records these reads alongside each key's owner.
 //!
 //! [`Look`], the follower view, is composed of views that already exist here
 //! ([`Appearance`], [`State`], [`Window`]'s framing, [`Accessibility`]'s text
@@ -42,7 +43,7 @@ mod workspaces;
 pub use accessibility::{Accessibility, Magnifier, Osk};
 pub use app_domains::AppDomains;
 pub use appearance::{
-    Accent, AppLook, AppLooks, Appearance, Density, Frosted, Roundness, State, Tune,
+    Accent, AppLook, AppLooks, Appearance, Density, Frosted, Roundness, State, Tune, density_gaps,
 };
 pub use apps::{AgentSeat, Applications, Xwayland};
 pub use displays::{Display, Displays};
