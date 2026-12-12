@@ -279,7 +279,9 @@ fn runtime(source: &str, size: (u32, u32)) -> UiRuntime<SceneUi> {
 
 fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Value) -> String {
     let mut root = json!({"widget":family,"fill":true,"align":"stretch","children":["child"]});
-    root.as_object_mut().unwrap().extend(ports.as_object().unwrap().clone());
+    root.as_object_mut()
+        .unwrap()
+        .extend(ports.as_object().unwrap().clone());
     format!(
         "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{}\n```\n",
         json!({"root":root,"child":child})
@@ -290,32 +292,52 @@ fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Valu
 fn axis_padding_shrinks_the_flex_content_box_and_sides_override_axes() {
     for family in ["column", "row"] {
         for (ports, [left, right, top, bottom]) in [
-            (json!({"padding_x":10,"padding_y":4}), [10.,10.,4.,4.]),
-            (json!({"padding":2,"padding_x":10}), [10.,10.,2.,2.]),
-            (json!({"padding":2,"padding_y":4}), [2.,2.,4.,4.]),
-            (json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"padding_bottom":1}), [0.,10.,4.,1.]),
-            (json!({"padding":2,"padding_x":10,"padding_y":4,"padding_right":0,"padding_top":1}), [10.,0.,1.,4.]),
+            (json!({"padding_x":10,"padding_y":4}), [10., 10., 4., 4.]),
+            (json!({"padding":2,"padding_x":10}), [10., 10., 2., 2.]),
+            (json!({"padding":2,"padding_y":4}), [2., 2., 4., 4.]),
+            (
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"padding_bottom":1}),
+                [0., 10., 4., 1.],
+            ),
+            (
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_right":0,"padding_top":1}),
+                [10., 0., 1., 4.],
+            ),
         ] {
-            let source = padding_scene(family, ports, json!({"widget":"column","fill":true,"children":[]}));
-            let rt = runtime(&source, (100,60));
-            let child = rect_of(&rt,"child");
-            assert_eq!(child.min, egui::pos2(left,top), "{family}: {source}");
-            assert_eq!(child.size(), egui::vec2(100.-left-right,60.-top-bottom), "{family}: {source}");
+            let source = padding_scene(
+                family,
+                ports,
+                json!({"widget":"column","fill":true,"children":[]}),
+            );
+            let rt = runtime(&source, (100, 60));
+            let child = rect_of(&rt, "child");
+            assert_eq!(child.min, egui::pos2(left, top), "{family}: {source}");
+            assert_eq!(
+                child.size(),
+                egui::vec2(100. - left - right, 60. - top - bottom),
+                "{family}: {source}"
+            );
         }
     }
 }
 
 #[test]
 fn axis_padding_places_content_in_both_renderers_including_scroll_columns() {
-    for family in ["column","row","grid"] {
-        for scroll in [false,true] {
-            if scroll && family != "column" { continue; }
-            let source = padding_scene(family,json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"scroll":scroll}),json!({"widget":"text","text":"X"}));
-            for geometry in layout_in_both_renderers(&source,100) {
-                let root=geometry["root"];
-                let child=geometry["child"];
-                assert_eq!(child.left()-root.left(),0.,"{family} scroll={scroll}");
-                assert_eq!(child.top()-root.top(),4.,"{family} scroll={scroll}");
+    for family in ["column", "row", "grid"] {
+        for scroll in [false, true] {
+            if scroll && family != "column" {
+                continue;
+            }
+            let source = padding_scene(
+                family,
+                json!({"padding":2,"padding_x":10,"padding_y":4,"padding_left":0,"scroll":scroll}),
+                json!({"widget":"text","text":"X"}),
+            );
+            for geometry in layout_in_both_renderers(&source, 100) {
+                let root = geometry["root"];
+                let child = geometry["child"];
+                assert_eq!(child.left() - root.left(), 0., "{family} scroll={scroll}");
+                assert_eq!(child.top() - root.top(), 4., "{family} scroll={scroll}");
             }
         }
     }
@@ -323,34 +345,55 @@ fn axis_padding_places_content_in_both_renderers_including_scroll_columns() {
 
 #[test]
 fn scroll_column_axis_padding_includes_the_trailing_inset_in_content_height() {
-    let source = padding_scene("column",json!({"scroll":true,"padding_x":10,"padding_y":4}),json!({"widget":"column","height":140,"shrink":0,"children":[]}));
-    let rt=runtime(&source,(100,60));
-    assert_eq!(rect_of(&rt,"child"),egui::Rect::from_min_size(egui::pos2(10.,4.),egui::vec2(80.,140.)));
-    let scroll=&rt.program.layout.lists["root"];
-    assert_eq!(scroll.content_height,148.);
-    assert_eq!(scroll.max_scroll(),88.);
+    let source = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":10,"padding_y":4}),
+        json!({"widget":"column","height":140,"shrink":0,"children":[]}),
+    );
+    let rt = runtime(&source, (100, 60));
+    assert_eq!(
+        rect_of(&rt, "child"),
+        egui::Rect::from_min_size(egui::pos2(10., 4.), egui::vec2(80., 140.))
+    );
+    let scroll = &rt.program.layout.lists["root"];
+    assert_eq!(scroll.content_height, 148.);
+    assert_eq!(scroll.max_scroll(), 88.);
 }
 
 #[test]
 fn design_axis_padding_resolves_before_layout_in_both_renderers() {
-    let ctx=egui::Context::default();
-    let inset=toolkit::chrome::Chrome::of(&ctx).metrics.bars.tool_margin;
-    assert!(inset>0.);
-    let token=padding_scene("column",json!({"scroll":true,"padding_x":"design.tool_margin","padding_y":"design.tool_margin"}),json!({"widget":"text","text":"X"}));
-    let numeric=padding_scene("column",json!({"scroll":true,"padding_x":inset,"padding_y":inset}),json!({"widget":"text","text":"X"}));
-    for (token,numeric) in layout_in_both_renderers(&token,100).into_iter().zip(layout_in_both_renderers(&numeric,100)) {
-        assert_eq!(token["child"],numeric["child"]);
-        assert_eq!(token["child"].min-token["root"].min,egui::vec2(inset,inset));
+    let ctx = egui::Context::default();
+    let inset = toolkit::chrome::Chrome::of(&ctx).metrics.bars.tool_margin;
+    assert!(inset > 0.);
+    let token = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":"design.tool_margin","padding_y":"design.tool_margin"}),
+        json!({"widget":"text","text":"X"}),
+    );
+    let numeric = padding_scene(
+        "column",
+        json!({"scroll":true,"padding_x":inset,"padding_y":inset}),
+        json!({"widget":"text","text":"X"}),
+    );
+    for (token, numeric) in layout_in_both_renderers(&token, 100)
+        .into_iter()
+        .zip(layout_in_both_renderers(&numeric, 100))
+    {
+        assert_eq!(token["child"], numeric["child"]);
+        assert_eq!(
+            token["child"].min - token["root"].min,
+            egui::vec2(inset, inset)
+        );
     }
 }
 
 #[test]
 fn fixed_height_reduces_axis_padding_after_measuring_nested_padding() {
-    let source="---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"row\",height:30,padding_x:10,padding_y:10,children:[\"nested\"]}\nnested:{widget:\"column\",padding_y:4,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\",line_height:10}\n```\n";
-    let rt=runtime(source,(100,60));
-    assert_eq!(rect_of(&rt,"nested").top(),6.);
-    assert_eq!(rect_of(&rt,"child").min,egui::pos2(10.,10.));
-    assert_eq!(rect_of(&rt,"nested").height(),18.);
+    let source = "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\nroot:{widget:\"row\",height:30,padding_x:10,padding_y:10,children:[\"nested\"]}\nnested:{widget:\"column\",padding_y:4,children:[\"child\"]}\nchild:{widget:\"text\",text:\"X\",line_height:10}\n```\n";
+    let rt = runtime(source, (100, 60));
+    assert_eq!(rect_of(&rt, "nested").top(), 6.);
+    assert_eq!(rect_of(&rt, "child").min, egui::pos2(10., 10.));
+    assert_eq!(rect_of(&rt, "nested").height(), 18.);
 }
 
 fn responsive_grid_source(columns: serde_json::Value, count: usize) -> String {

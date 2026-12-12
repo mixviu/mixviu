@@ -305,18 +305,22 @@ impl<'a> Builder<'a> {
                     .unwrap_or_else(|| style.line(style.size(number(node, "size"))))
             }
             "image" => number(node, "h").unwrap_or(16.0),
-            "row" => children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
-                .fold(0.0_f32, f32::max)
-                + self.padding(node, "padding_top")
-                + self.padding(node, "padding_bottom"),
+            "row" => {
+                children(node)
+                    .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
+                    .fold(0.0_f32, f32::max)
+                    + self.padding(node, "padding_top")
+                    + self.padding(node, "padding_bottom")
+            }
             "column" => {
                 let heights: Vec<_> = children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .collect();
                 heights.iter().sum::<f32>()
                     + heights.len().saturating_sub(1) as f32
-                        * number(node, "row_gap").or(number(node, "gap")).unwrap_or(0.0)
+                        * number(node, "row_gap")
+                            .or(number(node, "gap"))
+                            .unwrap_or(0.0)
                     + self.padding(node, "padding_top")
                     + self.padding(node, "padding_bottom")
             }

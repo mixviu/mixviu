@@ -3319,8 +3319,9 @@ fn column_inner_height(ui: &egui::Ui, node: &Node, assigned: Option<f32>) -> Opt
     num(node, "height")
         .or_else(|| {
             assigned.map(|h| {
-                (h - node_padding(ui, node, "padding_top") - node_padding(ui, node, "padding_bottom"))
-                    .max(0.)
+                (h - node_padding(ui, node, "padding_top")
+                    - node_padding(ui, node, "padding_bottom"))
+                .max(0.)
             })
         })
         .map(|h| bounded_layout(h, 1e6))
@@ -4315,10 +4316,27 @@ mod round7_tests {
         ctx.run_ui(egui::RawInput::default(), |ui| {
             assert_eq!(column_inner_height(ui, node, Some(60.)), Some(55.));
             let mut numbers = Default::default();
-            let width = intrinsic_text_width(ui, node, &view.tree.nodes, &view.tree.model, &mut numbers, false, 0);
-            let child = intrinsic_text_width(ui, &view.tree.nodes["child"], &view.tree.nodes, &view.tree.model, &mut numbers, false, 0);
+            let width = intrinsic_text_width(
+                ui,
+                node,
+                &view.tree.nodes,
+                &view.tree.model,
+                &mut numbers,
+                false,
+                0,
+            );
+            let child = intrinsic_text_width(
+                ui,
+                &view.tree.nodes["child"],
+                &view.tree.nodes,
+                &view.tree.model,
+                &mut numbers,
+                false,
+                0,
+            );
             assert_eq!(width, child + 10.);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
     }
 }
 
