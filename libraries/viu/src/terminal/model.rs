@@ -2419,6 +2419,10 @@ mod tests {
 
     impl GridFixture {
         fn new() -> Self {
+            Self::with_wake(Arc::new(|| {}))
+        }
+
+        fn with_wake(wake: Wake) -> Self {
             let (stream, child) = UnixStream::pair().unwrap();
             stream.set_nonblocking(true).unwrap();
             let stats = Arc::new(Mutex::new(Metrics::default()));
@@ -2486,6 +2490,7 @@ mod tests {
             let counter = wakes.clone();
             terminal.set_wake(Arc::new(move || {
                 counter.fetch_add(1, AtomicOrdering::SeqCst);
+                wake();
             }));
             Self {
                 terminal,
@@ -2552,6 +2557,45 @@ mod tests {
 
     fn all(rows: &[bool]) -> bool {
         rows.iter().all(|row| *row)
+    }
+
+    #[test]
+    fn delayed_pty_output_requests_repaint_without_input() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |request| {
+            tx.send(request.viewport_id).unwrap();
+        });
+        let context = ctx.clone();
+        let mut f = GridFixture::with_wake(Arc::new(move || {
+            context.request_repaint_of(egui::ViewportId::ROOT);
+        }));
+        f.feed(b"A", |term| cell(term, 0, 0) == 'A');
+        let first = f.settled_snapshot();
+        assert_eq!(first.screen.cells[0].c, 'A');
+
+        // Finish outstanding repaint passes, then leave the window idle.
+        // No keyboard, pointer, resize or synthetic input reaches the host.
+        for _ in 0..3 {
+            ctx.run_ui(Default::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        while rx.try_recv().is_ok() {}
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "an idle terminal must not schedule periodic repaints"
+        );
+
+        f.child.write_all(b"B").unwrap();
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2))
+                .expect("delayed PTY output must wake the idle window"),
+            egui::ViewportId::ROOT
+        );
+        let next = f.settled_snapshot();
+        assert_eq!(next.screen.cells[0].c, 'A');
+        assert_eq!(next.screen.cells[1].c, 'B');
+        assert!(next.dirty_rows[0], "the repaint must include the new output");
     }
 
     #[test]
