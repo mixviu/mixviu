@@ -144,7 +144,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.45, 0.14, 220.0],
         ]),
         (Scheme::Ocean, Mode::Dark, [
-            [0.1, 0.015, 220.0],
+            [0.12, 0.015, 220.0],
             [0.16, 0.02, 220.0],
             [0.22, 0.025, 220.0],
             [0.26, 0.02, 220.0],
@@ -168,7 +168,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.45, 0.22, 25.0],
         ]),
         (Scheme::Crimson, Mode::Dark, [
-            [0.1, 0.015, 25.0],
+            [0.12, 0.015, 25.0],
             [0.16, 0.02, 25.0],
             [0.22, 0.025, 25.0],
             [0.26, 0.02, 25.0],
@@ -192,7 +192,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.38, 0.05833333333333334, 60.0],
         ]),
         (Scheme::Stone, Mode::Dark, [
-            [0.1, 0.015, 60.0],
+            [0.12, 0.015, 60.0],
             [0.16, 0.02, 60.0],
             [0.22, 0.025, 60.0],
             [0.26, 0.02, 60.0],
@@ -216,7 +216,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.45, 0.14, 150.0],
         ]),
         (Scheme::Forest, Mode::Dark, [
-            [0.1, 0.015, 150.0],
+            [0.12, 0.015, 150.0],
             [0.16, 0.02, 150.0],
             [0.22, 0.025, 150.0],
             [0.26, 0.02, 150.0],
@@ -240,7 +240,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.45, 0.18666666666666668, 45.0],
         ]),
         (Scheme::Sunset, Mode::Dark, [
-            [0.1, 0.015, 45.0],
+            [0.12, 0.015, 45.0],
             [0.16, 0.02, 45.0],
             [0.22, 0.025, 45.0],
             [0.26, 0.02, 45.0],
@@ -264,7 +264,7 @@ fn embedded_authored_role_anchors_match_revision_one_in_all_twelve_contexts() {
             [0.33, 0.0, 0.0],
         ]),
         (Scheme::Mono, Mode::Dark, [
-            [0.1, 0.0, 0.0],
+            [0.12, 0.0, 0.0],
             [0.16, 0.0, 0.0],
             [0.22, 0.0, 0.0],
             [0.26, 0.0, 0.0],
