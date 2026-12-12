@@ -74,10 +74,10 @@ pub struct Pair {
 /// `ring` (focus).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Palette {
-    /// Opaque 2.5:1 outline against the shared window/backdrop surface.
-    pub window_border: Srgba,
-    /// Opaque quarter-intensity inactive outline.
-    pub window_border_inactive: Srgba,
+    /// The panel edge's border role, shared with client frames.
+    pub outline_focused: Srgba,
+    /// One quarter of the border's sRGB step from the shared surface.
+    pub outline_unfocused: Srgba,
     pub base: Pair,
     pub secondary: Pair,
     pub primary: Pair,
@@ -97,8 +97,8 @@ impl Palette {
     pub fn from_roles(roles: &design::roles::Roles) -> Palette {
         let c = |name| srgba(roles.colour(name).expect("complete design roles"));
         Palette {
-            window_border: c("window.border"),
-            window_border_inactive: c("window.border.inactive"),
+            outline_focused: srgba(roles.window_outline(true).expect("complete design roles")),
+            outline_unfocused: srgba(roles.window_outline(false).expect("complete design roles")),
             base: Pair {
                 surface: c("surface"),
                 foreground: c("ink"),
@@ -381,8 +381,9 @@ fn apply_dictionary(
     recolour(&mut c.title_text_focused, role("ink"));
     recolour(&mut c.title_text_unfocused, role("ink.muted"));
     recolour(&mut c.titlebar_divider, role("separator"));
-    recolour(&mut c.border_unfocused, role("window.border.inactive"));
-    recolour(&mut c.border_focused, role("window.border"));
+    let outline = |focused| roles.window_outline(focused).map(srgba);
+    recolour(&mut c.border_unfocused, outline(false));
+    recolour(&mut c.border_focused, outline(true));
 
     let b = &mut theme.buttons;
     match theme.style {
@@ -392,13 +393,15 @@ fn apply_dictionary(
             recolour_button(&mut b.close, role("danger"), glyph);
             recolour_button(&mut b.minimize, role("warning"), glyph);
             recolour_button(&mut b.maximize, role("success"), glyph);
-            recolour_button(&mut b.menu, role("surface"), role("ink"));
+            recolour_button(&mut b.menu, role("surface"), role("ink.muted"));
             for button in [&mut b.close, &mut b.minimize, &mut b.maximize] {
-                recolour(&mut button.fill_unfocused, role("window.border.inactive"));
+                recolour(&mut button.fill_unfocused, outline(false));
             }
         }
         _ => {
             let glyph = role("ink");
+            // Neutral captions use the same ink as toolkit's menu titles.
+            let caption_ink = role("ink.muted");
             // Idle and unfocused fills are translucent overlays of the text
             // colour; hover takes the accent (mixos) or the text overlay
             // (win11), close hover the destructive pair.
@@ -411,14 +414,14 @@ fn apply_dictionary(
                 recolour(&mut button.fill_unfocused, glyph);
                 recolour(&mut button.fill_hover, hover);
                 recolour(&mut button.fill_pressed, hover);
-                recolour(&mut button.glyph, glyph);
-                recolour(&mut button.glyph_hover, glyph);
+                recolour(&mut button.glyph, caption_ink);
+                recolour(&mut button.glyph_hover, caption_ink);
             }
             recolour(&mut b.close.fill_idle, glyph);
             recolour(&mut b.close.fill_unfocused, glyph);
             recolour(&mut b.close.fill_hover, role("danger"));
             recolour(&mut b.close.fill_pressed, role("danger"));
-            recolour(&mut b.close.glyph, glyph);
+            recolour(&mut b.close.glyph, caption_ink);
             recolour(&mut b.close.glyph_hover, role("on.accent"));
         }
     }
@@ -439,7 +442,7 @@ mod s7_roles_tests;
 #[cfg(test)]
 mod tests {
     #[test]
-    fn window_edges_clear_the_shared_surface_in_all_six_modes() {
+    fn window_edges_share_panel_border_and_client_frame_in_all_scheme_modes() {
         for scheme in [
             design::Scheme::Ocean,
             design::Scheme::Crimson,
@@ -455,36 +458,35 @@ mod tests {
                     ..Default::default()
                 });
                 let d = theme.dictionary();
-                let (_, background, _) = design::surface::shared(&d.colours, mode);
-                let border = design::roles::window_border(d, mode);
-                let ratio = design::roles::ratio(border, background);
-                assert!(ratio >= 2.5, "{scheme:?}/{mode:?}: {ratio}");
-                let inactive = design::roles::window_border_inactive(d, mode);
-                let inactive_ratio = design::roles::ratio(inactive, background);
-                let quarter_ratio = design::roles::ratio(
-                    design::roles::gamma(background, border, 0.25),
-                    background,
-                );
-                assert!(inactive_ratio > 1.0 && inactive_ratio < 1.5);
-                assert_eq!(inactive, design::roles::gamma(background, border, 0.25));
+                let roles = roles(&theme);
+                let border = roles.panel("border").unwrap();
+                let inactive = design::roles::gamma(roles.colour("surface").unwrap(), border, 0.25);
                 for style in ChromeStyle::ALL {
                     let chrome = ChromeTheme::from_read(
                         style,
                         d,
-                        &dictionary_roles(d),
+                        &roles,
                         DecoFontFamily::SystemUi,
                         DecoFontWeight(400),
                         14.0,
                     );
-                    assert_eq!(chrome.palette.window_border.a, 1.0);
-                    assert_eq!(chrome.palette.window_border_inactive, srgba(inactive));
+                    let frame = design::frame::Frame::resolve(style, d, &roles);
+                    let bytes = |c: [f32; 4]| c.map(|v| (v * 255.0).round() as u8);
+                    assert_eq!(chrome.palette.outline_focused, srgba(border));
+                    assert_eq!(chrome.palette.outline_unfocused, srgba(inactive));
+                    assert_eq!(
+                        bytes(frame.border_focused),
+                        rgba8(chrome.palette.outline_focused)
+                    );
+                    assert_eq!(
+                        bytes(frame.border_unfocused),
+                        rgba8(chrome.palette.outline_unfocused)
+                    );
+                    if frame.border_width > 0.0 {
+                        assert_eq!(chrome.deco.colors.border_focused, srgba(border));
+                        assert_eq!(chrome.deco.colors.border_unfocused, srgba(inactive));
+                    }
                 }
-                println!(
-                    "WINDOW_EDGE {scheme:?} {mode:?} border={:?} background={:?} contrast={ratio:.6} inactive={:?} inactive_contrast={inactive_ratio:.6} quarter_contrast={quarter_ratio:.6}",
-                    border.to_srgba8(),
-                    background.to_srgba8(),
-                    inactive.to_srgba8()
-                );
             }
         }
     }
@@ -688,6 +690,17 @@ mod tests {
         let roles = dictionary_roles(design.dictionary());
         for style in [ChromeStyle::Win11, ChromeStyle::Mixos] {
             let theme = ChromeTheme::from_source(style, None).deco;
+            let menu_ink = srgba(roles.colour("ink.muted").unwrap());
+            for button in [
+                theme.buttons.close,
+                theme.buttons.minimize,
+                theme.buttons.maximize,
+            ] {
+                assert!(close(button.glyph, menu_ink));
+            }
+            for button in [theme.buttons.minimize, theme.buttons.maximize] {
+                assert!(close(button.glyph_hover, menu_ink));
+            }
             let hover = theme.buttons.close.fill_hover;
             assert!(close(
                 Srgba::new(hover.r, hover.g, hover.b, 1.0),

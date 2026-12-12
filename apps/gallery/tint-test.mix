@@ -44,7 +44,7 @@ $s=$c.written($s,$s.tint.owner,20,{message:"outcome unknown"})
 check($s.tint.owner==nil and len(keys($s.tint.queue))==0 and contains($s.tint.status,"outcome unknown"),"uncertain outcome is visible and never retried")
 $role={hex:"#aaaaaaff",oklch:[0.7,0.01,25],alpha:1,origin:"derived",held:true,pairs:[]}
 check(contains($c.rows({roles:{ink:$role},duplicates:[]})[0].badges,"HELD"),"held roles visible")
-$nodes=json_parse(split(split(read_file(path_join(dirname(script_path()),"scene.mix")),"```mix\n")[1],"```")[0])
+$nodes=data_parse(split(split(read_file(path_join(dirname(script_path()),"scene.mix")),"```mix\n")[1],"```")[0])
 for $id in ["colours-ink","colours-border"]
  check($nodes[$id].definition.kind=="slider" and $nodes[$id].definition.properties.min==0 and $nodes[$id].definition.properties.max==1,"visible unit slider")
 end

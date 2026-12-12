@@ -353,6 +353,9 @@ impl Widget {
             return Ok(n as f32 * chrome.style.icon_button as f32
                 + n.saturating_sub(1) as f32 * chrome.style.title_control_spacing as f32);
         }
+        if self.kind == "button" && self.text("style") == "icon" {
+            return Ok(toolkit::button::icon_button_of(ui.ctx()));
+        }
         if self.kind == "button" && ["primary", "secondary"].contains(&self.text("style")) {
             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
             let font = toolkit::fonts::bound(
@@ -897,6 +900,12 @@ impl Widget {
         model["values"].get(&self.id).unwrap_or(&self.initial)
     }
     pub fn validate_model(&self, model: &Value) -> Result<(), String> {
+        if self.kind == "button"
+            && self.text("style") == "icon"
+            && crate::icons::Icon::from_name(self.text("icon")).is_none()
+        {
+            return Err("icon button requires a catalogue icon".into());
+        }
         if self
             .properties
             .get("enabled")

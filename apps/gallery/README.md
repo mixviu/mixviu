@@ -207,3 +207,13 @@ through the real Mix row projection. It checks mixed row heights, increasing
 row tops, contained text and fully painted headings, names, LCH values and
 badges while scrolling.
 The furniture renderer separately checks the final role after page scrolling.
+
+### Icons
+
+The fourth page reads `viu_icons()` from the host: the names in the shared
+`icons::Icon::ALL` catalogue. Mix sorts the names and computes the heading
+count; every wrapping tile uses its exact catalogue name as its tooltip.
+The native IconButton uses `design.icon_button` and normal ink; tile gaps use
+`design.space_md`. Widgets, Motion, Colours and Icons share the root inset
+`design.space_lg` on both axes. Open it with `icons.page.show` through
+`gallery.execute`, or select the Icons tab.
