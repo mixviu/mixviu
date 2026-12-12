@@ -52,7 +52,7 @@ try
   chmod($runner, 0o700)
   run_argv_must(["ln", "-s", dirname($ci) .. "/ci", $temp .. "/ci"])
   $source = read_file($ci)
-  $source = re_replace($source, '(?s)fn stage_mix_lint\(\$mix\).*?\nend', "fn stage_mix_lint($$mix)\n  ensure_mix($$mix)\n  internal_step(\"lint-check\")\nend")
+  $source = re_replace($source, '(?s)fn stage_mix_lint\(\$mix, \$unrun\).*?\nend', "fn stage_mix_lint($$mix, $$unrun)\n  ensure_mix($$mix)\n  internal_step(\"lint-check\")\nend")
   $source = re_replace($source, '(?s)fn lint_check\(\$mix\).*?\nend', "fn lint_check($$mix)\n  print(\"replaced interpreter: PASS\")\nend")
   write_file($temp .. "/ci.mix", $source)
   write_file($temp .. "/cargo", "#!" .. $mix .. "\n" ..
