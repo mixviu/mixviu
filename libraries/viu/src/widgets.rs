@@ -881,6 +881,12 @@ impl Widget {
         model["values"].get(&self.id).unwrap_or(&self.initial)
     }
     pub fn validate_model(&self, model: &Value) -> Result<(), String> {
+        if self.kind == "button"
+            && self.text("style") == "icon"
+            && crate::icons::Icon::from_name(self.text("icon")).is_none()
+        {
+            return Err("icon button requires a catalogue icon".into());
+        }
         if self
             .properties
             .get("enabled")
