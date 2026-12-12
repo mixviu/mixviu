@@ -471,8 +471,14 @@ mod tests {
                     let bytes = |c: [f32; 4]| c.map(|v| (v * 255.0).round() as u8);
                     assert_eq!(chrome.palette.outline_focused, srgba(border));
                     assert_eq!(chrome.palette.outline_unfocused, srgba(inactive));
-                    assert_eq!(bytes(frame.border_focused), rgba8(chrome.palette.outline_focused));
-                    assert_eq!(bytes(frame.border_unfocused), rgba8(chrome.palette.outline_unfocused));
+                    assert_eq!(
+                        bytes(frame.border_focused),
+                        rgba8(chrome.palette.outline_focused)
+                    );
+                    assert_eq!(
+                        bytes(frame.border_unfocused),
+                        rgba8(chrome.palette.outline_unfocused)
+                    );
                     if frame.border_width > 0.0 {
                         assert_eq!(chrome.deco.colors.border_focused, srgba(border));
                         assert_eq!(chrome.deco.colors.border_unfocused, srgba(inactive));

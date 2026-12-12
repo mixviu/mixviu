@@ -789,7 +789,10 @@ mod tests {
                             });
                         let c = |name| roles.values[name].colour;
                         assert_eq!(roles.window_outline(true), roles.panel("border"));
-                        assert_eq!(roles.window_outline(false), Some(gamma(c("surface"), c("border"), 0.25)));
+                        assert_eq!(
+                            roles.window_outline(false),
+                            Some(gamma(c("surface"), c("border"), 0.25))
+                        );
                         assert!(!roles.values.contains_key("window.border"));
                         assert!(!roles.values.contains_key("window.border.inactive"));
                         let high = contrast == Contrast::High;

@@ -84,8 +84,11 @@ impl Frame {
         roles: &crate::roles::Roles,
     ) -> Self {
         let outline = |focused| {
-            roles.window_outline(focused).expect("complete frame roles")
-                .to_srgba8().map(|v| f32::from(v) / 255.0)
+            roles
+                .window_outline(focused)
+                .expect("complete frame roles")
+                .to_srgba8()
+                .map(|v| f32::from(v) / 255.0)
         };
         Self {
             radius: corner_radius(style, Some(dictionary)),
