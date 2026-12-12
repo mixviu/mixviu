@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("colours.mix")
+fn check($ok,$message)
+  if not $ok then raise("COLOURS_TEST",$message) end
+end
+$pair={foreground:"ink",background:"surface",kind:"contrast",value:6.25,floor:7,pass:false}
+$role={hex:"#eeeeeeff",oklch:[0.9,0.01,20],alpha:1,origin:"derived",pairs:[$pair]}
+$detail={roles:{ink:$role,"ink.muted":$role,surface:merge($role,{hex:"#222222ff"})},pairs:[$pair],duplicates:[["ink","ink.muted"]]}
+$answer={incarnation:"fixture",revision:3,palette:{light:{scheme:"crimson",mode:"light",contrast:"normal",detail:$detail}}}
+$binding={instance:"fixture",profile:"default"}
+$s=$c.changed($c.initial(),{mode:"light"},nil)
+check(deep_eq($c.request($s,$binding),{binding:$binding,detail:true,mode:"light"}),"request uses the event mode and existing binding")
+$s.owner=$s.serial;$s.pending=false
+$s=$c.complete($s,$s.owner,0,$answer)
+check(len($s.rows)==3 and $s.rows[0].id=="ink" and $s.rows[1].id=="ink.muted","duplicates grouped without dropping a role")
+check(all($s.rows,fn($row)=type($row.cells)=="list"),"native list rows require cells, including named-field templates")
+check(starts_with($s.rows[0].group,"Identical:") and $s.rows[1].group=="","one group label")
+check(contains($s.rows[0].badges,"FAIL") and contains($s.rows[0].badges,"6.25") and $s.rows[0].failed,"failed floor visible, never repaired")
+check(contains($s.rows[0].lch,"C 0.01") and $s.rows[0].hex==$role.hex,"swatch and LCH preserve the read")
+check($s.identity.revision==3,"accepted record identity")
+$follow=$c.changed($c.initial(),{mode:"light"},"session")
+check($follow.mode=="light" and $c.request($follow,$binding).mode=="light","Follow label resolves from the event, never sent as session")
+$follow.owner=$follow.serial;$follow.pending=false
+$follow=$c.complete($follow,$follow.owner,0,$answer)
+check(len($follow.rows)==3,"Follow reads the effective light palette")
+for $empty in [{},{palette:{}},{palette:{light:nil}},{palette:{light:{}}}]
+  $empty_state=$c.changed($c.initial(),{mode:"light"},nil)
+  $empty_state.owner=$empty_state.serial;$empty_state.pending=false
+  $empty_state=$c.complete($empty_state,$empty_state.owner,0,$empty)
+  check(contains($empty_state.status,"Colours unavailable") and len($empty_state.rows)==0,"empty success is a visible error, never a controller fault")
+end
+$s=$c.changed($s,{mode:"dark"},"light")
+check($s.mode=="light" and len($s.rows)==0,"local mode wins; stale rows cleared")
+$s.owner=$s.serial;$s.pending=false;$old=$s.owner
+$s=$c.changed($s,{mode:"dark"},nil)
+$s=$c.complete($s,$old,0,$answer)
+check($s.owner==nil and $s.pending and len($s.rows)==0,"in-flight result discarded, next change stays pending")
+$s.owner=$s.serial;$s.pending=false
+$s=$c.complete($s,$s.owner,10,{message:"offline"})
+check(contains($s.status,"offline") and not $s.pending,"failure visible, no polling retry")
+check(deep_eq($c.complete($s,-1,0,$answer),$s),"unrelated completion ignored")
+$source=read_file(path_join(dirname(script_path()),"scene.mix"))
+$nodes=json_parse(split(split($source,"```mix\n")[1],"```")[0])
+check(contains($nodes["motion-pages"].definition.properties.choices,"Colours"),"visible page")
+check(contains($nodes.root.children,"colours-page"),"page shares gallery inset")
+check($nodes["colours-swatch"].background=='= $item.hex',"resolved swatch")
+check($nodes["colours-badges"].text=='= $item.badges',"pair badges bound to row")
+check($nodes["colours-list"].scroll,"every canonical role is reachable by scrolling")
+print("Colours: grouping, values, badges, event state, stale reads and failures PASS")
