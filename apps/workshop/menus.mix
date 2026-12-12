@@ -16,7 +16,7 @@ fn menus($s)
       $row={id:$a.id,label:$a.label,enabled:$a.enabled,checked:$a.checked,shortcut:$a.shortcut}
       if starts_with($a.id,"view.traffic.") then push($placement,$row)
       elif $is_theme then
-        $tg=if starts_with($a.id,"view.theme.") then (if contains(["pro","studio","classic","breeze","adwaita","mixos"],slice($a.id,11)) then 1 elif $a.id=="view.theme.session" then 2 else 0 end) elif starts_with($a.id,"view.mode.") then 3 elif starts_with($a.id,"view.style.") then 4 else 5 end
+        $tg=if starts_with($a.id,"view.theme.") then (if $a.id=="view.theme.session" then 2 else 0 end) elif starts_with($a.id,"view.mode.") then 3 elif starts_with($a.id,"view.style.") then 4 else 5 end
         if $theme_group!=nil and $theme_group!=$tg then push($theme,{separator:true}) end
         push($theme,$row);$theme_group=$tg
       else

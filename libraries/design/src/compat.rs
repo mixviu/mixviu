@@ -11,6 +11,10 @@ use crate::StyleValueSource;
 
 pub const SOURCE: &str = include_str!("defaults/compat.conf.mix");
 
+/// Retired bundles retained until S8b for pinned sources, fixtures and
+/// downgrade projection. These are not current appearance choices.
+pub const RETIRED_STYLE_SOURCE: &str = include_str!("defaults/legacy-styles.conf.mix");
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Constraint {
