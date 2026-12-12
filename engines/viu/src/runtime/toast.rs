@@ -160,3 +160,93 @@ pub(super) fn start(
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE: &str = include_str!("../../../../share/scenes/toast/scene.mix");
+
+    fn source(body_lines: usize, summary_lines: usize, actions: bool) -> String {
+        let model = json!({
+            "app":"Dev ship", "more":"", "summary":"Restart?",
+            "summary_lines":["Restart desk4 for a dev ship?", "A longer summary", "Last summary line"],
+            "summary_shown":(0..3).map(|i| i < summary_lines).collect::<Vec<_>>(),
+            "has_body":body_lines > 0,
+            "lines":["First body line", "Second body line", "Third body line", "Fourth body line", "Fifth body line", "Sixth body line"],
+            "line_shown":(0..6).map(|i| i < body_lines).collect::<Vec<_>>(),
+            "labels":["Restart now", "Cancel", "", ""],
+            "shown":[actions, actions, false, false]
+        });
+        let old = SOURCE.lines().find(|line| line.starts_with("model:")).unwrap();
+        SOURCE.replace(old, &format!("model: {model}"))
+    }
+
+    fn load(state: &mut State, source: &str) {
+        let result = state.store.dispatch(
+            SceneCommand::Load, source, &Value::Null,
+            &mut SceneMount { output: "o_test", owner: "loader", accepted_at: 1 },
+        );
+        assert_eq!(result.rc, 0, "{}", result.body);
+    }
+
+    fn program(output_height: u32) -> ToastProgram {
+        let mut state = State::new();
+        state.outputs = json!({"o_test":{"name":"test", "width":1280, "height":output_height}});
+        let (send, _) = tokio::sync::mpsc::unbounded_channel();
+        ToastProgram { state: Arc::new(Mutex::new(state)), send, views: BTreeMap::new() }
+    }
+
+    fn present(program: &mut ToastProgram, source: &str, requested: f32, expected: u32, actions: bool) {
+        {
+            let mut state = program.state.lock().unwrap();
+            load(&mut state, source);
+            state.store.set_toast_visible("toast", true, "o_test", Some(requested)).unwrap();
+        }
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo { output: Some("test".into()), width: 360, height: 132, scale: 2.5 };
+        let size = program.presentation(&ctx, &info).size.unwrap();
+        assert_eq!(size, (360, expected));
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0 as f32, size.1 as f32));
+        for _ in 0..3 {
+            ctx.run_ui(egui::RawInput { screen_rect: Some(window), ..Default::default() }, |ui| {
+                program.show(ui, &SurfaceInfo { width: size.0, height: size.1, ..info.clone() });
+            }).drop_without_applying_deltas();
+        }
+        let layout = program.views["test"].1.layout();
+        for id in if actions { vec!["t_close", "b0", "b1"] } else { vec!["t_close"] } {
+            let rect = layout.nodes[id];
+            assert!(window.contains_rect(rect), "{id}: {rect:?} outside {window:?}");
+            assert!(rect.height() >= 24., "{id} shrank: {rect:?}");
+        }
+    }
+
+    #[test]
+    fn toast_content_six_body_lines_and_two_actions_fit_then_shrink_and_grow() {
+        let mut program = program(768);
+        present(&mut program, &source(6, 1, true), 226., 226, true);
+        present(&mut program, &source(0, 1, false), 78., 78, false);
+        present(&mut program, &source(6, 1, true), 226., 226, true);
+    }
+
+    #[test]
+    fn toast_content_long_card_is_capped_with_full_controls() {
+        present(&mut program(768), &source(6, 3, true), 270., 240, true);
+    }
+
+    #[test]
+    fn toast_content_output_height_caps_before_controls() {
+        present(&mut program(180), &source(6, 1, true), 226., 148, true);
+    }
+
+    #[test]
+    fn toast_content_reload_keeps_requested_height() {
+        let mut program = program(768);
+        let source = source(6, 1, true);
+        present(&mut program, &source, 226., 226, true);
+        let mut state = program.state.lock().unwrap();
+        load(&mut state, &source);
+        assert_eq!(state.store.toast_seat().unwrap().h, 226.);
+    }
+}
