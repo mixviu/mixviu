@@ -357,7 +357,13 @@ mod tests {
                         .collect();
                     assert_eq!(
                         written,
-                        BTreeSet::from(["ink", "ink.muted", "ink.faint", "hover.ink.muted", "icon"])
+                        BTreeSet::from([
+                            "ink",
+                            "ink.muted",
+                            "ink.faint",
+                            "hover.ink.muted",
+                            "icon"
+                        ])
                     );
                     assert!(
                         !after
