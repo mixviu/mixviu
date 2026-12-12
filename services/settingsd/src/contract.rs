@@ -172,7 +172,9 @@ impl Authority {
     /// mirror answers from its cache with the same code, so no palette
     /// crosses the wire between them.
     pub fn palette(&mut self, request: &settings::PaletteRequest) -> Result<Value, Value> {
-        self.palette_with(request, |values, source, mode| settings::resolve::values::palette_with_detail(values, source, mode, request.detail))
+        self.palette_with(request, |values, source, mode| {
+            settings::resolve::values::palette_with_detail(values, source, mode, request.detail)
+        })
     }
 
     fn palette_with(
@@ -202,7 +204,11 @@ impl Authority {
             if mode.is_some_and(|mode| mode != each) {
                 continue;
             }
-            let cache_key = if request.detail { format!("detail.{}", each.name()) } else { each.name().into() };
+            let cache_key = if request.detail {
+                format!("detail.{}", each.name())
+            } else {
+                each.name().into()
+            };
             if !self.palettes.contains_key(&cache_key) {
                 let mut resolved = resolve(
                     &self.accepted.values,

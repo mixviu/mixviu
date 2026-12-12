@@ -339,7 +339,13 @@ pub fn palette_with_detail(
         })
         .map_err(|e| vec![e])?;
         let palette = if detail {
-            design::palette::detail_palette(&doc, &context, &look.geometry(), &frosted, appearance.source.is_none())
+            design::palette::detail_palette(
+                &doc,
+                &context,
+                &look.geometry(),
+                &frosted,
+                appearance.source.is_none(),
+            )
         } else if appearance.source.is_none() {
             design::palette::desktop_palette(&doc, &context, &look.geometry(), &frosted)
         } else {

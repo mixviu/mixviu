@@ -45,16 +45,37 @@ pub struct ContrastPair {
 }
 
 impl ContrastPair {
-    pub const fn contrast(foreground: &'static str, background: &'static str, floor: f64, high_floor: f64) -> Self {
-        Self { foreground, background, floor, high_floor, kind: PairKind::Contrast }
+    pub const fn contrast(
+        foreground: &'static str,
+        background: &'static str,
+        floor: f64,
+        high_floor: f64,
+    ) -> Self {
+        Self {
+            foreground,
+            background,
+            floor,
+            high_floor,
+            kind: PairKind::Contrast,
+        }
     }
 
     pub const fn delta(foreground: &'static str, background: &'static str, floor: f64) -> Self {
-        Self { foreground, background, floor, high_floor: floor, kind: PairKind::LightnessDelta }
+        Self {
+            foreground,
+            background,
+            floor,
+            high_floor: floor,
+            kind: PairKind::LightnessDelta,
+        }
     }
 
     pub fn floor_at(self, contrast: Contrast) -> f64 {
-        if contrast == Contrast::High { self.high_floor } else { self.floor }
+        if contrast == Contrast::High {
+            self.high_floor
+        } else {
+            self.floor
+        }
     }
 
     pub fn measure(self, foreground: LinearRgba, background: LinearRgba) -> f64 {
@@ -63,7 +84,8 @@ impl ContrastPair {
             PairKind::LightnessDelta => {
                 use crate::colour_model::derivation::linear_srgb_to_oklch;
                 (linear_srgb_to_oklch(foreground.rendered()).0
-                    - linear_srgb_to_oklch(background.rendered()).0).abs()
+                    - linear_srgb_to_oklch(background.rendered()).0)
+                    .abs()
             }
         }
     }
@@ -105,7 +127,7 @@ pub const PAIRS: &[ContrastPair] = &[
 
 #[path = "roles_detail.rs"]
 mod detail;
-pub use detail::{PaletteDetail, PairResult, RoleDetail};
+pub use detail::{PairResult, PaletteDetail, RoleDetail};
 
 fn terminal(mode: Mode) -> Role {
     Role {

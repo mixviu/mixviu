@@ -234,7 +234,11 @@ pub fn detail_palette(
     frosted: &FrostedGlass,
     desktop: bool,
 ) -> Result<ModePalette, Vec<DesignDiagnostic>> {
-    let context = if desktop { crate::desktop_tint::context(document, context.clone()) } else { context.clone() };
+    let context = if desktop {
+        crate::desktop_tint::context(document, context.clone())
+    } else {
+        context.clone()
+    };
     mode_palette_inner(document, &context, geometry, frosted, desktop, true)
 }
 

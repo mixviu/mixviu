@@ -94,13 +94,27 @@ fn detail_preserves_all_exporter_bytes_in_every_desktop_context() {
                 ("appearance.contrast".into(), json!(contrast)),
             ]);
             let plain = palette(&values, crate::EMBEDDED_DEFAULT_SOURCE, None).unwrap();
-            let mut detailed = palette_with_detail(&values, crate::EMBEDDED_DEFAULT_SOURCE, None, true).unwrap();
+            let mut detailed =
+                palette_with_detail(&values, crate::EMBEDDED_DEFAULT_SOURCE, None, true).unwrap();
             for mode in ["dark", "light"] {
-                let detail = detailed[mode].as_object_mut().unwrap().remove("detail").unwrap();
-                assert_eq!(detail["roles"]["surface"]["hex"], plain[mode]["roles"]["chrome"]);
-                assert_eq!(detail["pairs"].as_array().unwrap().len(), design::roles::PAIRS.len());
+                let detail = detailed[mode]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("detail")
+                    .unwrap();
+                assert_eq!(
+                    detail["roles"]["surface"]["hex"],
+                    plain[mode]["roles"]["chrome"]
+                );
+                assert_eq!(
+                    detail["pairs"].as_array().unwrap().len(),
+                    design::roles::PAIRS.len()
+                );
             }
-            assert_eq!(detailed, plain, "{scheme}/{contrast}: inspection changed an exporter field");
+            assert_eq!(
+                detailed, plain,
+                "{scheme}/{contrast}: inspection changed an exporter field"
+            );
         }
     }
 }

@@ -49,8 +49,13 @@ fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
                 for name in ["warning", "danger"] {
                     let today = d.chrome.as_ref().unwrap().get(name).unwrap();
                     let passes = |c| {
-                        PAIRS.iter().filter(|pair| pair.foreground == name)
-                            .all(|pair| pair.measure(c, roles.colour(pair.background).unwrap()) >= pair.floor_at(contrast))
+                        PAIRS
+                            .iter()
+                            .filter(|pair| pair.foreground == name)
+                            .all(|pair| {
+                                pair.measure(c, roles.colour(pair.background).unwrap())
+                                    >= pair.floor_at(contrast)
+                            })
                     };
                     let expected = (0..=100)
                         .map(|step| gamma(today, roles.colour("ink").unwrap(), step as f32 / 100.0))
@@ -255,7 +260,11 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
                 let anchor = roles.selection.ink.colour;
                 let fill = roles.colour("selected").unwrap();
                 let ink = roles.colour("selected.ink").unwrap();
-                let floor = PAIRS.iter().find(|pair| pair.foreground == "selected.ink" && pair.background == "selected").unwrap().floor_at(contrast);
+                let floor = PAIRS
+                    .iter()
+                    .find(|pair| pair.foreground == "selected.ink" && pair.background == "selected")
+                    .unwrap()
+                    .floor_at(contrast);
                 let actual = ratio(ink, fill);
                 let first = (0..=100)
                     .map(|step| gamma(today, anchor, step as f32 / 100.0))
@@ -476,7 +485,18 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                             failures.push(format!("{context}: {name}: {ratios:?}"));
                         }
                     }
-                    for pair in PAIRS.iter().filter(|pair| pair.background == "surface" && ["ink", "ink.muted", "ink.faint", "danger", "warning", "border.strong"].contains(&pair.foreground)) {
+                    for pair in PAIRS.iter().filter(|pair| {
+                        pair.background == "surface"
+                            && [
+                                "ink",
+                                "ink.muted",
+                                "ink.faint",
+                                "danger",
+                                "warning",
+                                "border.strong",
+                            ]
+                            .contains(&pair.foreground)
+                    }) {
                         let name = pair.foreground;
                         let actual = pair.measure(c(name), c(pair.background));
                         let floor = pair.floor_at(contrast);
