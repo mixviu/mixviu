@@ -71,6 +71,13 @@ pub(crate) struct TextStyle {
 }
 
 impl TextStyle {
+    pub fn node_size(&self, node: &Node) -> f32 {
+        if flag(node, "__design_size") {
+            number(node, "size").unwrap_or(self.size)
+        } else {
+            self.size(number(node, "size"))
+        }
+    }
     pub fn size(&self, authored: Option<f32>) -> f32 {
         authored.map_or(self.size, |size| size * self.scale)
     }
@@ -301,18 +308,27 @@ impl<'a> Builder<'a> {
                 let style = self.text_style(flag(node, "mono"));
                 number(node, "line_height")
                     .map(|v| v.clamp(0.1, 4096.))
-                    .unwrap_or_else(|| style.line(style.size(number(node, "size"))))
+                    .unwrap_or_else(|| style.line(style.node_size(node)))
             }
             "image" => number(node, "h").unwrap_or(16.0),
-            "row" => children(node)
-                .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
-                .fold(0.0_f32, f32::max),
+            "row" => {
+                children(node)
+                    .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
+                    .fold(0.0_f32, f32::max)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
+            }
             "column" => {
                 let heights: Vec<_> = children(node)
                     .filter_map(|id| self.intrinsic_height(nodes, id, depth + 1))
                     .collect();
                 heights.iter().sum::<f32>()
-                    + heights.len().saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+                    + heights.len().saturating_sub(1) as f32
+                        * number(node, "row_gap")
+                            .or(number(node, "gap"))
+                            .unwrap_or(0.0)
+                    + viu::view::scene_padding(node, "padding_top")
+                    + viu::view::scene_padding(node, "padding_bottom")
             }
             _ => 0.0,
         })
@@ -484,9 +500,8 @@ impl<'a> Builder<'a> {
                 height: length(number(node, "row_gap").unwrap_or(gap)),
             },
         };
-        let all = number(node, "padding").unwrap_or(0.0);
-        let mut top = number(node, "padding_top").unwrap_or(all);
-        let mut bottom = number(node, "padding_bottom").unwrap_or(all);
+        let mut top = viu::view::scene_padding(node, "padding_top");
+        let mut bottom = viu::view::scene_padding(node, "padding_bottom");
         // A fixed height keeps its children's intrinsic height; the
         // vertical padding gives way.
         if let Some(height) = number(node, "height") {
@@ -502,8 +517,8 @@ impl<'a> Builder<'a> {
             }
         }
         style.padding = taffy::Rect {
-            left: length(number(node, "padding_left").unwrap_or(all)),
-            right: length(number(node, "padding_right").unwrap_or(all)),
+            left: length(viu::view::scene_padding(node, "padding_left")),
+            right: length(viu::view::scene_padding(node, "padding_right")),
             top: length(top),
             bottom: length(bottom),
         };
@@ -628,7 +643,7 @@ impl<'a> Builder<'a> {
             "list" => return self.list(id, node, style, &key, depth),
             "text" => {
                 let mono = flag(node, "mono");
-                let size = self.text_style(mono).size(number(node, "size"));
+                let size = self.text_style(mono).node_size(node);
                 let leaf = Leaf::Text {
                     text: port_text(node, "text").to_owned(),
                     size,

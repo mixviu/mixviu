@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scripted HTTP transcript injected only into a test copy of the entrypoint.
+-- No test hook exists in installed code.
+$DIR = dirname(script_path())
+fn http($method, $url, $body, $headers, $opts)
+  if $headers.Authorization != "Bearer fixture-token-never-log-this" or $opts.max_redirects != 0 then raise("FIXTURE", "HTTP boundary is incorrect") end
+  $path = split($url, "/_matrix/client/v3")[1]
+  append_file($DIR .. "/requests", json_encode({method: $method, path: $path, body: $body, at: monotonic()}) .. "\n")
+  $data = {}
+  $status = 200
+  if $path == "/account/whoami" then
+    $data = {user_id: "@agent:example.org"}
+  elif starts_with($path, "/sync?") then
+    if not is_file($DIR .. "/limited-sync") then
+      write_file($DIR .. "/limited-sync", "1")
+      $status = 429
+      $data = {retry_after_ms: 20, error: "fixture-token-never-log-this"}
+    elif not contains($path, "since=") then
+      $data = {next_batch: "batch-1", rooms: {join: {
+        "!room:example.org": {state: {events: [{type: "m.room.name", content: {name: "Community"}}]}, timeline: {events: [
+          {type: "m.room.message", sender: "@person:example.org", event_id: "$message", origin_server_ts: 1000, content: {body: "hello"}},
+          {type: "m.room.message", sender: "@agent:example.org", event_id: "$echo", origin_server_ts: 1001, content: {body: "our echo"}}
+        ]}},
+        "!encrypted:example.org": {timeline: {events: [
+          {type: "m.room.encrypted", sender: "@person:example.org", event_id: "$encrypted", origin_server_ts: 1002, content: {ciphertext: "never expose"}}
+        ]}}
+      }}}
+    elif contains($path, "since=batch-1") then
+      $data = {next_batch: "batch-2", rooms: {invite: {"!invite:example.org": {invite_state: {events: [
+        {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", event_id: "$invite", content: {membership: "invite"}}
+      ]}}}}}
+    else
+      -- Exercise the real async suspension without delaying Bus actions.
+      sleep(30)
+      $data = {next_batch: "batch-3"}
+    end
+  elif contains($path, "/state/m.room.encryption") then
+    $status = 404
+  elif contains($path, "/send/") then
+    if not is_file($DIR .. "/limited-send") then
+      write_file($DIR .. "/limited-send", "1")
+      $status = 429
+      $data = {retry_after_ms: 20, error: "fixture-token-never-log-this"}
+    else
+      $data = {event_id: "$sent"}
+    end
+  elif $path == "/createRoom" then
+    $data = {room_id: "!direct:example.org"}
+  elif contains($path, "/account_data/m.direct") then
+    $data = {}
+  elif contains($path, "/messages?") then
+    $data = {chunk: [{type: "m.room.message", event_id: "$historic", sender: "@person:example.org", origin_server_ts: 1000,
+      content: {body: "history body must not appear"}}], end: "older"}
+  elif starts_with($path, "/join/") then
+    $data = {room_id: "!invite:example.org"}
+  elif ends_with($path, "/leave") then
+    $data = {}
+  else
+    raise("FIXTURE", "unexpected request")
+  end
+  return {status: $status, body: json_encode($data), headers: {}}
+end

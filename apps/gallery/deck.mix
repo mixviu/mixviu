@@ -258,6 +258,14 @@ fn flatten($tree, $id)
   $nodes[$id] = $node
   return $nodes
 end
+-- Walk the declared children so numeric IDs keep tree order (including 10+).
+fn scene_lines($nodes, $id)
+  $source = json_encode($id) .. ": " .. json_encode($nodes[$id]) .. "\n"
+  for $child in $nodes[$id].children ?? []
+    $source = $source .. scene_lines($nodes,$child)
+  end
+  return $source
+end
 fn scene($tree)
-  return "---\nscene: 1\nname: deck-gallery\ncitizen: gallery\n---\n```mix\n" .. json_encode(flatten($tree,"root")) .. "\n```\n"
+  return "---\nscene: 1\nname: deck-gallery\ncitizen: gallery\n---\n```mix\n" .. scene_lines(flatten($tree,"root"),"root") .. "```\n"
 end

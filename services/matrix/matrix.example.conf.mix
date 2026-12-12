@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copy to $XDG_CONFIG_HOME/mix/matrix.conf.mix (default ~/.config/mix/).
+homeserver: "https://matrix.example.org"
+user_id: "@agent:example.org"
+token_file: "/home/user/.config/mix/matrix.token"
+rooms: {community: "#community:example.org"}

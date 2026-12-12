@@ -19,7 +19,8 @@ pub struct Appearance {
     /// The house form. Kept in the native look even with only one choice.
     #[serde(default = "house_form")]
     pub form: String,
-    /// None is the scheme's own style.
+    /// Compiler token-bundle selection, derived from `form` for current looks.
+    /// Historical views retain the saved style for seal verification.
     pub style: Option<String>,
     pub accent: Accent,
     /// The derived scheme's seeds (§3.3 A3); None is `auto`.
@@ -133,9 +134,7 @@ impl View for Appearance {
             mode: r.text("appearance.mode"),
             scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
             form: r.text("appearance.form"),
-            // The v1 house form is today's Adwaita token bundle. Keep the
-            // legacy compiler spelling at this boundary until S8 removes it.
-            style: Some("adwaita".into()),
+            style: Some(r.text("appearance.form")),
             accent: Accent::Auto,
             window_bg: None,
             container_bg: None,
