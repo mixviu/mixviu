@@ -744,11 +744,18 @@ mod tests {
                     let roles = crate::style::roles(&theme);
                     let c = |name| roles.colour(name).unwrap();
                     let pair_for = |ink, fill| {
-                        design::roles::PAIRS.iter().find(|p| p.foreground == ink && p.background == fill).unwrap()
+                        design::roles::PAIRS
+                            .iter()
+                            .find(|p| p.foreground == ink && p.background == fill)
+                            .unwrap()
                     };
                     let floor = pair_for("highlight.ink", "highlight").floor_at(contrast);
-                    for pair in design::roles::PAIRS.iter().filter(|p| p.foreground == "icon") {
-                        let (ink, fill, floor) = (pair.foreground, pair.background, pair.floor_at(contrast));
+                    for pair in design::roles::PAIRS
+                        .iter()
+                        .filter(|p| p.foreground == "icon")
+                    {
+                        let (ink, fill, floor) =
+                            (pair.foreground, pair.background, pair.floor_at(contrast));
                         let ratio = design::roles::ratio(c(ink), c(fill));
                         if ratio < floor {
                             failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} {ink} on {fill}: {ratio:.9} < {floor}"));
