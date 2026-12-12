@@ -1508,7 +1508,9 @@ mod tests {
                     colours.extend(mesh.vertices.iter().map(|v| v.color));
                 }
                 egui::Shape::Vec(shapes) => {
-                    for shape in shapes { mesh_tints(shape, colours); }
+                    for shape in shapes {
+                        mesh_tints(shape, colours);
+                    }
                 }
                 _ => {}
             }
@@ -1537,6 +1539,7 @@ mod tests {
                 ]),
             );
             widget.properties = json!({"style":"gold", "hostable":false});
+            widget.validate_model(&json!({})).unwrap();
             let mut widgets = crate::widgets::Widgets::default();
             for state in 0..4 {
                 let mut input = egui::RawInput {
@@ -1563,11 +1566,16 @@ mod tests {
                     widgets.widget(ui, &widget, &json!({}));
                 });
                 let mut colours = Vec::new();
-                for shape in &output.shapes { mesh_tints(&shape.shape, &mut colours); }
+                for shape in &output.shapes {
+                    mesh_tints(&shape.shape, &mut colours);
+                }
                 output.textures_delta.clear();
                 if state > 0 {
-                    assert_eq!(colours.len(), 16, "{mode:?}/{state}");
-                    assert!(colours.iter().all(|c| *c == ink), "{mode:?}/{state}: {colours:?}");
+                    assert_eq!(colours.len(), 16, "{mode:?}/{state}: {:?}; {:?}", output.shapes, widgets.geometry);
+                    assert!(
+                        colours.iter().all(|c| *c == ink),
+                        "{mode:?}/{state}: {colours:?}"
+                    );
                 }
             }
         }
