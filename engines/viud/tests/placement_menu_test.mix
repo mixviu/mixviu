@@ -34,7 +34,7 @@ fn wait_popup($open)
     end
     sleep(0.05)
   end
-  check(false,"popup did not become "..to_string($open))
+  check(false,"popup did not become "..to_string($open)..": "..json_encode($list))
 end
 try
   $bus=$pb.start({dir:$tmp.."/bus",name:"placement-menu-test",noded:$bins.binary("noded")})
@@ -64,6 +64,9 @@ end
   start_peer("fakeshell",$tmp.."/host.mix")
   start_peer("comp",$tmp.."/comp.mix")
   start_peer("scenes",$repo.."/engines/viud/scripts/scenes.mix")
+  -- Registration precedes the loader's top-level subscriptions. A completed
+  -- request proves its event loop is ready before publishing the single event.
+  $_=call_peer("scenes","scenes.list")
   -- First event must survive installation and behaviour readiness.
   $_=call_peer("comp","fixture.event",{id:7,keep_above:true,all_workspaces:false,anchor:{x:240,y:100,output:"FAKE-1"}})
   wait_popup(true)
