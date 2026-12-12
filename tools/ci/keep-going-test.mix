@@ -1,0 +1,68 @@
+-- Real child steps exercise the gate runner without Cargo; under five seconds.
+$steps = require("steps.mix")
+$mix = realpath("/proc/self/exe")
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+$temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/keep-going-test-XXXXXX"]))
+try
+  $order = $temp .. "/order"
+  $fixture = $temp .. "/step.mix"
+  write_file($fixture, 'append_file($1, $2 .. "\n")' .. "\n" ..
+    'print("report=" .. env("TEST_POOL_RETRY_REPORT"))' .. "\n" ..
+    'if $2 != "pass" then print("test fixture::" .. $2 .. " ... FAILED"); exit(1) end' .. "\n")
+  $driver = $temp .. "/driver.mix"
+  write_file($driver, '$steps = require(' .. json_encode(path_join(dirname(realpath(script_path())), "steps.mix")) .. ")\n" ..
+    '$state = {failed: [], fatal: false}' .. "\n" ..
+    'for $name in ["first", "pass", "last"]' .. "\n" ..
+    '  $state = $steps.execute($state, [' .. json_encode($mix) .. ', ' .. json_encode($fixture) .. ', ' .. json_encode($order) .. ', $name])' .. "\n" ..
+    'end' .. "\n" .. '$steps.summary($state)' .. "\n" ..
+    'if len($state.failed) > 0 then exit(1) end' .. "\n")
+  $r = run_argv([$mix, $driver], {timeout: 3, env: {TEST_POOL_RETRY_REPORT: $temp .. "/budget"}})
+  check($r.exit_code == 1, "failed gate must exit non-zero")
+  check(read_file($order) == "first\npass\nlast\n", "later steps did not run in order")
+  check(contains($r.stdout, "report=" .. $temp .. "/budget") and contains($r.stdout, "report=\n"), "later child must have retries disabled")
+  $summary = substr($r.stdout, index_of($r.stdout, "::group::Failed steps and tests"))
+  for $name in ["first", "last"]
+    check(contains($summary, "FAILED TEST: fixture::" .. $name), "summary missing test")
+    check(contains($summary, $order .. " " .. $name), "summary missing step")
+  end
+  check($steps.setup(["cargo", "build"]) and $steps.setup(["cargo", "fetch"]), "prerequisite failures must be fatal")
+  check(not $steps.setup(["cargo", "test"]), "test failure must keep going")
+  -- Exercise ci.mix's global accumulator and its final summary, including
+  -- an early prerequisite exit. Both Cargo invocations are fake processes.
+  write_file($temp .. "/cargo", "#!" .. $mix .. "\nprint(\"test fixture::cargo ... FAILED\")\nexit(1)\n")
+  chmod($temp .. "/cargo", 0o700)
+  $ci = path_join(dirname(dirname(realpath(script_path()))), "ci.mix")
+  for $stage in ["fmt", "release-mix"]
+    $r = run_argv([$mix, $ci, $stage], {timeout: 2, env: {PATH: $temp .. ":" .. env("PATH")}})
+    check($r.exit_code == 1 and contains($r.stdout, "FAILED STEP: cargo") and contains($r.stdout, "FAILED TEST: fixture::cargo"), "ci.mix must summarise and fail: " .. $stage .. " " .. $r.stderr)
+  end
+  -- Atomic hook restoration failures stop dependent work. Ordinary check
+  -- failures retain keep-going, including an unrelated command returning 70.
+  write_file($fixture, 'exit(to_number($1))' .. "\n")
+  for $case in [{stage: "hooks-markers", rc: 70, fatal: true}, {stage: "hooks-markers", rc: 1, fatal: false}, {stage: "ordinary", rc: 70, fatal: false}]
+    $state = $steps.execute({failed: [], fatal: false}, [$mix, $fixture, to_string($case.rc), $case.stage])
+    check($state.fatal == $case.fatal and len($state.failed) == 1, "atomic restoration failure classification changed")
+  end
+  -- Rebuilding the interpreter unlinks its running inode. Exercise the real
+  -- internal_step through a shortened recipe, with a replacement fake Cargo.
+  $runner = $temp .. "/running-mix"
+  copy($mix, $runner)
+  chmod($runner, 0o700)
+  run_argv_must(["ln", "-s", dirname($ci) .. "/ci", $temp .. "/ci"])
+  $source = read_file($ci)
+  $source = re_replace($source, '(?s)fn stage_mix_lint\(\$mix\).*?\nend', "fn stage_mix_lint($$mix)\n  ensure_mix($$mix)\n  internal_step(\"lint-check\")\nend")
+  $source = re_replace($source, '(?s)fn lint_check\(\$mix\).*?\nend', "fn lint_check($$mix)\n  print(\"replaced interpreter: PASS\")\nend")
+  write_file($temp .. "/ci.mix", $source)
+  write_file($temp .. "/cargo", "#!" .. $mix .. "\n" ..
+    'remove(' .. json_encode($runner) .. ")\n" ..
+    'copy(' .. json_encode($mix) .. ', ' .. json_encode($runner) .. ")\n" ..
+    'chmod(' .. json_encode($runner) .. ", 0o700)\n")
+  $r = run_argv([$runner, $temp .. "/ci.mix", "mix-lint", "--mix", $temp .. "/not-built"],
+    {timeout: 5, env: {PATH: $temp .. ":" .. env("PATH")}, stderr: "stdout"})
+  check($r.ok and contains($r.stdout, "replaced interpreter: PASS"), "internal step lost its interpreter after rebuild: " .. $r.stdout)
+  print("keep-going fixtures: PASS")
+finally
+  remove_dir($temp)
+end
