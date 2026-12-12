@@ -12,7 +12,7 @@ $submission=nil;$receipt=nil;$last_receipt=nil
 $view="Mail"
 if not $fixture then $status="" end
 $frame=require("frame.mix");$actions=require("actions.mix")
-$chrome={bindings:{},theme_choice:{scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil},theme_effective:{scheme:"studio",mode:"dark"},dialog:nil,macros_open:false,window_close:false}
+$chrome={bindings:{},theme_choice:{scheme:nil,mode:nil,style:nil,decorations:nil,caption_side:nil},theme_effective:{scheme:"mono",mode:"dark"},dialog:nil,macros_open:false,window_close:false}
 if not $fixture and not $compose_only and len($app_args)>0 then
   $entries=$mail.accounts($app_args[0])
   if len($entries)>0 then $active=$entries[0].id end

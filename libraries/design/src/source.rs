@@ -890,7 +890,7 @@ pub fn parse_design_source(
             "missing design.v1 section",
         )
     })?;
-    let v1 = strict::from_value(v1_value).map_err(|error| {
+    let v1: DesignV1Source = strict::from_value(v1_value).map_err(|error| {
         DesignSourceError::new(
             &identity,
             DesignSourceErrorCode::InvalidVersionedSource,

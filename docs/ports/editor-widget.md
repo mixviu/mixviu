@@ -46,4 +46,4 @@ It is separate from the document-handle flow described here.
 The Replace rail measures both rows under Fable C1 instead of reproducing
 gold’s clipped second row. [Ced acceptance](ced-acceptance.md) records the
 matched captures, gold bug note, regional differences, final native witnesses
-and CBC receipt.
+and CI receipt.

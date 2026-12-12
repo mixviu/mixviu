@@ -85,6 +85,12 @@ const BEFORE_610_SOURCE: &str =
     include_str!("fixtures/2026-12-11-before-610-scroll.theme.conf.mix");
 const BEFORE_610_SOURCE_DIGEST: &str =
     "b249849a13301f12361c61c28f086368a407f4e5034508fc8e6c063ddb6f3523";
+const SHIPPED_SOURCE_DIGEST: &str =
+    "e306f9f2345e350a319c19c6fa3cbebdaaea2b3b6aae38e14e58effe805a22ad";
+// Freeze #610's authored layout before S8a moves retired styles into
+// compatibility data. Its historical delta proof remains unchanged.
+const AFTER_610_SOURCE: &str = include_str!("fixtures/2026-12-12-before-s8a.theme.conf.mix");
+const S8A_SOURCE_DIGEST: &str = "2f418c18f1a60d00564357a669922a08432b686258b763f1ee7c74160c05d330";
 
 fn fixed_snapshot() -> Snapshot {
     snapshot_with_source(PINNED_SOURCE)
@@ -344,8 +350,144 @@ fn shipped_default_bytes_match_the_term_470_pins() {
     assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
 }
 
-// The retired authored Adwaita scroll pins are superseded by the twelve-context
-// form equality test in design/tests/s8_deletion.rs. Historical seals above stay.
+#[test]
+fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
+    assert_eq!(source_digest(BEFORE_610_SOURCE), BEFORE_610_SOURCE_DIGEST);
+    assert_eq!(source_digest(AFTER_610_SOURCE), SHIPPED_SOURCE_DIGEST);
+    let before: serde_json::Value = strict::from_str(BEFORE_610_SOURCE).unwrap();
+    let mut after: serde_json::Value = strict::from_str(AFTER_610_SOURCE).unwrap();
+    let path = "/design/v1/families/style/styles/adwaita";
+    for (token, old, new) in [
+        ("scroll_handle_alpha_rest", 0.6, 0.12),
+        ("scroll_handle_alpha_hot", 1.0, 0.22),
+        ("scroll_handle_alpha_active", 0.6, 0.28),
+        ("scroll_track_alpha_rest", 0.0, 0.03),
+        ("scroll_track_alpha_hot", 0.4, 0.06),
+        ("scroll_track_alpha_active", 0.0, 0.08),
+    ] {
+        let old_entry = &before.pointer(path).unwrap()[token];
+        assert_eq!(old_entry.as_f64(), Some(old));
+        let entry = &mut after.pointer_mut(path).unwrap()[token];
+        assert_eq!(entry.as_f64(), Some(new));
+        *entry = old_entry.clone();
+    }
+    assert_eq!(before.pointer(path).unwrap()["scroll_bars"], "thin");
+    assert_eq!(after.pointer(path).unwrap()["scroll_bars"], "solid");
+    after.pointer_mut(path).unwrap()["scroll_bars"] = "thin".into();
+    assert_eq!(after, before, "no other authored value changed");
+
+    let document = |source| {
+        design::parse_design_source(design::SourceIdentity::new("scroll-610"), source).unwrap()
+    };
+    let before = document(BEFORE_610_SOURCE);
+    let after = document(AFTER_610_SOURCE);
+    for scheme in design::Scheme::ALL {
+        for mode in design::Mode::ALL {
+            // None covers each scheme's binding; Some covers the explicit
+            // Adwaita selection used on desks, plus every other legacy style.
+            for style in std::iter::once(None).chain(design::Style::ALL.map(Some)) {
+                let context = design::DesignContext {
+                    scheme,
+                    mode,
+                    style,
+                    ..Default::default()
+                };
+                let compile = |document| {
+                    let design::DesignCompileResult::Success(result) =
+                        design::compile_design(document, context.clone())
+                    else {
+                        panic!("{scheme:?}/{mode:?}/{style:?} must compile");
+                    };
+                    result.candidate
+                };
+                let old = compile(&before);
+                let new = compile(&after);
+                let mut dictionary = new.dictionary().clone();
+                let old_style = old.dictionary().style.unwrap();
+                let tokens = dictionary.style.as_mut().unwrap();
+                if style == Some(design::Style::Adwaita)
+                    || (style.is_none()
+                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mixos))
+                {
+                    use design::family::style::ScrollBars;
+                    assert_eq!(tokens.scroll_bars, ScrollBars::Solid);
+                    assert_eq!(tokens.scroll_handle_alpha_rest, 0.12);
+                    assert_eq!(tokens.scroll_handle_alpha_hot, 0.22);
+                    assert_eq!(tokens.scroll_handle_alpha_active, 0.28);
+                    assert_eq!(tokens.scroll_track_alpha_rest, 0.03);
+                    assert_eq!(tokens.scroll_track_alpha_hot, 0.06);
+                    assert_eq!(tokens.scroll_track_alpha_active, 0.08);
+                    tokens.scroll_bars = old_style.scroll_bars;
+                    tokens.scroll_handle_alpha_rest = old_style.scroll_handle_alpha_rest;
+                    tokens.scroll_handle_alpha_hot = old_style.scroll_handle_alpha_hot;
+                    tokens.scroll_handle_alpha_active = old_style.scroll_handle_alpha_active;
+                    tokens.scroll_track_alpha_rest = old_style.scroll_track_alpha_rest;
+                    tokens.scroll_track_alpha_hot = old_style.scroll_track_alpha_hot;
+                    tokens.scroll_track_alpha_active = old_style.scroll_track_alpha_active;
+                }
+                assert_eq!(
+                    &dictionary,
+                    old.dictionary(),
+                    "{scheme:?}/{mode:?}/{style:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shipped_default_bytes_match_the_quiet_scroll_pins() {
+    let mut snapshot = snapshot_with_source(AFTER_610_SOURCE);
+    assert_eq!(
+        (
+            snapshot.source_digest.clone(),
+            digest(&snapshot.effective).unwrap(),
+            digest(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot).unwrap().len(),
+        ),
+        (
+            SHIPPED_SOURCE_DIGEST.into(),
+            "54ff8f3c924dcff25af737b3b85e951910b12623636d9a0004253ada8e2a3351".into(),
+            "988aa502ebb9aa403401734cdde4368ab69302d22ce4d0125543cb15aa8297e3".into(),
+            SNAPSHOT_JSON_LEN_PINNED,
+        )
+    );
+    let before = snapshot_with_source(BEFORE_610_SOURCE);
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, SHIPPED_SOURCE_DIGEST);
+        effective.design.source = BEFORE_610_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = BEFORE_610_SOURCE_DIGEST.into();
+    assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
+}
+
+#[test]
+fn s8a_changes_only_the_shipped_source_identity() {
+    // S8 deletes current authored palettes; keep S8a's historical bytes pinned.
+    let mut snapshot = snapshot_with_source(include_str!("fixtures/2026-12-13-before-s8-deletion.theme.conf.mix"));
+    assert_eq!(
+        (
+            snapshot.source_digest.clone(),
+            digest(&snapshot.effective).unwrap(),
+            digest(&snapshot).unwrap(),
+            serde_json::to_string(&snapshot).unwrap().len(),
+        ),
+        (
+            S8A_SOURCE_DIGEST.into(),
+            "d8cab85b91804bb1d23af3830dd4990ec56854ae593af0737730bdb60388aa61".into(),
+            "856f60423490f88685410756958c36be3bb7704f82d25f7bb18a3397d5231460".into(),
+            SNAPSHOT_JSON_LEN_PINNED,
+        )
+    );
+    for effective in snapshot.effective.values_mut() {
+        assert_eq!(effective.design.source, S8A_SOURCE_DIGEST);
+        effective.design.source = SHIPPED_SOURCE_DIGEST.into();
+    }
+    snapshot.source_digest = SHIPPED_SOURCE_DIGEST.into();
+    let before = snapshot_with_source(AFTER_610_SOURCE);
+    assert_eq!(digest(&snapshot).unwrap(), digest(&before).unwrap());
+}
+
 #[test]
 fn resolve_and_the_accent_variant_agree_on_the_effective_map() {
     let desktop = Desktop::default();

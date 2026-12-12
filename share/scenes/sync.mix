@@ -1,4 +1,4 @@
--- version: 0.1.1
+-- version: 0.1.2
 -- Sync this checkout's shared scene catalogue into the one a session reads,
 -- then reload the enabled scenes that use a changed shared helper.
 -- usage: mix share/scenes/sync.mix [--env FILE] [--apply]
@@ -29,33 +29,11 @@ if $dest == "" then
   raise("SCENES_TEMPLATES", "session environment names no catalogue", {file: $env_path})
 end
 
--- The same shipped set install.mix copies.
-$groups = [
-  ["lib", ["audio.mix", "data.mix", "hostd.mix", "models.mix", "network.mix", "pipewire.mix", "runtime.mix", "taskbar.mix"]],
-  ["panel", ["scene.mix", "behaviour.mix", "template.conf.mix", "settings.conf.mix"]],
-  ["topbar", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["workspace-rename", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["toast", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["launcher", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["calendar", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["notes", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["network", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["volume", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["settings", ["scene.mix", "behaviour.mix", "template.conf.mix"]],
-  ["editor", ["scene.mix", "behaviour.mix", "template.conf.mix", "lib.mix"]]
-]
-
-$changed = []
-for $g in $groups
-  $dir = $g[0]
-  for $f in $g[1]
-    $src = $here .. "/" .. $dir .. "/" .. $f
-    $dst = $dest .. "/" .. $dir .. "/" .. $f
-    if not exists($dst) or read_file($dst) != read_file($src) then
-      push($changed, [$dir, $f])
-    end
-  end
-end
+-- The same shipped set install.mix copies (catalogue.mix). A file the
+-- catalogue lacks counts as changed, so this also repairs a catalogue written
+-- before a lib file existed (pipewire.mix, popup-menu.mix, ...).
+$catalogue = require($here .. "/catalogue.mix")
+$changed = $catalogue.sync_plan($here, $dest)
 
 if len($changed) == 0 then
   print("catalogue at " .. $dest .. " matches this checkout; nothing to do")

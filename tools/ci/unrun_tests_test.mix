@@ -175,6 +175,9 @@ catch $message, $error
 end
 verify($blocked and len($seeded) == 0, "quoted test-pool steps reject parity before Rust roots seed")
 verify($u.rust_ci_selection($real_ci), "today's real CI test-pool calls count")
+for $selector in ['"test-hooks"', '"--workspace"', '"--exclude", "mix"']
+  verify(rejected_pattern(fn() = $u.rust_ci_selection(replace($real_ci, $selector, '"changed-selection"'))), "pool concurrency wrapper cannot hide changed selection: " .. $selector)
+end
 verify($u.call_present($real_ci,'glob("apps/term/*-test.mix")'), "today's real term glob counts")
 verify(not $u.rust_test_source("#[tokio::test]\nasync fn test_only() {}"), "tokio-only marker safely does not seed lib targets")
 
