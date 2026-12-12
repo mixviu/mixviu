@@ -1,5 +1,25 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Focused CBC runner: real Viu bindings, each Prefs script alone and 8-wide.
+fn checked($argv,$test_env={})
+  print(join($argv," "))
+  $r=run_argv($argv,{timeout:3600,stdout:"inherit",stderr:"inherit",env:$test_env})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+if args()[0]=="native" then
+  -- The scoped cargo selection does not build the sibling fixture binaries
+  -- that a full workspace run supplies. Build each engine separately.
+  for $package in ["mix","mixd","noded","testkit"]
+    checked(["cargo","build","--locked","-p",$package,"--bins"])
+  end
+  checked(["cargo","build","--locked","-p","viu","--features","test-support"])
+  checked(["cargo","build","--locked","-p","viud","--features","test-support"])
+  $test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpath("target/debug/mix"),MIX_TEST_NODED_EXE:realpath("target/debug/noded"),MIX_TEST_VIU_EXE:realpath("target/debug/viu"),MIX_TEST_VIUD_EXE:realpath("target/debug/viud")}
+  checked(["cargo","fmt","--all","--","--check"])
+  checked(["cargo","clippy","--locked","--all-targets","-p","settings","-p","settingsd","-p","edges","-p","lib-viu","-p","viu","-p","headless"])
+  checked(["cargo","test","--locked","--all-targets","--no-fail-fast","-p","settings","-p","settingsd","-p","decor","-p","world","-p","edges"],$test_env)
+  checked(["cargo","test","--locked","--all-targets","--no-fail-fast","-p","viu","-p","lib-viu","-p","headless"],$test_env)
+  exit(0)
+end
 $build=run_argv(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--no-run","--message-format=json"],{timeout:1800,max_output:16000000})
 print($build.stderr)
 if not $build.ok then print($build.stdout);exit($build.exit_code ?? 124) end
