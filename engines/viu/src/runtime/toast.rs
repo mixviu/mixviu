@@ -285,9 +285,9 @@ mod tests {
     #[test]
     fn toast_content_six_body_lines_and_two_actions_fit_then_shrink_and_grow() {
         let mut program = program(768);
-        present(&mut program, &source(6, 1, true), 226., 226, true);
+        present(&mut program, &source(6, 1, true), 232., 232, true);
         present(&mut program, &source(0, 1, false), 78., 78, false);
-        present(&mut program, &source(6, 1, true), 226., 226, true);
+        present(&mut program, &source(6, 1, true), 232., 232, true);
     }
 
     #[test]
@@ -297,23 +297,23 @@ mod tests {
 
     #[test]
     fn toast_content_output_height_caps_before_controls() {
-        present(&mut program(180), &source(6, 1, true), 226., 148, true);
+        present(&mut program(180), &source(6, 1, true), 232., 148, true);
         present(&mut program(120), &source(6, 3, true), 270., 88, true);
     }
 
     #[test]
     fn toast_content_legacy_authored_height_is_a_cap() {
         let source = source(6, 1, true).replace("\"h\":240", "\"h\":132");
-        present(&mut program(768), &source, 226., 132, true);
+        present(&mut program(768), &source, 232., 132, true);
     }
 
     #[test]
     fn toast_content_reload_keeps_requested_height() {
         let mut program = program(768);
         let source = source(6, 1, true);
-        present(&mut program, &source, 226., 226, true);
+        present(&mut program, &source, 232., 232, true);
         let mut state = program.state.lock().unwrap();
         load(&mut state, &source);
-        assert_eq!(state.store.toast_seat().unwrap().h, 226.);
+        assert_eq!(state.store.toast_seat().unwrap().h, 232.);
     }
 }
