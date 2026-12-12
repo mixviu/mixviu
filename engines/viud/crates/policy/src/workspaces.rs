@@ -138,7 +138,7 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !record.role().carries_workspace() || record.workspace() == Some(current)
+    record.all_workspaces() || !record.role().carries_workspace() || record.workspace() == Some(current)
 }
 
 /// The suppression decision: a surface off the current workspace gets no
@@ -214,6 +214,7 @@ pub fn switch_allowed_for<H>(record: &SurfaceRecord<H>, gates: SwitchGates) -> O
     }
     (record.mapped()
         && !record.minimized()
+        && !record.all_workspaces()
         && record.role().managed_toplevel()
         && gates.input_presentable)
         .then_some(record.workspace())
@@ -256,7 +257,7 @@ impl WorkspaceState {
         default_output: Option<&DefaultOutput>,
         record: &SurfaceRecord<H>,
     ) -> bool {
-        workspace_movable(record) && record.workspace() != Some(self.current(default_output))
+        workspace_movable(record) && !on_workspace(record, self.current(default_output))
     }
 
     /// Switch the output `key` (`None` = default) to `target`. A switch to
@@ -286,7 +287,7 @@ impl WorkspaceState {
         let mut leaving = Vec::new();
         let mut arriving = Vec::new();
         for record in registry.surface_rows() {
-            if !record.mapped() || !record.role().managed_toplevel() {
+            if !record.mapped() || !record.role().managed_toplevel() || registry.on_all_workspaces(record.id()) {
                 continue;
             }
             if record.workspace() == Some(from) {
@@ -330,12 +331,13 @@ impl WorkspaceState {
             .and_then(SurfaceRecord::workspace)
             .ok_or(WorkspaceRefusal::NotAWindow)?;
         let to = resolve_workspace_target(from, self.count, target, true)?;
-        if to == from {
+        let sticky = registry.on_all_workspaces(id);
+        if to == from && !sticky {
             return Ok(((from, to), Vec::new()));
         }
         let current = self.current(default_output);
         let mut effects = relabel(registry, id, to);
-        if from == current {
+        if (from == current || sticky) && to != current {
             effects.push(Effect::Withdraw {
                 id,
                 cause: "workspace.move",
@@ -384,7 +386,7 @@ impl WorkspaceState {
             effects.extend(more);
             return Ok((moved, effects));
         }
-        if from != to {
+        if from != to || registry.on_all_workspaces(id) {
             effects.extend(relabel(registry, id, to));
         }
         // The window is on `to` already, so the switch presents it.
@@ -591,6 +593,7 @@ fn relabel<H: Clone + Eq + Hash>(
     let mut seen = BTreeSet::from([owner]);
     let mut pending = vec![owner];
     while let Some(id) = pending.pop() {
+        let _ = registry.set_all_workspaces(id, false);
         if registry.set_workspace(id, to).is_ok() {
             effects.push(Effect::Relabelled {
                 id,

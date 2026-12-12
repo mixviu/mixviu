@@ -6,6 +6,28 @@
 
 use super::*;
 
+#[test]
+fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
+    let mut registry = Registry::<u32>::new();
+    let sticky = window(&mut registry, 1, 1);
+    let normal = window(&mut registry, 2, 1);
+    registry.set_all_workspaces(sticky, true).unwrap();
+    let mut state = WorkspaceState::default();
+    let output = output();
+    let (_, effects) = state.switch(&registry, Some(&output), None, WorkspaceTarget::Index(2), true, None).unwrap();
+    assert!(presentable(registry.get(sticky).unwrap(), 2));
+    assert!(!presentable(registry.get(normal).unwrap(), 2));
+    assert!(effects.iter().any(|e| matches!(e, Effect::Withdraw { id, .. } if *id == normal)));
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Withdraw { id, .. } | Effect::Present { id, .. } if *id == sticky)));
+    state.move_window(&mut registry, Some(&output), sticky, WorkspaceTarget::Index(1), None).unwrap();
+    assert!(!registry.get(sticky).unwrap().all_workspaces());
+    assert!(!presentable(registry.get(sticky).unwrap(), 2));
+    registry.set_all_workspaces(sticky, true).unwrap();
+    state.move_and_follow(&mut registry, Some(&output), sticky, WorkspaceTarget::Index(1), true).unwrap();
+    assert!(!registry.get(sticky).unwrap().all_workspaces());
+    assert!(presentable(registry.get(sticky).unwrap(), 1));
+}
+
 fn output() -> DefaultOutput {
     DefaultOutput {
         key: "o_dp_1".into(),

@@ -2160,3 +2160,22 @@ fn remember_and_restore_arguments_are_closed_and_bounded() {
         .is_ok()
     );
 }
+#[test]
+fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
+    for (command, above) in [("comp.window.keep_above", true), ("comp.window.all_workspaces", false)] {
+        for on in [None, Some(true), Some(false)] {
+            let mut args = json!({"id":7});
+            if let Some(on) = on { args["on"] = json!(on); }
+            assert!(matches!(classify(command, &args, false), Ok(Request::Window(WindowOp::PlacementFlag { id:7, keep_above, on: actual })) if keep_above == above && actual == on));
+        }
+        for bad in [json!({}), json!({"id":7,"on":1}), json!({"id":7,"typo":true})] {
+            assert!(classify(command, &bad, false).is_err());
+        }
+        let actions = crate::catalogue::actions();
+        let action = actions["actions"].as_array().unwrap().iter().find(|a| a["id"] == command).unwrap();
+        assert_eq!(action["schema"]["required"], json!(["id"]));
+    }
+    let Ok(Request::Window(WindowOp::Expect(spec))) = classify("comp.window.expect", &json!({"app_id":"app","keep_above":true,"all_workspaces":true}), false) else { panic!("restore flags") };
+    assert!(spec.keep_above && spec.all_workspaces);
+}
+

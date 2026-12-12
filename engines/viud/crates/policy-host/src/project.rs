@@ -764,6 +764,8 @@ fn project_surface(
         width: placement.size.0,
         height: placement.size.1,
         band: placement.band.unwrap_or_else(|| record.band().name()),
+        keep_above: record.keep_above(),
+        all_workspaces: record.all_workspaces(),
         // The stacking keys: `sequence` is the window's draw-order key,
         // allocated monotonically at insert and at every raise (the engine's
         // DrawOrder); surfaces outside the draw
@@ -906,6 +908,8 @@ fn project_scene_surface(lp: &Loop, row: &world::comp::scenes::SceneRow) -> Surf
         width: input.width,
         height: input.height,
         band: input.stratum,
+        keep_above: false,
+        all_workspaces: false,
         sequence: 0,
         tree_index: 0,
         parent: None,

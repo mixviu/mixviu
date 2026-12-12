@@ -192,6 +192,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
         | WindowOp::Action { id, .. }
         | WindowOp::Close { id, .. }
@@ -220,6 +221,36 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::PlacementFlag { id, keep_above, on } => {
+            let sid = SurfaceId(*id);
+            let record = match lp.inner.comp.registry.resolve_window_target(*id, None) {
+                Ok(record) => record,
+                Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
+            };
+            let old = if *keep_above { record.keep_above() } else { record.all_workspaces() };
+            let value = on.unwrap_or(!old);
+            if *keep_above {
+                let _ = lp.inner.comp.registry.set_keep_above(sid, value);
+            } else {
+                // Turning stickiness off keeps the window on the visible workspace.
+                if old && !value {
+                    let current = lp.inner.comp.current_workspace();
+                    let _ = lp.inner.comp.registry.set_workspace(sid, current);
+                }
+                let _ = lp.inner.comp.registry.set_all_workspaces(sid, value);
+            }
+            lp.inner.comp.settings_changed("windows", "comp.window");
+            world::comp::visibility::sync_hidden(lp);
+            lp.state.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+            Some(match crate::remember::snapshot(lp) {
+                Ok(()) => ControlReply::Body(serde_json::json!({
+                    "id": id,
+                    "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
+                    "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
+                })),
+                Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason": error})),
+            })
+        }
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
             Err(error) => {
@@ -397,6 +428,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Some(match outcome {
                 Ok((reply, effects)) => {
                     execute(lp, effects);
+                    if let Err(error) = crate::remember::snapshot(lp) {
+                        return Some(ControlReply::refused("persist_failed", serde_json::json!({"reason":error})));
+                    }
                     reply
                 }
                 Err(refusal) => refusal,
@@ -2371,7 +2405,7 @@ fn cycle_window_on(lp: &mut Loop, seat: surfaces::SeatKind, reverse: bool) {
             record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
+                && policy::workspaces::on_workspace(record, current)
         })
         .map(|record| (record.id().0, record.generation()))
         .collect();

@@ -31,6 +31,7 @@ thread_local! {
 /// when CompState moved since the last stamp. Returns whether any stamp
 /// changed.
 pub fn sync_hidden(lp: &mut Loop) -> bool {
+    sync_tiers(lp);
     let revision = (
         lp.inner.comp.revision(),
         smithay::desktop::space::membership_revision(),
@@ -84,6 +85,38 @@ pub fn sync_hidden(lp: &mut Loop) -> bool {
         }
     }
     changed
+}
+
+/// Reconcile the one draw/input authority, including protocol fullscreen and
+/// focus changes. Tier changes retain each window's focus/raise sequence.
+pub fn sync_tiers(lp: &mut Loop) {
+    use crate::order::track::base::{ComponentId, DrawLayer, DRAW_ORDER_MUT};
+    let comp = &lp.inner.comp;
+    let updates: Vec<_> = lp.inner.all_world_spaces().into_iter()
+        .flat_map(|s| s.state.elements())
+        .filter_map(|w| {
+            let id = comp_id(lp, w)?;
+            let record = comp.registry.get(id)?;
+            let root = comp.registry.placement_root(id);
+            let parent = comp.registry.get(root)?;
+            let active_fullscreen = crate::comp::window_for_handle(
+                comp, lp.inner.all_world_spaces(), parent.handle(),
+            ).is_some_and(|window| window.is_fullscreen()
+                && ident::surface(&window).is_some_and(|s|
+                    ident::keyboard_focused(&s) && ident::fullscreen_cover_allowed(&s)));
+            let above = record.keep_above() || parent.keep_above();
+            let layer = if active_fullscreen { DrawLayer::FULLSCREEN }
+                else if above { DrawLayer::ABOVE }
+                else if record.band() == surfaces::StackBand::Bottom { crate::comp::band::BOTTOM }
+                else { DrawLayer::CONTENT };
+            Some((lp.inner.world_of_window(w)?, ComponentId(record.uuid()?), layer,
+                ((above || active_fullscreen) && root != id).then(|| parent.uuid().map(ComponentId)).flatten()))
+        }).collect();
+    for (owner, id, layer, parent) in updates {
+        let order = lp.inner.worlds.get_mut(owner).storage_mut().get_mut(&DRAW_ORDER_MUT);
+        order.set_layer(id, layer);
+        order.set_parent(id, parent);
+    }
 }
 
 fn comp_id(lp: &Loop, window: &smithay::desktop::Window) -> Option<surfaces::SurfaceId> {

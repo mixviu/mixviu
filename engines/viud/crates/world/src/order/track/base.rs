@@ -21,6 +21,8 @@ pub struct DrawLayer(pub i32);
 impl DrawLayer {
     /// Default tier: windows + ordinary world UI (placeholders, launcher).
     pub const CONTENT: DrawLayer = DrawLayer(0);
+    pub const ABOVE: DrawLayer = DrawLayer(50);
+    pub const FULLSCREEN: DrawLayer = DrawLayer(75);
     /// Group frames sit beneath the windows they contain.
     pub const GROUP: DrawLayer = DrawLayer(-100);
     /// World-space overlays ABOVE all windows (e.g. the selection toolbar).
@@ -35,6 +37,7 @@ pub struct DrawOrder {
     entries: Vec<(ComponentId, DrawLayer, OrderKey)>,
     next: OrderKey,
     z: std::collections::HashMap<ComponentId, i32>,
+    parents: std::collections::HashMap<ComponentId, ComponentId>,
 }
 
 impl DrawOrder {
@@ -43,6 +46,7 @@ impl DrawOrder {
             entries: Vec::new(),
             next: 1.0,
             z: Default::default(),
+            parents: Default::default(),
         }
     }
 
@@ -60,6 +64,8 @@ impl DrawOrder {
     pub fn remove(&mut self, id: ComponentId) {
         self.entries.retain(|(c, _, _)| *c != id);
         self.z.remove(&id);
+        self.parents.remove(&id);
+        self.parents.retain(|_, parent| *parent != id);
     }
 
     /// Teardown after Space unmap must resolve ownership from every stack.
@@ -87,6 +93,10 @@ impl DrawOrder {
     /// Move `id` above every component in its OWN tier. Lazily registers an
     /// unknown id at CONTENT (raise is a window/content op).
     pub fn raise(&mut self, id: ComponentId) {
+        if let Some(parent) = self.parents.get(&id).copied() {
+            // Families are registered against their root, never another child.
+            if parent != id { self.raise(parent); }
+        }
         if self.entries.iter().any(|(c, _, _)| *c == id) {
             let key = self.next;
             self.next += 1.0;
@@ -101,6 +111,20 @@ impl DrawOrder {
     /// Stacking request within the existing workspace tier; never changes tier.
     pub fn set_z(&mut self, id: ComponentId, z: i32) {
         self.z.insert(id, z);
+    }
+
+    /// Change tier without changing focus/raise order.
+    pub fn set_layer(&mut self, id: ComponentId, layer: DrawLayer) {
+        if let Some(entry) = self.entries.iter_mut().find(|(c, _, _)| *c == id) {
+            entry.1 = layer;
+        }
+    }
+
+    pub fn set_parent(&mut self, id: ComponentId, parent: Option<ComponentId>) {
+        self.parents.remove(&id);
+        if let Some(parent) = parent.filter(|parent| *parent != id) {
+            self.parents.insert(id, parent);
+        }
     }
 
     pub fn key(&self, id: ComponentId) -> Option<OrderKey> {
@@ -130,6 +154,17 @@ impl DrawOrder {
             v[start..end].sort_by(|a, b| self.z[&a.0].cmp(&self.z[&b.0]).then(a.2.total_cmp(&b.2)));
             start = end;
         }
+        // A transient follows its root above the root's content. Native xdg
+        // popups already draw inside their parent's drawable.
+        let children: Vec<_> = v.iter().copied().filter(|(id, _, _)| self.parents.contains_key(id)).collect();
+        v.retain(|(id, _, _)| !self.parents.contains_key(id));
+        for child in children.into_iter().rev() {
+            if let Some(index) = v.iter().position(|(id, _, _)| Some(id) == self.parents.get(&child.0)) {
+                v.insert(index + 1, child);
+            } else {
+                v.push(child);
+            }
+        }
         v.into_iter().map(|(c, _, k)| (c, k)).collect()
     }
 }
@@ -140,6 +175,28 @@ pub static DRAW_ORDER_MUT: TokenMut<DrawOrder> = TokenMut::new(&DRAW_ORDER);
 #[cfg(test)]
 mod visual_tests {
     use super::*;
+
+    #[test]
+    fn above_fullscreen_and_transient_share_draw_and_reverse_hit_order() {
+        let normal = ComponentId(Uuid::from_u128(1));
+        let above = ComponentId(Uuid::from_u128(2));
+        let child = ComponentId(Uuid::from_u128(3));
+        let overlay = ComponentId(Uuid::from_u128(4));
+        let mut order = DrawOrder::new();
+        order.insert_top(normal, DrawLayer::CONTENT);
+        order.insert_top(above, DrawLayer::ABOVE);
+        order.insert_top(child, DrawLayer::ABOVE);
+        order.set_parent(child, Some(above));
+        order.insert_top(overlay, DrawLayer::OVERLAY);
+        order.raise(normal);
+        let ids = |o: &DrawOrder| o.ordered().iter().map(|(id,_)| *id).collect::<Vec<_>>();
+        assert_eq!(ids(&order), vec![normal, above, child, overlay]);
+        assert_eq!(ids(&order).into_iter().rev().collect::<Vec<_>>(), vec![overlay,child,above,normal]);
+        order.set_layer(normal, DrawLayer::FULLSCREEN);
+        assert_eq!(ids(&order), vec![above,child,normal,overlay]);
+        order.set_layer(normal, DrawLayer::CONTENT);
+        assert_eq!(ids(&order), vec![normal,above,child,overlay]);
+    }
 
     #[test]
     fn z_reorders_windows_but_never_crosses_compositor_barriers_or_layers() {

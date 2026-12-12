@@ -117,6 +117,7 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
     },
+    PlacementFlag { id: u64, keep_above: bool, on: Option<bool> },
     Menu {
         id: u64,
         generation: u64,
@@ -176,6 +177,8 @@ pub enum WindowOp {
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectPlacement {
+    pub keep_above: bool,
+    pub all_workspaces: bool,
     pub pid: Option<u32>,
     pub app_id: Option<String>,
     pub workspace: Option<u32>,
@@ -981,6 +984,8 @@ pub fn parse_window_command(
                     "ttl_ms",
                     "geometry",
                     "ordinal",
+                    "keep_above",
+                    "all_workspaces",
                 ],
             )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
@@ -1039,6 +1044,8 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                keep_above: bool_arg(o, "keep_above", false)?,
+                all_workspaces: bool_arg(o, "all_workspaces", false)?,
                 pid,
                 app_id,
                 workspace,
@@ -1197,6 +1204,14 @@ pub fn parse_window_command(
             let object = args_object(args, &empty, ALLOWED)?;
             let (id, generation) = required_target(object)?;
             Ok(WindowCommand::Op(WindowOp::Raise { id, generation }))
+        }
+        "comp.window.keep_above" | "comp.window.all_workspaces" => {
+            let object = args_object(args, &empty, &["id", "on"])?;
+            let id = window_arg(object, "id")?.ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
+            let on = object.get("on").map(|_| bool_arg(object, "on", false)).transpose()?;
+            Ok(WindowCommand::Op(WindowOp::PlacementFlag {
+                id, keep_above: command_name == "comp.window.keep_above", on,
+            }))
         }
         "comp.window.menu" => {
             let object = args_object(args, &empty, &["id", "generation"])?;
