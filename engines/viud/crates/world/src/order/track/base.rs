@@ -145,7 +145,7 @@ impl DrawOrder {
         // place and remain barriers; z cannot promote a client across one.
         let mut start = 0;
         while start < v.len() {
-            if !self.z.contains_key(&v[start].0) {
+            if !self.z.contains_key(&v[start].0) || v[start].1 >= DrawLayer::ABOVE {
                 start += 1;
                 continue;
             }
@@ -161,9 +161,10 @@ impl DrawOrder {
         let children: Vec<_> = v
             .iter()
             .copied()
-            .filter(|(id, _, _)| self.parents.contains_key(id))
+            .filter(|(id, layer, _)| self.parents.get(id).is_some_and(|parent|
+                v.iter().any(|(candidate, parent_layer, _)| candidate == parent && parent_layer == layer)))
             .collect();
-        v.retain(|(id, _, _)| !self.parents.contains_key(id));
+        v.retain(|(id, _, _)| !children.iter().any(|(child, _, _)| child == id));
         for child in children.into_iter().rev() {
             if let Some(index) = v
                 .iter()
@@ -208,6 +209,21 @@ mod visual_tests {
         assert_eq!(ids(&order), vec![above, child, normal, overlay]);
         order.set_layer(normal, DrawLayer::CONTENT);
         assert_eq!(ids(&order), vec![normal, above, child, overlay]);
+        order.remove(above);
+        assert_eq!(ids(&order), vec![normal, child, overlay], "an orphan never jumps over overlays");
+    }
+
+    #[test]
+    fn above_windows_raise_in_sequence_even_after_an_explicit_z_request() {
+        let a = ComponentId(Uuid::from_u128(1));
+        let b = ComponentId(Uuid::from_u128(2));
+        let mut order = DrawOrder::new();
+        order.insert_top(a, DrawLayer::ABOVE);
+        order.insert_top(b, DrawLayer::ABOVE);
+        order.set_z(a, i32::MIN);
+        order.set_z(b, i32::MAX);
+        order.raise(a);
+        assert_eq!(order.ordered().iter().map(|(id,_)| *id).collect::<Vec<_>>(),vec![b,a]);
     }
 
     #[test]

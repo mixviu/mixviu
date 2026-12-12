@@ -2212,10 +2212,17 @@ mod handler_impls {
             ));
         }
         fn parent_changed(&mut self, surface: ToplevelSurface) {
-            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::TransientFor {
-                handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
-                owner: surface.parent().as_ref().map(crate::wire::trait_::surface_event::SurfaceHandle::wl),
-            });
+            self.push_surface_event(
+                crate::wire::trait_::surface_event::SurfaceEvent::TransientFor {
+                    handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(
+                        surface.wl_surface(),
+                    ),
+                    owner: surface
+                        .parent()
+                        .as_ref()
+                        .map(crate::wire::trait_::surface_event::SurfaceHandle::wl),
+                },
+            );
         }
         fn new_toplevel(&mut self, surface: ToplevelSurface) {
             self.push_surface_event(

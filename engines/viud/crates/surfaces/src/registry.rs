@@ -503,24 +503,30 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     }
 
     /// User placement inherited by popups and transient dialogs; bound malformed cycles.
-    pub fn placement_root(&self, mut id: SurfaceId) -> SurfaceId {
+    pub fn placement_chain(&self, mut id: SurfaceId) -> Vec<SurfaceId> {
         let original = id;
-        let mut seen = std::collections::HashSet::new();
+        let mut chain = Vec::new();
         for _ in 0..64 {
-            if !seen.insert(id) { return original; }
+            if chain.contains(&id) {
+                return vec![original];
+            }
+            chain.push(id);
             let Some(record) = self.get(id) else { break };
             let parent = record.parent().or_else(|| {
-                record.transient_for().and_then(|handle| self.id_for_handle(handle))
+                record
+                    .transient_for()
+                    .and_then(|handle| self.id_for_handle(handle))
             });
-            let Some(parent) = parent.filter(|parent| *parent != id) else { break };
+            let Some(parent) = parent.filter(|parent| *parent != id) else {
+                return chain;
+            };
             id = parent;
         }
-        id
+        vec![original]
     }
 
     pub fn on_all_workspaces(&self, id: SurfaceId) -> bool {
-        self.get(id).is_some_and(|r| r.all_workspaces())
-            || self.get(self.placement_root(id)).is_some_and(|r| r.all_workspaces())
+        self.placement_chain(id).iter().any(|id| self.get(*id).is_some_and(|r| r.all_workspaces()))
     }
 
     pub fn set_title(

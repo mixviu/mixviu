@@ -5275,7 +5275,10 @@ use owned_bus::test_binaries;
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
-    assert!(process::record_available(), "placement regression needs the staged test compositor");
+    assert!(
+        process::record_available(),
+        "placement regression needs the staged test compositor"
+    );
     let bus = Bus::start("placement-flags");
     let mut process = process::spawn(1, None, "placement-flags", Some(&bus.url));
     let mut a = Pattern::named(connect(&mut process), "placement-above", false);
@@ -5287,67 +5290,90 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
     let br = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
     a.solid_buffer(0xff123456);
     b.solid_buffer(0xffabcdef);
-    for row in [&ar,&br] {
-        bus.call("comp.window.place", place_args(row,json!({"x":100,"y":100,"z":0})));
+    for row in [&ar, &br] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":100,"y":100,"z":0})),
+        );
     }
-    assert_eq!(bus.call("comp.window.keep_above",json!({"id":ar["id"]}))["keep_above"],true);
-    bus.call("comp.window.raise",target(&br));
-    pump_patterns(&mut [&mut a,&mut b]);
-    let at = |x:usize,y:usize,label:&str| {
-        let (w,_,pixels) = ppm(&bus,&process,label,None);
-        pixels[(y*w+x)*3..][..3].to_vec()
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"]}))["keep_above"],
+        true
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let at = |x: usize, y: usize, label: &str| {
+        let (w, _, pixels) = ppm(&bus, &process, label, None);
+        pixels[(y * w + x) * 3..][..3].to_vec()
     };
-    assert_eq!(at(150,150,"above-draw"),vec![0x12,0x34,0x56]);
-    let (ac,bc)=(a.state.pointer_buttons,b.state.pointer_buttons);
-    bus.call("comp.input.pointer.move",json!({"x":150,"y":150,"output":"headless-0"}));
-    bus.call("comp.input.pointer.button",json!({"button":"left","action":"click"}));
-    pump_patterns(&mut [&mut a,&mut b]);
-    assert_eq!(a.state.pointer_buttons,ac+2,"draw and hit-test agree");
-    assert_eq!(b.state.pointer_buttons,bc);
-    let (_popup_surface,popup)=a.popup(false);
-    pump_patterns(&mut [&mut a,&mut b]);
-    assert_eq!(at(300,160,"above-popup"),vec![255,0,255]);
+    assert_eq!(at(150, 150, "above-draw"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(a.state.pointer_buttons, ac + 2, "draw and hit-test agree");
+    assert_eq!(b.state.pointer_buttons, bc);
+    let (_popup_surface, popup) = a.popup(false);
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(300, 160, "above-popup"), vec![255, 0, 255]);
     popup.destroy();
     b.allow_resize();
-    bus.call("comp.window.fullscreen",target(&br));
-    bus.call("comp.window.focus",target(&br));
-    pump_patterns(&mut [&mut a,&mut b]);
-    assert_eq!(at(150,150,"fullscreen-above"),vec![0xab,0xcd,0xef]);
-    bus.call("comp.window.unfullscreen",target(&br));
-    pump_patterns(&mut [&mut a,&mut b]);
-    assert_eq!(at(150,150,"above-restored"),vec![0x12,0x34,0x56]);
-    assert_eq!(bus.call("comp.window.all_workspaces",json!({"id":ar["id"]}))["all_workspaces"],true);
-    let observer=BlankObserver::start(&bus);
-    let event=bus.call("comp.window.placement_menu",json!({"id":ar["id"]}));
-    assert_eq!(event["id"],ar["id"]);
-    assert_eq!(event["keep_above"],true);
-    assert_eq!(event["all_workspaces"],true);
-    assert_eq!(event["anchor"]["output"],"o_headless_0");
-    let deadline=Instant::now()+Duration::from_secs(5);
+    bus.call("comp.window.fullscreen", target(&br));
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-above"), vec![0xab, 0xcd, 0xef]);
+    bus.call("comp.window.unfullscreen", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "above-restored"), vec![0x12, 0x34, 0x56]);
+    assert_eq!(
+        bus.call("comp.window.all_workspaces", json!({"id":ar["id"]}))["all_workspaces"],
+        true
+    );
+    let observer = BlankObserver::start(&bus);
+    let event = bus.call("comp.window.placement_menu", json!({"id":ar["id"]}));
+    assert_eq!(event["id"], ar["id"]);
+    assert_eq!(event["keep_above"], true);
+    assert_eq!(event["all_workspaces"], true);
+    assert_eq!(event["anchor"]["output"], "o_headless_0");
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let events=observer.request(&bus,"observer.placements");
-        if let Some(events)=events["body"].as_array().filter(|events| !events.is_empty()) {
-            assert_eq!(events.len(),1,"one event per request");
-            let mut published=events[0].clone();
-            assert!(published["event_seq"].as_u64().unwrap()>0);
+        let events = observer.request(&bus, "observer.placements");
+        if let Some(events) = events["body"]
+            .as_array()
+            .filter(|events| !events.is_empty())
+        {
+            assert_eq!(events.len(), 1, "one event per request");
+            let mut published = events[0].clone();
+            assert!(published["event_seq"].as_u64().unwrap() > 0);
             published.as_object_mut().unwrap().remove("event_seq");
-            assert_eq!(published,event);
+            assert_eq!(published, event);
             break;
         }
-        assert!(Instant::now()<deadline,"placement event missing");
+        assert!(Instant::now() < deadline, "placement event missing");
         thread::sleep(Duration::from_millis(20));
     }
-    bus.call("comp.workspace.switch",json!({"index":2}));
-    pump_patterns(&mut [&mut a,&mut b]);
-    assert_eq!(at(150,150,"sticky-switch"),vec![0x12,0x34,0x56]);
-    let row=bus.window_for("placement-above",&mut [&mut a,&mut b]);
-    assert_eq!(row["all_workspaces"],true);
-    assert_eq!(row["visible"],true);
-    bus.call("comp.window.send_to_workspace",place_args(&ar,json!({"index":1})));
-    pump_patterns(&mut [&mut a,&mut b]);
-    let row=bus.window_for("placement-above",&mut [&mut a,&mut b]);
-    assert_eq!(row["all_workspaces"],false);
-    assert_eq!(row["visible"],false);
-    assert_eq!(bus.call("comp.window.keep_above",json!({"id":ar["id"],"on":false}))["keep_above"],false);
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "sticky-switch"), vec![0x12, 0x34, 0x56]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], true);
+    assert_eq!(row["visible"], true);
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&ar, json!({"index":1})),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], false);
+    assert_eq!(row["visible"], false);
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"],"on":false}))["keep_above"],
+        false
+    );
 }
-

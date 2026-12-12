@@ -579,7 +579,8 @@ on window.placement_requested
   if $event.headers.topic != env("COMP_SERVICE", "comp") .. ".window.placement_requested" then return end
   $a = $event.args ?? {}
   if type($a.id) != "number" or $a.id < 1 or floor($a.id) != $a.id then return end
-  if $state.scenes.placement.ready == true then return end
+  $placement_entry = $state.scenes.placement ?? {}
+  if $placement_entry.ready == true then return end
   $placement_pending = $a
   if $state.scenes.placement == nil then
     $state = $loader.request($state, "install", {template:"placement",enable:false})

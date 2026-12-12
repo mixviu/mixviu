@@ -981,9 +981,12 @@ impl CompState {
     }
 
     pub fn queue_placement_menu(&self, payload: serde_json::Value) {
-        self.placement_events.borrow_mut().push(comp_model::observation::ObservationRecord::PlacementRequested {
-            payload, event_seq: 0,
-        });
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::PlacementRequested {
+                payload,
+                event_seq: 0,
+            },
+        );
     }
 
     pub fn float_snapshot(

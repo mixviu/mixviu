@@ -59,6 +59,26 @@ fn all_workspaces_skips_transitions_and_moves_clear_even_to_same_workspace() {
     assert!(presentable(registry.get(sticky).unwrap(), 1));
 }
 
+#[test]
+fn transient_placement_walk_is_bounded_and_role_reuse_clears_user_flags() {
+    let mut registry = Registry::<u32>::new();
+    let root = window(&mut registry, 1, 1);
+    let dialog = window(&mut registry, 2, 1);
+    let child = window(&mut registry, 3, 1);
+    registry.set_transient_for(dialog, Some(1)).unwrap();
+    registry.set_transient_for(child, Some(2)).unwrap();
+    registry.set_keep_above(dialog, true).unwrap();
+    registry.set_all_workspaces(dialog, true).unwrap();
+    assert_eq!(registry.placement_chain(child), vec![child,dialog,root]);
+    assert!(registry.on_all_workspaces(child));
+    registry.set_transient_for(root, Some(3)).unwrap();
+    assert_eq!(registry.placement_chain(child),vec![child]);
+    registry.go_dormant(dialog).unwrap();
+    registry.take_role(2,SurfaceRole::Toplevel,None).unwrap();
+    assert!(!registry.get(dialog).unwrap().keep_above());
+    assert!(!registry.get(dialog).unwrap().all_workspaces());
+}
+
 fn output() -> DefaultOutput {
     DefaultOutput {
         key: "o_dp_1".into(),

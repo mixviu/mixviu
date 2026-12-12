@@ -2162,7 +2162,10 @@ fn remember_and_restore_arguments_are_closed_and_bounded() {
 }
 #[test]
 fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
-    assert!(matches!(classify("comp.window.placement_menu", &json!({"id":7}), false), Ok(Request::Window(WindowOp::PlacementMenu { id:7 }))));
+    assert!(matches!(
+        classify("comp.window.placement_menu", &json!({"id":7}), false),
+        Ok(Request::Window(WindowOp::PlacementMenu { id: 7 }))
+    ));
     let record = crate::observation::ObservationRecord::PlacementRequested {
         payload: json!({"id":7,"keep_above":true,"all_workspaces":false,"anchor":{"x":42,"y":80,"output":"o_test"}}), event_seq:0,
     }.with_event_seq(9);

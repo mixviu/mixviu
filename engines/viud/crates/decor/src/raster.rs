@@ -364,10 +364,17 @@ pub fn titlebar(
         }
     }
     if let Some(rect) = layout.app_icon
-        && let Some(icon) = icon_image(icons::Icon::AppWindow,
-            (rect.w * scale).round().max(1.0) as u32, theme.title_text(focus), icon_stroke)
+        && let Some(icon) = icon_image(
+            icons::Icon::AppWindow,
+            (rect.w * scale).round().max(1.0) as u32,
+            theme.title_text(focus),
+            icon_stroke,
+        )
     {
-        let (ox, oy) = ((rect.x * scale).round() as i32, (rect.y * scale).round() as i32);
+        let (ox, oy) = (
+            (rect.x * scale).round() as i32,
+            (rect.y * scale).round() as i32,
+        );
         for y in 0..icon.height {
             for x in 0..icon.width {
                 let (dx, dy) = (ox + x as i32, oy + y as i32);

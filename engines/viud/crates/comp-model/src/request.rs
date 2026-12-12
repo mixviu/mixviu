@@ -122,7 +122,9 @@ pub enum WindowOp {
         keep_above: bool,
         on: Option<bool>,
     },
-    PlacementMenu { id: u64 },
+    PlacementMenu {
+        id: u64,
+    },
     Menu {
         id: u64,
         generation: u64,
@@ -1226,7 +1228,8 @@ pub fn parse_window_command(
         }
         "comp.window.placement_menu" => {
             let object = args_object(args, &empty, &["id"])?;
-            let id = window_arg(object, "id")?.ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
+            let id = window_arg(object, "id")?
+                .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
             Ok(WindowCommand::Op(WindowOp::PlacementMenu { id }))
         }
         "comp.window.menu" => {

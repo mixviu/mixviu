@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Placement requests use the observation outbox; the scene owns the menu.
+use crate::state::Loop;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
 use surfaces::SurfaceId;
-use crate::state::Loop;
 
 pub fn request(lp: &Loop, id: SurfaceId) -> Option<Value> {
-    if super::session_lock::active(lp) { return None; }
+    if super::session_lock::active(lp) {
+        return None;
+    }
     let comp = &lp.inner.comp;
     let record = comp.registry.resolve_window_target(id.0, None).ok()?;
     let window = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle())?;

@@ -412,7 +412,10 @@ impl TopicMessage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObservationRecord {
-    PlacementRequested { payload: Value, event_seq: u64 },
+    PlacementRequested {
+        payload: Value,
+        event_seq: u64,
+    },
     AgentStopped {
         event_seq: u64,
     },

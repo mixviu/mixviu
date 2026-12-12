@@ -4,6 +4,30 @@
 // synchronous, so the single-flight test races two threads.
 
 use super::*;
+
+#[test]
+fn placement_flags_are_selected_and_observed_on_both_row_families() {
+    let old = fixture();
+    let mut new = old.clone();
+    for row in new.surfaces.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    for row in new.windows.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    let mut changes = crate::observation::PendingPropChanges::new();
+    crate::diff::collect_snapshot_diff(&old, &new, "comp.window", &mut changes);
+    for (family, keys) in [("surfaces",new.surfaces.keys().collect::<Vec<_>>()),("windows",new.windows.keys().collect::<Vec<_>>())] {
+        for key in keys {
+            for flag in ["keep_above","all_workspaces"] {
+                assert!(new.select(&[family,key,flag]).unwrap().is_boolean());
+                assert!(changes.contains_key(&format!("{family}.{key}.{flag}")));
+            }
+        }
+    }
+}
 use crate::observation::{SetValidationError as SetError, validate_set_request};
 use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
 

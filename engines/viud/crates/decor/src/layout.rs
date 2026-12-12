@@ -294,7 +294,12 @@ impl ChromeLayout {
         );
         let app_icon = (title_slot.w >= titlebar.h).then(|| {
             let size = titlebar.h * 0.5;
-            let icon = rect(title_slot.x, titlebar.y + (titlebar.h - size) / 2.0, size, size);
+            let icon = rect(
+                title_slot.x,
+                titlebar.y + (titlebar.h - size) / 2.0,
+                size,
+                size,
+            );
             title_slot.x += titlebar.h;
             title_slot.w -= titlebar.h;
             icon
@@ -460,7 +465,10 @@ mod tests {
         theme.metrics.title_align = TitleAlign::Center;
         let centred = compute(&theme);
         assert!(leading.title_slot.center().x < centred.title_slot.center().x);
-        assert_eq!(centred.title_slot.center().x - centred.titlebar.h / 2.0, centred.titlebar.center().x);
+        assert_eq!(
+            centred.title_slot.center().x - centred.titlebar.h / 2.0,
+            centred.titlebar.center().x
+        );
     }
 
     fn themes() -> Vec<DecoTheme> {
@@ -478,12 +486,18 @@ mod tests {
     #[test]
     fn app_icon_is_a_placement_hit_and_the_surrounding_titlebar_still_drags() {
         for theme in themes() {
-            let layout = ChromeLayout::compute(&theme, vec2(640.0,480.0));
+            let layout = ChromeLayout::compute(&theme, vec2(640.0, 480.0));
             let icon = layout.app_icon.unwrap();
             assert_eq!(layout.hit_test(icon.center()), ChromePart::PlacementIcon);
             let mut clicks = crate::input::Clicks::default();
-            assert_eq!(clicks.press(&1, layout.hit_test(icon.center()), icon.center(), 1, false), Some(crate::input::Intent::PlacementMenu));
-            assert_eq!(layout.hit_test(vec2(icon.x + icon.w + 1.0, icon.center().y)), ChromePart::TitlebarDrag);
+            assert_eq!(
+                clicks.press(&1, layout.hit_test(icon.center()), icon.center(), 1, false),
+                Some(crate::input::Intent::PlacementMenu)
+            );
+            assert_eq!(
+                layout.hit_test(vec2(icon.x + icon.w + 1.0, icon.center().y)),
+                ChromePart::TitlebarDrag
+            );
         }
     }
 

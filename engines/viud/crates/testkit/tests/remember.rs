@@ -64,7 +64,12 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
     .unwrap();
     h.wire.inner.comp.registry.set_workspace(id, 3).unwrap();
     h.wire.inner.comp.registry.set_keep_above(id, true).unwrap();
-    h.wire.inner.comp.registry.set_all_workspaces(id, true).unwrap();
+    h.wire
+        .inner
+        .comp
+        .registry
+        .set_all_workspaces(id, true)
+        .unwrap();
     h.wire.inner.comp.set_placement(
         id,
         &window,

@@ -259,13 +259,15 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 }
             })
         }
-        WindowOp::PlacementMenu { id } => Some(match lp.inner.comp.registry.resolve_window_target(*id, None) {
-            Err(error) => ControlReply::WindowTarget { id: *id, error },
-            Ok(_) => match world::comp::placement_menu::request(lp, SurfaceId(*id)) {
-                Some(payload) => ControlReply::Body(payload),
-                None => ControlReply::refused("unavailable", serde_json::json!({"id":id})),
+        WindowOp::PlacementMenu { id } => Some(
+            match lp.inner.comp.registry.resolve_window_target(*id, None) {
+                Err(error) => ControlReply::WindowTarget { id: *id, error },
+                Ok(_) => match world::comp::placement_menu::request(lp, SurfaceId(*id)) {
+                    Some(payload) => ControlReply::Body(payload),
+                    None => ControlReply::refused("unavailable", serde_json::json!({"id":id})),
+                },
             },
-        }),
+        ),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
             Err(error) => {
