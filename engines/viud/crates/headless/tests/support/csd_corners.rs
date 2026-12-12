@@ -100,6 +100,56 @@ pub(super) fn settings(bus: &Bus) -> Child {
 }
 
 #[test]
+fn session_csd_outline_matches_panel_edge_pixels() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-session-outline");
+    let _settings = settings(&bus);
+    apply(&bus, json!({"appearance.scheme":"crimson", "appearance.mode":"dark"}));
+    fs::write(bus.root.join("etc/theme.conf.mix"), "{scheme: \"crimson\", mode: \"dark\"}\n").unwrap();
+    let mut process = process::spawn_native_size("csd-session-outline", &bus.url, &bus.root, "1600x900");
+    process.extend_watchdog(Duration::from_secs(90));
+    drop(connect(&mut process));
+    bus.ready();
+    let log = fs::File::create(process.root.join("viu-outline.log")).unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/term");
+    let mut viu = Child(Command::new(binary("viu"))
+        .arg("run").arg(app)
+        .env("XDG_RUNTIME_DIR", &process.root)
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_CONFIG_HOME", process.root.join("config"))
+        .env("XDG_STATE_HOME", process.root.join("state"))
+        .env("MIX_NODED_URL", format!("unix://{}", bus.root.join("run/noded/bus.sock").display()))
+        .env("MIX_RUN", bus.root.join("run"))
+        .env("MIX_ETC", bus.root.join("etc"))
+        .env("MIX_VAR", bus.root.join("var"))
+        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+        .env("MIX_VIU_COMP_SERVICE", "comp-headless")
+        .env("MIX_INSTANCE", "headless-test")
+        .env("WGPU_BACKEND", "vulkan")
+        .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
+    let row = bus.window_for("mixviu.term", &mut []);
+    bus.call("comp.window.focus", target(&row));
+    thread::sleep(Duration::from_millis(1500));
+    assert!(viu.0.try_wait().unwrap().is_none());
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let height = row["window_height"].as_u64().unwrap() as usize;
+    let (w, _, pixels) = ppm(&bus, &process, "session-outline", None);
+    let theme = theme::theme::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Crimson, mode: design::Mode::Dark, ..Default::default()
+    });
+    let roles = design::roles::Roles::resolve(theme.dictionary(), theme.mode(), theme.contrast(), design::scale::DEFAULT_STRENGTH, theme.accent().unwrap().to_linear()).unwrap();
+    let border = roles.panel("border").unwrap().to_srgba8();
+    eprintln!("SESSION_OUTLINE {row} theme={:?}", theme.context());
+    for dx in 0..5 {
+        eprintln!("OUTLINE dx={dx} {:?}", &pixels[((y+height/2)*w+x+dx)*3..][..3]);
+    }
+    assert_eq!(&pixels[((y+height/2)*w+x)*3..][..3], &border[..3]);
+}
+
+#[test]
 fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     if !process::record_available() {
         return;
