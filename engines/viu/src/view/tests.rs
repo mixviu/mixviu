@@ -776,6 +776,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             .into_bytes()
             .into(),
         symbolic: true,
+        catalogue: None,
     };
     let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
     let mut min = egui::pos2(16.0, 16.0);
@@ -1206,6 +1207,253 @@ fn theme_switch_same_stroke_refreshes_all_open_scenes() {
 }
 
 #[test]
+fn shipped_panel_uploads_resolved_icon_stroke_at_fractional_output_scale() {
+    use crate::images::{Asset, key};
+    use egui::{Rect, vec2};
+    let source = include_str!("../../../../share/scenes/panel/scene.mix");
+    let icons = [
+        ("st_notes_i", toolkit::Icon::Bell),
+        ("st_net_i", toolkit::Icon::EthernetPort),
+        ("st_apps_i", toolkit::Icon::LayoutGrid),
+        ("st_settings_i", toolkit::Icon::Settings),
+    ];
+    for stroke in [None, Some(2.5)] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.scheme = "crimson".into();
+        desktop.appearance.mode = "dark".into();
+        desktop.appearance.icon_stroke = stroke;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        let resolved = toolkit::icons::stroke_width(&look.theme);
+        assert_eq!(resolved, stroke.unwrap_or(1.5) as f32);
+        let mut document = scene::parse(source).unwrap();
+        let model = document.model.as_mut().unwrap();
+        model["network"]["icon"] = json!("icon:ethernet-port");
+        model["tray_empty"] = json!(false);
+        model["tray"] = json!([{"id":"bell", "cells":[], "has_icon":true, "icon":"icon:bell"}]);
+        let tree = scene::resolve(&document).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let mut scene = SceneUi::with_look(
+            Arc::new(Content {
+                tree,
+                lists,
+                revision: 1,
+                frame: None,
+                dialog: false,
+            }),
+            look,
+        );
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.5);
+        scene.setup(&ctx);
+        let mut uploaded = BTreeMap::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1536.0, 52.0))),
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            );
+            assert_eq!(ctx.pixels_per_point(), 2.5);
+            for (id, deltas) in &output.textures_delta.set {
+                for delta in deltas {
+                    let egui::ImageData::Color(image) = &delta.image;
+                    uploaded.insert(*id, image.clone());
+                }
+            }
+            output.textures_delta.clear();
+        }
+        for (id, icon) in icons
+            .into_iter()
+            .chain([("tray_icon", toolkit::Icon::Bell)])
+        {
+            let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
+            assert_eq!(placed.rect.size(), vec2(24.0, 24.0), "{id}");
+            let image_key = if id == "tray_icon" {
+                ("tray".into(), "bell".into(), id.into())
+            } else {
+                key(id, None)
+            };
+            let Asset::Svg(svg) = &scene.images[&image_key] else {
+                panic!("{id}: SVG")
+            };
+            assert_eq!(
+                &*svg.bytes,
+                toolkit::icons::source(icon, resolved).as_bytes(),
+                "{id}"
+            );
+            let texture = &scene.textures[&(svg.id, 60, 60, 24.0_f32.to_bits())];
+            let actual = &uploaded[&texture.id()];
+            let reference = crate::images::Svg {
+                id: 0,
+                bytes: viu::icons::source_sized(icon, resolved, 24.0)
+                    .into_bytes()
+                    .into(),
+                symbolic: true,
+                catalogue: None,
+            };
+            assert_eq!(
+                **actual,
+                crate::images::rasterise(&reference, 60, 60).unwrap(),
+                "{id}"
+            );
+            let heavy = crate::images::Svg {
+                bytes: toolkit::icons::source(icon, if resolved == 1.5 { 2.0 } else { 1.5 })
+                    .into_bytes()
+                    .into(),
+                ..reference
+            };
+            assert_ne!(
+                **actual,
+                crate::images::rasterise(&heavy, 60, 60).unwrap(),
+                "{id}: wrong weight"
+            );
+            println!("PANEL_STROKE {id} resolved={resolved} logical=24 physical=60 scale=2.5");
+        }
+    }
+}
+
+#[test]
+fn topbar_and_panel_upload_equal_physical_line_widths() {
+    // Measure coverage perpendicular to isolated straight edges, away from
+    // corners/intersections: bell's baseline (y=17), ethernet's left (x=2).
+    // Alpha integration includes antialiasing instead of counting faint pixels.
+    let line_width = |image: &egui::ColorImage, edge: f32| -> f32 {
+        let size = image.size[0];
+        let centre = edge * size as f32 / 24.0;
+        let radius = (size as f32 / 12.0).ceil() as usize + 2;
+        let y = centre.round() as usize;
+        // The bell's centre column also intersects its clapper below the
+        // baseline; sample at viewBox x=8 to isolate the straight line.
+        let x = if edge == 17.0 { size / 3 } else { size / 2 };
+        (y.saturating_sub(radius)..=(y + radius).min(size - 1))
+            .map(|coordinate| {
+                let index = if edge == 17.0 {
+                    coordinate * size + x
+                } else {
+                    (size / 2) * size + coordinate
+                };
+                f32::from(image.pixels[index].a()) / 255.0
+            })
+            .sum()
+    };
+    for scale in [1.0, 1.25, 2.5] {
+        for stroke in [1.5, 2.5] {
+            let mut widths = Vec::new();
+            for (source, side) in [
+                (
+                    include_str!("../../../../share/scenes/topbar/scene.mix"),
+                    16.0,
+                ),
+                (
+                    include_str!("../../../../share/scenes/panel/scene.mix"),
+                    24.0,
+                ),
+            ] {
+                let mut desktop = settings::Desktop::default();
+                desktop.appearance.icon_stroke = Some(stroke);
+                let look = Arc::new(
+                    crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap(),
+                );
+                let mut document = scene::parse(source).unwrap();
+                let model = document.model.as_mut().unwrap();
+                for (role, icon) in [("notes", "bell"), ("network", "ethernet-port")] {
+                    model[role]["icon"] = json!(format!("icon:{icon}"));
+                    model[role]["has_icon"] = json!(true);
+                }
+                let tree = scene::resolve(&document).unwrap();
+                let lists = crate::templates::validate_templates(&tree).unwrap();
+                let mut scene = SceneUi::with_look(
+                    Arc::new(Content {
+                        tree,
+                        lists,
+                        revision: 1,
+                        frame: None,
+                        dialog: false,
+                    }),
+                    look,
+                );
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(scale);
+                scene.setup(&ctx);
+                let mut uploaded = BTreeMap::new();
+                for _ in 0..2 {
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1536.0, 52.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| scene.show(ui, &mut Vec::new()),
+                    );
+                    assert_eq!(ctx.pixels_per_point(), scale);
+                    for (id, deltas) in &output.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(image) = &delta.image;
+                            uploaded.insert(*id, image.clone());
+                        }
+                    }
+                    output.textures_delta.clear();
+                }
+                let mut measured = Vec::new();
+                for (id, edge) in [("st_notes_i", 17.0), ("st_net_i", 2.0)] {
+                    let placed = scene.layout.placed.iter().find(|p| p.id == id).unwrap();
+                    assert_eq!(placed.rect.size(), egui::Vec2::splat(side));
+                    let crate::images::Asset::Svg(svg) =
+                        &scene.images[&crate::images::key(id, None)]
+                    else {
+                        panic!("SVG")
+                    };
+                    let physical = (side * scale).ceil() as u32;
+                    let texture = &scene.textures[&(svg.id, physical, physical, side.to_bits())];
+                    let image = &uploaded[&texture.id()];
+                    let width = line_width(image, edge);
+                    assert!(width > 0.5, "must measure a painted line");
+                    // Original 16 pt appearance: stroke * 16 / 24 logical px.
+                    let expected = stroke as f32 * 16.0 / 24.0 * scale;
+                    assert!(
+                        (width - expected).abs() <= 1.0,
+                        "{id} side={side} scale={scale} stroke={stroke}: {width}, expected {expected}"
+                    );
+                    println!(
+                        "MEASURED_STROKE {id} logical={side} scale={scale} stroke={stroke} physical_width={width:.3}"
+                    );
+                    if scale == 2.5 && stroke == 1.5 && side == 24.0 {
+                        let icon = if id == "st_notes_i" {
+                            toolkit::Icon::Bell
+                        } else {
+                            toolkit::Icon::EthernetPort
+                        };
+                        let old = crate::images::Svg {
+                            id: 0,
+                            bytes: toolkit::icons::source(icon, 1.5).into_bytes().into(),
+                            symbolic: true,
+                            catalogue: None,
+                        };
+                        let old = crate::images::rasterise(&old, physical, physical).unwrap();
+                        assert!(
+                            line_width(&old, edge) - width > 1.0,
+                            "must reject the old size-scaled stroke"
+                        );
+                    }
+                    measured.push(width);
+                }
+                widths.push(measured);
+            }
+            for (top, panel) in widths[0].iter().zip(&widths[1]) {
+                assert!(
+                    (top - panel).abs() <= 1.0,
+                    "scale={scale} stroke={stroke}: top={top}, panel={panel}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
     let mut ui = SceneUi::new(content(
         "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
@@ -1219,7 +1467,7 @@ fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() 
     let before = id(&ui);
     let ctx = egui::Context::default();
     ui.textures.insert(
-        (before, 20, 20),
+        (before, 20, 20, 20.0_f32.to_bits()),
         ctx.load_texture(
             "old",
             egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
