@@ -63,10 +63,11 @@ fn horizontal_flow_and_hidden_are_described_and_type_checked() {
     let ports = describe("list").unwrap();
     assert_eq!(
         ports.iter().find(|p| p.path == "flow").unwrap().enum_values,
-        Some(vec!["vertical".into(), "horizontal".into()])
+        Some(vec!["vertical".into(), "horizontal".into(), "wrap".into()])
     );
     let source = "root: {widget: \"list\", flow: \"horizontal\", align: \"center\", hidden: false, rows: [], row: \"t\", row_height: 20}\nt: {widget: \"row\", children: []}";
     assert!(resolve(&doc(source)).is_ok());
+    assert!(resolve(&doc(&source.replace("horizontal", "wrap"))).is_ok());
     assert!(
         lint(&doc(&source.replace("horizontal", "diagonal")))
             .iter()
