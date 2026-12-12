@@ -244,6 +244,8 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                             unit: egui::MouseWheelUnit::Point,
                             delta: egui::vec2(0., -100.),
                             modifiers: Default::default(),
+                            source: egui::MouseWheelSource::Wheel,
+                            phase: egui::TouchPhase::Move,
                         },
                     ]
                 },
@@ -263,7 +265,10 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
             for row in rows {
                 let id = row["id"].as_str().unwrap();
                 let rect = view.geometry[&format!("{id}#colours-row")];
-                assert!(rect.top() > previous_bottom, "overlapping role {id}: {rect:?}");
+                assert!(
+                    rect.top() > previous_bottom,
+                    "overlapping role {id}: {rect:?}"
+                );
                 previous_bottom = rect.bottom();
                 row_heights.insert(rect.height().round() as i32);
                 for part in ["group", "name", "lch", "badges"] {
@@ -295,7 +300,10 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
             break;
         }
     }
-    assert!(row_heights.len() >= 3, "exercise mixed measured heights: {row_heights:?}");
+    assert!(
+        row_heights.len() >= 3,
+        "exercise mixed measured heights: {row_heights:?}"
+    );
     for row in rows {
         for part in ["group", "name", "lch", "badges"] {
             assert!(

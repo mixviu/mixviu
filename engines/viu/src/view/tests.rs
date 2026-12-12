@@ -1724,9 +1724,7 @@ fn gallery_colours_expands_every_real_role_into_the_page_scroll() {
                 matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text().starts_with(&last_name) && shape.clip_rect.contains_rect(rect))
             });
         }
-        native
-            .scroll
-            .insert("root".into(), list.max_scroll());
+        native.scroll.insert("root".into(), list.max_scroll());
         output.drop_without_applying_deltas();
     }
     assert!(
