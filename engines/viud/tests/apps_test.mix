@@ -27,12 +27,12 @@ try
     "Type=Application\nName=NoDisplay App\nExec=nd-run\nNoDisplay=true\n")
   fixture("data/applications/hidden.desktop", "[Desktop Entry]\n" ..
     "Type=Application\nName=Hidden App\nExec=hidden-run\nHidden=true\n")
-  fixture("data/applications/only-mixos.desktop", "[Desktop Entry]\n" ..
-    "Type=Application\nName=Only MixViu\nExec=oc-run\nOnlyShowIn=MIXOS;Other;\n")
+  fixture("data/applications/only-mix.desktop", "[Desktop Entry]\n" ..
+    "Type=Application\nName=Only MixViu\nExec=oc-run\nOnlyShowIn=MIX;Other;\n")
   fixture("data/applications/only-other.desktop", "[Desktop Entry]\n" ..
     "Type=Application\nName=Only Other\nExec=oo-run\nOnlyShowIn=GNOME;\n")
-  fixture("data/applications/not-mixos.desktop", "[Desktop Entry]\n" ..
-    "Type=Application\nName=Not MixViu\nExec=nc-run\nNotShowIn=MIXOS;\n")
+  fixture("data/applications/not-mix.desktop", "[Desktop Entry]\n" ..
+    "Type=Application\nName=Not MixViu\nExec=nc-run\nNotShowIn=MIX;\n")
   fixture("data/applications/tryexec-miss.desktop", "[Desktop Entry]\n" ..
     "Type=Application\nName=TryExec Miss\nExec=te-run\nTryExec=definitely-not-a-real-binary-xyz\n")
   fixture("data/applications/quoted.desktop", "[Desktop Entry]\n" ..
@@ -69,15 +69,15 @@ try
 
   -- ── Scan: visibility filters, localised keys, subdir IDs, precedence ──
   $dirs = [$tmp .. "/data/applications", $tmp .. "/sys/applications"]
-  $apps = $a.scan_apps($dirs, "xx_YY", "MIXOS")
+  $apps = $a.scan_apps($dirs, "xx_YY", "MIX")
   $ids = []
   for each $e in $apps
     $ids = concat($ids, [$e.id])
   end
-  for each $want in ["plain", "nodisplay", "only-mixos", "quoted", "localized", "subdir-nested", "override", "system-only"]
+  for each $want in ["plain", "nodisplay", "only-mix", "quoted", "localized", "subdir-nested", "override", "system-only"]
     check(contains($ids, $want), "launchable id missing from scan: " .. $want)
   end
-  for each $hidden in ["hidden", "only-other", "not-mixos", "tryexec-miss"]
+  for each $hidden in ["hidden", "only-other", "not-mix", "tryexec-miss"]
     check(not contains($ids, $hidden), "erased id leaked into scan: " .. $hidden)
   end
   check(len($ids) == 8, "scan returned " .. to_string(len($ids)) .. " entries, expected 8")
@@ -87,10 +87,10 @@ try
   check($a.find_app($apps, "plain").no_display == false, "no_display not false for a plain entry")
   $localized = $a.find_app($apps, "localized")
   check($localized.name == "Full Local", "Name[xx_YY] locale not preferred")
-  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx_YY@mod", "MIXOS").name == "Full Local", "Name[lang_COUNTRY] not preferred over Name[lang@MODIFIER]")
-  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx@mod", "MIXOS").name == "Mod Local", "Name[lang@MODIFIER] not matched")
-  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx", "MIXOS").name == "Base Local", "Name[xx] language fallback not used")
-  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "zz", "MIXOS").name == "Localized", "unlocalised Name fallback not used")
+  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx_YY@mod", "MIX").name == "Full Local", "Name[lang_COUNTRY] not preferred over Name[lang@MODIFIER]")
+  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx@mod", "MIX").name == "Mod Local", "Name[lang@MODIFIER] not matched")
+  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "xx", "MIX").name == "Base Local", "Name[xx] language fallback not used")
+  check($a.parse_entry($tmp .. "/data/applications/localized.desktop", "localized", "zz", "MIX").name == "Localized", "unlocalised Name fallback not used")
   -- Locale selection: LC_ALL beats LC_MESSAGES beats LANG (first non-empty),
   -- encoding stripped, lang_COUNTRY@MODIFIER kept, C/POSIX unlocalised.
   check($a.pick_locale("fr_FR.UTF-8", "de_DE", "en_AU") == "fr_FR", "LC_ALL did not win")
@@ -289,7 +289,7 @@ try
     check($a.find_app([{id:$ids.old}], $ids.current).id == $ids.old, "new window resolves old desktop entry")
     check($a.find_app([{id:$ids.current}], $ids.old).id == $ids.current, "old pin resolves new desktop entry")
     check($a.find_app([{id:$ids.old}, {id:$ids.current}], $ids.old).id == $ids.current, "canonical desktop wins")
-    $expected = starts_with($ids.old, "dev.mixos.") ? [{id:$ids.old}] : []
+    $expected = starts_with($ids.old, "dev.mix.") ? [{id:$ids.old}] : []
     for $entries in [[{id:$ids.old}, {id:$ids.current}], [{id:$ids.current}, {id:$ids.old}]]
       check(deep_eq($data.pinned($entries), $expected), "launcher preserves main pin set")
       check(deep_eq($lab.pinned($entries), $expected), "volume lab preserves main pin set")
@@ -312,12 +312,12 @@ try
     $hit = $a.resolve_icon($ctx, $ids.old .. "-symbolic", 24, 1, "Compat")
     check($hit.hit.path == $tmp .. "/" .. $new_icon, "old request reads new icon")
   end
-  for $id in ["dev.mixos.ced-extra", "mixviu.terminal", "mixviu.term-mixer", "mixviu.gallery.native"]
+  for $id in ["dev.mix.ced-extra", "mixviu.terminal", "mixviu.term-mixer", "mixviu.gallery.native"]
     fixture("negative/applications/" .. $id .. ".desktop", "[Desktop Entry]\nType=Application\nName=Negative\nExec=fixture-not-launched\nIcon=" .. $id .. "\n")
     fixture("negative/icons/Compat/scalable/apps/" .. $id .. ".svg", "<svg/>")
   end
   fixture("negative/icons/Compat/index.theme", "[Icon Theme]\nDirectories=scalable/apps\n[scalable/apps]\nSize=24\nType=Scalable\n")
-  $negative = $a.scan_apps([$tmp .. "/negative/applications"], "", "MIXOS")
+  $negative = $a.scan_apps([$tmp .. "/negative/applications"], "", "MIX")
   check(len($negative) == 4, "negative desktop fixtures actually scanned")
   $ctx = {icon_dirs:[$tmp .. "/negative/icons"], pixmaps:$tmp .. "/absent", cache:{}}
   for $id in ["dev.mix.ced", "dev.mix.term", "dev.mix.gallery.native"]
@@ -328,7 +328,7 @@ try
     check($a.canonical_app_id($id) == $id and $data.canonical_app_id($id) == $id and $lab.canonical_app_id($id) == $id, "unrelated app keeps its identity")
   end
   check($a.find_app($negative, "mixviu.gallery.native").id == "mixviu.gallery.native", "reference gallery resolves only its own ID")
-  check(deep_eq($data.pinned([{id:"firefox"}, {id:"dev.mixos.prefs"}, {id:"mixviu.ced"}, {id:"dev.mix.prefs"}]), [{id:"firefox"}, {id:"dev.mixos.prefs"}]), "main launcher pins unchanged")
+  check(deep_eq($data.pinned([{id:"firefox"}, {id:"dev.mix.prefs"}, {id:"mixviu.ced"}, {id:"dev.mix.prefs"}]), [{id:"firefox"}, {id:"dev.mix.prefs"}]), "main launcher pins unchanged")
 
   -- Check the inventory and real launcher output from apps_bundle.
   $shipped = require("lib/shipped_entries.mix")

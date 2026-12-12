@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- dlna: the UPnP AV / DLNA wire formats dlnad serves, as pure functions over
 -- a media directory, used by the dlnad citizen and its offline tests.
 --
@@ -346,7 +346,7 @@ end
 fn description($id)
   return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\" xmlns:dlna=\"urn:schemas-dlna-org:device-1-0\"><specVersion><major>1</major><minor>0</minor></specVersion><device>" ..
     "<deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>" ..
-    "<friendlyName>" .. xml($id.name) .. "</friendlyName><manufacturer>MixViu</manufacturer><manufacturerURL>https://mixos.dev</manufacturerURL>" ..
+    "<friendlyName>" .. xml($id.name) .. "</friendlyName><manufacturer>MixViu</manufacturer><manufacturerURL>https://mixviu.ai</manufacturerURL>" ..
     "<modelName>dlnad</modelName><modelDescription>MixViu DLNA media server</modelDescription><modelNumber>1</modelNumber>" ..
     -- X_DLNADOC after UDN, minidlna's order: some stacks read the device as a sequence
     "<UDN>uuid:" .. xml($id.uuid) .. "</UDN><dlna:X_DLNADOC>DMS-1.50</dlna:X_DLNADOC><serviceList>" ..

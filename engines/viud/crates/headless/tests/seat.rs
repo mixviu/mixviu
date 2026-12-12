@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The headless human seat keeps its keyboard, so a window can take focus.
 //! Without a GPU: the real protocol engine through testkit, with the seat
 //! stripped exactly as `headless::wire::wire` strips it.

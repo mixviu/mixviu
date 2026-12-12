@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Member calls into `require()`d modules (MIX-W2314 / MIX-W2315) and
 //! functions that collide with a mix shell extension (MIX-W2313).
 //! TODO-mix 2026-10-09 and 2026-10-10.

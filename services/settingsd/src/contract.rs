@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Contract 1.0.0's reads and topics (key space v2 §5.1, §5.2), answered
 //! the same way by the authority and by a mirror from its cache: the
 //! mirror computes nothing the authority does not.
