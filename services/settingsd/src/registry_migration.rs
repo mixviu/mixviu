@@ -343,7 +343,7 @@ mod tests {
             crate::store::create_directory(root.path()).unwrap();
             std::fs::write(root.path().join(PRIMARY), &original).unwrap();
             let (store, migrated) = Store::open(root.path(), &record.binding).unwrap();
-            assert_eq!(migrated.registry_version, 7);
+            assert_eq!(migrated.registry_version, registry::REGISTRY_VERSION);
             assert!(
                 theming::REMOVED
                     .iter()
@@ -446,6 +446,46 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn registry_seven_gap_defaults_become_auto_once_on_open() {
+        use settings::view::{Panels, View, Window};
+        for explicit in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut record = Accepted::initial(
+                old(registry::Values::new()).binding,
+                registry::Values::new(),
+            )
+            .unwrap();
+            record.registry_version = 7;
+            record
+                .values
+                .insert("appearance.density".into(), json!("spacious"));
+            if explicit {
+                record.values.insert("window.gaps".into(), json!(0));
+                for side in ["bottom", "left", "right"] {
+                    record
+                        .values
+                        .insert(format!("shell.panels.{side}.gap"), json!(false));
+                }
+            }
+            record.effective_map = record.resolve().unwrap().0;
+            record.effective_digest = settings::digest(&record.effective_map).unwrap();
+            record.seal().unwrap();
+            crate::store::create_directory(dir.path()).unwrap();
+            std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+            let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+            assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+            assert!(!next.values.contains_key("window.gaps"));
+            assert_eq!(Window::of(&next.values).gaps, 8);
+            assert!(Panels::of(&next.values).bottom.gap);
+            let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+            drop(store);
+            let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
+            assert_eq!(reopened.revision, next.revision);
+            assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), bytes);
+        }
+    }
+
+    #[test]
     fn registry_five_moves_terminal_size_to_shared_size_and_reopens_once() {
         let dir = tempfile::tempdir().unwrap();
         let mut record = Accepted::initial(
@@ -464,7 +504,7 @@ mod tests {
         assert_eq!(next.values["appearance.mono_size"], json!(16.67));
         assert!(!next.values.contains_key("terminal.font.size"));
         assert_eq!(next.effective_map, next.effective().unwrap());
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-7-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-8-2");
         let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
         drop(store);
         let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
@@ -711,7 +751,7 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-7-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-8-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -748,7 +788,7 @@ mod tests {
         assert_eq!(next.values, record.values);
         assert_eq!(next.interpretation_revision, 1);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-7-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-8-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
                 .unwrap(),

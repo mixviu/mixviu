@@ -3,6 +3,18 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $registry=require("catalog.mix")
+$panel_gap_keys=["shell.panels.bottom.gap","shell.panels.left.gap","shell.panels.right.gap"]
+fn gap_choices($values,$key)
+  $window=$key=="window.gaps"
+  -- Auto resolves without this row's override; settings owns the density table.
+  $auto=viu_settings("gaps",delete($values,$key))
+  $resolved=if $window then to_string($auto.window) elif $auto.panel then "On" else "Off" end
+  $out=[{value:nil,label:"Auto ("..$resolved..")"}]
+  for $value in if $window then [0,4,8,12,16] else [false,true] end
+    push($out,{value:$value,label:if $window then to_string($value) elif $value then "On" else "Off" end})
+  end
+  return $out
+end
 -- Control templates carry presentation only. The registry owns membership,
 -- tiers, options and numeric bounds; an internal or single-value enum has no UI.
 fn tier_rows($s,$rows,$tier)
