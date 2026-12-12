@@ -139,6 +139,17 @@ It needs write access to the catalogue. A host where a file there is
 root-owned needs root for that file, and the script stops on the error
 rather than skipping it.
 
+`install.mix` and `sync.mix` ship the same set, which `catalogue.mix`
+derives from this directory: every `*.mix` directly in `lib/` and in each
+scene directory, minus tests (`*-test.mix`, `*_test.mix`, `tests/`). A new
+helper ships without a list edit. A catalogue written by an older
+`install.mix` can lack helpers that scenes now require (`lib/pipewire.mix`,
+`lib/popup-menu.mix`, `lib/volume-view.mix`, `lib/volume-nodes.mix`,
+`settings/state.mix`); `sync.mix` counts a missing file as changed, so one
+`sync.mix --apply` (or a fresh `install.mix`) repairs it.
+`catalogue-test.mix` installs into a temp directory and checks that every
+`require` in the install resolves.
+
 The steps it runs, for reference:
 
 1. Copy each changed file from `share/scenes/lib/` into the catalogue.
