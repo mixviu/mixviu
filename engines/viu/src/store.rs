@@ -258,7 +258,7 @@ impl SceneStore {
             let owner = entry.owner.as_ref().ok_or_else(|| json!({
                 "error_code":"SCENE_REFUSED", "message":"toast has no loader reservation", "scene":name
             }))?;
-            let (w, h, title, chrome) = toast_geometry(&entry.tree);
+            let (w, max_h, title, chrome) = toast_geometry(&entry.tree);
             let h = height
                 .or_else(|| {
                     self.toast
@@ -266,7 +266,7 @@ impl SceneStore {
                         .filter(|seat| seat.scene == name)
                         .map(|seat| seat.h)
                 })
-                .unwrap_or(h);
+                .unwrap_or(max_h);
             self.toast
                 .register(ToastSeat {
                     scene: name.to_owned(),
@@ -274,7 +274,7 @@ impl SceneStore {
                     accepted_at: owner.accepted_at,
                     output: output.to_owned(),
                     w,
-                    h: h.clamp(60.0, 2048.0),
+                    h: h.clamp(60.0, max_h),
                     title,
                     chrome,
                 })
@@ -896,14 +896,16 @@ impl SceneStore {
                 self.seat_dialog(&tree, &owner, mount.output, preempt)?;
             } else if toast {
                 if let Some(held) = self.toast.seat().filter(|seat| seat.scene == tree.name) {
-                    let (w, h, title, chrome) = toast_geometry(&tree);
+                    let (w, max_h, title, chrome) = toast_geometry(&tree);
                     let seat = ToastSeat {
                         scene: tree.name.clone(),
                         owner: owner.citizen.clone(),
                         accepted_at: owner.accepted_at,
                         output: held.output.clone(),
                         w,
-                        h,
+                        // A model/source refresh must not restore the authored
+                        // envelope over the height supplied by toast.show.
+                        h: held.h.min(max_h),
                         title,
                         chrome,
                     };

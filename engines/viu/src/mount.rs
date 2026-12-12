@@ -58,12 +58,13 @@ pub fn is_overlay(tree: &ResolvedScene) -> bool {
     is_dialog(tree) || is_toast(tree)
 }
 
-/// Toast size, title and optional frame. Toasts have no chrome by default.
+/// Toast width, maximum height, title and optional frame. Authored `h` is a
+/// cap, not the displayed height. Toasts have no chrome by default.
 pub fn toast_geometry(tree: &ResolvedScene) -> (f32, f32, Option<String>, bool) {
     let config = mount_config(tree).unwrap_or(Value::Null);
     (
         config["w"].as_f64().unwrap_or(360.0).clamp(240.0, 2048.0) as f32,
-        config["h"].as_f64().unwrap_or(120.0).clamp(60.0, 2048.0) as f32,
+        config["h"].as_f64().unwrap_or(240.0).clamp(60.0, 2048.0) as f32,
         config["title"].as_str().map(str::to_owned),
         config["chrome"].as_bool() == Some(true),
     )

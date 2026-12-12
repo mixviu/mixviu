@@ -2,12 +2,17 @@
 //! Native presentation of the existing Mix-authored toast seat.
 use super::*;
 
+const MARGIN: i32 = 16;
+
 fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u32)> {
     let seat = state.store.toast_seat()?;
     if seat.output != output && seat.output != comp_model::snapshot::output_key(output) {
         return None;
     }
     let entry = state.store.scene(&seat.scene)?;
+    let height = state.output_geometry(output).map_or(seat.h, |size| {
+        seat.h.min((size.height() - 2.0 * MARGIN as f32).max(1.0))
+    });
     Some((
         seat.scene.clone(),
         Arc::new(Content {
@@ -18,7 +23,7 @@ fn content(state: &State, output: &str) -> Option<(String, Arc<Content>, u32, u3
             dialog: false,
         }),
         seat.w as u32,
-        seat.h as u32,
+        height.floor() as u32,
     ))
 }
 
@@ -51,7 +56,7 @@ impl LayerProgram for ToastProgram {
             visible: candidate.is_some(),
             exclusive_zone: Some(-1),
             size: candidate.map(|(_, _, w, h)| (w, h)),
-            margin: Some((16, 16, 16, 16)),
+            margin: Some((MARGIN, MARGIN, MARGIN, MARGIN)),
             ..Default::default()
         }
     }
