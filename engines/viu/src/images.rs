@@ -621,12 +621,12 @@ mod tests {
         model["volume"]["icon"] = serde_json::json!("icon:bell");
         model["tray_empty"] = false.into();
         model["tray"] = serde_json::json!([
-            {"id": "raw", "has_icon": true, "icon": raw},
-            {"id": "uri", "has_icon": true, "icon": format!("file://{}", raw.display())},
-            {"id": "alias", "has_icon": true, "icon": alias},
-            {"id": "token", "has_icon": true, "icon": "icon:bell"},
-            {"id": "foreign", "has_icon": true, "icon": foreign},
-            {"id": "pixmap", "has_icon": true, "icon": pixmap}
+            {"id": "raw", "cells": [], "has_icon": true, "icon": raw},
+            {"id": "uri", "cells": [], "has_icon": true, "icon": format!("file://{}", raw.display())},
+            {"id": "alias", "cells": [], "has_icon": true, "icon": alias},
+            {"id": "token", "cells": [], "has_icon": true, "icon": "icon:bell"},
+            {"id": "foreign", "cells": [], "has_icon": true, "icon": foreign},
+            {"id": "pixmap", "cells": [], "has_icon": true, "icon": pixmap}
         ]);
         let tree = scene::resolve(&document).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
