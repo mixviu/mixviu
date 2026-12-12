@@ -106,7 +106,7 @@ for $f in tracked("apps")
   if contains($launchers, $app) then raise("LAUNCHER", $app .. " carries more than one desktop entry") end
   push($launchers, $app)
   place($stage, $f, "share/applications/" .. basename($f))
-  if $app == "term" or $app == "viewer" then
+  if contains(["term", "viewer", "chat"], $app) then
     place($stage, "apps/" .. $app .. "/" .. $app .. ".mix", "bin/" .. $app)
   else
     write_file($stage .. "/bin/" .. $app, replace($template, "__APP__", $app))
@@ -137,7 +137,7 @@ end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
 -- Mix services: their scripts install at <prefix>/lib/<service>/.
-for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
+for $svc in ["sound", "clipd", "notifyd", "matrix", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
   $base = "services/" .. $svc .. "/scripts/"
   for $f in tracked($base) place($stage, $f, "lib/" .. $svc .. "/" .. substr($f, len($base))) end
 end

@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the same integration under app_mix's eight-worker host runtime.
+$bins = require("../../tests/lib/binaries.mix")
+$test = realpath(dirname(script_path()) .. "/../../share/scenes/chat/tests/chat_test.mix")
+$out = run_argv([$bins.binary("mix"), $test], {timeout: 5, env: {
+  MIX_TEST_MIX_EXE: $bins.binary("mix"), MIX_TEST_NODED_EXE: $bins.binary("noded")}})
+print($out.stdout)
+if not $out.ok then raise("CHAT_TEST", $out.stderr) end

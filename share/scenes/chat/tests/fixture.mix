@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Only the scene loader/host boundary is fake. Matrix is the real citizen.
+$model = {}
+$models = 0
+$installed = false
+$enabled = false
+$launches = []
+on shell.scene.describe
+  reply(0, json_encode([{path: "flow", enum: ["horizontal"]}, {path: "hidden", type: "bool"}]))
+end
+on scenes.ready
+  reply(0, "{}")
+end
+on scenes.confirm
+end
+on scenes.model
+  $model = $event.args.value
+  $models = $models + 1
+  reply(0, "{}")
+end
+on fixture.state
+  reply(0, json_encode({model: $model, publications: $models, launches: $launches}))
+end
+on fixture.launch.reset
+  $installed = $event.args.installed
+  $enabled = $event.args.enabled
+  $launches = []
+  reply(0, "{}")
+end
+on scenes.list
+  reply(0, json_encode({scenes: $installed ? [{name: "chat", installed: true, enabled: $enabled}] : []}))
+end
+on scenes.install
+  push($launches, {verb: "install", args: $event.args})
+  $installed = true
+  $enabled = $event.args.enable
+  reply(0, "{}")
+end
+on scenes.enable
+  push($launches, {verb: "enable", args: $event.args})
+  $enabled = true
+  reply(0, "{}")
+end
+on scenes.open
+  push($launches, {verb: "open", args: $event.args})
+  reply(0, "{}")
+end
+on fixture.timeline
+  send matrix matrix.timeline body={room: "!room:example.org"} timeout=0.5
+  reply($rc, type($result) == "string" ? $result : json_encode($result))
+end

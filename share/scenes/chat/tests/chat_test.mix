@@ -1,0 +1,177 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Private Bus, real matrix + Chat, scripted transport. No desktop or server.
+$bins = require("../../../../tests/lib/binaries.mix")
+$pb = require("../../../../tests/lib/private_bus.mix")
+$here = dirname(realpath(script_path()))
+$root = realpath($here .. "/../../../..")
+$tmp = env("TMPDIR", "/tmp") .. "/chat-test-" .. uuid()
+$started = monotonic()
+$checks = 0
+$pids = []
+$bus = nil
+$previous_account = env("MIX_BROKER_ACCOUNT")
+export MIX_BROKER_ACCOUNT=trim(run_argv_must(["id", "-un"]))
+fn check($name, $ok)
+  global $checks
+  if not $ok then raise("CHAT_TEST", $name) end
+  $checks = $checks + 1
+  print("PASS " .. $name)
+end
+fn call($service, $command, $body = {})
+  send $service $command body=$body timeout=0.5
+  $value = $result
+  if type($value) == "string" then
+    try
+      $value = json_parse($value)
+    catch $ignored
+    end
+  end
+  return {rc: $rc, value: $value}
+end
+fn await_service($service, $command)
+  for $i = 1 to 100
+    if call($service, $command).rc == 0 then return true end
+    sleep(0.005)
+  end
+  return false
+end
+fn chat_model()
+  return call("scene-chat", "chat.state").value
+end
+fn requests()
+  if not is_file($tmp .. "/requests") then return [] end
+  return map(filter(lines(read_file($tmp .. "/requests")), fn($v) = $v != ""), fn($v) = json_parse($v))
+end
+fn publish_message($message)
+  $joined = {}
+  $joined[$message.room] = {timeline: {events: [{
+    type: "m.room.message", event_id: $message.event_id, sender: "@person:example.org", origin_server_ts: $message.ts, content: {body: $message.text}
+  }]}}
+  return call("matrix", "fixture.batch", {next_batch: "live", rooms: {join: $joined}})
+end
+fn await_rows($count)
+  for $i = 1 to 100
+    if len(chat_model().rows) == $count then return true end
+    sleep(0.005)
+  end
+  return false
+end
+mkdir($tmp .. "/config/mix", {parents: true})
+try
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "chat-test"})
+  $env = merge($pb.client_env_unix($bus), {MIX_BROKER_ACCOUNT: env("MIX_BROKER_ACCOUNT"),
+    XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state", SCENES_LIB: $root .. "/share/scenes/lib",
+    SCENE_NAME: "chat", SCENE_GENERATION: "1", SCENE_HOST: "chat-fixture", SCENES_SERVICE: "chat-fixture"})
+  push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-fixture"],
+    {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/fixture.log"}, stderr: "stdout"}))
+  check("scene boundary registered", await_service("chat-fixture", "fixture.state"))
+  for $case in [{installed: false, enabled: false, verbs: ["install", "open"]},
+    {installed: true, enabled: false, verbs: ["enable", "open"]},
+    {installed: true, enabled: true, verbs: ["open"]}]
+    $_ = call("chat-fixture", "fixture.launch.reset", $case)
+    $launched = run_argv([$bins.binary("mix"), $root .. "/apps/chat/chat.mix"], {timeout: 2, env: $env})
+    $launches = call("chat-fixture", "fixture.state").value.launches
+    check("launcher preserves existing scene: " .. json_encode($case), $launched.ok and deep_eq(map($launches, fn($v) = $v.verb), $case.verbs))
+    check("launcher opens Chat by name", $launches[len($launches) - 1].args.name == "chat")
+  end
+  push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/../behaviour.mix", "--name", "scene-chat"],
+    {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/chat.log"}, stderr: "stdout"}))
+  check("real Chat behaviour registered", await_service("scene-chat", "chat.state"))
+  check("absent citizen is one empty state", call("scene-chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and not chat_model().configured)
+  write_file($tmp .. "/token", "fixture-token-never-log-this")
+  chmod($tmp .. "/token", 0o600)
+  write_file($tmp .. "/config/mix/matrix.conf.mix", data_encode({homeserver: "https://matrix.example.org", user_id: "@agent:example.org", token_file: $tmp .. "/token", rooms: {}}))
+  $matrix = $root .. "/services/matrix"
+  write_file($tmp .. "/transport.mix", read_file($matrix .. "/tests/fixtures/homeserver.mix"))
+  $entry = read_file($matrix .. "/scripts/matrix.mix")
+  for $lib in ["client", "config", "actions"]
+    $entry = replace($entry, "lib/" .. $lib .. ".mix", $matrix .. "/scripts/lib/" .. $lib .. ".mix")
+  end
+  $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
+  -- Test-only event injection goes through the real citizen's batch reducer
+  -- and publisher. There is no hook in the shipped entrypoint.
+  $entry = $entry .. '
+on fixture.batch
+  $S = $client.batch($S, $event.args, $C.user_id, fn($command, $value) = announce($command, $value))
+  reply(0, "{}")
+end
+on fixture.logged
+  $verified = $event.args.value
+  reply(0, "{}")
+end
+on fixture.message
+  announce("matrix.message", $event.args)
+  reply(0, "{}")
+end
+'
+  write_file($tmp .. "/matrix.mix", $entry)
+  push($pids, spawn([$bins.binary("mix"), "--serve", $tmp .. "/matrix.mix", "--name", "matrix"],
+    {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/matrix.log"}, stderr: "stdout"}))
+  check("real matrix citizen registered", await_service("matrix", "matrix.status"))
+  $synced = false
+  for $i = 1 to 100
+    if len(call("matrix", "matrix.rooms").value.rooms) == 3 then $synced = true; break end
+    sleep(0.005)
+  end
+  check("scripted initial sync complete", $synced)
+  -- A served TCP caller must remain mesh even on loopback. The same fixture
+  -- on Unix forwards successfully through the real Chat behaviour below.
+  push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-tcp"],
+    {env: $pb.client_env($bus), die_with_parent: true, stdout: {file: $tmp .. "/tcp.log"}, stderr: "stdout"}))
+  check("TCP caller registered", await_service("chat-tcp", "fixture.state"))
+  $refused = call("chat-tcp", "fixture.timeline")
+  check("TCP timeline caller is refused", $refused.rc == 10 and $refused.value.error_code == "FORBIDDEN")
+  check("room refresh succeeds", call("scene-chat", "chat.refresh").rc == 0)
+  $m = chat_model()
+  check("room model has invitations first, unread and encrypted marker", len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
+  $picked = call("scene-chat", "chat.pick", {item: {id: "!room:example.org"}})
+  check("Unix-connected Chat loads local-only timeline", $picked.rc == 0)
+  $m = chat_model()
+  check("timeline model is oldest first with own role", len($m.rows) == 2 and $m.rows[0].id == "$older-own" and $m.rows[0].background == "panel.selected" and $m.rows[1].background == "panel.raised" and $m.topic == "Community topic")
+  check("selection sends newest read receipt", any(requests(), fn($v) = contains($v.path, "/receipt/m.read/" .. url_encode("$historic"))))
+  check("load earlier uses cursor and prepends", call("scene-chat", "chat.earlier").rc == 0 and chat_model().rows[0].id == "$earliest" and not chat_model().earlier)
+  $timeline_count = len(filter(requests(), fn($v) = contains($v.path, "/messages?")))
+  $_ = publish_message({room: "!room:example.org", event_id: "$live", ts: 1100, text: "live append"})
+  check("matrix.message appends to open timeline", await_rows(4) and chat_model().rows[3].cells[2] == "live append")
+  -- Force an at-least-once replay past the citizen's in-process suppression.
+  $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$live", sender: "@person:example.org", ts: 1100, text: "live append"})
+  sleep(0.01)
+  check("event IDs deduplicate without a timeline re-fetch", len(chat_model().rows) == 4 and len(filter(requests(), fn($v) = contains($v.path, "/messages?"))) == $timeline_count)
+  $scene = read_file($here .. "/../scene.mix")
+  check("composer on_submit uses send handler", contains($scene, '"on_submit":"chat.send"'))
+  check("send via on_submit succeeds and clears draft", call("scene-chat", "chat.send", {value: "from composer"}).rc == 0 and chat_model().draft == "" and chat_model().rows[4].cells[2] == "from composer")
+  check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
+  $_ = publish_message({room: "!encrypted:example.org", event_id: "$other", ts: 1200, text: "not displayed"})
+  $bumped = false
+  for $i = 1 to 100
+    if any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1") then $bumped = true; break end
+    sleep(0.005)
+  end
+  check("another room bumps unread", $bumped)
+  $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$other", sender: "@person:example.org", ts: 1200, text: "not displayed"})
+  sleep(0.01)
+  $after_replay = chat_model()
+  check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
+  check("encrypted room shows Element note and disables composer", call("scene-chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
+  $_ = call("matrix", "fixture.batch", {next_batch: "new-invite", rooms: {invite: {"!new:example.org": {invite_state: {events: [{type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}]}}}}})
+  $invited = false
+  for $i = 1 to 100
+    if len(chat_model().rooms) == 4 then $invited = true; break end
+    sleep(0.005)
+  end
+  check("matrix.invite refreshes room list", $invited)
+  check("invitation row explicitly joins", call("scene-chat", "chat.pick", {item: {id: "!invite:example.org"}}).rc == 0 and any(requests(), fn($v) = starts_with($v.path, "/join/")))
+  check("new DM submits user and selects created room", call("scene-chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
+  $_ = call("matrix", "fixture.logged", {value: false})
+  check("not logged in is the same empty state", call("scene-chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
+  check("loader received live model publications", call("chat-fixture", "fixture.state").value.publications > 5)
+  check("standalone Chat test below five seconds", monotonic() - $started < 5)
+finally
+  for $p in $pids
+    if process_alive($p) then $_ = kill($p, 9) end
+  end
+  if $bus != nil then $pb.stop($bus) end
+  export MIX_BROKER_ACCOUNT=$previous_account
+end
+print(to_string($checks) .. " Chat checks passed in " .. to_string(monotonic() - $started) .. "s")
+remove_dir($tmp)

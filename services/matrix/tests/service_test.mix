@@ -1,0 +1,212 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus citizen, transcript HTTP boundary, no real homeserver or desktop.
+$bins = require("../../../tests/lib/binaries.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
+$client = require("../scripts/lib/client.mix")
+$actions = require("../scripts/lib/actions.mix")
+$config = require("../scripts/lib/config.mix")
+$here = dirname(realpath(script_path()))
+$tmp = env("TMPDIR", "/tmp") .. "/matrix-test-" .. uuid()
+$started = monotonic()
+$pids = []
+$bus = nil
+$checks = 0
+$notice_count = 0
+$previous_account = env("MIX_BROKER_ACCOUNT")
+-- The private broker runs as this test's UID. Name that account explicitly
+-- so the driver's calls use the verified Unix lane, like a node operator.
+export MIX_BROKER_ACCOUNT=trim(run_argv_must(["id", "-un"]))
+
+fn check($name, $ok)
+  global $checks
+  if not $ok then raise("TEST", $name) end
+  $checks = $checks + 1
+  print("PASS " .. $name)
+end
+fn notice($command, $body)
+  global $notice_count
+  $notice_count = $notice_count + 1
+end
+fn call($command, $body = {})
+  send matrix $command body=$body timeout=0.5
+  $v = $result
+  if type($v) == "string" then
+    try
+      $v = json_parse($v)
+    catch $message
+    end
+  end
+  return {rc: $rc, v: $v}
+end
+fn await_call($service, $command)
+  for $i = 1 to 100
+    send $service $command timeout=0.2
+    if $rc == 0 then return true end
+    sleep(0.01)
+  end
+  return false
+end
+fn rows($file)
+  if not is_file($file) then return [] end
+  return map(filter(split(read_file($file), "\n"), fn($l) = $l != ""), fn($l) = json_parse($l))
+end
+fn requests()
+  return rows($tmp .. "/requests")
+end
+fn start_citizen($env)
+  return spawn([$bins.binary("mix"), "--serve", $tmp .. "/matrix.mix", "--name", "matrix"],
+    {die_with_parent: true, env: $env, stdout: {file: $tmp .. "/matrix.log", append: true}, stderr: "stdout"})
+end
+
+mkdir($tmp .. "/config/mix", {parents: true})
+mkdir($tmp .. "/state", {parents: true})
+try
+  for $verb in ["timeline", "read"]
+    for $headers in [{}, {broker_origin: "mesh"}, {broker_origin: "localish", from: "matrix"}]
+      $refused = false
+      try
+        $actions.check_origin($verb, $headers)
+      catch $message, $error
+        $refused = $error.code == "FORBIDDEN"
+      end
+      check($verb .. " refuses non-local stamped origin " .. json_encode($headers), $refused)
+    end
+    $actions.check_origin($verb, {broker_origin: "local"})
+    check($verb .. " admits local operator", true)
+  end
+  $inv = {next_batch: "invited", rooms: {invite: {"!again:example.org": {invite_state: {events: [
+    {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}
+  ]}}}}}
+  $s = $client.batch($client.initial(), $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("repeated stripped invite state is suppressed", $notice_count == 1)
+  $s = $client.batch($s, {next_batch: "left", rooms: {leave: {"!again:example.org": {}}}}, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  $s = $client.batch($s, $inv, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("new invitation after leaving is published again", $notice_count == 2)
+  $s.pending_direct = {"@person:example.org": ["!pending:example.org"]}
+  $s = $client.batch($s, {next_batch: "old-account-data", account_data: {events: [{type: "m.direct", content: {}}]}}, "@agent:example.org", fn($c, $b) = notice($c, $b))
+  check("older account data preserves an unconfirmed DM", $s.direct["@person:example.org"][0] == "!pending:example.org")
+  write_file($tmp .. "/token", "fixture-token-never-log-this\n")
+  chmod($tmp .. "/token", 0o600)
+  $raw = {homeserver: "https://matrix.example.org", user_id: "@agent:example.org", token_file: $tmp .. "/token", rooms: {community: "!room:example.org"}}
+  write_file($tmp .. "/config/mix/matrix.conf.mix", data_encode($raw))
+  check("strict config and protected token", $config.token($config.checked($raw)) == "fixture-token-never-log-this")
+  chmod($tmp .. "/token", 0o644)
+  $refused = false
+  try
+    $config.token($raw)
+  catch $message
+    $refused = true
+  end
+  check("token mode 0644 refused", $refused)
+  chmod($tmp .. "/token", 0o600)
+  write_file($tmp .. "/transport.mix", read_file($here .. "/fixtures/homeserver.mix"))
+  $entry = read_file($here .. "/../scripts/matrix.mix")
+  for $lib in ["client", "config", "actions"]
+    $entry = replace($entry, "lib/" .. $lib .. ".mix", realpath($here .. "/../scripts/lib/" .. $lib .. ".mix"))
+  end
+  $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
+  write_file($tmp .. "/matrix.mix", $entry)
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "matrix-test", log: true})
+  $env = merge($pb.client_env($bus), {MIX_BROKER_ACCOUNT: env("MIX_BROKER_ACCOUNT"), XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state"})
+  push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixtures/listener.mix", "--name", "listener"],
+    {die_with_parent: true, env: $env, stdout: {file: $tmp .. "/listener.log"}, stderr: "stdout"}))
+  check("listener subscribed", await_call("listener", "listener.ready"))
+  push($pids, start_citizen($env))
+  check("citizen registered", await_call("matrix", "matrix.status"))
+  $ready = false
+  for $i = 1 to 100
+    if is_file($tmp .. "/state/mix/matrix/state.json") and $client.restore($tmp .. "/state/mix/matrix/state.json").since == "batch-2" and len(rows($tmp .. "/state/events")) == 3 then $ready = true; break end
+    sleep(0.01)
+  end
+  check("sync batches published then checkpointed", $ready)
+  $events = rows($tmp .. "/state/events")
+  $message_event = filter($events, fn($e) = $e.body.event_id == '$message')[0]
+  $encrypted_event = filter($events, fn($e) = $e.body.encrypted == true)[0]
+  check("message published with room name", $message_event.command == "matrix.message" and $message_event.body.text == "hello" and $message_event.body.room_name == "Community")
+  check("own echo suppressed", len(filter($events, fn($e) = $e.body.event_id == "$echo")) == 0)
+  check("encrypted events have no body", $encrypted_event.body.encrypted == true and not has_key($encrypted_event.body, "text"))
+  check("invite published without auto-joining", $events[2].command == "matrix.invite" and len(filter(requests(), fn($r) = starts_with($r.path, "/join/"))) == 0)
+  check("status answers during long poll", call("matrix.status").v.sync_state == "syncing")
+  check("encrypted room disclosed", len(filter(call("matrix.rooms").v.rooms, fn($r) = $r.encrypted == true)) == 1)
+  $sent = call("matrix.send", {room: "community", text: "thread reply", thread: "$root", reply_to: "$parent"})
+  check("thread/reply send succeeds after 429", $sent.rc == 0 and $sent.v.event_id == '$sent')
+  check("send reply is projected to {event_id}", deep_eq(keys($sent.v), ["event_id"]))
+  $sends = filter(requests(), fn($r) = contains($r.path, "/send/m.room.message/"))
+  $rel = $sends[0].body["m.relates_to"]
+  check("thread and reply relations encoded", $rel.rel_type == "m.thread" and $rel.event_id == "$root" and $rel["m.in_reply_to"].event_id == "$parent" and not $rel.is_falling_back)
+  check("429 retains transaction ID and request body", len($sends) == 2 and deep_eq(delete($sends[0], "at"), delete($sends[1], "at")))
+  check("429 delays the send retry", $sends[1].at - $sends[0].at >= 0.018)
+  $syncs = filter(requests(), fn($r) = starts_with($r.path, "/sync?"))
+  check("429 delays the sync retry", $syncs[1].at - $syncs[0].at >= 0.018)
+  $dm = call("matrix.dm", {user: "@person:example.org", text: "DM hello"})
+  check("DM creates a room", $dm.rc == 0 and $dm.v.room == "!direct:example.org")
+  check("DM reuses m.direct", call("matrix.execute", {id: "dm", params: {user: "@person:example.org"}}).v.room == $dm.v.room)
+  $creates = filter(requests(), fn($r) = $r.path == "/createRoom")
+  check("one direct createRoom with invite", len($creates) == 1 and $creates[0].body.is_direct and deep_eq($creates[0].body.invite, ["@person:example.org"]))
+  $puts = filter(requests(), fn($r) = contains($r.path, "/account_data/m.direct"))
+  check("m.direct account data written", len($puts) == 2 and $puts[0].body["@person:example.org"][0] == $dm.v.room)
+  $h = call("matrix.history", {room: "community", limit: 100})
+  check("history envelope has metadata only", $h.rc == 0 and $h.v.rows[0].class == "operator" and $h.v.rows[0].source == "matrix" and $h.v.rows[0].ref.event == "$historic" and not contains(json_encode($h.v), "history body"))
+  check("history limit capped", call("matrix.history", {room: "community", limit: 101}).rc != 0)
+  $room = filter(call("matrix.rooms").v.rooms, fn($r) = $r.room == "!room:example.org")[0]
+  check("rooms use sync unread, timestamp and topic", $room.unread == 3 and $room.last_ts == 1001 and $room.topic == "Community topic")
+  $timeline = call("matrix.timeline", {room: "community"})
+  check("timeline has message bodies oldest first and own flag", $timeline.rc == 0 and len($timeline.v.rows) == 2 and $timeline.v.rows[0].event_id == '$older-own' and $timeline.v.rows[0].own and not $timeline.v.rows[1].own and $timeline.v.rows[1].text == "history body must not appear")
+  check("timeline projects promised fields and relations", deep_eq(sort(keys($timeline.v)), ["before", "rows"]) and deep_eq(sort(keys($timeline.v.rows[1])), ["event_id", "own", "reply_to", "sender", "text", "thread", "ts"]) and $timeline.v.rows[1].thread == "$root" and $timeline.v.rows[1].reply_to == "$parent")
+  check("timeline default limit is 30", any(requests(), fn($r) = ends_with($r.path, "/messages?dir=b&limit=30")))
+  $older = call("matrix.execute", {id: "timeline", params: {room: "community", limit: 100, before: "older"}})
+  check("timeline execute paginates with from cursor", $older.rc == 0 and $older.v.rows[0].event_id == "$earliest" and $older.v.before == nil)
+  check("timeline limit capped and integer checked", call("matrix.timeline", {room: "community", limit: 101}).rc != 0 and call("matrix.timeline", {room: "community", limit: 0}).rc != 0 and call("matrix.timeline", {room: "community", limit: 1.5}).rc != 0)
+  $count_before = len(requests())
+  check("encrypted timeline refuses bodies without HTTP", deep_eq(call("matrix.timeline", {room: "!encrypted:example.org"}).v, {encrypted: true, rows: []}) and len(requests()) == $count_before)
+  check("timeline requires a joined room", call("matrix.timeline", {room: "!invite:example.org"}).v.error_code == "NOT_JOINED")
+  $receipt = call("matrix.read", {room: "community", event: "$historic"})
+  check("read receipt success is projected to empty object", $receipt.rc == 0 and deep_eq($receipt.v, {}))
+  check("read uses POST m.read receipt", any(requests(), fn($r) = $r.method == "POST" and $r.path == "/rooms/" .. url_encode("!room:example.org") .. "/receipt/m.read/" .. url_encode("$historic") and deep_eq($r.body, {})))
+  check("read validates event and execute parity", call("matrix.read", {room: "community"}).rc != 0 and call("matrix.execute", {id: "read", params: {room: "community", event: "$historic"}}).rc == 0)
+  check("execute refuses unknown fields", call("matrix.execute", {id: "status", extra: true}).rc != 0)
+  check("execute query parity", deep_eq(call("matrix.execute", {id: "rooms"}).v, call("matrix.rooms").v))
+  check("all ten actions have schemas", len(call("matrix.actions").v.actions) == 10 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 10)
+  check("encrypted send refused", call("matrix.send", {room: "!encrypted:example.org", text: "never send"}).rc != 0)
+  check("reaction succeeds", call("matrix.react", {room: "community", event: '$message', key: "+1"}).rc == 0)
+  $joined = call("matrix.join", {room: "!invite:example.org"})
+  check("join explicitly accepts invite", $joined.rc == 0)
+  check("join reply is projected to {room}", deep_eq($joined.v, {room: "!invite:example.org"}))
+  $left = call("matrix.leave", {room: "!invite:example.org"})
+  check("leave succeeds with an empty reply", $left.rc == 0 and deep_eq($left.v, {}))
+  -- Abrupt restart while a long poll is outstanding. No shutdown save can
+  -- rescue the token: the event checkpoint itself must already be durable.
+  $old = $pids[len($pids) - 1]
+  check("interrupt long poll for restart", kill($old, 9))
+  for $i = 1 to 100
+    if not process_alive($old) then break end
+    sleep(0.01)
+  end
+  check("citizen stopped during its long poll", not process_alive($old))
+  push($pids, start_citizen($env))
+  check("citizen restarts", await_call("matrix", "matrix.status"))
+  $resumed = false
+  for $i = 1 to 100
+    if len(filter(requests(), fn($r) = contains($r.path, "since=batch-2"))) >= 2 then $resumed = true; break end
+    sleep(0.01)
+  end
+  check("since token survives restart", $resumed)
+  check("DM map survives restart", call("matrix.dm", {user: "@person:example.org"}).v.room == $dm.v.room and len(filter(requests(), fn($r) = $r.path == "/createRoom")) == 1)
+  check("shutdown checkpoints state", call("matrix.stop").rc == 0 and $client.restore($tmp .. "/state/mix/matrix/state.json").since == "batch-2")
+  $logtext = read_file($tmp .. "/matrix.log") .. read_file($tmp .. "/listener.log") .. read_file($tmp .. "/requests") .. read_file($tmp .. "/state/mix/matrix/state.json")
+  for $f in glob($tmp .. "/bus/history/**/*")
+    if is_file($f) then $logtext = $logtext .. read_file($f) end
+  end
+  check("token absent from output, logs, requests and state", not contains($logtext, "fixture-token-never-log-this"))
+  check("standalone service test below five seconds", monotonic() - $started < 5)
+finally
+  for $p in $pids
+    if process_alive($p) then $killed = kill($p, 9) end
+  end
+  if $bus != nil then $pb.stop($bus) end
+  export MIX_BROKER_ACCOUNT=$previous_account
+  -- Retain failed transcripts for diagnosis, containing synthetic data only.
+end
+print(to_string($checks) .. " matrix checks passed in " .. to_string(monotonic() - $started) .. "s")
+remove_dir($tmp)

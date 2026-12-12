@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Exact occurrence/value exemptions only; never a whole file.
 {allow:[
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"left\"],\"min_width\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":380},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"left\"],\"max_width\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":380},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"rooms\"],\"row_height\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/apps","value":52},
+{"id":"[\"share/scenes/chat/scene.mix\",\"scene\",[\"timeline\"],\"row_height\",\"length\",0]","reason":"Chat v1: numeric-only port until the scene design-length resolver (#631); value copied from share/scenes/notes","value":76},
 {"id":"[\"share/scenes/apps/scene.mix\",\"scene\",[\"app_badge\"],\"size\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":11},
 {"id":"[\"share/scenes/apps/scene.mix\",\"scene\",[\"app_col\"],\"gap\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":1},
 {"id":"[\"share/scenes/apps/scene.mix\",\"scene\",[\"app_icon\"],\"h\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
