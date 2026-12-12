@@ -86,7 +86,7 @@ fn queue_colour_tint($s,$key,$value=nil)
   $s.colours=$colours.queue_tint($s.colours,$key,$value)
   -- A fixed window coalesces a continuous drag, rather than postponing all
   -- writes until the pointer stops. Only one write is ever in flight.
-  if $s.colours.tint.owner==nil and ($empty or $key=="reset") then viu_timer("colours-tint",if $key=="reset" then 0 else 100 end,{}) end
+  if $s.colours.tint.owner==nil and len(keys($s.colours.tint.queue))>0 and ($empty or $key=="reset") then viu_timer("colours-tint",if $key=="reset" then 0 else 100 end,{}) end
   return $s
 end
 fn write_colour_tint($s)

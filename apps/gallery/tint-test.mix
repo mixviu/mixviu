@@ -5,8 +5,10 @@ fn check($ok,$message)
  if not $ok then raise("TINT_TEST",$message) end
 end
 $s=$c.initial()
+check(deep_eq($c.queue_tint($s,"ink_tint",0),$s),"unchanged confirmed values never queue a write")
 for $i=1 to 100 $s=$c.queue_tint($s,"ink_tint",$i/100) end
 $s=$c.queue_tint($s,"border_tint",0.7)
+check(deep_eq($c.queue_tint($s,"ink_tint",1),$s),"repeated drag values add no work")
 check(deep_eq($c.controls($s),{ink_tint:1,border_tint:0.7}),"drag coalesces to the latest intent per control")
 $s=$c.take_write($s);$owner=$s.tint.owner
 $binding={instance:"fixture",profile:"default"}

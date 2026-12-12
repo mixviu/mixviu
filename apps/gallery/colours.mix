@@ -78,6 +78,8 @@ fn queue_tint($s,$key,$value)
     $s.tint.queue={ink_tint:nil,border_tint:nil};$s.tint.intent={ink_tint:0,border_tint:0}
   else
     if not contains(["ink_tint","border_tint"],$key) or type($value)!="number" or $value<0 or $value>1 then raise("TINT_VALUE","Tint must be a number in 0..1") end
+    $current=controls($s)
+    if $current[$key]==$value then return $s end
     $s.tint.queue[$key]=$value;$s.tint.intent[$key]=$value
   end
   $s.tint.status="Applying tint…"
