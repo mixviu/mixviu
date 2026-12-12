@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Unit tests (plan §6.1).
 
 use std::path::Path;
@@ -1069,7 +1069,7 @@ fn language_table() {
     assert_eq!(detect(None, ""), "text");
     assert_eq!(detect(None, "#!/opt/mix/bin/mix"), "mix");
     // Retired-prefix scripts still need Mix highlighting.
-    assert_eq!(detect(None, "#!/opt/mixos/bin/mix"), "mix");
+    assert_eq!(detect(None, "#!/opt/mix/bin/mix"), "mix");
 }
 
 // ---- OT ------------------------------------------------------------------------

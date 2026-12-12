@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Shared broker discovery for native ABP clients. Explicit socket, node
 //! config and environment runtime precede TCP ping discovery. A run root from

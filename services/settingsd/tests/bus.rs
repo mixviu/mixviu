@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Contract 1.0.0 on real brokers (key space v2 §5.1, §5.4): change-only
 //! per-prefix topics on one broker, then an authority and a mirror on a
 //! private broker pair. Gated like the other broker tests: run with

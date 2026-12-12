@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! SPEC 18 WS4 — runtime-provided Ch07 L0+ conformance for
 //! `mix --serve` citizens.
 //!
@@ -18,7 +18,7 @@
 //! `health` / `props_level`) reuses the exact `props` model and
 //! `props::bus::dispatch_props` encoder the indexd reference L1
 //! daemon uses, so a Mix citizen's props surface is byte-consistent
-//! with every other mixos daemon. Finding #3 in the WS plan ("no
+//! with every other mix daemon. Finding #3 in the WS plan ("no
 //! reusable Ch07-L0 helper") holds only for L0: `props` is the
 //! L1 helper; `HELP`/`INFO`/`QUIT` have no shared helper and are
 //! provided here.
@@ -342,7 +342,7 @@ impl MixServeRuntime {
     }
 
     /// Reconstruct the `props.*` args JSON the way the indexd reference
-    /// does (`mixos-indexd::props::parse_args(header).or_else(body)`):
+    /// does (`mix-indexd::props::parse_args(header).or_else(body)`):
     /// ANY successfully-parsed `args` header JSON wins — not only
     /// objects — and the request body is consulted only when the header
     /// is absent or unparseable. Gating the header on `is_object()`

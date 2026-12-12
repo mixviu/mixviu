@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Isolated agent execution, derived from the frozen MCP worker. This private
 //! entry point speaks no MCP and skips ordinary shell hooks. The caller owns
 //! the process group; Bus identity and transport policy stay with agent_client.

@@ -26,11 +26,7 @@ async fn control<T: Send + 'static>(
 }
 
 fn text_header(headers: &HeaderMap, name: &str, required: bool) -> Result<Option<String>> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next();
-    if values.next().is_some() {
-        return Err(StoreError::BadRequest(format!("duplicate {name}")));
-    }
+    let value = compat_header(headers, name)?;
     match value {
         Some(value) => {
             let value = value
@@ -54,21 +50,21 @@ fn integer(s: &str) -> Option<u64> {
 }
 
 fn create_options(headers: &HeaderMap) -> Result<UploadCreate> {
-    let owner = text_header(headers, "x-mixos-owner", true)?.unwrap();
-    let size = text_header(headers, "x-mixos-size", true)?
+    let owner = text_header(headers, "x-mix-owner", true)?.unwrap();
+    let size = text_header(headers, "x-mix-size", true)?
         .and_then(|s| integer(&s))
-        .ok_or_else(|| StoreError::BadRequest("invalid X-Mixos-Size".into()))?;
-    let expected_hash = text_header(headers, "x-mixos-expect", false)?
+        .ok_or_else(|| StoreError::BadRequest("invalid X-Mix-Size".into()))?;
+    let expected_hash = text_header(headers, "x-mix-expect", false)?
         .map(|s| {
             if !s.is_ascii() {
-                return Err(StoreError::BadRequest("invalid X-Mixos-Expect".into()));
+                return Err(StoreError::BadRequest("invalid X-Mix-Expect".into()));
             }
             crate::core::reference::parse_blob_id(&s)
-                .ok_or_else(|| StoreError::BadRequest("invalid X-Mixos-Expect".into()))
+                .ok_or_else(|| StoreError::BadRequest("invalid X-Mix-Expect".into()))
         })
         .transpose()?;
-    let name = string_header(headers, "x-mixos-name")?;
-    let mime = string_header(headers, "x-mixos-mime")?.unwrap_or_else(|| {
+    let name = string_header(headers, "x-mix-name")?;
+    let mime = string_header(headers, "x-mix-mime")?.unwrap_or_else(|| {
         name.as_deref()
             .map(mime::sniff)
             .unwrap_or("application/octet-stream")
@@ -80,33 +76,37 @@ fn create_options(headers: &HeaderMap) -> Result<UploadCreate> {
         expected_hash,
         name,
         mime,
-        key: text_header(headers, "x-mixos-upload-key", false)?,
+        key: text_header(headers, "x-mix-upload-key", false)?,
     })
 }
 
 fn metadata_headers(mut response: Response, s: &UploadSession) -> Response {
     let mut headers = vec![
-        ("x-mixos-offset", s.offset.to_string()),
-        ("x-mixos-size", s.size.to_string()),
-        ("x-mixos-expires", s.expires_at.to_string()),
-        ("x-mixos-state", s.state.clone()),
-        ("x-mixos-owner", s.owner.clone()),
-        ("x-mixos-mime", s.mime.clone()),
+        ("x-mix-offset", s.offset.to_string()),
+        ("x-mix-size", s.size.to_string()),
+        ("x-mix-expires", s.expires_at.to_string()),
+        ("x-mix-state", s.state.clone()),
+        ("x-mix-owner", s.owner.clone()),
+        ("x-mix-mime", s.mime.clone()),
     ];
     if let Some(hash) = &s.expected_hash {
-        headers.push(("x-mixos-expect", format!("b3:{hash}")));
+        headers.push(("x-mix-expect", format!("b3:{hash}")));
     }
     if let Some(hash) = &s.actual_hash {
-        headers.push(("x-mixos-blob", format!("b3:{hash}")));
+        headers.push(("x-mix-blob", format!("b3:{hash}")));
     }
     if let Some(key) = &s.key {
-        headers.push(("x-mixos-upload-key", key.clone()));
+        headers.push(("x-mix-upload-key", key.clone()));
     }
     if let Some(name) = &s.name {
-        headers.push(("x-mixos-name", encoded_name(name)));
+        headers.push(("x-mix-name", encoded_name(name)));
     }
     for (name, value) in headers {
         if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            let legacy =
+                axum::http::HeaderName::from_bytes(name.replace("x-mix-", "x-mixos-").as_bytes())
+                    .expect("fixed header name");
+            response.headers_mut().insert(legacy, value.clone());
             response.headers_mut().insert(name, value);
         }
     }
@@ -149,6 +149,10 @@ fn error(error: StoreError) -> Response {
         response = json_response(
             code,
             serde_json::json!({"error": error.to_string(), "offset": offset}),
+        );
+        response.headers_mut().insert(
+            "x-mix-offset",
+            offset.to_string().parse().expect("integer header"),
         );
         response.headers_mut().insert(
             "x-mixos-offset",
@@ -353,20 +357,20 @@ mod tests {
     #[test]
     fn names_decode_rfc3986_and_reject_controls_and_bad_utf8() {
         let mut h = HeaderMap::new();
-        h.insert("x-mixos-name", "caf%C3%A9+%20100%25.txt".parse().unwrap());
+        h.insert("x-mix-name", "caf%C3%A9+%20100%25.txt".parse().unwrap());
         assert_eq!(
-            string_header(&h, "x-mixos-name").unwrap().as_deref(),
+            string_header(&h, "x-mix-name").unwrap().as_deref(),
             Some("café+ 100%.txt")
         );
         for value in ["%", "%GG", "%FF", "%00", "%0A", "%7F", "%C2%85"] {
-            h.insert("x-mixos-name", value.parse().unwrap());
-            assert!(string_header(&h, "x-mixos-name").is_err(), "{value}");
+            h.insert("x-mix-name", value.parse().unwrap());
+            assert!(string_header(&h, "x-mix-name").is_err(), "{value}");
         }
         h.insert(
-            "x-mixos-mime",
+            "x-mix-mime",
             axum::http::HeaderValue::from_bytes("text/café".as_bytes()).unwrap(),
         );
-        assert!(string_header(&h, "x-mixos-mime").is_err());
+        assert!(string_header(&h, "x-mix-mime").is_err());
     }
 
     #[tokio::test]
@@ -377,7 +381,7 @@ mod tests {
         let encoded = encoded_name(name);
         let response = client
             .post(format!("http://{addr}/blob"))
-            .header("X-Mixos-Name", &encoded)
+            .header("X-Mix-Name", &encoded)
             .body("v1")
             .send()
             .await
@@ -390,9 +394,9 @@ mod tests {
         let base = format!("http://{addr}/blob/uploads");
         let response = client
             .post(&base)
-            .header("X-Mixos-Owner", "tester")
-            .header("X-Mixos-Size", "0")
-            .header("X-Mixos-Name", &encoded)
+            .header("X-Mix-Owner", "tester")
+            .header("X-Mix-Size", "0")
+            .header("X-Mix-Name", &encoded)
             .send()
             .await
             .unwrap();
@@ -401,7 +405,7 @@ mod tests {
         assert_eq!(session["name"], name);
         let id = session["upload"].as_str().unwrap();
         let head = client.head(format!("{base}/{id}")).send().await.unwrap();
-        assert_eq!(head.headers()["x-mixos-name"], encoded);
+        assert_eq!(head.headers()["x-mix-name"], encoded);
         let committed = client
             .post(format!("{base}/{id}/commit"))
             .send()
@@ -416,9 +420,9 @@ mod tests {
         for route in [format!("http://{addr}/blob"), base] {
             let response = client
                 .post(route)
-                .header("X-Mixos-Owner", "tester")
-                .header("X-Mixos-Size", "0")
-                .header("X-Mixos-Name", "%0A")
+                .header("X-Mix-Owner", "tester")
+                .header("X-Mix-Size", "0")
+                .header("X-Mix-Name", "%0A")
                 .body("")
                 .send()
                 .await
@@ -465,9 +469,9 @@ mod tests {
         let url = format!("{base}/{}", s["upload"].as_str().unwrap());
         let again = client
             .post(&base)
-            .header("X-Mixos-Owner", "tester")
-            .header("X-Mixos-Size", "3")
-            .header("X-Mixos-Upload-Key", "one")
+            .header("X-Mix-Owner", "tester")
+            .header("X-Mix-Size", "3")
+            .header("X-Mix-Upload-Key", "one")
             .send()
             .await
             .unwrap();
@@ -482,8 +486,23 @@ mod tests {
             409
         );
         let head = client.head(&url).send().await.unwrap();
-        assert_eq!(head.headers()["x-mixos-offset"], "0");
-        assert_eq!(head.headers()["x-mixos-state"], "active");
+        for tag in [
+            "offset",
+            "size",
+            "expires",
+            "state",
+            "owner",
+            "mime",
+            "upload-key",
+        ] {
+            assert_eq!(
+                head.headers()[format!("x-mix-{tag}")],
+                head.headers()[format!("x-mixos-{tag}")],
+                "{tag}"
+            );
+        }
+        assert_eq!(head.headers()["x-mix-offset"], "0");
+        assert_eq!(head.headers()["x-mix-state"], "active");
         assert_eq!(head.headers()["cache-control"], "no-store");
         let patch = client
             .patch(&url)
@@ -493,6 +512,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(patch.status(), 200);
+        assert_eq!(patch.headers()["x-mix-offset"], "3");
         assert_eq!(patch.headers()["x-mixos-offset"], "3");
         let replay = client
             .patch(&url)
@@ -502,6 +522,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(replay.status(), 409);
+        assert_eq!(replay.headers()["x-mix-offset"], "3");
         assert_eq!(replay.headers()["x-mixos-offset"], "3");
         let first = client.post(format!("{url}/commit")).send().await.unwrap();
         assert_eq!(first.status(), 201);
@@ -545,7 +566,7 @@ mod tests {
         assert_eq!(
             client
                 .post(&base)
-                .header("X-Mixos-Size", "3")
+                .header("X-Mix-Size", "3")
                 .send()
                 .await
                 .unwrap()
@@ -555,8 +576,8 @@ mod tests {
         assert_eq!(
             client
                 .post(&base)
-                .header("X-Mixos-Owner", "tester")
-                .header("X-Mixos-Size", "4")
+                .header("X-Mix-Owner", "tester")
+                .header("X-Mix-Size", "4")
                 .send()
                 .await
                 .unwrap()
@@ -565,8 +586,8 @@ mod tests {
         );
         let s = client
             .post(&base)
-            .header("X-Mixos-Owner", "tester")
-            .header("X-Mixos-Size", "3")
+            .header("X-Mix-Owner", "tester")
+            .header("X-Mix-Size", "3")
             .send()
             .await
             .unwrap()
@@ -586,7 +607,7 @@ mod tests {
             400
         );
         assert_eq!(
-            client.head(&url).send().await.unwrap().headers()["x-mixos-offset"],
+            client.head(&url).send().await.unwrap().headers()["x-mix-offset"],
             "0"
         );
         assert_eq!(client.delete(&url).send().await.unwrap().status(), 204);
@@ -621,7 +642,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(refused.status(), 409);
-        assert_eq!(refused.headers()["x-mixos-offset"], "0");
+        assert_eq!(refused.headers()["x-mix-offset"], "0");
         assert_eq!(client.delete(&url).send().await.unwrap().status(), 409);
         assert_eq!(
             client
@@ -708,7 +729,7 @@ mod tests {
             422
         );
         assert_eq!(
-            client.head(&url).send().await.unwrap().headers()["x-mixos-state"],
+            client.head(&url).send().await.unwrap().headers()["x-mix-state"],
             "failed"
         );
         let (empty, _) = store
@@ -735,5 +756,77 @@ mod tests {
                 .status(),
             404
         );
+    }
+}
+
+#[cfg(test)]
+mod legacy_headers {
+    use super::*;
+    #[test]
+    fn old_blob_tags_are_still_read() {
+        for tag in [
+            "owner",
+            "size",
+            "offset",
+            "expect",
+            "upload-key",
+            "state",
+            "blob",
+            "expires",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            let name = format!("x-mix-{tag}");
+            assert_eq!(
+                text_header(&headers, &name, true).unwrap().as_deref(),
+                Some("123"),
+                "{tag}"
+            );
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            assert_eq!(
+                text_header(&headers, &name, true).unwrap().as_deref(),
+                Some("123")
+            );
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "456".parse().unwrap(),
+            );
+            assert!(
+                text_header(&headers, &name, true).is_err(),
+                "duplicate aliases: {tag}"
+            );
+            headers.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            headers.append(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                "123".parse().unwrap(),
+            );
+            assert!(
+                text_header(&headers, &name, true).is_err(),
+                "duplicate canonical field: {tag}"
+            );
+        }
+        for (tag, value) in [("name", "caf%C3%A9.txt"), ("mime", "text/plain")] {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::HeaderName::from_bytes(format!("x-mixos-{tag}").as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+            let expected = if tag == "name" { "café.txt" } else { value };
+            assert_eq!(
+                string_header(&headers, &format!("x-mix-{tag}"))
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
     }
 }

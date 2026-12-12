@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §9 tier-3: resolver / rcodes. **NODATA-vs-NXDOMAIN+SOA first** —
 //! the exact 2026-05-17 live-mesh failure class this daemon exists to
 //! fix — then positive answers, apex SOA/NS, glue, 0x20, PTR, header

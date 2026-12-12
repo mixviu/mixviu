@@ -136,7 +136,7 @@ fn install_icons()
   print(run_argv_must([$mix, $icons_install, "--root", $tmp .. "/sys"], {timeout: 120}))
   print(run_argv_must([$mix, $icons_install, "--root", $tmp .. "/sys", "--verify"], {timeout: 120}))
   print(run_argv_must([$mix, $brand_install, "--root", $tmp .. "/sys"], {timeout: 120}))
-  check(is_file($tmp .. "/sys/icons/mixos/index.theme"), "the icons installer did not write mixos/index.theme")
+  check(is_file($tmp .. "/sys/icons/mix/index.theme"), "the icons installer did not write mix/index.theme")
 end
 
 -- Events use the test process's private-broker client, no collector daemon.
@@ -340,19 +340,19 @@ try
   check($manifest.schema == 1 and $manifest.stroke_width == 1.5, "manifest is not the stroke 1.5 Lucide catalogue")
   check(len($manifest.icons) == 42, "manifest must list 42 aliases, found " .. to_string(len($manifest.icons)))
   for each $icon in $manifest.icons
-    check(icon_call($icon.name, 24, "mixos").rc == 14, "a manifest alias resolved before installation: " .. $icon.name)
+    check(icon_call($icon.name, 24, "mix").rc == 14, "a manifest alias resolved before installation: " .. $icon.name)
   end
 
   -- Install the Lucide tree, then the brand tree, into the sandbox root.
   install_icons()
 
   -- Theme installed later, with deliberate artwork, under the same name as a
-  -- mixos alias. Its index declares both the flat and the apps directories.
+  -- mix alias. Its index declares both the flat and the apps directories.
   fixture("data/icons/late-theme/index.theme", "[Icon Theme]\nName=Late\nDirectories=symbolic,symbolic/apps\n\n" ..
     "[symbolic]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n\n" ..
     "[symbolic/apps]\nSize=22\nType=Scalable\nMinSize=1\nMaxSize=512\n")
   fixture("data/icons/late-theme/symbolic/late-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M0 0h24v24H0z\"/></svg>")
-  fixture("data/icons/late-theme/symbolic/apps/dev.mixos.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
+  fixture("data/icons/late-theme/symbolic/apps/dev.mix.term-symbolic.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" ..
     "<!-- late-theme deliberate artwork --><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\"/></svg>")
   check(call("apps", "apps.get", json_encode({id: "late"})).rc == 14, "stale index served an app that does not exist yet")
   fixture("data/applications/late.desktop", "[Desktop Entry]\n" ..
@@ -383,18 +383,18 @@ try
   $_rm = run_argv_must(["rm", "-f", "--", $tmp .. "/linked-real/applications/viasym.desktop"])
   check(wait_app("viasym", 14), "the watch behind a symlink did not drop a removed entry")
 
-  -- The mixos theme is selected natively, so no host default (breeze, say) applies.
-  check(call("apps", "apps.props.set", json_encode({path: "apps.icon_theme", value: "mixos"})).rc == 0, "select mixos through native property")
+  -- The mix theme is selected natively, so no host default (breeze, say) applies.
+  check(call("apps", "apps.props.set", json_encode({path: "apps.icon_theme", value: "mix"})).rc == 0, "select mix through native property")
   for each $icon in $manifest.icons
     check(ends_with($icon.name, "-symbolic"), "alias is not symbolic: " .. $icon.name)
     check(contains(["apps", "status", "actions"], $icon.context), "unknown context for " .. $icon.name .. ": " .. $icon.context)
     check(has_key($manifest.sources, $icon.source), "alias has no source: " .. $icon.name)
     $r = icon_call($icon.name, 24, "")
     check($r.rc == 0, "apps.icon did not resolve " .. $icon.name)
-    check(ends_with($r.result.path, "/icons/mixos/scalable/" .. $icon.context .. "/" .. $icon.name .. ".svg"),
-      "alias resolved outside the native mixos scalable tree: " .. $icon.name .. " -> " .. $r.result.path)
-    check(starts_with($r.result.path, $tmp .. "/sys/") and $r.result.theme == "mixos" and $r.result.kind == "svg",
-      "alias did not come from the installed mixos svg tree: " .. $icon.name)
+    check(ends_with($r.result.path, "/icons/mix/scalable/" .. $icon.context .. "/" .. $icon.name .. ".svg"),
+      "alias resolved outside the native mix scalable tree: " .. $icon.name .. " -> " .. $r.result.path)
+    check(starts_with($r.result.path, $tmp .. "/sys/") and $r.result.theme == "mix" and $r.result.kind == "svg",
+      "alias did not come from the installed mix svg tree: " .. $icon.name)
     -- The pinned upstream bytes, then the generated copy at stroke 1.5.
     $src = $manifest.sources[$icon.source]
     check(hash_file($root .. "/share/icons/" .. $src.file, "sha256") == $src.sha256, "upstream bytes changed for " .. $icon.source)
@@ -403,29 +403,29 @@ try
       "installed alias is not generated at stroke 1.5: " .. $icon.name)
   end
 
-  -- The brand mark ships as dev.mixos-symbolic: the symbolic brand source,
-  -- not a non-symbolic dev.mixos.svg, is what both installed copies hold.
-  $canon = $root .. "/share/brand/logos/mixos-black-transparent.svg"
-  check(is_file($canon), "brand source dev.mixos-symbolic is missing: " .. $canon)
+  -- The brand mark ships as dev.mix-symbolic: the symbolic brand source,
+  -- not a non-symbolic dev.mix.svg, is what both installed copies hold.
+  $canon = $root .. "/share/brand/logos/mix-black-transparent.svg"
+  check(is_file($canon), "brand source dev.mix-symbolic is missing: " .. $canon)
   $canon_hash = hash_file($canon, "sha256")
-  for each $dest in [$tmp .. "/sys/icons/hicolor/symbolic/apps/dev.mixos-symbolic.svg", $tmp .. "/sys/icons/mixos/symbolic/apps/dev.mixos-symbolic.svg"]
-    check(is_file($dest) and hash_file($dest, "sha256") == $canon_hash, "brand installed the wrong dev.mixos-symbolic bytes: " .. $dest)
+  for each $dest in [$tmp .. "/sys/icons/hicolor/symbolic/apps/dev.mix-symbolic.svg", $tmp .. "/sys/icons/mix/symbolic/apps/dev.mix-symbolic.svg"]
+    check(is_file($dest) and hash_file($dest, "sha256") == $canon_hash, "brand installed the wrong dev.mix-symbolic bytes: " .. $dest)
   end
-  check(not is_file($tmp .. "/sys/icons/mixos/symbolic/apps/dev.mixos.svg"), "a non-symbolic dev.mixos.svg was installed")
-  $brand = icon_call("dev.mixos-symbolic", 28, "")
-  check($brand.rc == 0 and ends_with($brand.result.path, "/dev.mixos-symbolic.svg"), "apps.icon did not resolve the brand mark")
+  check(not is_file($tmp .. "/sys/icons/mix/symbolic/apps/dev.mix.svg"), "a non-symbolic dev.mix.svg was installed")
+  $brand = icon_call("dev.mix-symbolic", 28, "")
+  check($brand.rc == 0 and ends_with($brand.result.path, "/dev.mix-symbolic.svg"), "apps.icon did not resolve the brand mark")
   check(hash_file($brand.result.path, "sha256") == $canon_hash, "brand mark resolved to bytes other than the canonical source")
 
   -- An explicit selection wins: the late theme is chosen natively, and the
   -- chosen path must survive another install and a reload.
   check(call("apps", "apps.props.set", json_encode({path: "apps.icon_theme", value: "late-theme"})).rc == 0, "select late-theme through native property")
-  $late_term = icon_call("dev.mixos.term-symbolic", 24, "")
-  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/dev.mixos.term-symbolic.svg"),
-    "explicit late-theme selection did not win over mixos")
+  $late_term = icon_call("dev.mix.term-symbolic", 24, "")
+  check($late_term.rc == 0 and ends_with($late_term.result.path, "/late-theme/symbolic/apps/dev.mix.term-symbolic.svg"),
+    "explicit late-theme selection did not win over mix")
   check(contains(read_file($late_term.result.path), "late-theme deliberate artwork"), "late-theme path does not serve its deliberate artwork")
   install_icons()
   check(call("apps", "apps.reload", "{}").rc == 0, "reload after the second install")
-  $late_again = icon_call("dev.mixos.term-symbolic", 24, "")
+  $late_again = icon_call("dev.mix.term-symbolic", 24, "")
   check($late_again.rc == 0 and $late_again.result.path == $late_term.result.path, "the explicit theme path changed after another install and reload")
   $watch = call("apps", "apps.props.watch", json_encode({path: "apps.icon_theme"}))
   check($watch.rc == 0 and $watch.result.value == "late-theme", "the explicit theme preference was not kept")
