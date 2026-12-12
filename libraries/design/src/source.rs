@@ -87,6 +87,9 @@ pub enum ModifierAxis {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DesignV1Source {
+    /// Compact palette authoring; expanded into ordinary primitives on load.
+    #[serde(default)]
+    pub palette: Option<crate::palette_recipe::PaletteSource>,
     #[serde(default)]
     pub kind: SourceKind,
     #[serde(default)]
@@ -890,12 +893,15 @@ pub fn parse_design_source(
             "missing design.v1 section",
         )
     })?;
-    let v1 = strict::from_value(v1_value).map_err(|error| {
+    let mut v1: DesignV1Source = strict::from_value(v1_value).map_err(|error| {
         DesignSourceError::new(
             &identity,
             DesignSourceErrorCode::InvalidVersionedSource,
             error.to_string(),
         )
+    })?;
+    crate::palette_recipe::expand(&mut v1).map_err(|message| {
+        DesignSourceError::new(&identity, DesignSourceErrorCode::InvalidVersionedSource, message)
     })?;
     let legacy = strict::from_value(&value).map_err(|error| {
         DesignSourceError::new(

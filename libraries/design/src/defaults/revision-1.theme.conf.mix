@@ -32,24 +32,428 @@ design: {
   "v1": {
     kind: "base",
     resolution_order: ["scheme", "mode"],
+    # One base per scheme; compatibility exceptions below are a shrinking ratchet.
+    palette: {
+  "bases": {
+    "ocean": {
+      "name": "Ocean",
+      "h": 220,
+      "c": 0.12
+    },
+    "crimson": {
+      "name": "Crimson",
+      "h": 25,
+      "c": 0.2
+    },
+    "stone": {
+      "name": "Stone",
+      "h": 60,
+      "c": 0.05
+    },
+    "forest": {
+      "name": "Forest",
+      "h": 150,
+      "c": 0.12
+    },
+    "sunset": {
+      "name": "Sunset",
+      "h": 45,
+      "c": 0.16
+    },
+    "mono": {
+      "name": "Mono",
+      "h": 0,
+      "c": 0
+    }
+  },
+  "recipe": {
+    "light": {
+      "palette.background.1": {
+        "l": 0.98,
+        "chroma_scale": 1,
+        "chroma_cap": 0.008
+      },
+      "palette.background.2": {
+        "l": 0.96,
+        "chroma_scale": 1,
+        "chroma_cap": 0.012
+      },
+      "palette.background.3": {
+        "l": 0.92,
+        "chroma_scale": 1,
+        "chroma_cap": 0.018
+      },
+      "palette.background.muted": {
+        "l": 0.89,
+        "chroma_scale": 1,
+        "chroma_cap": 0.012
+      },
+      "palette.background.elevated": {
+        "l": 0.85,
+        "chroma_scale": 1,
+        "chroma_cap": 0.018
+      },
+      "palette.foreground.default": {
+        "l": 0.25,
+        "chroma_scale": 0.5,
+        "chroma_cap": 0.4
+      },
+      "palette.foreground.muted": {
+        "l": 0.5,
+        "chroma_scale": 0.5,
+        "chroma_cap": 0.4
+      },
+      "palette.foreground.quiet": {
+        "l": 0.45,
+        "chroma_scale": 0.5,
+        "chroma_cap": 0.4
+      },
+      "palette.accent.default": {
+        "l": 0.5,
+        "chroma_scale": 1,
+        "chroma_cap": 0.4
+      },
+      "palette.accent.hover": {
+        "l": 0.45,
+        "chroma_scale": 1.1666666666666667,
+        "chroma_cap": 0.4
+      }
+    },
+    "dark": {
+      "palette.background.1": {
+        "l": 0.12,
+        "chroma_scale": 1,
+        "chroma_cap": 0.015
+      },
+      "palette.background.2": {
+        "l": 0.16,
+        "chroma_scale": 1,
+        "chroma_cap": 0.02
+      },
+      "palette.background.3": {
+        "l": 0.22,
+        "chroma_scale": 1,
+        "chroma_cap": 0.025
+      },
+      "palette.background.muted": {
+        "l": 0.26,
+        "chroma_scale": 1,
+        "chroma_cap": 0.02
+      },
+      "palette.background.elevated": {
+        "l": 0.34,
+        "chroma_scale": 1,
+        "chroma_cap": 0.025
+      },
+      "palette.foreground.default": {
+        "l": 0.95,
+        "chroma_scale": 0.16666666666666669,
+        "chroma_cap": 0.4
+      },
+      "palette.foreground.muted": {
+        "l": 0.61,
+        "chroma_scale": 0.33333333333333337,
+        "chroma_cap": 0.4
+      },
+      "palette.foreground.quiet": {
+        "l": 0.65,
+        "chroma_scale": 0.33333333333333337,
+        "chroma_cap": 0.4
+      },
+      "palette.accent.default": {
+        "l": 0.75,
+        "chroma_scale": 1,
+        "chroma_cap": 0.4
+      },
+      "palette.accent.hover": {
+        "l": 0.85,
+        "chroma_scale": 0.8333333333333334,
+        "chroma_cap": 0.4
+      }
+    }
+  },
+  "overrides": {
+    "crimson.light": {
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.04
+      },
+      "palette.foreground.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.04
+      },
+      "palette.foreground.quiet": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.04
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.47
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.42,
+        "c": 0.22
+      }
+    },
+    "crimson.dark": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.1
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.14
+      },
+      "palette.background.3": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.2
+      },
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.02
+      },
+      "palette.foreground.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.03
+      },
+      "palette.foreground.quiet": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.03
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.63,
+        "c": 0.23
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.7,
+        "c": 0.25
+      }
+    },
+    "stone.light": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.005
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.008
+      },
+      "palette.background.3": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.012
+      },
+      "palette.background.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.008
+      },
+      "palette.background.elevated": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.012
+      },
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.02
+      },
+      "palette.foreground.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.foreground.quiet": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.45
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.35,
+        "c": 0.06
+      }
+    },
+    "stone.dark": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.01
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.012
+      },
+      "palette.background.3": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.background.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.012
+      },
+      "palette.background.elevated": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.01
+      },
+      "palette.foreground.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.foreground.quiet": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.8,
+        "c": 0.03
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.9,
+        "c": 0.02
+      }
+    },
+    "forest.light": {
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.49
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.44
+      }
+    },
+    "forest.dark": {
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.7
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.8
+      }
+    },
+    "sunset.light": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.01
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.background.3": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.02
+      },
+      "palette.background.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.015
+      },
+      "palette.background.elevated": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.02
+      },
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.3
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.52
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.46,
+        "c": 0.18
+      }
+    },
+    "sunset.dark": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.02
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.025
+      },
+      "palette.background.3": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.03
+      },
+      "palette.background.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.025
+      },
+      "palette.background.elevated": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.03
+      },
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.025
+      },
+      "palette.foreground.muted": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.05
+      },
+      "palette.foreground.quiet": {
+        "reason": "Preserve authored neutral ladder",
+        "c": 0.05
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.72,
+        "c": 0.14
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.82,
+        "c": 0.12
+      }
+    },
+    "mono.light": {
+      "palette.foreground.default": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.2
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.25
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.35
+      }
+    },
+    "mono.dark": {
+      "palette.background.1": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.1
+      },
+      "palette.background.2": {
+        "reason": "Preserve authored neutral ladder",
+        "l": 0.15
+      },
+      "palette.accent.default": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.85
+      },
+      "palette.accent.hover": {
+        "reason": "Preserve authored accent endpoint",
+        "l": 0.92
+      }
+    }
+  }
+},
     primitives: {
       colors: {
-        "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.008, h: 220.0 },
-        "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.012, h: 220.0 },
-        "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.018, h: 220.0 },
-        "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.012, h: 220.0 },
-        "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.018, h: 220.0 },
-        "palette.foreground.default": { color_space: "oklch", l: 0.25, c: 0.06, h: 220.0 },
-        "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.06, h: 220.0 },
-        # Declared in the base so the modifier blocks may override it: a
-        # modifier cannot introduce a path the base never authored. The base
-        # value is the ocean light anchor; every other block re-authors it —
-        # light per scheme, dark at the L 0.65 tier that clears WCAG AA on
-        # the L 0.26 dark muted surface (the dark muted foreground's L 0.61
-        # measures 4.10:1 there).
-        "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.06, h: 220.0 },
-        "palette.accent.default": { color_space: "oklch", l: 0.50, c: 0.12, h: 220.0 },
-        "palette.accent.hover": { color_space: "oklch", l: 0.45, c: 0.14, h: 220.0 },
         "status.success": { color_space: "oklch", l: 0.45, c: 0.15, h: 145.0 },
         "status.warning": { color_space: "oklch", l: 0.70, c: 0.15, h: 85.0 },
         "status.danger": { color_space: "oklch", l: 0.52, c: 0.20, h: 25.0 },
@@ -127,16 +531,6 @@ design: {
         when: { scheme: "ocean", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.12, c: 0.015, h: 220.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.16, c: 0.02, h: 220.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.22, c: 0.025, h: 220.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.02, h: 220.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.025, h: 220.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.02, h: 220.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.04, h: 220.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.04, h: 220.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.75, c: 0.12, h: 220.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.85, c: 0.10, h: 220.0 }
           }
         }
       },
@@ -144,16 +538,6 @@ design: {
         when: { scheme: "crimson", mode: "light" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.008, h: 25.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.012, h: 25.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.018, h: 25.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.012, h: 25.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.018, h: 25.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.25, c: 0.04, h: 25.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.04, h: 25.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.04, h: 25.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.47, c: 0.20, h: 25.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.42, c: 0.22, h: 25.0 }
           }
         },
         semantics: {
@@ -169,16 +553,6 @@ design: {
         when: { scheme: "crimson", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.10, c: 0.015, h: 25.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.14, c: 0.02, h: 25.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.20, c: 0.025, h: 25.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.02, h: 25.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.025, h: 25.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.02, h: 25.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.03, h: 25.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.03, h: 25.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.63, c: 0.23, h: 25.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.70, c: 0.25, h: 25.0 }
           }
         }
       },
@@ -186,16 +560,6 @@ design: {
         when: { scheme: "stone", mode: "light" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.005, h: 60.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.008, h: 60.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.012, h: 60.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.008, h: 60.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.012, h: 60.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.25, c: 0.02, h: 60.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.015, h: 60.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.015, h: 60.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.45, c: 0.05, h: 60.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.35, c: 0.06, h: 60.0 }
           }
         },
         semantics: {
@@ -211,16 +575,6 @@ design: {
         when: { scheme: "stone", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.12, c: 0.01, h: 60.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.16, c: 0.012, h: 60.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.22, c: 0.015, h: 60.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.012, h: 60.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.015, h: 60.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.01, h: 60.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.015, h: 60.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.015, h: 60.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.80, c: 0.03, h: 60.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.90, c: 0.02, h: 60.0 }
           }
         }
       },
@@ -228,16 +582,6 @@ design: {
         when: { scheme: "forest", mode: "light" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.008, h: 150.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.012, h: 150.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.018, h: 150.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.012, h: 150.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.018, h: 150.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.25, c: 0.06, h: 150.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.06, h: 150.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.06, h: 150.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.49, c: 0.12, h: 150.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.44, c: 0.14, h: 150.0 }
           }
         },
         semantics: {
@@ -253,16 +597,6 @@ design: {
         when: { scheme: "forest", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.12, c: 0.015, h: 150.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.16, c: 0.02, h: 150.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.22, c: 0.025, h: 150.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.02, h: 150.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.025, h: 150.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.02, h: 150.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.04, h: 150.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.04, h: 150.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.70, c: 0.12, h: 150.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.80, c: 0.10, h: 150.0 }
           }
         }
       },
@@ -270,16 +604,6 @@ design: {
         when: { scheme: "sunset", mode: "light" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.01, h: 45.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.015, h: 45.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.02, h: 45.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.015, h: 45.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.02, h: 45.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.30, c: 0.08, h: 45.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.08, h: 45.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.08, h: 45.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.52, c: 0.16, h: 45.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.46, c: 0.18, h: 45.0 }
           }
         },
         semantics: {
@@ -295,16 +619,6 @@ design: {
         when: { scheme: "sunset", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.12, c: 0.02, h: 45.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.16, c: 0.025, h: 45.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.22, c: 0.03, h: 45.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.025, h: 45.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.03, h: 45.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.025, h: 45.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.05, h: 45.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.05, h: 45.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.72, c: 0.14, h: 45.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.82, c: 0.12, h: 45.0 }
           }
         }
       },
@@ -312,16 +626,6 @@ design: {
         when: { scheme: "mono", mode: "light" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.98, c: 0.0, h: 0.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.96, c: 0.0, h: 0.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.92, c: 0.0, h: 0.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.89, c: 0.0, h: 0.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.85, c: 0.0, h: 0.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.20, c: 0.0, h: 0.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.45, c: 0.0, h: 0.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.50, c: 0.0, h: 0.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.25, c: 0.0, h: 0.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.35, c: 0.0, h: 0.0 }
           }
         },
         semantics: {
@@ -337,16 +641,6 @@ design: {
         when: { scheme: "mono", mode: "dark" },
         primitives: {
           colors: {
-            "palette.background.1": { color_space: "oklch", l: 0.10, c: 0.0, h: 0.0 },
-            "palette.background.2": { color_space: "oklch", l: 0.15, c: 0.0, h: 0.0 },
-            "palette.background.3": { color_space: "oklch", l: 0.22, c: 0.0, h: 0.0 },
-            "palette.background.muted": { color_space: "oklch", l: 0.26, c: 0.0, h: 0.0 },
-            "palette.background.elevated": { color_space: "oklch", l: 0.34, c: 0.0, h: 0.0 },
-            "palette.foreground.default": { color_space: "oklch", l: 0.95, c: 0.0, h: 0.0 },
-            "palette.foreground.muted": { color_space: "oklch", l: 0.61, c: 0.0, h: 0.0 },
-            "palette.foreground.quiet": { color_space: "oklch", l: 0.65, c: 0.0, h: 0.0 },
-            "palette.accent.default": { color_space: "oklch", l: 0.85, c: 0.0, h: 0.0 },
-            "palette.accent.hover": { color_space: "oklch", l: 0.92, c: 0.0, h: 0.0 }
           }
         }
       },

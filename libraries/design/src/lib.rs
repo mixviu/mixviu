@@ -72,6 +72,7 @@ pub mod title_band;
 #[cfg(test)]
 mod trial;
 mod tunable;
+pub mod palette_recipe;
 mod typography;
 
 pub use tunable::{Tunable, TunableRange, tunables};

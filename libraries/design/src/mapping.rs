@@ -1845,6 +1845,7 @@ mod tests {
 
     fn source_with_mapping(mapping: ButtonMappingSource) -> DesignV1Source {
         DesignV1Source {
+            palette: None,
             kind: SourceKind::Base,
             resolution_order: Vec::new(),
             modifiers: Vec::new(),
