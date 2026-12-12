@@ -1920,12 +1920,13 @@ impl Widgets {
                     r
                 } else {
                     let range = widget.slider_range().expect("validated slider bounds");
+                    let percentage = range == (0.0..=100.0);
                     let mut slider = egui::Slider::new(&mut number, range);
                     let step = widget.properties["step"].as_f64().unwrap_or(0.0);
                     if step > 0.0 {
                         slider = slider.step_by(step);
                     }
-                    if widget.properties.get("max").is_none() {
+                    if percentage {
                         slider = slider.suffix(" %");
                     }
                     ui.add(slider)

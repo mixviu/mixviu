@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $c=require("colours.mix")
+$started=monotonic()
 fn check($ok,$message)
  if not $ok then raise("TINT_TEST",$message) end
 end
@@ -40,4 +41,5 @@ $nodes=json_parse(split(split(read_file(path_join(dirname(script_path()),"scene.
 for $id in ["colours-ink","colours-border"]
  check($nodes[$id].definition.kind=="slider" and $nodes[$id].definition.properties.min==0 and $nodes[$id].definition.properties.max==1,"visible unit slider")
 end
-print("Tint: coalescing, in-flight edits, reset, refusal, uncertainty and HELD badges PASS")
+check(monotonic()-$started<5,"standalone and 8-wide pool budget is five seconds")
+print("Tint: coalescing, in-flight edits, reset, refusal, uncertainty and HELD badges PASS in "..to_string(monotonic()-$started).." s")
