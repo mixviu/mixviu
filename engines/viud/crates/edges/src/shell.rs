@@ -101,10 +101,16 @@ pub fn panel_layout(edge: Edge, panel: &PanelSnapshot, gap: u32, active: bool) -
     } else {
         0.0
     };
+    let anchored_margin = match edge {
+        Edge::Left => margin.3,
+        Edge::Right => margin.1,
+        Edge::Bottom => margin.2,
+        Edge::Top => margin.0,
+    };
     PanelLayout {
         margin,
         exclusive_zone: zone.round() as i32,
-        reserved_px: if zone > 0.0 { zone + gap as f32 } else { 0.0 },
+        reserved_px: if zone > 0.0 { (zone.round() + anchored_margin as f32).max(0.0) } else { 0.0 },
     }
 }
 
