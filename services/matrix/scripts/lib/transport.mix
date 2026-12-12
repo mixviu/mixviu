@@ -1,0 +1,5 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn http($method, $url, $body, $headers, $opts)
+  if $method == "GET" then return http_get($url, $headers, $opts) end
+  return http_request($method, $url, json_encode($body), $headers, $opts)
+end
