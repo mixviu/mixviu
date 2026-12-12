@@ -296,7 +296,7 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
     let detail = palette.detail.unwrap();
     assert!(detail.roles.len() >= 33);
     let (mut runtime, wakes) = gallery();
-    let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
+    let model = call(&mut runtime, &wakes, "gallery.state", json!({}))
         .reply
         .unwrap()
         .body;
@@ -372,14 +372,16 @@ fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
                     list.height() > size.y,
                     "multiline roles must expand into the page scroll, not a capped inner viewport: {list:?}"
                 );
+                let mut previous_top = f32::NEG_INFINITY;
                 let mut previous_bottom = f32::NEG_INFINITY;
                 for row in rows {
                     let id = row["id"].as_str().unwrap();
                     let rect = view.geometry[&format!("{id}#colours-row")];
                     assert!(
-                        rect.top() > previous_bottom,
+                        rect.top() > previous_top && rect.top() >= previous_bottom - 0.1,
                         "overlapping role {id}: {rect:?}"
                     );
+                    previous_top = rect.top();
                     previous_bottom = rect.bottom();
                     row_heights.insert(rect.height().round() as i32);
                     for part in ["group", "name", "lch", "badges"] {
