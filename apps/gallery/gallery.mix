@@ -100,9 +100,13 @@ on gallery.execute
     if starts_with($a.id ?? "","view.mode.") then
       if not contains(["view.mode.light","view.mode.dark","view.mode.session"],$a.id) then raise("UNKNOWN_ACTION","Unknown gallery action") end
       $selected={mode:$app_mode.choose($a.id)}
-      publish_gallery($ctx,$state,$selected)
+      $next=$state
+      if ($next.values["motion-pages"] ?? "Widgets")=="Colours" then
+        $next.colours=$colours.changed($next.colours,$effective,$selected.mode);$next=read_colours($next)
+      end
+      publish_gallery($ctx,$next,$selected)
       $choice.mode=$selected.mode
-      $state.colours=$colours.changed($state.colours,$effective,$choice.mode);$state=read_colours($state);publish_gallery($ctx,$state)
+      $state=$next
       reply(0,json_encode({executed:$a.id}));return
     end
     if $a.action==nil then

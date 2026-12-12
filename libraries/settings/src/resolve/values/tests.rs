@@ -89,10 +89,15 @@ fn live_palette_uses_family_tints_without_rewriting_custom_sources() {
 fn detail_preserves_all_exporter_bytes_in_every_desktop_context() {
     for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
         for contrast in ["normal", "high"] {
-            let values = Values::from([
-                ("appearance.scheme".into(), json!(scheme)),
-                ("appearance.contrast".into(), json!(contrast)),
-            ]);
+            let values = registry::apply(
+                &Values::new(),
+                &Values::from([
+                    ("appearance.scheme".into(), json!(scheme)),
+                    ("appearance.contrast".into(), json!(contrast)),
+                ]),
+                &[],
+            )
+            .unwrap();
             let plain = palette(&values, crate::EMBEDDED_DEFAULT_SOURCE, None).unwrap();
             let mut detailed =
                 palette_with_detail(&values, crate::EMBEDDED_DEFAULT_SOURCE, None, true).unwrap();
