@@ -66,7 +66,7 @@ Corrections to the round-one inventory (gold wins):
   are the gold launch contract. A positional config is a port extension.
 
 Checkpoint: layer/frame applicability surveyed; **parity remains unaccepted**.
-No new capture or CBC result is claimed by this source-only checkpoint.
+No new capture or CI result is claimed by this source-only checkpoint.
 
 ## Document and retained-raster checkpoint — 2026-11-07
 
@@ -110,7 +110,7 @@ Current visual evidence is historical six-mode AE=0 only; no new SSIM,
 regions, output/hotplug or live Prefs acceptance is claimed here.
 
 Exact checked code: `d825c2ae665c1d6fe06d73708242f84bb3682774` on
-`lab/parity-backdrop`. CBC `20261107-090116-633bcd47-a1`, cbc3,
+`lab/parity-backdrop`. CI gate,
 `mix tools/backdrop_parity_gate.mix`: **BUILD_RC=0**. Four Mix suites,
 eight lint checks, rustfmt check, 13 raster-related tests (including the
 renderer source-removal/surface-release witness), three app-port tests and
@@ -118,12 +118,9 @@ normal Clippy all pass. No worker diff. Complete saved log read; existing
 Clippy warnings were not suppressed. No release artifact was built by this
 scoped checkpoint and no native compositor process was launched.
 
-Earlier receipts: `20261107-085433-7d251078-a1` failed on the embedded
-interpreter's nil-field access (fixed); `20261107-085523-b9e3c76c-a1`
-passed the document checkpoint; `20261107-085822-29188e7c-a1` passed the
-raster tests and returned formatting; `20261107-085920-7963d5d5-a1`
-passed formatting/tests/Clippy; `20261107-090016-dbccaea6-a1` refused
-formatting of the new renderer witness (fixed without changing assertions).
+Earlier gates passed the document checkpoint, raster tests and
+formatting/tests/Clippy. Embedded interpreter nil-field access and formatting
+of the new renderer witness were fixed without changing assertions.
 
 ## Round two — 2026-11-07: historical, superseded
 
@@ -154,7 +151,7 @@ revision above. No per-app Rust, deployment, installation or VT action.
 
 ### Exact release and native recipe
 
-CBC release artifact: `/build/es-artifacts/d34633db087f1e6d6f3281d5f5e207a65057af99/viu`,
+CI release artifact: `viu` (source `d34633db087f1e6d6f3281d5f5e207a65057af99`),
 receipt `viu.json`, SHA256
 `5df196a34e6ddf6ccc96ffa3f80ba6fff6eda39d0f9fb0c3749b78fcb292187c`.
 Fetched bytes were checked against the source/profile/hash receipt before
@@ -241,12 +238,11 @@ two-output/hotplug capture path. The native witness here is exactly one
 passed on the strength of shared renderer tests; no replacement compositor
 or transport was introduced.
 
-### CBC receipts
+### CI receipts
 
-Final exact-source gate `20261107-094413-6a3e7ac6-a1` on cbc3:
-**BUILD_RC=0**, 647.2 seconds, no worker diff. Complete saved log read:
-`20261107-094413-cbc3-d34633db087f-20261107-094413-6a3e7ac6-a1-c479a8c5.log`
-in the CBC client cache. Command: `mix tools/backdrop_accept_gate.mix`:
+Final exact-source gate:
+**BUILD_RC=0**, 647.2 seconds, no worker diff. Complete saved log read.
+Command: `mix tools/backdrop_accept_gate.mix`:
 exact rustfmt check, six Mix
 suites and lints, debug/release artifact handoff, raster/fit/controller tests,
 normal Clippy, complete `cargo test --locked -p viu -p viu-engine`, and
@@ -256,14 +252,12 @@ five existing ignored cases; the separate native GPU process gate is also
 ignored without its required binaries. All other executed integration tests
 pass. Ignored cases are not claimed as passed and do not grant app parity.
 
-Earlier scoped green jobs: `20261107-093016-40e41e4e-a1` at `10c7f3c848ab`
-and `20261107-093600-9a0a97f4-a1` at `5893c425f99f` (prepare plus artifacts).
+Earlier scoped gates passed at `10c7f3c848ab`
+and `5893c425f99f` (prepare plus artifacts).
 The latter saved log was read completely; its formatting patch was applied
 in `f956b3b`, then the exact-source gate was queued. Earlier repair jobs
-`20261107-091234-61e25917-a1`, `20261107-091344-f4f0f262-a1`,
-`20261107-091520-25a66611-a1`, `20261107-092022-526852b7-a1` and
-`20261107-092516-7fdeaf27-a1` failed on caller syntax, directory return type,
-test route, plot borrowing and held-callback NO_REPLY respectively. Those
+failed on caller syntax, directory return type,
+test route, plot borrowing and held-callback NO_REPLY. Those
 failures were repaired without weakening assertions; returned formatting
 was applied.
 
@@ -308,7 +302,7 @@ Exact code is `407e4617d0f0dad682e8111b580e7358f7a84e63` on
 it does not change the tested code. Gold is
 `8779f33284b7d3f1178c3d57a699efb9b0867b22`, backdrop SHA256
 `3501c2d6d867689d873758b84284e777fa5f68a4db094c5fae36bfba83c01bac`.
-Candidate release `/build/es-artifacts/407e4617d0f0dad682e8111b580e7358f7a84e63/viu`
+Candidate release `viu` (source `407e4617d0f0dad682e8111b580e7358f7a84e63`)
 has SHA256
 `bf8d2387b2d1f43efedb5d0149a2cd714274b2c920491eb0cc321e519c1e712f`.
 The fetched source/profile/hash receipt was verified before the native runs.
@@ -432,27 +426,23 @@ PIDs exited, including broker; `managed-children.jsonl` verifies owned service
 children stop as well. The settled run has its own cleanup receipt. All
 earlier failed/debug runs remain historical evidence, never release attestation.
 
-### CBC receipts and repair history
+### CI receipts and repair history
 
-Final exact-source job **20261107-110154-76f0252d-a1**, cbc2:
+Final exact-source gate:
 **BUILD_RC=0**, 554 seconds, `mix tools/backdrop_accept_gate.mix`, no worker
-diff. Saved **2734-line complete log read**, including preserved warnings:
-`20261107-110154-cbc2-407e4617d0f0-20261107-110154-76f0252d-a1-c0b158d8.log`
-in the CBC client cache. Seven Mix suites, app lint, exact rustfmt check,
+diff. Saved **2734-line complete log read**, including preserved warnings.
+Seven Mix suites, app lint, exact rustfmt check,
 debug/release artifact handoff, 23 raster tests, four controller tests,
 two app-port tests, five session tests, normal Clippy and complete Viu/engine
 tests pass. Viu unit tests: 85 passed; engine library: 98 passed, five ignored.
 The separate native GPU process gate is also ignored. Those six existing
 icon/offscreen/GPU requirements are not counted as passed.
 
-Prepare **20261107-105350-b68c6ffc-a1** returned the test-fixture formatting
+Preparation returned the test-fixture formatting
 applied in the tested commit; its complete saved log was read. Earlier green
-round-three full gates include `20261107-100151-171edf00-a1`,
-`20261107-101948-4d96792b-a1`, `20261107-103724-d48be212-a1` and
-`20261107-104949-61bad727-a1`. They are repair witnesses, not this release's
-attestation. Failed CBC repairs `20261107-101322-a874fc60-a1` (callback-local
-include resolution), `20261107-101613-7cde2bdc-a1` (duplicate existing regex
-dependency) and `20261107-102804-cc529125-a1` (egui test API) were corrected.
+round-three full gates passed as repair witnesses, not this release's
+attestation. Failures in callback-local include resolution, a duplicate existing
+regex dependency and the egui test API were corrected.
 The first appearance-retention repair passed unit tests but failed native
 authority loss (`round3-recipe-5/pair.E01BON`); separate accepted appearance
 state fixes that actual clearing behaviour. No assertion was weakened.
