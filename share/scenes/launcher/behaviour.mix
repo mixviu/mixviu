@@ -79,7 +79,7 @@ fn model()
     $sel.hidden = false
     $sel.icon = $e.icon
     $sel.name = $e.title
-    $sel.sub = $e.sub
+    $sel.sub = $e.sub .. (if ($e.notes ?? "") != "" then " · " .. $e.notes else "" end)
     $sel.primary = if $e.installed then "Open" elif $state.busy == $e.app then "Installing…" else "Install" end
     $sel.primary_hidden = not $e.installed
     $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end

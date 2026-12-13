@@ -1195,6 +1195,7 @@ fn row($ctx, $app)
     else "update" end
   $system = system_copy($ctx, $app)
   return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: if $system then "system" else $inst end, latest: if $system then nil else $latest end, system: $system, desktop_ids: $app.desktop_ids ?? [],
+    notes: if $app.source == "mozilla" then "Mozilla may refuse a profile last used by a newer version after rollback." else nil end,
     published: if $st.latest != nil then slice($st.latest.published ?? "", 0, 10) else nil end,
     checked: $st.checked, status: if $system then "installed · system" else $status end, missing_libs: $proof.missing_libs ?? []}
 end
