@@ -86,7 +86,8 @@ impl<'a> Slider<'a> {
         self
     }
 
-    /// Each wheel notch moves the value by `step` (x10 with Shift).
+    /// While focused, each wheel notch moves the value by `step` (x10 with
+    /// Shift), unless the gesture began in the surrounding scroll area.
     pub fn wheel(mut self, step: f64) -> Self {
         self.wheel_step = Some(step);
         self
@@ -427,7 +428,10 @@ impl Widget for Slider<'_> {
         if stepped_wheel || (latch.owns && focused && latch.last.is_some_and(|last| time - last <= 0.3)) {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
-                i.events.retain(|e| !matches!(e, Event::MouseWheel { delta, .. } if delta.y != 0.0));
+                for event in &mut i.events {
+                    if let Event::MouseWheel { delta, .. } = event { delta.y = 0.0; }
+                }
+                i.events.retain(|e| !matches!(e, Event::MouseWheel { delta, .. } if *delta == egui::Vec2::ZERO));
                 i.smooth_scroll_delta.y = 0.0;
             });
         }
@@ -655,8 +659,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut value = 50.0;
         let mut rect = Rect::NOTHING;
-        let mut focus = false;
-        let mut frame = |time: f64, pointer: Pos2, wheel: bool| {
+        let mut frame = |time: f64, pointer: Pos2, wheel: bool, focus: bool| {
             let mut offset = 0.0;
             ctx.run_ui(egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
@@ -677,17 +680,22 @@ mod tests {
             }).drop_without_applying_deltas();
             (value, rect, offset)
         };
-        let (_, slider, _) = frame(0.0, Pos2::ZERO, false);
-        frame(0.01, slider.center(), false);
-        let (value, _, offset) = frame(0.02, slider.center(), true);
+        let (_, slider, _) = frame(0.0, Pos2::ZERO, false, false);
+        frame(0.01, slider.center(), false, false);
+        let (value, _, offset) = frame(0.02, slider.center(), true, false);
         assert_eq!(value, 50.0);
         assert!(offset > 0.0, "unfocused slider lets the list scroll");
-        drop(frame);
-        focus = true;
+        let (_, slider, _) = frame(1.0, slider.center(), false, true);
+        frame(1.01, slider.center(), false, true);
+        let (value, _, offset_before) = frame(1.02, slider.center(), true, true);
+        assert_eq!(value, 49.0, "a focused slider takes a fresh gesture");
+        let (value, _, offset_after) = frame(1.03, pos2(200.0, 150.0), true, true);
+        assert_eq!(value, 48.0, "the wheel stays with the slider outside its bounds");
+        assert_eq!(offset_before, offset_after);
         let mut latch = WheelLatch::default();
         assert!(!latch.feed(1.0, false));
         assert!(!latch.feed(1.1, true), "focus acquired mid-scroll cannot steal it");
-        assert!(latch.feed(1.5, focus));
+        assert!(latch.feed(1.5, true));
         assert!(latch.feed(1.6, false), "the owner survives moving away");
     }
 
