@@ -929,10 +929,13 @@ fn normalise_orientation_long(exif: &mut [u8]) {
     let Some(count) = ifd.get(..2).map(short) else { return; };
     for entry in ifd[2..].chunks_exact_mut(12).take(count as usize) {
         if short(&entry[..2]) != 274 { continue; }
-        if short(&entry[2..4]) == 4 && long(&entry[4..8]) == 1 {
-            let value = long(&entry[8..12]);
+        if short(&entry[2..4]) != 3 || long(&entry[4..8]) != 1 {
+            let value = if short(&entry[2..4]) == 4 && long(&entry[4..8]) == 1 {
+                long(&entry[8..12])
+            } else { 0 };
             let value = u16::try_from(value).unwrap_or(0);
             entry[2..4].copy_from_slice(&if little { 3u16.to_le_bytes() } else { 3u16.to_be_bytes() });
+            entry[4..8].copy_from_slice(&if little { 1u32.to_le_bytes() } else { 1u32.to_be_bytes() });
             entry[8..10].copy_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });
             entry[10..12].fill(0);
         }
