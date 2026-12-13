@@ -12,5 +12,7 @@ $mix = realpath("target/debug/mix")
 $env = {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded")}
 checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
 checked([$mix, "apps/chat/tests/chat_test.mix"], {timeout: 5, env: $env})
-checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
+checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--all-targets", "--", "--nocapture"],
   {env: $env})
+checked(["cargo", "test", "--locked", "-p", "scene", "--all-targets"])
+checked(["cargo", "clippy", "--locked", "-p", "scene", "-p", "lib-viu", "-p", "viu", "--all-targets"])

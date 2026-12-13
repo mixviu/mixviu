@@ -1458,7 +1458,7 @@ impl SceneView {
                                 .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
-                            self.scroll_states.insert(id.to_owned(), json!({"context":node.ports.get("scroll_context"),"at_bottom":shown.state.offset.y + shown.inner_rect.height() >= shown.content_size.y - 1.0}));
+                            self.scroll_states.insert(id.to_owned(), json!({"context":node.ports.get("scroll_context"),"serial":scroll_request["serial"],"last_id":list_rows.last().and_then(|row|row["id"].as_str()),"at_bottom":shown.state.offset().y + shown.inner_rect.height() >= shown.content_size.y - 1.0}));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
                             let _=shown;

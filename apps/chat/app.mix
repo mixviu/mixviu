@@ -92,10 +92,14 @@ fn merged_rows($rows)
   return sort_by($out, fn($row) = $row.ts)
 end
 fn mark_read()
+  if $state.reading == true then return end
+  $state.reading = true
+  try
   $host = host_state(); $state.open = $host.focused and $host.at_bottom
   if not $state.open or $state.room == nil or $state.encrypted or len($state.rows) == 0 then return end
   $room = $state.room
   $event_id = $state.rows[len($state.rows) - 1].event_id
+  if $state.last_read == $event_id then return end
   $out = $r.call("matrix", "matrix.read", {room: $room, event: $event_id})
   if $out.ok then
     $state.last_read = $event_id
@@ -103,6 +107,9 @@ fn mark_read()
     for $i = 0 to len($state.rooms) - 1
       if $state.rooms[$i].room == $room then $state.rooms[$i].unread = 0 end
     end
+  end
+  finally
+    $state.reading = false
   end
 end
 fn load_page($earlier)
@@ -229,7 +236,7 @@ on matrix.message async
     elif not $state.encrypted and type($message.text) == "string" and type($message.ts) == "number" then
       -- Replace a provisional send echo with the server timestamp on arrival.
       $state.rows = slice(merged_rows(concat(filter($state.rows, fn($v) = $v.event_id != $message.event_id), [merge($message, {own: $message.sender == $state.user})])), -500)
-      mark_read()
+      -- The next native paint, observed by viu.tick, makes this event read.
     end
   end
   $_ = display()
@@ -288,7 +295,10 @@ fn host_state()
   -- Native owner answers locally: never query Matrix or the compositor here.
   $out = $r.call("viu-local", "native.window.state", {scroll: "timeline"}, 0.1)
   return {focused: $out.ok and $out.value.focused == true,
-    at_bottom: $out.ok and $out.value.scroll.context == $state.room and $out.value.scroll.at_bottom == true}
+    at_bottom: $out.ok and $out.value.scroll.context == $state.room and
+      $out.value.scroll.serial == $state.scroll_serial and
+      $out.value.scroll.last_id == ($state.rows[len($state.rows)-1] ?? {}).event_id and
+      $out.value.scroll.at_bottom == true}
 end
 fn scroll_latest()
   $state.scroll_serial = $state.scroll_serial + 1

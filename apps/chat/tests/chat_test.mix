@@ -218,6 +218,7 @@ end
   check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
   $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: "from composer"})
   check("server echo replaces provisional timestamp without duplication", await_model(fn($v) = len($v.rows) == 5 and $v.rows[2].id == "$sent"))
+  $_ = call("chat", "viu.tick")
   $_ = call("chat-fixture", "fixture.open", {open: false})
   $read_count = receipts()
   $_ = publish_message({room: "!room:example.org", event_id: "$hidden", ts: 1150, text: "while hidden"})

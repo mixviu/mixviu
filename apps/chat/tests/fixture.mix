@@ -11,7 +11,7 @@ on scenes.model
   reply(0, "{}")
 end
 on native.window.state
-  reply(0, json_encode({focused: $focused, scroll: {context: $model.room, at_bottom: $bottom}}))
+  reply(0, json_encode({focused: $focused, scroll: {context: $model.room, serial: $model.scroll_to.serial, last_id: ($model.rows[len($model.rows ?? [])-1] ?? {}).id, at_bottom: $bottom}}))
 end
 on fixture.state
   reply(0, json_encode({model: $model, publications: $models}))
