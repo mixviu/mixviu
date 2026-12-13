@@ -1145,6 +1145,9 @@ impl SceneView {
         );
         let mut response = ui
             .push_id(&key, |ui| {
+                // The scene scope is the stable automation address; its
+                // descendants retain their native accessibility actions.
+                ui.ctx().accesskit_node_builder(ui.id(), |node| node.set_author_id(key.clone()));
                 if node.ports.get("motion") == Some(&Value::Bool(false)) { ui.style_mut().animation_time = 0.0; }
                 let _surface_policy=toolkit::scene_motion::policy(ui);
                 if node.ports.get("enabled") == Some(&Value::Bool(false)) { ui.disable(); if node.family == "dock" { paint_outline(ui,node,allocated); } }

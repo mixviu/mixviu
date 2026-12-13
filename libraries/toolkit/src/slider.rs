@@ -158,6 +158,24 @@ pub struct Gesture {
     last_click: Option<(f64, Pos2)>,
 }
 
+/// Each slider observes wheel events even outside its bounds. A gesture
+/// beginning in the surrounding scroll area cannot be taken over on hover.
+#[derive(Clone, Copy, Default)]
+struct WheelLatch {
+    last: Option<f64>,
+    owns: bool,
+}
+
+impl WheelLatch {
+    fn feed(&mut self, time: f64, eligible: bool) -> bool {
+        if self.last.is_none_or(|last| time - last > 0.3) {
+            self.owns = eligible;
+        }
+        self.last = Some(time);
+        self.owns
+    }
+}
+
 impl Gesture {
     /// Feed `input`, arriving at `time`; push what it does to `out`.
     pub fn feed(&mut self, time: f64, input: Input, out: &mut Vec<Effect>) {
@@ -289,6 +307,8 @@ impl Widget for Slider<'_> {
         let over_us = |pos: Pos2| {
             owned && visible.contains(pos) && ctx.layer_id_at(pos).is_none_or(|l| l == layer)
         };
+        let wheel_id = id.with("wheel-latch");
+        let mut latch: WheelLatch = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
         let mut stepped_wheel = false;
         let (time, events, shift) = ui.input(|i| (i.time, i.events.clone(), i.modifiers.shift));
         let mut effects = Vec::new();
@@ -339,7 +359,10 @@ impl Widget for Slider<'_> {
                         &Chrome::of(ui.ctx()).style,
                     );
                 }
-                Event::MouseWheel { delta, .. } if hovered && delta.y != 0.0 => {
+                Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
+                    if !latch.feed(time, hovered && focused && wheel.is_some()) || !focused {
+                        continue;
+                    }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
                     stepped_wheel |= wheel.is_some();
                     adjust(
@@ -400,11 +423,13 @@ impl Widget for Slider<'_> {
             }
         }
         ui.data_mut(|d| d.insert_temp(id, gesture));
-        if stepped_wheel {
+        ui.data_mut(|d| d.insert_temp(wheel_id, latch));
+        if stepped_wheel || (latch.owns && focused && latch.last.is_some_and(|last| time - last <= 0.3)) {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
-                i.events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
-                i.smooth_scroll_delta = Vec2::ZERO;
+                i.events.retain(|e| !matches!(e, Event::MouseWheel { delta, .. } if delta.y != 0.0));
+                i.smooth_scroll_delta.y = 0.0;
+                i.raw_scroll_delta.y = 0.0;
             });
         }
         if *value != before {
@@ -625,6 +650,47 @@ pub fn height_of(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_in_a_prefs_style_scrolling_list_requires_focus_and_keeps_its_owner() {
+        let ctx = egui::Context::default();
+        let mut value = 50.0;
+        let mut rect = Rect::NOTHING;
+        let mut focus = false;
+        let mut frame = |time: f64, pointer: Pos2, wheel: bool| {
+            let mut offset = 0.0;
+            ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                time: Some(time),
+                events: [vec![Event::PointerMoved(pointer)], if wheel { vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -12.0), modifiers: egui::Modifiers::NONE,
+                }] } else { vec![] }].concat(),
+                ..Default::default()
+            }, |ui| {
+                let shown = egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label("Preferences");
+                    let response = ui.add(Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
+                    rect = response.rect;
+                    if focus { response.request_focus(); }
+                    ui.add_space(800.0);
+                });
+                offset = shown.state.offset.y;
+            }).drop_without_applying_deltas();
+            (value, rect, offset)
+        };
+        let (_, slider, _) = frame(0.0, Pos2::ZERO, false);
+        frame(0.01, slider.center(), false);
+        let (value, _, offset) = frame(0.02, slider.center(), true);
+        assert_eq!(value, 50.0);
+        assert!(offset > 0.0, "unfocused slider lets the list scroll");
+        drop(frame);
+        focus = true;
+        let mut latch = WheelLatch::default();
+        assert!(!latch.feed(1.0, false));
+        assert!(!latch.feed(1.1, true), "focus acquired mid-scroll cannot steal it");
+        assert!(latch.feed(1.5, focus));
+        assert!(latch.feed(1.6, false), "the owner survives moving away");
+    }
 
     #[test]
     fn the_pointer_maps_onto_the_range_and_back() {
