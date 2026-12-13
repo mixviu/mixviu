@@ -38,16 +38,28 @@ fn unfinished_writer_prefixes_play_through_last_complete_cluster() {
     // Restore the pre-finish header (unknown Segment, Void, no Cues seek).
     let segment = bytes.windows(4).position(|b| b == [0x18,0x53,0x80,0x67]).unwrap();
     for (count, end) in boundaries.into_iter().enumerate().skip(1) {
-        let mut cut = bytes[..end].to_vec();
-        cut[segment + 4..segment + 12].copy_from_slice(&[1,255,255,255,255,255,255,255]);
-        let start = segment + 12;
-        cut[start..start + 256].fill(0);
-        cut[start] = 0xec;
-        cut[start + 1..start + 9].copy_from_slice(&(247u64 | 1 << 56).to_be_bytes());
+        let cut = unfinished_prefix(bytes, end, segment);
         assert_eq!(Demuxer::new(&cut).unwrap().packets().len(), count);
         let mut r = Reader::open(Cursor::new(cut)).unwrap();
         for _ in 0..count { assert!(r.next_packet().unwrap().is_some()); }
         assert!(r.next_packet().unwrap().is_none());
+        // A torn write of the next cluster still permits streaming every
+        // preceding packet; the strict reader reports the torn tail afterward.
+        let mut torn = bytes[..end + 13].to_vec();
+        torn[..end].copy_from_slice(&unfinished_prefix(bytes, end, segment));
+        let mut r = Reader::open(Cursor::new(torn)).unwrap();
+        for _ in 0..count { assert!(r.next_packet().unwrap().is_some()); }
+        assert!(r.next_packet().is_err());
     }
     assert!(output.stream_position().unwrap() > 0);
+}
+
+fn unfinished_prefix(bytes: &[u8], end: usize, segment: usize) -> Vec<u8> {
+    let mut cut = bytes[..end].to_vec();
+    cut[segment + 4..segment + 12].copy_from_slice(&[1,255,255,255,255,255,255,255]);
+    let start = segment + 12;
+    cut[start..start + 256].fill(0);
+    cut[start] = 0xec;
+    cut[start + 1..start + 9].copy_from_slice(&(247u64 | 1 << 56).to_be_bytes());
+    cut
 }

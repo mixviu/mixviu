@@ -969,7 +969,7 @@ mod retained_tests {
             vec![3,4,5,0,1,2], vec![0,3,1,4,2,5], vec![3,0,4,1,5,2],
             vec![5,2,4,1,3,0], vec![2,5,1,4,0,3]];
         for little in [false, true] {
-            for kind in [3u16, 4] {
+            for kind in [2u16, 3, 4] {
                 for value in [0u32, 1,2,3,4,5,6,7,8,9,65536] {
                     let s = |n: u16| if little { n.to_le_bytes() } else { n.to_be_bytes() };
                     let l = |n: u32| if little { n.to_le_bytes() } else { n.to_be_bytes() };
@@ -991,7 +991,7 @@ mod retained_tests {
                         assert_eq!(actual.size, if expected >= 4 { [2,3] } else { [3,2] });
                         assert_eq!(actual.pixels, orders[expected].iter().map(|i| baseline.pixels[*i]).collect::<Vec<_>>(), "kind={kind} value={value} little={little}");
                     };
-                    let expected = if (1..=8).contains(&value) { value as usize - 1 } else { 0 };
+                    let expected = if kind != 2 && (1..=8).contains(&value) { value as usize - 1 } else { 0 };
                     check(&exif, expected);
                     // Incomplete metadata is identity, not a failed image load.
                     for end in 0..22 { check(&exif[..end], 0); }
