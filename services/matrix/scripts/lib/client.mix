@@ -215,6 +215,7 @@ fn batch($s, $b, $user, $announce, $direct_before = nil)
         if contains($s.seen, $e.event_id) then continue end
         $encrypted = $meta.encrypted or $e.type == "m.room.encrypted"
         $v = {room: $id, room_name: $meta.name, sender: $e.sender, event_id: $e.event_id, ts: $e.origin_server_ts}
+        if contains(["m.room.member", "m.room.name"], $e.type) then $v.kind = "event" end
         if $encrypted then
           $v.encrypted = true
         else

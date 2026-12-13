@@ -155,6 +155,11 @@ fn menu_checks($check)
   $batch={next_batch:"membership",rooms:{join:{"!room:example.org":{timeline:{events:[{type:"m.room.member",sender:"@friend:example.org",state_key:"@friend:example.org",event_id:"$join",origin_server_ts:1000,content:{membership:"join"}},{type:"m.room.name",sender:"@friend:example.org",event_id:"$name",origin_server_ts:1001,content:{name:"Changed"}}]}}}}}
   $s=$client.batch($s,$batch,$c.user_id,fn($command,$body);global $menu_events;push($menu_events,$command);return 0;end)
   $check("membership/name events never publish message notifications",deep_eq($menu_events,["matrix.room_event","matrix.room_event"]))
+  $menu_events=[]
+  $s.rooms["!room:example.org"].encrypted=true
+  $s.seen=[]
+  $s=$client.batch($s,$batch,$c.user_id,fn($command,$body);global $menu_events;push($menu_events,$command);return 0;end)
+  $check("encrypted membership/name events also avoid notifications",deep_eq($menu_events,["matrix.room_event","matrix.room_event"]))
   $actions=require("../scripts/lib/actions.mix")
   for $verb in ["info","notifications","display_name","logout","invite"]
     $refused=false
