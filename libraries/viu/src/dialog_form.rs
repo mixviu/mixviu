@@ -163,7 +163,6 @@ impl Focus {
         }
     }
     fn apply(self, ctx: &Context, draft: &mut Draft) {
-        eprintln!("DIALOG_FOCUS opening={} field={:?} default={:?} current={:?}", !draft.focused, self.field, self.default, ctx.memory(|m| m.focused()));
         draft.owned = self.owned;
         if !draft.focused {
             if let Some(target) = self.field.or(self.default).or(self.control) {
@@ -211,7 +210,11 @@ fn field(
             )
             .accessible_name(name);
         focus.owned.insert(response.id);
-        if response.enabled() && focus.field.is_none() {
+        // A new ScrollArea measures its body with disabled responses. The
+        // authored enabled flag still identifies the opening focus target;
+        // waiting for that measurement to end would consume the opening and
+        // incorrectly focus a footer button instead.
+        if options["enabled"] != false && focus.field.is_none() {
             focus.field = Some(response.id);
             if opening
                 && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
@@ -233,7 +236,6 @@ fn field(
                     i.key_pressed(Key::Enter)
                 }
             });
-        eprintln!("DIALOG_FIELD {:?} opening={opening} enabled={} focused={} lost={} submit={submit} changed={} text={buffer:?}", response.id, response.enabled(), response.has_focus(), response.lost_focus(), response.changed());
         // An owner may refuse a submission while retaining this instance. Enter
         // commits the field without abandoning its editing focus in that case.
         if submit && !multiline && response.lost_focus() {
