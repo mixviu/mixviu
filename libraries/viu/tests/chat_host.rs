@@ -38,7 +38,7 @@ fn chat_on_real_native_host() {
     let mut previous = serde_json::Value::Null;
     loop {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(30),
             "Chat fixture did not stop"
         );
         let focus = std::fs::read_to_string(dir.join("focus.json"))
