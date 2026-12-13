@@ -2584,7 +2584,7 @@ impl DispatchScheduler {
     /// [`InvocationCtx::class_c_read_permit`] so that
     /// [`Evaluator::await_with_class_c_yield`] (C.7e) can `take()` it
     /// across every handler-body `.await` and reacquire afterwards.
-    /// Released across every yield point (`send`, `sleep_ms`, `reply`
+    /// Released across every yield point (`send`, `sleep`, `sleep_ms`, HTTP, `reply`
     /// send, future async builtins) via that helper, and per-entry
     /// transitions are re-acquired in `run_handlers_for` for
     /// subsequent entries. Multiple Class C readers may be admitted
@@ -6570,6 +6570,10 @@ impl Evaluator {
         self.ctx.class_c_read_permit = Some(guard);
 
         Ok(out)
+    }
+
+    pub(crate) fn in_class_c_handler(&self) -> bool {
+        self.ctx.class_c_read_permit.is_some()
     }
 
     /// SPEC 18 Phase 2 WS3-C.7f — drain in-flight Class C tasks under
