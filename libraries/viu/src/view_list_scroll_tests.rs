@@ -230,7 +230,7 @@ fn list_opt_out_gives_parent_all_rows_and_default_retains_cap() {
 
 #[test]
 fn panel_pages_have_one_full_height_scroll_with_tall_models() {
-    let rows: Vec<_> = (0..20).map(|i| json!({"id":i.to_string(),"cells":["App","Summary","Body"],"name":"Device","sub":"Description","level_text":"50%","background":"#222222","mark":""})).collect();
+    let rows: Vec<_> = (0..20).map(|i| json!({"id":i.to_string(),"cells":["App","Summary","Body"],"shown":[false,false,false,false],"labels":["","","",""],"question":false,"history":false,"name":"Device","sub":"Description","level_text":"50%","background":"#222222","mark":""})).collect();
     for (name, source, model) in [
         (
             "settings",
