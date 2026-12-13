@@ -269,7 +269,8 @@ fn panel_request_refusals_name_the_offending_argument() {
 
 #[test]
 fn one_shot_panel_focus_is_human_only() {
-    let args = json!({"output":"example-output","edge":"bottom","surface":"example-panel","acquire":true});
+    let args =
+        json!({"output":"example-output","edge":"bottom","surface":"example-panel","acquire":true});
     assert!(PanelRequest::parse("comp.panel.focus", &args).is_ok());
     let mut agent = args.clone();
     agent["seat"] = json!("agent");

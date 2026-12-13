@@ -532,7 +532,14 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         return ControlReply::refused("unknown_panel_surface", json!({}));
     };
     if request.acquire == Some(false) {
-        if lp.inner.comp.panels.focus_owed.get(&key).is_some_and(|claim| claim.2 == surfaces::SeatKind::Human) {
+        if lp
+            .inner
+            .comp
+            .panels
+            .focus_owed
+            .get(&key)
+            .is_some_and(|claim| claim.2 == surfaces::SeatKind::Human)
+        {
             lp.inner.comp.panels.focus_owed.remove(&key);
         }
         world::comp::panels::consume_input(&mut lp.inner.comp, id);

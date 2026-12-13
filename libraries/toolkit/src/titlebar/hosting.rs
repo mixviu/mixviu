@@ -34,11 +34,19 @@ impl Default for Published {
 /// The complete title band measured by its owning renderer, in logical pixels.
 pub fn band(ctx: &Context, height: f32) {
     let viewport = ctx.viewport_id();
-    let name = if viewport == egui::ViewportId::ROOT { String::new() } else {
-        let Some(name) = ctx.data(|d| d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name"))) else { return };
+    let name = if viewport == egui::ViewportId::ROOT {
+        String::new()
+    } else {
+        let Some(name) = ctx.data(|d| {
+            d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name"))
+        }) else {
+            return;
+        };
         name
     };
-    if !height.is_finite() || height < 0.0 { return; }
+    if !height.is_finite() || height < 0.0 {
+        return;
+    }
     let shared = published(ctx);
     let mut published = shared.lock().unwrap();
     if published.bands.get(&name) != Some(&height) {

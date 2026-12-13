@@ -1187,7 +1187,10 @@ pub fn apply_interactive(lp: &mut Loop) {
         return;
     };
     if grab.start.is_none() {
-        lp.inner.space_state_mut().state.raise_element(&window, true);
+        lp.inner
+            .space_state_mut()
+            .state
+            .raise_element(&window, true);
         if let Some(uuid) = window.uuid() {
             lp.inner.raise_drawable(uuid);
         }

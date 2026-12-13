@@ -901,12 +901,28 @@ mod delivery_tests {
     #[test]
     fn agent_delivery_records_neither_credit_nor_revocation() {
         use surfaces::{SeatKind, SurfaceRole};
-        use world::comp::panels::{self, input::{Kind, Scope}};
+        use world::comp::panels::{
+            self,
+            input::{Kind, Scope},
+        };
         let mut h = Harness::new();
         let _window = h.mapped_toplevel(64, 48);
-        let surface = h.wire.inner.space.state.elements().next().unwrap().wl_surface().unwrap().into_owned();
+        let surface = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
         let mut comp = CompState::default();
-        let (id, _) = comp.registry.take_role(SurfaceHandle::wl(&surface), SurfaceRole::Layer, None).unwrap();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::wl(&surface), SurfaceRole::Layer, None)
+            .unwrap();
         comp.registry.set_mapped(id, true).unwrap();
         {
             let _human = Scope::begin(&mut comp, Kind::Deliberate, SeatKind::Human);
@@ -920,7 +936,11 @@ mod delivery_tests {
             panels::note_delivery(&mut comp, &surface, serial);
             panels::note_routed_input(&mut comp, serial);
             panels::note_protocol_input(&mut comp, serial);
-            assert_eq!(format!("{:?}", comp.panels), before, "Agent delivery touched Human authority");
+            assert_eq!(
+                format!("{:?}", comp.panels),
+                before,
+                "Agent delivery touched Human authority"
+            );
         }
     }
     #[test]

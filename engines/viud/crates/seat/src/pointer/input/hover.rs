@@ -13,7 +13,12 @@ fn target(lp: &Loop) -> Option<smithay::desktop::Window> {
     })?;
     match hit {
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. }
-            if !window.x11_surface().is_some_and(|x| x.is_override_redirect()) => Some(window),
+            if !window
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect()) =>
+        {
+            Some(window)
+        }
         _ => None,
     }
 }
@@ -25,13 +30,30 @@ fn guarded(lp: &Loop) -> bool {
         || super::constraint::constraint_active(lp)
         || super::constraint::hand_active(lp)
         || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
-        || lp.inner.comp.region.run.as_ref().is_some_and(|run| run.result.is_none())
+        || lp
+            .inner
+            .comp
+            .region
+            .run
+            .as_ref()
+            .is_some_and(|run| run.result.is_none())
         || lp.state.exclusive_latch.is_some()
         || super::native_press::press::exclusive_layer(lp).is_some()
-        || lp.inner.surface().registry.as_ref().is_some_and(|r| r.pointer_grab().is_some())
-        || lp.state.seat.seat.get_pointer().is_none_or(|p| p.is_grabbed())
+        || lp
+            .inner
+            .surface()
+            .registry
+            .as_ref()
+            .is_some_and(|r| r.pointer_grab().is_some())
+        || lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|p| p.is_grabbed())
         || lp.state.seat.seat.get_keyboard().is_none_or(|k| {
-            k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>()).unwrap_or(false)
+            k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
+                .unwrap_or(false)
         })
 }
 
@@ -43,7 +65,12 @@ pub fn motion(lp: &mut Loop) {
     }
     // A pointer grab/constraint freezes the target, rather than following the drag.
     if super::constraint::constraint_active(lp)
-        || lp.state.seat.seat.get_pointer().is_none_or(|p| p.is_grabbed())
+        || lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|p| p.is_grabbed())
         || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
     {
         lp.state.hover.cancel();
@@ -60,14 +87,22 @@ pub fn motion(lp: &mut Loop) {
     if !policy.follows || window.is_none() || guarded(lp) {
         return;
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(policy.delay_ms.into());
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(policy.delay_ms.into());
     lp.state.hover.pending = Some(deadline);
     if policy.delay_ms == 0 {
         fire(lp, deadline);
-    } else if lp.loop_handle.insert_source(Timer::from_deadline(deadline), move |_, _, lp: &mut Loop| {
-        fire(lp, deadline);
-        TimeoutAction::Drop
-    }).is_err() {
+    } else if lp
+        .loop_handle
+        .insert_source(
+            Timer::from_deadline(deadline),
+            move |_, _, lp: &mut Loop| {
+                fire(lp, deadline);
+                TimeoutAction::Drop
+            },
+        )
+        .is_err()
+    {
         lp.state.hover.cancel();
     }
 }
@@ -94,6 +129,10 @@ fn commit(lp: &mut Loop, window: &smithay::desktop::Window) {
         protocols::window::shell::send_pending(w);
     }
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        lp.state.focus_keyboard(&keyboard, protocols::window::ident::surface(window), SERIAL_COUNTER.next_serial());
+        lp.state.focus_keyboard(
+            &keyboard,
+            protocols::window::ident::surface(window),
+            SERIAL_COUNTER.next_serial(),
+        );
     }
 }
