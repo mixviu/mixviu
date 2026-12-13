@@ -1237,8 +1237,16 @@ fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() 
     assert_ne!(before, id(&ui));
     assert!(ui.textures.is_empty());
     let after = id(&ui);
+    // A different scene can evict the shared cache's current stroke variant.
+    let competing_content = ui.authored.clone();
+    std::thread::spawn(move || {
+        let mut other = SceneUi::new(competing_content);
+        other.apply_appearance(crate::appearance::fixture("light", 1.0));
+    })
+    .join()
+    .unwrap();
     ui.apply_appearance(look);
-    assert_eq!(after, id(&ui));
+    assert_ne!(after, id(&ui));
 }
 
 #[test]
