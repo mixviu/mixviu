@@ -17,6 +17,8 @@ $PORT = 1900
 -- Open the socket and subscribe it. $iface the local IPv4 of the interface
 -- to join and send from. Returns {handle, source}.
 fn ssdp_open($iface, $command)
+  -- Wildcard receives multicast and unicast; dlnad.ssdp filters sources
+  -- through dlna.ssdp_source_ok before answering. Join and sends use $iface.
   $h = udp_listen("0.0.0.0", $PORT, {join: $GROUP, iface: $iface, reuse: true, ttl: 4, loop: false})
   return {handle: $h, source: udp_on($h, $command)}
 end
