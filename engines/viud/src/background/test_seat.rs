@@ -204,7 +204,7 @@ pub fn install(
                     let before = keyboard.current_focus();
                     assert_eq!(world::comp::session_lock::active(state), command[0] == b'z');
                     let (key, holder) = state.inner.comp.panels.holders.iter().next().unwrap();
-                    let (key, claim, id, mode) = (key.clone(), (holder.reporter.clone().unwrap(), holder.generation), holder.id.unwrap(), holder.mode.clone());
+                    let (key, claim, id, mode) = (key.clone(), (holder.reporter.clone().unwrap(), holder.generation, surfaces::SeatKind::Human), holder.id.unwrap(), holder.mode.clone());
                     let SurfaceHandle::Wl(object) = state.inner.comp.registry.get(id).unwrap().handle() else { panic!("layer handle") };
                     let surface = WlSurface::from_id(&state.state.output.display_handle, object.clone()).unwrap();
                     {

@@ -285,7 +285,7 @@ impl Dispatch {
         if human { self.guarded_focus |=
             keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
         }
-        tracing::trace!(seat = if human { "human" } else { "agent" }, ?serial, "keyboard focus");
+        trace!("keyboard focus seat={} serial={serial:?}", if human { "human" } else { "agent" });
         let before = keyboard.current_focus();
         keyboard.set_focus(self, focus, serial);
         if let Some(guarded) = guarded { self.guarded_focus = guarded; }
