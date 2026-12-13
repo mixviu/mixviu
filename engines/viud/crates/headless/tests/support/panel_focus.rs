@@ -123,6 +123,60 @@ fn physical_input(
 }
 
 #[test]
+fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let bus = Bus::start("panel-corner-focus");
+    let mut process = process::spawn_agent_transitions("panel-corner-focus", &bus.url);
+    let mut prior = Pattern::named(connect(&mut process), "corner-prior", false);
+    prior.wait_callback(0);
+    bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let prior_row = bus.window_for("corner-prior", &mut [&mut prior]);
+    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":false})));
+    let reporter = Reporter::named(&bus, "panel-corner-reporter");
+    let args = |extra: Value| {
+        let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"hidden"})), 0);
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":1,"y":719}));
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    // Report the pin before there is even a layer to receive input.
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"human"})), 0);
+    let mut owner = Pattern::named(connect(&mut process), "corner-owner", false);
+    let (surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    wait_keyboard_return(&mut [&mut owner, &mut prior], 0);
+    assert_eq!(owner.state.keyboard_focus.as_ref(), Some(&surface));
+
+    let enters = prior.state.keyboard_enters;
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    wait_keyboard_return(&mut [&mut prior, &mut owner], enters);
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+
+    // Keep the agent pointer active. Claiming its seat with no corner click
+    // must leave both keyboards where they were.
+    bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":600,"y":100}));
+    let seats = || bus.call("comp.props.get", json!({"path":"input.seats"}));
+    let before = seats();
+    assert!(before["agent"]["pointer"].is_object(), "{before}");
+    assert!(before["human"]["keyboard_focus"].is_object(), "{before}");
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"agent"})), 0);
+    let after = seats();
+    for seat in ["agent", "human"] {
+        assert_eq!(after[seat]["keyboard_focus"], before[seat]["keyboard_focus"], "{seat} focus changed without a click");
+    }
+}
+
+#[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
         return;
@@ -418,7 +472,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    control.send(b"T").unwrap();
+    control.send(b"G").unwrap();
     let until = Instant::now() + Duration::from_secs(60);
     while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["title"]
         != "touch-gesture-consumed"
