@@ -11,7 +11,7 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
             for key in ["save", "export"] {
                 ui.push_id(key, |ui| {
                     ui.ctx()
-                        .accesskit_node_builder(ui.scope_id(), |n| n.set_author_id(key));
+                        .accesskit_node_builder(ui.unique_id(), |n| n.set_author_id(key));
                     let _ = ui.button("OK");
                     let _ = ui.button("OK");
                 });
