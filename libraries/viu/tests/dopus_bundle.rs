@@ -334,7 +334,7 @@ end
             .unwrap();
         let model = done(&runtime, &rx).model.unwrap();
         let expected = if appearance.as_object().unwrap().is_empty() {
-            json!({"mode":"dark","scheme":"studio"})
+            json!({"mode":"dark","scheme":"mono"})
         } else {
             appearance
         };

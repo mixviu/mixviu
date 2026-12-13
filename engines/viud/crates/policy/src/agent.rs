@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Every Smithay query (grabs, bound devices, focus, popup provenance,
 // mapped trees) is a field of a facts struct the engine fills in; the
 // sequence run is a state machine the engine drives (timers, the event-loop
@@ -196,13 +196,10 @@ pub fn agent_targeted_preflight<H: Clone + Eq + Hash>(
     registry: &Registry<H>,
     id: u64,
     generation: u64,
-    raise: bool,
+    _raise: bool,
     op: &InputOp,
     facts: &AgentTargetedFacts,
 ) -> Result<AgentTargetedPlan, ControlReply> {
-    if raise {
-        return Err(agent_refusal("invalid_argument"));
-    }
     if facts.session_lock {
         return Err(agent_refusal("session_lock"));
     }
@@ -309,7 +306,7 @@ pub fn human_targeted_preflight<H: Clone + Eq + Hash>(
         Some("exclusive_layer")
     } else if record.minimized() {
         Some("minimized")
-    } else if !crate::workspaces::on_workspace(record, facts.current_workspace) {
+    } else if !crate::workspaces::on_workspace(registry, record, facts.current_workspace) {
         Some("other_workspace")
     } else if !facts.input_presentable {
         Some("not_presentable")

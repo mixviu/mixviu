@@ -1,9 +1,36 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The snapshot tree and the read commands over it. The read commands are
 // synchronous, so the single-flight test races two threads.
 
 use super::*;
+
+#[test]
+fn placement_flags_are_selected_and_observed_on_both_row_families() {
+    let old = fixture();
+    let mut new = old.clone();
+    for row in new.surfaces.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    for row in new.windows.values_mut() {
+        row.keep_above = !row.keep_above;
+        row.all_workspaces = !row.all_workspaces;
+    }
+    let mut changes = crate::observation::PendingPropChanges::new();
+    crate::diff::collect_snapshot_diff(&old, &new, "comp.window", &mut changes);
+    for (family, keys) in [
+        ("surfaces", new.surfaces.keys().collect::<Vec<_>>()),
+        ("windows", new.windows.keys().collect::<Vec<_>>()),
+    ] {
+        for key in keys {
+            for flag in ["keep_above", "all_workspaces"] {
+                assert!(new.select(&[family, key, flag]).unwrap().is_boolean());
+                assert!(changes.contains_key(&format!("{family}.{key}.{flag}")));
+            }
+        }
+    }
+}
 use crate::observation::{SetValidationError as SetError, validate_set_request};
 use surfaces::{AGENT_SEAT_NAME, HUMAN_SEAT_NAME};
 
@@ -50,6 +77,8 @@ fn fixture() -> CompSnapshot {
         width: 1920.0,
         height: 30.0,
         band: "top",
+        keep_above: false,
+        all_workspaces: false,
         sequence: 2,
         tree_index: 0,
         parent: None,
@@ -86,6 +115,8 @@ fn fixture() -> CompSnapshot {
         width: 800.0,
         height: 600.0,
         band: "normal",
+        keep_above: true,
+        all_workspaces: true,
         sequence: 1,
         tree_index: 0,
         parent: None,
@@ -188,6 +219,8 @@ fn fixture() -> CompSnapshot {
             minimized: toplevel.minimized,
             output: toplevel.output.clone(),
             band: toplevel.band,
+            keep_above: toplevel.keep_above,
+            all_workspaces: toplevel.all_workspaces,
             generation: toplevel.generation,
             window_x: toplevel.window.window_x,
             window_y: toplevel.window.window_y,
@@ -292,6 +325,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "human",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: HUMAN_SEAT_NAME,
                         keyboard_focus: Some(SeatFocusSnapshot {
                             id: 2,
@@ -312,6 +347,8 @@ fn fixture() -> CompSnapshot {
                 (
                     "agent",
                     SeatSnapshot {
+                        colour: None,
+                        label: None,
                         name: AGENT_SEAT_NAME,
                         keyboard_focus: None,
                         pointer_focus: None,
@@ -708,8 +745,8 @@ fn descriptor_volatility_matches_the_path_rule() {
     }
     // + 8: the four `input.corners.enforced.*` and four `held.*` counts.
     // + 3: the `dmabuf.*` import ledger.
-    // + 13: per-seat observations and last input origin.
-    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 13);
+    // + 15: per-seat observations (including colour and label) and last input origin.
+    assert_eq!(volatile, 13 + 8 + 4 + 19 + 4 + 8 + 3 + 15);
 }
 
 #[test]

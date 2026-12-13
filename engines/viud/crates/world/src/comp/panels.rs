@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Quoin's panel holders on the viud host.
 //!
 //! policy `panel` is the per-edge state machine; this is what the host
@@ -33,7 +33,7 @@ pub type Holders = PanelHolders<ClientId, Serial>;
 #[derive(Debug, Default)]
 pub struct Panels {
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
-    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
+    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>, surfaces::SeatKind)>,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,

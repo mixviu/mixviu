@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Scoped HTTP response reads. Dropping the future drops the response/socket;
-//! no reader thread or handle can outlive the evaluator that called it.
+//! asynchronous reads and Class C buffered exchanges alike. Ordinary buffered workers own
+//! Rust records only and retain the ureq timeout (30 seconds by default), even
+//! if the waiting invocation is cancelled. Serve shutdown cancels the wait;
+//! its final runtime teardown does not join those detached blocking workers.
+//! Explicit timeout: 0 still disables the ordinary request deadline.
 use super::*;
 use crate::evaluator::Evaluator;
 use std::future::Future;
@@ -66,7 +70,10 @@ pub(crate) fn request(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
 async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResult<Value> {
     // Resolve slots before parsing options: ordinary calls must not load a CA
     // twice (or otherwise alter the established path's observable behaviour).
-    if !conditional_cap_engaged(name, &args, "idle_timeout") {
+    let idle = conditional_cap_engaged(name, &args, "idle_timeout");
+    let class_c = eval.in_class_c_handler();
+    let shutdown = eval.serve_http_shutdown();
+    if !idle && !class_c && shutdown.is_none() {
         return Ok(call_builtin(name, args)?.unwrap_or(Value::Nil));
     }
     let (method, url, body, headers, opts) = match name {
@@ -108,6 +115,47 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
             )
         }
     };
+    if !idle {
+        // Keep the ordinary ureq result/error contract. Only owned Rust
+        // input/output records cross the worker boundary, never Mix Values.
+        let body = body
+            .as_ref()
+            .filter(|value| name != "http_request" || !matches!(value, Value::Nil))
+            .map(|value| {
+                let (text, bytes) = http_body_from(value);
+                match bytes {
+                    Some(bytes) => http_buffered::Body::Bytes(bytes),
+                    None => http_buffered::Body::Text(text.unwrap_or_default()),
+                }
+            });
+        let request = http_buffered::Request {
+            method,
+            url,
+            body,
+            headers,
+            opts,
+        };
+        let started = Instant::now();
+        let url = request.url.clone();
+        let explicit = request.opts.max_redirects.is_some();
+        if shutdown.as_ref().is_some_and(|shutdown| *shutdown.borrow()) {
+            return Ok(http_buffered::Outcome::interrupted(url, explicit, started).into_value());
+        }
+        let mut worker = tokio::task::spawn_blocking(move || request.execute());
+        let outcome = eval.await_with_class_c_yield(async move {
+            tokio::select! {
+                biased;
+                () = serve_stopped(shutdown) => {
+                    // Prevent a queued worker starting after shutdown. An
+                    // already-running blocking request ends at process exit.
+                    worker.abort();
+                    Ok(http_buffered::Outcome::interrupted(url, explicit, started))
+                },
+                result = &mut worker => result.map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}"))),
+            }
+        }).await??;
+        return Ok(outcome.into_value());
+    }
     perform(eval, &method, &url, body.as_ref(), &headers, opts, None).await
 }
 
@@ -156,6 +204,15 @@ async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     }
 }
 
+async fn serve_stopped(shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
+    match shutdown {
+        Some(mut shutdown) => {
+            let _ = shutdown.wait_for(|stopped| *stopped).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 // Only cancel network futures. Dropping a callback future midway through its
 // evaluator frame would skip the normal scope/depth restoration. Callbacks
 // unwind through the evaluator's own interrupt checkpoints instead.
@@ -163,6 +220,7 @@ async fn io_wait<T>(
     operation: impl Future<Output = T>,
     flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<Instant>,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<T, (&'static str, &'static str)> {
     if let Some(reason) = stop_reason(flag, deadline) {
         return Err(reason);
@@ -176,6 +234,7 @@ async fn io_wait<T>(
     };
     tokio::select! {
         biased;
+        () = serve_stopped(shutdown) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted by serve shutdown")),
         () = interrupted(flag.clone()) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted")),
         () = expired => Err(("HTTP_TIMEOUT", "HTTP whole-call timeout expired")),
         output = operation => Ok(output),
@@ -229,6 +288,7 @@ async fn perform(
     let mut attempted = url.to_string();
     let mut pending = Vec::new();
     let flag = eval.interrupt_flag();
+    let shutdown = eval.serve_http_shutdown();
     let result = async {
         if !is_http_token(method) {
             failure(&mut map, "HTTP_PROTOCOL", "invalid HTTP method");
@@ -329,7 +389,15 @@ async fn perform(
                     }
                 };
             }
-            let response = match io_wait(request.send(), &flag, deadline).await {
+            let response = match eval
+                .await_with_class_c_yield(io_wait(
+                    request.send(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
+                .await?
+            {
                 Ok(Ok(response)) => response,
                 Err((code, error)) => {
                     failure(&mut map, code, error);
@@ -455,7 +523,15 @@ async fn perform(
             return Ok(());
         }
         loop {
-            let chunk = match io_wait(response.chunk(), &flag, deadline).await {
+            let chunk = match eval
+                .await_with_class_c_yield(io_wait(
+                    response.chunk(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
+                .await?
+            {
                 Ok(Ok(chunk)) => chunk,
                 Err((code, error)) => {
                     failure(&mut map, code, error);

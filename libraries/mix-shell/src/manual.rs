@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The manual built into the binary: `docs/mix/*.md` as one zstd frame,
 //! packed by `build.rs`. It is the copy that matches this binary, so `mix man`
 //! reads it first and a binary copied alone (no checkout, no network) still
@@ -20,7 +20,7 @@ fn pages() -> &'static [(String, String)] {
 
 fn unpack(compressed: &[u8]) -> Option<Vec<(String, String)>> {
     let mut source = compressed;
-    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(&mut source).ok()?;
+    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(&mut source);
     let mut packed = Vec::new();
     decoder.read_to_end(&mut packed).ok()?;
     fn take(rest: &mut &[u8]) -> Option<String> {

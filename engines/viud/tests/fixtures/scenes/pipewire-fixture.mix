@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Small pw-dump graphs from normalised device records used by UI fixtures.
+fn graph($state)
+  $out=[{id:9000,type:"PipeWire:Interface:Metadata",props:{"metadata.name":"default"},metadata:[
+    {key:"default.audio.sink",value:{name:$state.info.default_sink_name ?? ""}},
+    {key:"default.audio.source",value:{name:$state.info.default_source_name ?? ""}}]}]
+  $link=9001
+  for $list in ["sinks","sources","sink_inputs"]
+    for $d in $state[$list] ?? []
+      $props=merge($d.properties ?? {},{"node.name":$d.name ?? ($d.properties ?? {})["node.name"] ?? "","node.description":$d.description ?? "",
+        "media.class":if $list=="sinks" then "Audio/Sink" elif $list=="sources" then "Audio/Source" else "Stream/Output/Audio" end})
+      $channels=[]
+      for $c,$v in $d.volume ?? {}
+        push($channels,pow($v.value/65536,3))
+      end
+      push($out,{id:$d.index,type:"PipeWire:Interface:Node",info:{props:$props,params:{Props:[{mute:$d.mute ?? false,channelVolumes:$channels}]}}})
+      if $list=="sink_inputs" and $d.sink!=nil then
+        push($out,{id:$link,type:"PipeWire:Interface:Link",info:{"output-node-id":$d.index,"input-node-id":$d.sink}})
+        $link=$link+1
+      end
+    end
+  end
+  return $out
+end

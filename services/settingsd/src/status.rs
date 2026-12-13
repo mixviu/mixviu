@@ -201,8 +201,10 @@ mod tests {
         crate::test_design::revision_two(|| {
             prove(root, &binding, "needs_open", 2);
         });
+        accepted = crate::test_design::fixture();
         accepted.format = 5;
         accepted.registry_version = 2;
+        accepted.effective_digest = settings::digest(&accepted.resolve().unwrap().0).unwrap();
         accepted.seal().unwrap();
         write(&accepted);
         prove(root, &binding, "needs_open", 2);
@@ -216,8 +218,9 @@ mod tests {
             );
             assert_eq!(report["primary"]["content_check"], true);
         });
-        accepted.format = FORMAT;
-        accepted.registry_version = registry::REGISTRY_VERSION;
+        // Future-header controls need genuinely current values, not legacy
+        // values merely relabelled with the new registry version.
+        accepted = crate::test_design::current_fixture();
         accepted.interpretation_revision = 2;
         accepted.seal().unwrap();
         write(&accepted);
@@ -229,7 +232,7 @@ mod tests {
         accepted.seal().unwrap();
         std::fs::write(root.join(BACKUP), encode(&accepted).unwrap()).unwrap();
         let report = prove(root, &binding, "missing", 4);
-        assert_eq!(report["backup"]["can_open"], true);
+        assert_eq!(report["backup"]["can_open"], true, "{report}");
         write(&accepted);
         accepted.content_digest = "damaged".into();
         write(&accepted);

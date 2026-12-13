@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! The public behaviour of a set: opening, pinning, lookup order, and the
 //! refusals (tampering, symlinks, escapes, bad manifests).
@@ -303,4 +303,19 @@ fn select_skips_hashing_but_keeps_every_other_check() {
     let empty: Lookup = vec![temp.path().join("nothing")].into_iter().collect();
     assert!(empty.select().unwrap().is_none());
     assert!(empty.discover().unwrap().is_none());
+}
+
+#[test]
+fn legacy_asset_schema_remains_readable() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = fixture(temp.path(), "one");
+    let path = directory.join(MANIFEST_FILE);
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace(SCHEMA, "mixos.static-assets.v1");
+    fs::write(path, text).unwrap();
+    AssetSet::open(temp.path(), "one")
+        .unwrap()
+        .verify()
+        .unwrap();
 }

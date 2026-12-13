@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Socket caller identity comes from `SO_PEERCRED` and the process cgroup.
 //! Bus caller identity comes from the broker's reserved name/connection stamps.
 use serde::{Deserialize, Serialize};
@@ -31,9 +31,14 @@ pub struct Caller {
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Origin {
     Local(Caller),
-    /// A same-host request, stamped by the local broker.
+    /// A same-host request. Only a verified Unix delivery supplies uid/gid;
+    /// writes and thaw require the same uid/group grant as the socket.
     LocalBus {
         from: String,
+        #[serde(default)]
+        uid: Option<u32>,
+        #[serde(default)]
+        gid: Option<u32>,
     },
     /// A request delivered from another node.
     Mesh,
@@ -53,14 +58,44 @@ impl Origin {
                 } else {
                     command.from.clone()
                 },
+                uid: None,
+                gid: None,
             },
             Some("mesh") => Self::Mesh,
             _ => Self::Unstamped,
         }
     }
 
+    pub fn from_delivery(delivery: &bus::SupervisedDelivery) -> Self {
+        let mut origin = Self::from_command(delivery.command());
+        if let Self::LocalBus { uid, gid, .. } = &mut origin
+            && let Some(principal) = delivery.principal()
+            && matches!(
+                principal.assurance,
+                bus::native_session::Assurance::LocalUnix
+                    | bus::native_session::Assurance::SessionBound
+            )
+        {
+            *uid = Some(principal.unix_uid);
+            *gid = Some(principal.unix_gid);
+        }
+        origin
+    }
+
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local(_) | Self::LocalBus { .. })
+    }
+
+    pub fn authorised(&self, root: &std::path::Path) -> bool {
+        match self {
+            Self::Local(caller) => crate::grant::authorised(root, caller.uid, caller.gid),
+            Self::LocalBus {
+                uid: Some(uid),
+                gid: Some(gid),
+                ..
+            } => crate::grant::authorised(root, *uid, *gid),
+            Self::LocalBus { .. } | Self::Mesh | Self::Unstamped => false,
+        }
     }
 
     /// Rate accounting only; this identity never determines access.
@@ -71,7 +106,8 @@ impl Origin {
                 caller.uid,
                 caller.cgroup.as_deref().unwrap_or_default()
             ),
-            Self::LocalBus { from } => format!("bus:{from}"),
+            Self::LocalBus { uid: Some(uid), .. } => format!("bus:uid:{uid}"),
+            Self::LocalBus { from, .. } => format!("bus:{from}"),
             Self::Mesh => "mesh".into(),
             Self::Unstamped => "unstamped".into(),
         }
@@ -249,6 +285,8 @@ mod tests {
                 Some("local"),
                 Origin::LocalBus {
                     from: "connection:unstamped".into(),
+                    uid: None,
+                    gid: None,
                 },
             ),
             (Some("mesh"), Origin::Mesh),

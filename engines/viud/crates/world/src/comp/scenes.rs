@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The Mix Scenes surfaces viud draws itself, as comp.props shows them.
 //! Quoin's panels and dialog are layer surfaces, so `surfaces.*`, `stack`
 //! and `focus.keyboard` carry them; viud's scene host draws its own

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Unprivileged TCP socket diagnostics. Wire layouts are Linux UAPI:
 //! linux/{netlink,inet_diag,sock_diag,tcp}.h, not a C struct cast. Integers
 //! are native endian except addresses/ports. tcp_info grows by appending:

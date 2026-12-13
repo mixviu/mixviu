@@ -1,0 +1,7 @@
+-- Pool evidence is committed by each child, before run_parallel returns.
+$a = args()
+$e = require("evidence.mix")
+$r = run_argv(slice($a, 5), {timeout: 3600, max_output: 64000000, stderr: "stdout"})
+write_stdout($r.stdout)
+$e.binary($a[0], $a[1], $e.entry($a[2], slice($a, 5), $r, $a[3], $a[4] == "1"))
+exit(if $r.ok and not $r.stdout_truncated then 0 elif $r.exit_code == 0 then 1 else $r.exit_code ?? 124 end)

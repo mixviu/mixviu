@@ -1005,67 +1005,178 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
         )
         .unwrap()
     };
-    for scheme in ["breeze", "studio"] {
-        for mode in ["light", "dark"] {
-            let mut previous = None;
-            for accent in ["auto", "green", "purple"] {
-                viu::appearance::install_session(
-                    &ctx,
-                    &json!({"state":{"values":{
-                        "appearance.scheme":scheme,"appearance.mode":mode,"appearance.accent":accent
-                    }}}),
-                    "calc",
-                    &toolkit::Theme::embedded(),
-                    &Default::default(),
-                )
-                .unwrap();
-                let bg = resolve(&view.model()["keys"]["equals"]["background"]);
-                let source = viu::appearance::session_theme(&ctx).accent().unwrap();
-                assert_eq!(bg.to_array(), source.to_srgba8());
-                let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
-                let border = resolve(&view.model()["keys"]["clear"]["border"]);
-                assert_eq!(bg, border, "{scheme} {mode} {accent}");
-                assert_eq!(view.model()["keys"]["clear"]["background"], "design.card");
-                let card = viu::appearance::colour(&ctx, "card").unwrap();
-                assert!((0..3).any(|c| border[c].abs_diff(card[c]) >= 12));
-                let luminance = |colour: egui::Color32| {
-                    let linear = egui::Rgba::from(colour);
-                    0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-                };
-                let (a, b) = (luminance(bg), luminance(ink));
-                assert!(
-                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                    "{scheme} {mode} {accent}: {bg:?} {ink:?}"
-                );
-                if accent == "auto" {
-                    eprintln!("CALC_AUTO {scheme} {mode} background={bg:?} text={ink:?}");
-                } else {
-                    if let Some(previous) = previous {
-                        assert_ne!(bg, previous);
-                    }
-                    previous = Some(bg);
-                }
-                // Verify scene wiring and the real painted stroke, not just model roles.
-                let mut painted = false;
-                for _ in 0..6 {
-                    let output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(egui::Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                egui::vec2(380., 560.),
-                            )),
-                            ..Default::default()
-                        },
-                        |ui| {
-                            view.show(ui);
-                        },
-                    );
-                    painted |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
-                        if rect.rect == view.geometry["ringclear"].shrink(0.5) && rect.stroke.color == border && rect.stroke.width == 2.));
-                    output.drop_without_applying_deltas();
-                }
-                assert!(painted, "missing accent border: {scheme} {mode} {accent}");
+    for mode in ["light", "dark"] {
+        let mut previous = None;
+        for scheme in ["ocean", "forest", "crimson"] {
+            viu::appearance::install_session(
+                &ctx,
+                &json!({"state":{"values":{
+                    "appearance.scheme":scheme,"appearance.mode":mode
+                }}}),
+                "calc",
+                &toolkit::Theme::embedded(),
+                &Default::default(),
+            )
+            .unwrap();
+            let bg = resolve(&view.model()["keys"]["equals"]["background"]);
+            let source = viu::appearance::session_theme(&ctx).accent().unwrap();
+            assert_eq!(bg.to_array(), source.to_srgba8());
+            let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
+            let border = resolve(&view.model()["keys"]["clear"]["border"]);
+            assert_eq!(bg, border, "{scheme} {mode}");
+            assert_eq!(view.model()["keys"]["clear"]["background"], "design.card");
+            let card = viu::appearance::colour(&ctx, "card").unwrap();
+            assert!((0..3).any(|c| border[c].abs_diff(card[c]) >= 12));
+            let luminance = |colour: egui::Color32| {
+                let linear = egui::Rgba::from(colour);
+                0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+            };
+            let (a, b) = (luminance(bg), luminance(ink));
+            assert!(
+                (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                "{scheme} {mode}: {bg:?} {ink:?}"
+            );
+            eprintln!("CALC_SCHEME {scheme} {mode} background={bg:?} text={ink:?}");
+            if let Some(previous) = previous {
+                assert_ne!(bg, previous);
             }
+            previous = Some(bg);
+            // Verify scene wiring and the real painted stroke, not just model roles.
+            let mut painted = false;
+            for _ in 0..6 {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 560.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                );
+                painted |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.rect == view.geometry["ringclear"].shrink(0.5) && rect.stroke.color == border && rect.stroke.width == 2.));
+                output.drop_without_applying_deltas();
+            }
+            assert!(painted, "missing accent border: {scheme} {mode}");
+        }
+    }
+}
+
+#[test]
+fn keypad_edges_and_labels_clear_floors_in_all_twelve_palettes() {
+    let mut view = layout_view();
+    let ctx = egui::Context::default();
+    let ratio = |a: egui::Color32, b: egui::Color32| {
+        let luminance = |c: egui::Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    };
+    for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+        for mode in ["dark", "light"] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(mode).unwrap(),
+                ..Default::default()
+            });
+            viu::appearance::install_theme(&ctx, &theme).unwrap();
+            let colour = |role| viu::appearance::colour(&ctx, role).unwrap();
+            let bg = colour("canvas");
+            let edge = colour("control.border");
+            let fill = colour("card");
+            let ink = colour("text");
+            let hover = colour("hover");
+            let pressed = colour("accent_button");
+            let pressed_ink = colour("accent_button_text");
+            assert!(
+                ratio(pressed_ink, colour("accent_button_hover")) >= 4.5,
+                "{scheme}/{mode} accent hover label"
+            );
+            eprintln!(
+                "CALC_CONTRAST {scheme}/{mode} border={} label={} hover_label={} pressed_label={} hover={} pressed_hover={}",
+                ratio(edge, bg),
+                ratio(ink, fill),
+                ratio(ink, hover),
+                ratio(pressed_ink, pressed),
+                ratio(fill, hover),
+                ratio(hover, pressed)
+            );
+            assert!(ratio(edge, bg) >= 1.5, "{scheme}/{mode} edge");
+            assert!(ratio(ink, fill) >= 4.5, "{scheme}/{mode} label");
+            assert!(ratio(ink, hover) >= 4.5, "{scheme}/{mode} hover label");
+            assert!(
+                ratio(pressed_ink, pressed) >= 4.5,
+                "{scheme}/{mode} pressed label"
+            );
+            assert!(ratio(fill, hover) >= 1.1, "{scheme}/{mode} hover");
+            assert_ne!(hover, pressed, "{scheme}/{mode} pressed");
+            assert_eq!(view.model()["keys"]["7"]["border"], "design.control.border");
+            for _ in 0..4 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 560.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            let key = view.geometry["key-7"];
+            for down in [false, true] {
+                let mut events = vec![egui::Event::PointerMoved(key.center())];
+                if down {
+                    events.push(egui::Event::PointerButton {
+                        pos: key.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., 560.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                );
+                let expected = if down { fill } else { hover };
+                assert!(output.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect == key && r.fill == expected)),"{scheme}/{mode} down={down}: missing native row fill");
+                output.drop_without_applying_deltas();
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerGone,
+                        egui::Event::PointerButton {
+                            pos: key.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
         }
     }
 }
