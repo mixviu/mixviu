@@ -6,4 +6,5 @@ Exec=/opt/mix/bin/chat
 Icon=dev.mixos.email-symbolic
 Terminal=false
 Categories=Network;InstantMessaging;
-StartupWMClass=scene-chat
+StartupWMClass=mixviu.chat
+X-MixViu-Service=chat

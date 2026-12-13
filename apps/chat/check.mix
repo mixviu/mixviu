@@ -11,6 +11,6 @@ end
 $mix = realpath("target/debug/mix")
 $env = {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded")}
 checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
-checked([$mix, "share/scenes/chat/tests/chat_test.mix"], {timeout: 5, env: $env})
+checked([$mix, "apps/chat/tests/chat_test.mix"], {timeout: 5, env: $env})
 checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
-  {env: merge($env, {MIX_TEST_VIU_APP_SCRIPT: realpath("apps/chat/client-test.mix")})})
+  {env: $env})

@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Private Bus, real matrix + Chat, scripted transport. No desktop or server.
-$bins = require("../../../../tests/lib/binaries.mix")
-$pb = require("../../../../tests/lib/private_bus.mix")
+$bins = require("../../../tests/lib/binaries.mix")
+$pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath(script_path()))
-$root = realpath($here .. "/../../../..")
+$root = realpath($here .. "/../../..")
 $tmp = env("TMPDIR", "/tmp") .. "/chat-test-" .. uuid()
 $started = monotonic()
 $checks = 0
@@ -36,7 +36,7 @@ fn await_service($service, $command)
   return false
 end
 fn chat_model()
-  return call("scene-chat", "chat.state").value
+  return call("chat", "chat.state").value
 end
 fn requests()
   if not is_file($tmp .. "/requests") then return [] end
@@ -86,24 +86,29 @@ mkdir($tmp .. "/config/mix", {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "chat-test"})
   $env = merge($pb.client_env_unix($bus), {MIX_BROKER_ACCOUNT: env("MIX_BROKER_ACCOUNT"),
-    XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state", SCENES_LIB: $root .. "/share/scenes/lib",
-    SCENE_NAME: "chat", SCENE_GENERATION: "1", SCENE_HOST: "chat-fixture", SCENES_SERVICE: "chat-fixture"})
+    XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state"})
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-fixture"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/fixture.log"}, stderr: "stdout"}))
-  check("scene boundary registered", await_service("chat-fixture", "fixture.state"))
-  for $case in [{installed: false, enabled: false, verbs: ["install", "open"]},
-    {installed: true, enabled: false, verbs: ["enable", "open"]},
-    {installed: true, enabled: true, verbs: ["open"]}]
-    $_ = call("chat-fixture", "fixture.launch.reset", $case)
-    $launched = run_argv([$bins.binary("mix"), $root .. "/apps/chat/chat.mix"], {timeout: 2, env: $env})
-    $launches = call("chat-fixture", "fixture.state").value.launches
-    check("launcher preserves existing scene: " .. json_encode($case), $launched.ok and deep_eq(map($launches, fn($v) = $v.verb), $case.verbs))
-    check("launcher opens Chat by name", $launches[len($launches) - 1].args.name == "chat")
-  end
-  push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/../behaviour.mix", "--name", "scene-chat"],
+  check("app owner boundary registered", await_service("chat-fixture", "fixture.state"))
+  $entry = read_file($here .. "/../app.mix")
+  $entry = replace($entry, "viu_context()", "{generation: 1}")
+  $entry = replace($entry, 'require("wire.mix")', 'require("' .. $root .. '/apps/chat/wire.mix")')
+  $entry = replace($entry, 'require("frame.mix")', 'require("' .. $root .. '/apps/chat/frame.mix")')
+  $entry = replace($entry, '"viu-local"', '"chat-fixture"')
+  write_file($tmp .. "/chat.mix", $entry)
+  copy($root .. "/apps/chat/actions.json", $tmp .. "/actions.json")
+  push($pids, spawn([$bins.binary("mix"), "--serve", $tmp .. "/chat.mix", "--name", "chat"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/chat.log"}, stderr: "stdout"}))
-  check("real Chat behaviour registered", await_service("scene-chat", "chat.state"))
-  check("absent citizen is one empty state", call("scene-chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and not chat_model().configured)
+  check("real Chat app behaviour registered", await_service("chat", "chat.state"))
+  $contract = json_parse(read_file($root .. "/apps/chat/contract.json")).host
+  check("normal app identity", $contract.app_id == "mixviu.chat" and $contract.service == "chat")
+  check("shared gold window frame", $contract.frame == "gold")
+  check("no Chat panel page", not is_dir($root .. "/share/scenes/chat"))
+  check("launcher service metadata", contains(read_file($root .. "/apps/chat/mixviu.chat.desktop"), "X-MixViu-Service=chat"))
+  check("open action declared", any(call("chat", "chat.actions").value.actions, fn($v) = $v.id == "open"))
+  check("pending open accepted before initial refresh", call("chat", "chat.open", {room:"!invite:example.org"}).rc == 0)
+  check("new pending open replaces old", call("chat", "chat.execute", {id:"open",params:{room:"!room:example.org"}}).rc == 0)
+  check("absent citizen is one empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and not chat_model().configured)
   write_file($tmp .. "/token", "fixture-token-never-log-this")
   chmod($tmp .. "/token", 0o600)
   write_file($tmp .. "/config/mix/matrix.conf.mix", data_encode({homeserver: "https://matrix.example.org", user_id: "@agent:example.org", token_file: $tmp .. "/token", rooms: {}}))
@@ -176,16 +181,30 @@ end
   check("TCP caller registered", await_service("chat-tcp", "fixture.state"))
   $refused = call("chat-tcp", "fixture.timeline")
   check("TCP timeline caller is refused", $refused.rc == 10 and $refused.value.error_code == "FORBIDDEN")
-  check("room refresh succeeds", call("scene-chat", "chat.refresh").rc == 0)
+  check("room refresh succeeds", call("chat", "chat.refresh").rc == 0)
+  check("pending open applied when rooms arrive", chat_model().room == "!room:example.org")
+  for $bad in [{}, {room:"room"}, {room:"!bad room:example.org"}, {room:repeat("x",256)}, {room:"!room:example.org",event_id:42}, {room:"!room:example.org",thread:"not-an-event"}, {room:"!room:example.org",service:"matrix;run"}]
+    check("invalid notification target refused " .. json_encode($bad), call("chat", "chat.open", $bad).rc == 10)
+  end
+  $timelines = timeline_calls()
+  check("loaded event target opens without refetch", call("chat", "chat.open", {room:"!room:example.org",event_id:"$older-own",service:"matrix",ignored:{anything:true}}).rc == 0 and timeline_calls() == $timelines)
+  check("loaded event scroll target published", call("chat-fixture", "fixture.state").value.model.scroll_to.id == "$older-own")
+  check("missing event falls back to latest", call("chat", "chat.open", {room:"!room:example.org",event_id:"$absent",thread:"$thread"}).rc == 0 and call("chat-fixture", "fixture.state").value.model.scroll_to.id == "$historic")
+  check("repeated open is idempotent and preserves draft", call("chat", "chat.edit", {value:"keep draft"}).rc == 0 and call("chat", "chat.execute", {id:"open",params:{room:"!room:example.org"}}).rc == 0 and chat_model().draft == "keep draft" and timeline_calls() == $timelines)
+  check("unknown room stays open with a note", call("chat", "chat.open", {room:"!unknown:example.org"}).rc == 10 and chat_model().note == "Room is not available yet")
+  $began = monotonic()
+  $snapshot = chat_model()
+  check("state reads native focus within 0.1 seconds", not $snapshot.focused and $snapshot.at_bottom and monotonic() - $began < 0.1)
   $m = chat_model()
-  check("room model has selection prompt, invitations first, unread and encrypted marker", $m.empty == "Select a room" and len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
+  check("room model has pending selection, invitations first, unread and encrypted marker", $m.room == "!room:example.org" and len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
   $_ = call("chat-fixture", "fixture.open", {open: true})
-  $picked = call("scene-chat", "chat.pick", {item: {id: "!room:example.org"}})
+  $picked = call("chat", "chat.pick", {item: {id: "!room:example.org"}})
   check("Unix-connected Chat loads local-only timeline", $picked.rc == 0)
   $m = chat_model()
   check("timeline model is oldest first with own role", $m.empty == "" and len($m.rows) == 2 and $m.rows[0].id == "$older-own" and $m.rows[0].color == "panel.accent" and $m.rows[1].color == "panel.foreground" and $m.topic == "Community topic")
+  $_ = call("chat", "viu.tick")
   check("selection sends newest read receipt", any(requests(), fn($v) = contains($v.path, "/receipt/m.read/" .. url_encode("$historic"))))
-  check("load earlier uses cursor and prepends", call("scene-chat", "chat.earlier").rc == 0 and chat_model().rows[0].id == "$earliest" and not chat_model().earlier)
+  check("load earlier uses cursor and prepends", call("chat", "chat.earlier").rc == 0 and chat_model().rows[0].id == "$earliest" and not chat_model().earlier)
   $timeline_count = len(filter(requests(), fn($v) = contains($v.path, "/messages?")))
   $_ = publish_message({room: "!room:example.org", event_id: "$live", ts: 1100, text: "live append"})
   check("matrix.message appends to open timeline", await_rows(4) and chat_model().rows[3].cells[2] == "live append")
@@ -195,7 +214,7 @@ end
   check("event IDs deduplicate without a timeline re-fetch", len(chat_model().rows) == 4 and len(filter(requests(), fn($v) = contains($v.path, "/messages?"))) == $timeline_count)
   $scene = read_file($here .. "/../scene.mix")
   check("composer on_submit uses send handler", contains($scene, '"on_submit":"chat.send"'))
-  check("send via on_submit succeeds and clears draft", call("scene-chat", "chat.send", {value: "from composer"}).rc == 0 and chat_model().draft == "" and chat_model().rows[4].cells[2] == "from composer")
+  check("send via on_submit succeeds and clears draft", call("chat", "chat.send", {value: "from composer"}).rc == 0 and chat_model().draft == "" and chat_model().rows[4].cells[2] == "from composer")
   check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
   $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: "from composer"})
   check("server echo replaces provisional timestamp without duplication", await_model(fn($v) = len($v.rows) == 5 and $v.rows[2].id == "$sent"))
@@ -205,6 +224,9 @@ end
   check("hidden selected room appends and badges without a receipt", await_rows(6) and receipts() == $read_count and any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
   $_ = call("chat-fixture", "fixture.open", {open: true})
   check("reopening marks the shown room read", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == "")) and receipts() == $read_count + 1)
+  $_ = call("chat-fixture", "fixture.open", {open:true,bottom:false})
+  check("focused scrolled-back host is not at bottom", chat_model().focused and not chat_model().at_bottom)
+  $_ = call("chat-fixture", "fixture.open", {open:true})
   $published = publications()
   $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$own-other", sender: "@agent:example.org", ts: 1190, text: "our other client"})
   check("own echo in another room does not badge", await_publication($published) and any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
@@ -220,7 +242,7 @@ end
   $after_replay = chat_model()
   check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
   $timelines = timeline_calls()
-  check("encrypted room shows Element note and disables composer", call("scene-chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
+  check("encrypted room shows Element note and disables composer", call("chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
   check("known encrypted selection skips timeline RPC", timeline_calls() == $timelines)
   $_ = call("matrix", "fixture.rooms.control", {hold: true})
   $before_refresh = room_calls()
@@ -242,13 +264,13 @@ end
   check("invite refresh survives concurrent messages", $invited and room_calls() == $before_refresh + 1)
   check("refresh preserves concurrent unread increment", any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
   $before_refresh = room_calls()
-  check("invitation row explicitly joins", call("scene-chat", "chat.pick", {item: {id: "!invite:example.org"}}).rc == 0 and any(requests(), fn($v) = starts_with($v.path, "/join/")))
+  check("invitation row explicitly joins", call("chat", "chat.pick", {item: {id: "!invite:example.org"}}).rc == 0 and any(requests(), fn($v) = starts_with($v.path, "/join/")))
   check("join takes one snapshot", room_calls() == $before_refresh + 1)
   $before_refresh = room_calls()
-  check("new DM submits user and selects created room", call("scene-chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
+  check("new DM submits user and selects created room", call("chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
   check("DM takes one snapshot", room_calls() == $before_refresh + 1)
-  check("send failure retains draft and reports note", call("scene-chat", "chat.send", {value: "fixture send failure"}).rc != 0 and chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
-  $_ = call("scene-chat", "chat.refresh")
+  check("send failure retains draft and reports note", call("chat", "chat.send", {value: "fixture send failure"}).rc != 0 and chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
+  $_ = call("chat", "chat.refresh")
   check("background room refresh preserves send error", chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
   $before_refresh = room_calls()
   $_ = call("matrix", "fixture.rooms.control", {hold: true})
@@ -271,20 +293,20 @@ end
   $_ = publish_message({room: "!retry:example.org", event_id: "$retry-2", ts: 1501, text: "retry discovery"})
   check("unknown room discovery retries after failure", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!retry:example.org")) and room_calls() == $before_refresh + 2 and chat_model().note == "")
   $_ = call("matrix", "fixture.rooms.control", {fail: true})
-  $_ = call("scene-chat", "chat.refresh")
+  $_ = call("chat", "chat.refresh")
   $_ = call("matrix", "fixture.batch", {next_batch: "left-direct", rooms: {leave: {"!direct:example.org": {}}}})
   $_ = call("matrix", "fixture.rooms.control", {})
-  $_ = call("scene-chat", "chat.refresh")
+  $_ = call("chat", "chat.refresh")
   check("successful refresh clears stale note and vanished selection", chat_model().room == nil and len(chat_model().rows) == 0 and not chat_model().can_send and chat_model().note == "")
   for $room in call("matrix", "matrix.rooms").value.rooms
     $leave = {}; $leave[$room.room] = {}
     $_ = call("matrix", "fixture.batch", {next_batch: "left-all", rooms: {leave: $leave}})
   end
-  $_ = call("scene-chat", "chat.refresh")
+  $_ = call("chat", "chat.refresh")
   check("configured empty room list has useful copy", starts_with(chat_model().empty, "No rooms yet."))
   $_ = call("matrix", "fixture.logged", {value: false})
-  check("not logged in is the same empty state", call("scene-chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
-  check("loader received live model publications", call("chat-fixture", "fixture.state").value.publications > 5)
+  check("not logged in is the same empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
+  check("app owner received live model publications", call("chat-fixture", "fixture.state").value.publications > 5)
   check("standalone Chat test below five seconds", monotonic() - $started < 5)
 finally
   for $p in $pids

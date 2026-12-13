@@ -80,6 +80,7 @@ pub struct SceneView {
     font_families: Option<BTreeSet<String>>,
     slots: BTreeMap<String, egui::Rect>,
     overlays: BTreeSet<String>,
+    scroll_states: BTreeMap<String, Value>,
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
@@ -87,6 +88,10 @@ pub struct SceneView {
 }
 
 impl SceneView {
+    /// Last painted scroll position; absent before a list has been laid out.
+    pub fn scroll_state(&self, id: &str) -> Value {
+        self.scroll_states.get(id).cloned().unwrap_or(Value::Null)
+    }
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
     pub fn request_widget_rectangles(&mut self) {
@@ -192,6 +197,7 @@ impl SceneView {
             font_families: None,
             slots: BTreeMap::new(),
             overlays: BTreeSet::new(),
+            scroll_states: BTreeMap::new(),
             #[cfg(test)]
             evaluated_last_apply: 0,
             #[cfg(test)]
@@ -1415,11 +1421,18 @@ impl SceneView {
                         let horizontal = text(node, "flow") == "horizontal";
                         let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
                         let list_rows = rows(node);
+                        let scroll_request = node.ports.get("scroll_to").cloned().unwrap_or(Value::Null);
+                        let request_key = ui.scope_id().with((&key, "scroll-request"));
+                        let scroll_target = if ui.ctx().data(|d| d.get_temp::<Value>(request_key)).as_ref() != Some(&scroll_request) {
+                            ui.ctx().data_mut(|d| d.insert_temp(request_key, scroll_request.clone()));
+                            scroll_request["id"].as_str().map(str::to_owned)
+                        } else { None };
                         let mut draw = |ui: &mut egui::Ui| {
                             for item in list_rows {
                                 if let Some(instance) =
                                     item["id"].as_str().and_then(|id| data.instances.get(id))
                                 {
+                                    let top = ui.cursor().min;
                                     self.node(
                                         ui,
                                         text(node, "row"),
@@ -1428,6 +1441,9 @@ impl SceneView {
                                         depth + 1,
                                         events,
                                     );
+                                    if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
+                                        ui.scroll_to_rect(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center));
+                                    }
                                 }
                             }
                         };
@@ -1437,9 +1453,12 @@ impl SceneView {
                             draw(ui);
                         } else {
                             let shown=egui::ScrollArea::vertical()
-                                .max_height(280.0)
+                                .max_height(if node.ports.get("viewport")==Some(&Value::Bool(true)) {ui.available_height()} else {280.0})
+                                .auto_shrink([false, false])
+                                .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
+                            self.scroll_states.insert(id.to_owned(), json!({"context":node.ports.get("scroll_context"),"at_bottom":shown.state.offset.y + shown.inner_rect.height() >= shown.content_size.y - 1.0}));
                             #[cfg(test)]
                             self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
                             let _=shown;

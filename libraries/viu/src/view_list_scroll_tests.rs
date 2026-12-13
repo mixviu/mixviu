@@ -1,6 +1,38 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+#[test]
+fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
+    let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,scroll_context:\"room\",scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
+    let rows: Vec<_> = (0..20).map(|i| json!({"id":i.to_string(),"cells":[]})).collect();
+    let ctx = egui::Context::default();
+    let mut view = SceneView::with_model(source, json!({"rows":rows,"target":{"id":"19","serial":1}})).unwrap();
+    assert!(view.scroll_state("timeline").is_null());
+    let paint = |view: &mut SceneView| {
+        for _ in 0..5 {
+            let _ = ctx.run_ui(egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.,600.))), ..Default::default()}, |ui| {view.show(ui);});
+        }
+    };
+    paint(&mut view);
+    assert_eq!(view.scroll_state("timeline")["context"], "room");
+    assert_eq!(view.scroll_state("timeline")["at_bottom"], true);
+    assert!(view.scroll_layouts.last().unwrap().1.height() > 550.);
+    view.apply_model(json!({"rows":rows,"target":{"id":"0","serial":2}})).unwrap();
+    paint(&mut view);
+    assert_eq!(view.scroll_state("timeline")["at_bottom"], false);
+}
+
+#[test]
+fn chat_app_keeps_composer_below_timeline_and_rooms_beside_it() {
+    let rows: Vec<_> = (0..30).map(|i| json!({"id":i.to_string(),"cells":["Sender","12:00","A message"],"color":"design.text"})).collect();
+    let model = json!({"room_ratio":0.28,"room":"!room:example.org","rooms":[],"rows":rows,"title":"Room","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":true,"scroll_to":{"id":"29","serial":1}});
+    let mut view = SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
+    layout(&mut view);
+    assert!(view.geometry["rooms"].right() < view.geometry["timeline"].left());
+    assert!(view.geometry["timeline"].bottom() <= view.geometry["compose"].top() + 1.);
+    assert!(view.geometry["compose"].bottom() > 550.);
+}
+
 fn layout(view: &mut SceneView) {
     let ctx = egui::Context::default();
     for frame in 0..3 {

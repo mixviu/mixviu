@@ -1,10 +1,11 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- In-memory view of the matrix citizen. No Matrix protocol or disk state.
-$LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
-$r = require($LIB .. "/runtime.mix")
-$ctx = $r.scene_context("chat")
-$state = {ready: false, queued: false, sequence: 0, selection: 0, configured: false,
+$r = require("wire.mix")
+$view = require("frame.mix")
+$ctx = viu_context()
+$state = {ready: true, pending: nil, scroll_serial: 0, scroll_target: nil, closed: false, queued: false, sequence: 0, selection: 0, configured: false,
   user: nil, rooms: [], room: nil, rows: [], before: nil, encrypted: false,
   seen: [], versions: {}, unknown: [], open: false, draft: "", dm: "", note: "", loading: false, sending: false}
 
@@ -32,16 +33,13 @@ fn model()
     earlier: $state.before != nil and len($state.rows) < 500 and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
 end
 fn display()
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
-  if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  return $r.publish_model($ctx, model())
+  return $r.call("viu-local", "scenes.model", {generation: $ctx.generation, value: $view.apply(model(), $state)})
 end
 fn schedule()
   $state.sequence = $state.sequence + 1
-  $state.ready = $r.ensure_ready($ctx, $state.ready)
   if $state.ready and not $state.queued then
     $state.queued = true
-    emit $ctx.citizen chat.refresh
+    emit "chat" chat.refresh
   end
 end
 fn refresh()
@@ -79,6 +77,10 @@ fn refresh()
     $state.unknown = []
     $state.note = "Could not load rooms"
   end
+  if $rooms.ok and $state.pending != nil then
+    $target = $state.pending; $state.pending = nil
+    $_ = open_target($target)
+  end
   return display()
 end
 fn merged_rows($rows)
@@ -90,11 +92,13 @@ fn merged_rows($rows)
   return sort_by($out, fn($row) = $row.ts)
 end
 fn mark_read()
+  $host = host_state(); $state.open = $host.focused and $host.at_bottom
   if not $state.open or $state.room == nil or $state.encrypted or len($state.rows) == 0 then return end
   $room = $state.room
   $event_id = $state.rows[len($state.rows) - 1].event_id
   $out = $r.call("matrix", "matrix.read", {room: $room, event: $event_id})
   if $out.ok then
+    $state.last_read = $event_id
     $state.versions[$room] = ($state.versions[$room] ?? 0) + 1
     for $i = 0 to len($state.rooms) - 1
       if $state.rooms[$i].room == $room then $state.rooms[$i].unread = 0 end
@@ -121,7 +125,7 @@ fn load_page($earlier)
     $state.rows = $state.encrypted ? [] : merged_rows(concat($out.value.rows, $state.rows))
     $state.before = $out.value.before
     $state.note = ""
-    if not $earlier then mark_read() end
+    if not $earlier then scroll_latest() end
   end
   $_ = display()
   return $out
@@ -140,6 +144,8 @@ fn select_room($room)
     if not $out.ok then return $out end
   end
   $state.selection = $state.selection + 1
+  $state.last_read = nil
+  $state.scroll_target = nil
   $state.room = $room; $state.rows = []; $state.before = nil; $state.draft = ""
   $state.encrypted = $matches[0].encrypted == true
   $state.loading = false
@@ -198,6 +204,7 @@ on chat.dm async
   $r.respond($out)
 end
 on matrix.message async
+  $host = host_state(); $state.open = $host.focused and $host.at_bottom
   $message = $r.event_args($event)
   if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
   $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
@@ -230,19 +237,39 @@ end
 on matrix.invite
   schedule()
 end
-on scenes.changed async
-  $was_open = $state.open
-  $state.open = any($r.event_args($event).scenes ?? [], fn($v) = $v.name == $ctx.name and $v.open == true)
-  if $state.open and not $was_open then mark_read(); $_ = display() end
+on viu.window.focused async
+  mark_read(); $_ = display()
 end
-on chat
-  $r.respond($r.popup($ctx, "toggle"))
+on viu.frame.close
+  $state.closed = true; $_ = display()
 end
-on chat.state
-  reply(0, json_encode(model()))
+on chat.state async
+  reply(0, json_encode(merge(model(), host_state())))
+end
+on chat.open async
+  try
+    $target = $view.target($event.args)
+    $r.respond(open_target($target))
+  catch $message
+    $r.respond($r.failure("INVALID_ARGUMENT", $message))
+  end
+end
+on chat.actions
+  reply(0, json_encode({actions: $view.actions}))
+end
+on chat.execute async
+  if $event.args.id == "open" or $event.args.id == "chat.open" then
+    try $r.respond(open_target($view.target($event.args.params ?? {})))
+    catch $message $r.respond($r.failure("INVALID_ARGUMENT", $message)) end
+  elif $event.args.id == "state" or $event.args.id == "chat.state" then
+    reply(0, json_encode(merge(model(), host_state())))
+  else $r.respond($r.failure("INVALID_ARGUMENT", "Unknown Chat action")) end
+end
+on chat.split
+  $state.ratio = $event.args.value.ratio; $_ = display()
 end
 on bus.connected
-  $state.ready = false
+  $state.ready = true
   schedule()
 end
 on props.changed
@@ -253,7 +280,42 @@ on props.changed
 end
 subscribe("matrix.message")
 subscribe("matrix.invite")
-subscribe("scenes.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-$state.ready = $r.ready($ctx).ok
-if $state.ready then schedule() end
+$_ = display()
+schedule()
+
+fn host_state()
+  -- Native owner answers locally: never query Matrix or the compositor here.
+  $out = $r.call("viu-local", "native.window.state", {scroll: "timeline"}, 0.1)
+  return {focused: $out.ok and $out.value.focused == true,
+    at_bottom: $out.ok and $out.value.scroll.context == $state.room and $out.value.scroll.at_bottom == true}
+end
+fn scroll_latest()
+  $state.scroll_serial = $state.scroll_serial + 1
+  $state.scroll_target = ($state.rows[len($state.rows) - 1] ?? {}).event_id
+end
+fn open_target($target)
+  -- apps.activate owns cold start and window focus. This verb only selects.
+  if not $state.configured then
+    $state.pending = $target; schedule()
+    return {ok: true, rc: 0, value: {pending: true, room: $target.room}}
+  end
+  $state.pending = nil
+  if $state.room != $target.room then
+    $out = select_room($target.room)
+    if not $out.ok then return $out end
+  end
+  scroll_latest()
+  if any($state.rows, fn($row) = $row.event_id == $target.event_id) then $state.scroll_target = $target.event_id end
+  $_ = display()
+  return {ok: true, rc: 0, value: {room: $state.room}}
+end
+
+on viu.tick async
+  -- A native paint and focus, rather than a click, determine what is read.
+  if $state.room != nil and $state.last_read != ($state.rows[len($state.rows)-1] ?? {}).event_id then
+    $previous = $state.last_read
+    mark_read()
+    if $previous != $state.last_read then $_ = display() end
+  end
+end

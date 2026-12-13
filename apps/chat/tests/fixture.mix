@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Only the native app owner is fake. Matrix and Chat behaviour are real.
+$model = {}
+$models = 0
+$focused = false
+$bottom = true
+on scenes.model
+  $model = $event.args.value
+  $models = $models + 1
+  emit chat viu.tick
+  reply(0, "{}")
+end
+on native.window.state
+  reply(0, json_encode({focused: $focused, scroll: {context: $model.room, at_bottom: $bottom}}))
+end
+on fixture.state
+  reply(0, json_encode({model: $model, publications: $models}))
+end
+on fixture.open
+  $focused = $event.args.open
+  $bottom = $event.args.bottom ?? true
+  emit chat viu.tick
+  reply(0, "{}")
+end
+on fixture.timeline
+  send matrix matrix.timeline body={room: "!room:example.org"} timeout=0.5
+  reply($rc, type($result) == "string" ? $result : json_encode($result))
+end
