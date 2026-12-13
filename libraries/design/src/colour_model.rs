@@ -1352,6 +1352,11 @@ pub(crate) mod derivation {
         let a = 1.977_998_495_1 * l - 2.428_592_205 * m + 0.450_593_709_9 * s;
         let b = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766 * s;
         let chroma = a.hypot(b);
+        // Matrix round-off must not give greys an arbitrary hue, especially
+        // when a later contrast repair keeps that hue while moving lightness.
+        if chroma < 1e-6 {
+            return (lightness, 0.0, 0.0);
+        }
         let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
         (lightness, chroma, hue)
     }

@@ -152,6 +152,10 @@ fn ink_walk(scale: &Scale, mode: Mode, contrast: Contrast, fills: &[LinearRgba])
         .map(|i| Role::at(&scale.accent, i))
         .chain((contrast == Contrast::High).then(|| terminal(mode)))
         .find(|ink| fills.iter().all(|fill| ratio(ink.colour, *fill) >= floor))
+        .or_else(|| {
+            let colour = ensure_contrast(scale.accent[5], fills, floor);
+            fills.iter().all(|fill| ratio(colour, *fill) >= floor).then(|| fixed(colour))
+        })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -331,7 +335,54 @@ fn walk(
         .map(|i| Role::at(ramp, i))
         .chain(end)
         .find(|r| backgrounds.iter().all(|bg| ratio(r.colour, *bg) >= floor))
+        .or_else(|| {
+            let colour = ensure_contrast(ramp[start], backgrounds, floor);
+            backgrounds
+                .iter()
+                .all(|bg| ratio(colour, *bg) >= floor)
+                .then(|| fixed(colour))
+        })
         .ok_or("role exhausted its ramp before meeting its floor")
+}
+
+/// Safety net after the authored ramp is exhausted. Preserve OKLCH hue and
+/// chroma subject to gamut mapping, measuring every candidate as drawn bytes.
+/// Adapted from craft-libs; see provenance/craft-contrast.md.
+fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -> LinearRgba {
+    use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
+    let score = |colour| backgrounds.iter().map(|bg| ratio(colour, *bg)).fold(f64::INFINITY, f64::min);
+    if score(source) >= floor {
+        return source;
+    }
+    let (lightness, chroma, hue) = linear_srgb_to_oklch(source);
+    let at = |l| oklch_to_linear_srgb(l, chroma, hue, 1.0).expect("finite ramp colour");
+    let mut best: Option<(f64, LinearRgba)> = None;
+    for target in [0.0, 1.0] {
+        if score(at(target)) < floor {
+            continue;
+        }
+        // Keep a passing endpoint despite sRGB8 quantisation at the boundary.
+        let (mut failing, mut passing) = (lightness, target);
+        for _ in 0..40 {
+            let mid = (failing + passing) * 0.5;
+            if score(at(mid)) >= floor {
+                passing = mid;
+            } else {
+                failing = mid;
+            }
+        }
+        let distance = (passing - lightness).abs();
+        if best.is_none_or(|(old_distance, _)| distance < old_distance) {
+            best = Some((distance, at(passing)));
+        }
+    }
+    best.map(|(_, colour)| colour).unwrap_or_else(|| {
+        if score(LinearRgba::WHITE) >= score(LinearRgba::BLACK) {
+            LinearRgba::WHITE
+        } else {
+            LinearRgba::BLACK
+        }
+    })
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that
