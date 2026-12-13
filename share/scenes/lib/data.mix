@@ -207,17 +207,23 @@ fn application_entries($apps, $releases, $prefix, $running = [])
   $craft_ids = []
   $seen = {}
   for $row in $releases
-    if $row.category != "creative" or has_key($seen, $row.app) then continue end
+    if not contains(["creative", "other"], $row.category) or has_key($seen, $row.app) then continue end
     $seen[$row.app] = true
-    $e = craft_entry($apps, $row.app)
+    $matches = filter($apps, fn($a) = contains($row.desktop_ids ?? [], $a.id) or contains($row.desktop_ids ?? [], $a.id .. ".desktop"))
+    $e = if len($matches) > 0 then $matches[0] else craft_entry($apps, $row.app) end
+    for $matched in $matches
+      push($craft_ids, $matched.id)
+    end
     if $e != nil then push($craft_ids, $e.id) end
     $installed = $e != nil
-    $update = $installed and $row.status == "update" ? $row.latest : nil
-    push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $row.title ?? $row.app, name: $row.title ?? $row.app,
+    $system = $row.system ?? false
+    $kind = if $row.category == "creative" then "craft" else "other" end
+    $update = $installed and not $system and $row.status == "update" ? $row.latest : nil
+    push($entries, {key: $kind .. ":" .. $row.app, kind: $kind, system: $system, title: $row.title ?? $row.app, name: $row.title ?? $row.app,
       last_used: $installed ? $e.last_used : nil,
-      sub: "Craft app · " .. ($installed ? ($row.installed ?? "installed") : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
+      sub: ($kind == "craft" ? "Craft app · " : "") .. ($system ? "installed · system" : ($installed ? ($row.installed ?? "installed") : ($row.latest != nil ? "latest " .. $row.latest : ($row.repo ?? "Available to install")))),
       icon: $e != nil ? ($e.icon ?? "") : "icon:package",
-      badge: $installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : "")),
+      badge: $system ? "" : ($installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : ""))),
       installed: $installed, launch_id: $installed ? $e.id : nil, app: $row.app, update: $update, libs: $row.missing_libs ?? []})
   end
   for $a in $apps

@@ -43,6 +43,71 @@ $MAX_SUMS = 1048576
 $DEADLINE_S = 1800
 $tags = require("tags.mix")
 
+-- Mozilla is a fixed vendor contract: no catalogue-supplied URLs or text.
+fn mozilla_app($a)
+  if not contains(["firefox", "thunderbird"], $a.product) or $a.name != $a.product or $a.signer != "14F26682D0916CDD81E37B6D61B7B526D98F0353" then raise("CATALOGUE", "Mozilla needs its product name and pinned primary signer") end
+  $id = if $a.product == "firefox" then "firefox.desktop" else "org.mozilla.Thunderbird.desktop" end
+  if $a.category != "other" or not deep_eq($a.desktop_ids, [$id]) or not deep_eq($a.exec_wrapper, ["/usr/bin/env", "MOZ_LEGACY_PROFILES=1"]) then raise("CATALOGUE", "Mozilla needs fixed desktop identity, category and profile wrapper") end
+  for $k in ["url", "host", "api", "asset", "repo", "signing_key", "desktop", "policy"]
+    if $a[$k] != nil then raise("CATALOGUE", "Mozilla does not accept " .. $k) end
+  end
+end
+
+fn mozilla_url($url)
+  if not re_match($url, "^https://(archive\\.mozilla\\.org|product-details\\.mozilla\\.org)/[A-Za-z0-9/_.-]+$") or contains($url, "..") then raise("DOWNLOAD", "Mozilla URL outside the allowed hosts") end
+end
+
+fn mozilla_version($v, $previous)
+  if not valid_version($v) or not re_match($v, "^[0-9]{1,4}(\\.[0-9]{1,4}){1,3}$") then raise("NO_RELEASE", "invalid Mozilla release version") end
+  if $previous == nil then return end
+  $a = map(split($v, "."), fn($n) = to_number($n))
+  $b = map(split($previous, "."), fn($n) = to_number($n))
+  for $i in range(0, 4)
+    $x = $a[$i] ?? 0
+    $y = $b[$i] ?? 0
+    if $x < $y then raise("DOWNGRADE", "Mozilla release is older than the installed version") end
+    if $x > $y then return end
+  end
+end
+
+fn mozilla_release($ctx, $app, $version)
+  mozilla_app($app)
+  if $ctx.arch != "x86_64" then raise("NO_ASSET", "Mozilla catalogue supports x86_64 only") end
+  mozilla_version($version, current_version($ctx, $app))
+  $base = "https://archive.mozilla.org/pub/" .. $app.product .. "/releases/" .. $version .. "/"
+  $path = "linux-x86_64/en-US/" .. $app.product .. "-" .. $version .. ".tar.xz"
+  return {tag: $version, url: $base, notes: "Profile rollback to an older Mozilla version may be refused by Mozilla.", assets: [
+    {name: $path, url: $base .. $path}, {name: "SHA256SUMS", url: $base .. "SHA256SUMS"},
+    {name: "SHA256SUMS.asc", url: $base .. "SHA256SUMS.asc"}, {name: "release-signing-key.asc", url: $base .. "KEY"}]}
+end
+
+fn system_copy($ctx, $app)
+  $dirs = $ctx.desktop_dirs ?? concat([_env_or("XDG_DATA_HOME", env("HOME") .. "/.local/share")], split(_env_or("XDG_DATA_DIRS", "/usr/local/share:/usr/share"), ":"))
+  for $dir in $dirs
+    if not starts_with($dir, "/") or _normalise($dir) == _normalise($ctx.share_dir) then continue end
+    for $id in $app.desktop_ids ?? []
+      if is_file($dir .. "/applications/" .. $id) then return true end
+    end
+  end
+  return false
+end
+
+fn mozilla_prefix($app, $top)
+  $p = $app.product
+  $exe = $top .. "/" .. $p
+  if not is_file($exe) or stat($exe, {follow_symlinks: false}).is_symlink then raise("LAYOUT", "missing Mozilla executable") end
+  $icon = if $p == "firefox" then "browser/chrome/icons/default/default128.png" else "chrome/icons/default/default128.png" end
+  if not is_file($top .. "/" .. $icon) then raise("LAYOUT", "missing Mozilla icon") end
+  mkdir($top .. "/bin", {parents: true})
+  symlink("../" .. $p, $top .. "/bin/" .. $p)
+  mkdir($top .. "/distribution", {parents: true})
+  write_file($top .. "/distribution/policies.json", "{\"policies\":{\"DisableAppUpdate\":true}}\n")
+  mkdir($top .. "/share/applications", {parents: true})
+  mkdir($top .. "/share/icons/hicolor/128x128/apps", {parents: true})
+  copy($top .. "/" .. $icon, $top .. "/share/icons/hicolor/128x128/apps/" .. $p .. ".png")
+  write_file($top .. "/share/applications/" .. $app.desktop_ids[0], "[Desktop Entry]\nType=Application\nName=" .. (if $p == "firefox" then "Firefox" else "Thunderbird" end) .. "\nExec=@{prefix}/current/" .. $p .. " %U\nIcon=" .. $p .. "\nTerminal=false\nCategories=Network;\n")
+end
+
 fn _env_or($name, $default)
   $v = env($name)
   return if $v == "" then $default else $v end
@@ -121,7 +186,12 @@ fn load_catalogue($path)
   end
   $out = []
   for $a in $doc.apps
-    if type($a) != "map" or not valid_name($a.name) or type($a.repo) != "string" or not re_match($a.repo, $REPO_RE) then
+    if type($a) != "map" or not valid_name($a.name) then raise("CATALOGUE", "invalid app name") end
+    if $a.source == "mozilla" then
+      mozilla_app($a)
+    elif $a.source != nil and not contains(["github", "user", "system"], $a.source) then
+      raise("CATALOGUE", "unsupported source")
+    elif type($a.repo) != "string" or not re_match($a.repo, $REPO_RE) then
       raise("CATALOGUE", $path .. ": each app needs a name matching " .. $NAME_RE .. " and a repo owner/name: " .. json_encode($a))
     end
     if $a.category != nil then $a.category = category_name($a.category) end
@@ -158,7 +228,7 @@ fn load_system($dir)
     for $a in load_catalogue($f)
       if contains($seen, $a.name) then raise("CATALOGUE", $f .. ": " .. $a.name .. " is already in another shipped catalogue") end
       push($seen, $a.name)
-      $a.source = "system"
+      if $a.source == nil then $a.source = "system" end
       push($out, $a)
     end
   end
@@ -266,6 +336,22 @@ fn check_app($ctx, $app)
   _not_root("check")
   $sp = $ctx.state_dir .. "/" .. $app.name .. ".json"
   $st = _json_or($sp, {})
+  if $app.source == "mozilla" then
+    mozilla_app($app)
+    $dl = $ctx.state_dir .. "/.mozilla-" .. uuid()
+    try
+      fetch("https://product-details.mozilla.org/1.0/" .. $app.product .. "_versions.json", $dl, $MAX_SUMS, true)
+      $doc = json_parse(read_file($dl))
+      $v = $doc[if $app.product == "firefox" then "LATEST_FIREFOX_VERSION" else "LATEST_THUNDERBIRD_VERSION" end]
+      $st.latest = mozilla_release($ctx, $app, $v)
+      $st.checked = now_iso()
+      $st.error = nil
+      write_atomic($sp, json_encode($st))
+      return $st
+    finally
+      remove($dl)
+    end
+  end
   if $app.tag_prefix != nil then
     $etag = if $st.latest != nil and $tags.tag_key($st.latest.tag, $app.tag_prefix, "") != nil then $st.etag else nil end
     -- The page getter runs inside tags.mix, where this module's functions are
@@ -311,6 +397,7 @@ fn check_app($ctx, $app)
 end
 
 fn _release_for($ctx, $app, $tag)
+  if $app.source == "mozilla" and $tag != nil then return mozilla_release($ctx, $app, $tag) end
   if $tag == nil then
     $st = check_app($ctx, $app)
     if $st.latest == nil then raise("NO_RELEASE", $app.name .. ": " .. to_string($st.error)) end
@@ -341,11 +428,13 @@ end
 -- GitHub release downloads answer 302 to a signed CDN URL; http_get_file
 -- returns redirects rather than following them. Only https is followed.
 -- $max caps the size in bytes; the whole file must arrive within the deadline.
-fn fetch($url, $dest, $max)
+fn fetch($url, $dest, $max, $mozilla = false)
+  if $mozilla then mozilla_url($url) end
   $u = $url
   for $hop in range(0, 4)
     $r = http_get_file($u, $dest, {overwrite: true, idle_timeout: 60, deadline: $DEADLINE_S, max_bytes: $max})
     if $r.status == 200 then return $r end
+    if $mozilla then raise("DOWNLOAD", "Mozilla request refused: " .. to_string($r.status)) end
     if $r.status < 300 or $r.status > 399 then raise("DOWNLOAD", json_encode({url: $u, status: $r.status, error: $r.error, error_code: $r.error_code})) end
     $loc = ($r.headers["location"] ?? [])[0] ?? ""
     if not starts_with($loc, "https://") then raise("DOWNLOAD", "redirect without an https Location: " .. $u) end
@@ -426,13 +515,13 @@ fn verify_signer($app, $assets, $dl, $tar, $tar_path, $sums, $sums_path)
   $c = run_argv(["chmod", "700", $home])
   try
     $kp = $dl .. "/" .. basename($key[0].name)
-    fetch($key[0].url, $kp, _cap($key[0], 1048576))
+    fetch($key[0].url, $kp, _cap($key[0], 1048576), $app.source == "mozilla")
     $imp = run_argv(["gpg", "--homedir", $home, "--batch", "--no-tty", "--import", $kp], {timeout: 60})
     if not $imp.ok then raise("SIGNATURE", $app.name .. ": " .. $key_name .. " does not import") end
     $proofs = []
     for $p in $pairs
       $sp = $dl .. "/" .. basename($p[0].name)
-      fetch($p[0].url, $sp, _cap($p[0], 65536))
+      fetch($p[0].url, $sp, _cap($p[0], 65536), $app.source == "mozilla")
       if not _signed_by($home, $sp, $p[1], $app.signer) then raise("SIGNATURE", $app.name .. ": " .. $p[0].name .. " is not a valid signature by " .. $app.signer) end
       push($proofs, "openpgp:" .. upper($app.signer) .. ":" .. $p[0].name)
     end
@@ -608,7 +697,11 @@ fn rewrite_entry($text, $appdir, $viewdir, $wrapper)
       $l = $caps[0] .. "=" .. $prog .. $caps[2]
       if $caps[0] == "Exec" and $wrapper != nil then
         if $prog == "" then raise("LAYOUT", "a desktop entry has an empty Exec, which exec_wrapper cannot wrap") end
-        $l = "Exec=" .. join(map($wrapper, fn($a) = desktop_arg($a)), " ") .. " -- " .. $prog .. $caps[2]
+        if $wrapper[0] == "/usr/bin/env" then
+          $l = "Exec=/usr/bin/env -- " .. join(map(slice($wrapper, 1), fn($a) = desktop_arg($a)), " ") .. " " .. $prog .. $caps[2]
+        else
+          $l = "Exec=" .. join(map($wrapper, fn($a) = desktop_arg($a)), " ") .. " -- " .. $prog .. $caps[2]
+        end
         $missing = filter($missing, fn($x) = $x != $group)
       end
     elif $wrapper != nil and re_match($l, "^[ \\t]*DBusActivatable[ \\t]*=") then
@@ -751,7 +844,7 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
     -- symlinks, keeps no special bits or xattrs, and (numeric_owner false)
     -- no archive owner or group. Its dest must not exist yet.
     try
-      $_ = tar_unpack($tar_path, $stage .. "/prefix", {codec: "gzip", xattrs: false, numeric_owner: false})
+      $_ = tar_unpack($tar_path, $stage .. "/prefix", {codec: if $app.source == "mozilla" then "xz" else "gzip" end, xattrs: false, numeric_owner: false})
     catch $m
       raise("LAYOUT", basename($tar_path) .. ": " .. $m)
     end
@@ -762,6 +855,13 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
       if not $st.is_symlink and band($st.perm, 0o022) != 0 then chmod($p, band($st.perm, 0o755)) end
     end
     $top = $stage .. "/prefix"
+    if $app.source == "mozilla" then
+      mozilla_app($app)
+      if not deep_eq(map(glob($top .. "/*"), fn($p) = basename($p)), [$app.product]) then raise("LAYOUT", "expected one Mozilla product directory") end
+      $top = $top .. "/" .. $app.product
+      validate_prefix($top)
+      mozilla_prefix($app, $top)
+    end
     if not is_dir($top .. "/bin") then
       $dirs = filter(glob($top .. "/*"), fn($d) = is_dir($d) and not stat($d, {follow_symlinks: false}).is_symlink)
       if len($dirs) == 1 and is_dir($dirs[0] .. "/bin") then $top = $dirs[0] end
@@ -952,12 +1052,14 @@ end
 
 fn install($ctx, $app, $tag)
   _not_root("install")
+  if system_copy($ctx, $app) then raise("SYSTEM_COPY", $app.name .. " is installed by the system") end
   _settle($ctx, $app, "install")
   $rel = _release_for($ctx, $app, $tag)
   $version = re_replace($rel.tag, "^v", "")
   if not valid_version($version) then raise("NO_RELEASE", $app.name .. ": unusable tag " .. to_string($rel.tag)) end
   $appdir = $ctx.opt_dir .. "/" .. $app.name
   $previous = current_version($ctx, $app)
+  if $app.source == "mozilla" then mozilla_version($version, $previous) end
   -- Already current: reconcile the links, so a retry finishes an
   -- activation that failed while linking.
   if $previous == $version then
@@ -969,7 +1071,7 @@ fn install($ctx, $app, $tag)
     $proof = _json_or($appdir .. "/.verified-" .. $version .. ".json", nil)
     return _activate($ctx, $app, $version, $previous, $proof)
   end
-  $tar = pick_tarball($ctx, $app, $rel.assets)
+  $tar = if $app.source == "mozilla" then $rel.assets[0] else pick_tarball($ctx, $app, $rel.assets) end
   $sums = pick_sums($rel.assets, $tar)
   mkdir($appdir, {parents: true})
   $dl = $appdir .. "/.download-" .. uuid()
@@ -977,11 +1079,11 @@ fn install($ctx, $app, $tag)
   try
     $tp = $dl .. "/" .. basename($tar.name)
     _progress($ctx, $app, "download")
-    fetch($tar.url, $tp, _cap($tar, $MAX_TARBALL))
+    fetch($tar.url, $tp, _cap($tar, $MAX_TARBALL), $app.source == "mozilla")
     $sp = nil
     if $sums != nil then
       $sp = $dl .. "/" .. basename($sums.name)
-      fetch($sums.url, $sp, _cap($sums, $MAX_SUMS))
+      fetch($sums.url, $sp, _cap($sums, $MAX_SUMS), $app.source == "mozilla")
     end
     _progress($ctx, $app, "verify")
     $v = verify($tp, $tar, $sums, $sp)
@@ -1084,9 +1186,10 @@ fn row($ctx, $app)
     elif $inst == nil then "not installed"
     elif $inst == $latest then "current"
     else "update" end
-  return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: $inst, latest: $latest,
+  $system = system_copy($ctx, $app)
+  return {app: $app.name, title: $app.title ?? $app.name, source: $app.source ?? "user", repo: $app.repo, category: $app.category, category_label: $app.category_label, installed: if $system then "system" else $inst end, latest: if $system then nil else $latest end, system: $system, desktop_ids: $app.desktop_ids ?? [],
     published: if $st.latest != nil then slice($st.latest.published ?? "", 0, 10) else nil end,
-    checked: $st.checked, status: $status, missing_libs: $proof.missing_libs ?? []}
+    checked: $st.checked, status: if $system then "installed · system" else $status end, missing_libs: $proof.missing_libs ?? []}
 end
 
 fn rows($ctx, $apps)

@@ -37,7 +37,7 @@ fn collect()
   if type($listed.value) != "list" then return $r.failure("apps_invalid_reply", "apps.list must return a list") end
   $rel = $r.call($REL, "releases.list", {})
   $catalogue = $rel.ok and type($rel.value) == "list" ? $rel.value : []
-  $note = $rel.ok ? "" : "Craft apps unavailable: releasesd is not answering"
+  $note = $rel.ok ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   for $e in $entries
@@ -65,7 +65,7 @@ fn model()
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
       $badge = $e.update != nil ? "update" : $e.badge
-      if $state.variant != "A" and $e.installed and $badge == "" then $badge = "installed" end
+      if $state.variant != "A" and $e.installed and $badge == "" and not ($e.system ?? false) then $badge = "installed" end
       push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
@@ -75,7 +75,7 @@ fn model()
   end
   $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
   $e = selected_entry()
-  if $e != nil and $e.kind == "craft" then
+  if $e != nil and $e.app != nil then
     $sel.hidden = false
     $sel.icon = $e.icon
     $sel.name = $e.title
@@ -84,7 +84,7 @@ fn model()
     $sel.primary_hidden = not $e.installed
     $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end
     $sel.update_hidden = true
-    $sel.remove_hidden = $e.kind != "craft" or not $e.installed or $state.busy != ""
+    $sel.remove_hidden = ($e.system ?? false) or not $e.installed or $state.busy != ""
     if len($e.libs) > 0 then
       $sel.libs = "This computer lacks " .. join($e.libs, ", ") .. "; parts of the app (such as sound) may not work."
       $sel.libs_hidden = false
@@ -208,7 +208,7 @@ end
 on details
   $state.selected = $r.item_id($event)
   $e = selected_entry()
-  if $e == nil or $e.kind != "craft" then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a catalogue app first")); return end
   $r.respond(publish_view())
 end
 on launch_first async
