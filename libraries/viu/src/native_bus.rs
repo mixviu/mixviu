@@ -648,9 +648,8 @@ impl Bridge {
                 match result {
                     Ok(()) => return Ok(()),
                     Err(SupervisedError::Disconnected) => {}
-                    Err(SupervisedError::Transport(
-                        ClientError::Closed | ClientError::Send(_),
-                    )) => {}
+                    Err(SupervisedError::Transport(ClientError::Closed | ClientError::Send(_))) => {
+                    }
                     Err(error) => return Err(failure(error)),
                 }
                 // The failed socket can precede the supervisor's state edge.
