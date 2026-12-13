@@ -21,6 +21,8 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// The service shell is always present; daemons join here.
 const PERSONALITIES: &[(&str, &str)] = &[
     ("mixd", mix_shell::COMPONENT_VERSION),
+    #[cfg(feature = "olmd")]
+    ("olmd", olmd::COMPONENT_VERSION),
     #[cfg(feature = "noded")]
     ("noded", noded::COMPONENT_VERSION),
     #[cfg(feature = "settingsd")]
@@ -168,6 +170,8 @@ fn route(args: &[OsString]) -> Route {
 
 fn run_personality(name: &str) -> ExitCode {
     match name {
+        #[cfg(feature = "olmd")]
+        "olmd" => exit_of(olmd::main()),
         #[cfg(feature = "noded")]
         "noded" => noded::main(),
         #[cfg(feature = "settingsd")]

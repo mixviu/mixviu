@@ -58,6 +58,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "assets",
     "backdrop",
     "blobd",
+    "olmd",
     "buildinfo",
     "bus",
     "ced",
