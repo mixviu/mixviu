@@ -11,6 +11,10 @@ fn target(lp: &Loop) -> Option<smithay::desktop::Window> {
     let hit = surface_under_filtered(lp, pointer.current_location(), &|hit| {
         hit.window().is_none_or(|w| w.visible(lp))
     })?;
+    candidate(hit)
+}
+
+fn candidate(hit: SurfaceHit) -> Option<smithay::desktop::Window> {
     match hit {
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. }
             if !window
@@ -20,6 +24,22 @@ fn target(lp: &Loop) -> Option<smithay::desktop::Window> {
             Some(window)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn compositor_ui_is_never_a_hover_keyboard_target() {
+        for space in [ui_surface::UiSpace::Screen, ui_surface::UiSpace::World] {
+            let hit = super::SurfaceHit::UI {
+                handle: ui_surface::HandleId(1),
+                space,
+                layer: u64::MAX,
+                screen_point: (50.0, 50.0).into(),
+            };
+            assert!(super::candidate(hit).is_none());
+        }
     }
 }
 
