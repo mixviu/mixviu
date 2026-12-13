@@ -327,7 +327,9 @@ only ten families, although an explicit family query reaches the full schema.
 `engines/viu/src/store.rs:530`.)
 
 Explicit grow/shrink/basis conflicts with authored fill (even false), spacer
-size, or fixed row height. Min width/height cannot exceed max; list max_rows
+size, or fixed row height. A field accepts `fill: true` to span its column;
+without fill or width it keeps its 160 px default. Authored field fill (even
+false) cannot coexist with an explicit width. Min width/height cannot exceed max; list max_rows
 cannot coexist with max_height. Rows are objects containing unique nonempty
 string id and string-list cells (additional fields can be read through item).
 (`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:525`.)
