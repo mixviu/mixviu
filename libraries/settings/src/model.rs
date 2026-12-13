@@ -305,6 +305,9 @@ pub struct PaletteRequest {
     pub binding: Binding,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Include canonical role values, pair checks and exact duplicates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detail: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

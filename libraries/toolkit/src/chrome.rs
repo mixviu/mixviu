@@ -743,12 +743,19 @@ mod tests {
                     });
                     let roles = crate::style::roles(&theme);
                     let c = |name| roles.colour(name).unwrap();
-                    let floor = if contrast == design::Contrast::High {
-                        7.0
-                    } else {
-                        4.5
+                    let pair_for = |ink, fill| {
+                        design::roles::PAIRS
+                            .iter()
+                            .find(|p| p.foreground == ink && p.background == fill)
+                            .unwrap()
                     };
-                    for (ink, fill, floor) in [("icon", "surface", floor), ("icon", "hover", 3.0)] {
+                    let floor = pair_for("highlight.ink", "highlight").floor_at(contrast);
+                    for pair in design::roles::PAIRS
+                        .iter()
+                        .filter(|p| p.foreground == "icon")
+                    {
+                        let (ink, fill, floor) =
+                            (pair.foreground, pair.background, pair.floor_at(contrast));
                         let ratio = design::roles::ratio(c(ink), c(fill));
                         if ratio < floor {
                             failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} {ink} on {fill}: {ratio:.9} < {floor}"));
@@ -782,12 +789,12 @@ mod tests {
                             .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
                     let ratio = design::roles::ratio(c("ink"), c("control"));
-                    if ratio < floor {
+                    if ratio < pair_for("ink", "control").floor_at(contrast) {
                         control_failures
                             .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
                     let ratio = design::roles::ratio(c("ink.muted"), c("highlight"));
-                    if ratio < 4.5 {
+                    if ratio < pair_for("ink.muted", "highlight").floor_at(contrast) {
                         muted_highlight_failures
                             .push(format!("{scheme:?}/{mode:?}/{contrast:?} ({ratio:.9})"));
                     }
