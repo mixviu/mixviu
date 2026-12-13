@@ -1569,38 +1569,48 @@ fn topbar_and_panel_upload_equal_physical_line_widths() {
 
 #[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
-    let mut ui = SceneUi::new(content(
-        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
-        None,
-        true,
-    ));
-    let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
-        crate::images::Asset::Svg(svg) => svg.id,
-        _ => panic!("SVG"),
-    };
-    let before = id(&ui);
-    let ctx = egui::Context::default();
-    ui.textures.insert(
-        (before, 20, 20, 20.0_f32.to_bits()),
-        ctx.load_texture(
-            "old",
-            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
-            Default::default(),
-        ),
-    );
-    ui.apply_appearance(crate::appearance::fixture("light", 1.0));
-    assert_eq!(before, id(&ui));
-    assert_eq!(ui.textures.len(), 1);
-    let mut desktop = settings::Desktop::default();
-    desktop.appearance.icon_stroke = Some(2.5);
-    let look =
-        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
-    ui.apply_appearance(look.clone());
-    assert_ne!(before, id(&ui));
-    assert!(ui.textures.is_empty());
-    let after = id(&ui);
-    ui.apply_appearance(look);
-    assert_eq!(after, id(&ui));
+    crate::images::with_isolated_embedded_cache(|| {
+        let mut ui = SceneUi::new(content(
+            "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+            None,
+            true,
+        ));
+        let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
+            crate::images::Asset::Svg(svg) => svg.id,
+            _ => panic!("SVG"),
+        };
+        let before = id(&ui);
+        let ctx = egui::Context::default();
+        ui.textures.insert(
+            (before, 20, 20, 20.0_f32.to_bits()),
+            ctx.load_texture(
+                "old",
+                egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+                Default::default(),
+            ),
+        );
+        ui.apply_appearance(crate::appearance::fixture("light", 1.0));
+        assert_eq!(before, id(&ui));
+        assert_eq!(ui.textures.len(), 1);
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.icon_stroke = Some(2.5);
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        ui.apply_appearance(look.clone());
+        assert_ne!(before, id(&ui));
+        assert!(ui.textures.is_empty());
+        let after = id(&ui);
+        // A different scene can evict the shared cache's current stroke variant.
+        let competing_content = ui.authored.clone();
+        std::thread::spawn(move || {
+            let mut other = SceneUi::new(competing_content);
+            other.apply_appearance(crate::appearance::fixture("light", 1.0));
+        })
+        .join()
+        .unwrap();
+        ui.apply_appearance(look);
+        assert_eq!(after, id(&ui));
+    });
 }
 
 #[test]

@@ -103,6 +103,32 @@ type AssetCache = crate::cache::Cache<
     (Asset, Option<(PathBuf, FileStamp)>),
 >;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_EMBEDDED: std::cell::RefCell<Option<Mutex<AssetCache>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+/// Isolate embedded-asset identity assertions from other test threads. The
+/// production cache and resolver remain in use unless a test opts in.
+#[cfg(test)]
+pub(crate) fn with_isolated_embedded_cache(test: impl FnOnce()) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_EMBEDDED.with(|cache| *cache.borrow_mut() = None);
+        }
+    }
+    TEST_EMBEDDED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        assert!(cache.is_none(), "embedded cache isolation cannot be nested");
+        *cache = Some(Mutex::default());
+    });
+    let _reset = Reset;
+    test();
+}
+
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     // Accepted limitation: coarse mtimes can hide same-size in-place writes.
     let meta = path.metadata().ok()?;
@@ -205,6 +231,15 @@ pub(crate) fn prepare(
                 .all(|nodes| nodes.iter().all(|(id, node)| embedded(id, node, true)))
         })
     {
+        #[cfg(test)]
+        if let Some(prepared) = TEST_EMBEDDED.with(|cache| {
+            cache
+                .borrow()
+                .as_ref()
+                .map(|cache| prepare_with(tree, lists, cache, stroke, |_, _, _| None))
+        }) {
+            return prepared;
+        }
         static EMBEDDED: OnceLock<Mutex<AssetCache>> = OnceLock::new();
         return prepare_with(
             tree,
