@@ -291,7 +291,10 @@ fn agent_panel_request_preserves_fresh_human_authority() {
 
 #[test]
 fn refused_human_input_records_no_panel_credit_or_revocation() {
-    assert!(inactive_fixture_available(), "admission proof requires the native fixture");
+    assert!(
+        inactive_fixture_available(),
+        "admission proof requires the native fixture"
+    );
     let bus = Bus::start("panel-refused-human");
     let mut process = process::spawn_transitions("panel-refused-human", &bus.url);
     let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
@@ -311,26 +314,49 @@ fn refused_human_input_records_no_panel_credit_or_revocation() {
     let reporter = Reporter::named(&bus, "panel-refused-holder");
     let args = |extra: Value| {
         let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
-        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         args
     };
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     // Deliberately use the owned broker's TCP endpoint: no attested local
     // principal. The ordinary positive tests use its protected Unix endpoint.
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let caller = runtime.block_on(bus::native_client::NodedClient::connect("panel-unverified", &bus._owner.url)).unwrap();
+    let caller = runtime
+        .block_on(bus::native_client::NodedClient::connect(
+            "panel-unverified",
+            &bus._owner.url,
+        ))
+        .unwrap();
     let refuse = |command: &str, body: Value| {
-        let refusal = runtime.block_on(caller.call("comp-headless", command, body)).expect_err("unadmitted Human operation ran");
-        assert!(refusal.to_string().contains("caller_unverified"), "wrong refusal: {refusal}");
+        let refusal = runtime
+            .block_on(caller.call("comp-headless", command, body))
+            .expect_err("unadmitted Human operation ran");
+        assert!(
+            refusal.to_string().contains("caller_unverified"),
+            "wrong refusal: {refusal}"
+        );
     };
     let before = human_authority(&process);
-    refuse("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":200,"y":700}));
-    assert_eq!(human_authority(&process), before, "refused Human input minted panel authority");
+    refuse(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":200,"y":700}),
+    );
+    assert_eq!(
+        human_authority(&process),
+        before,
+        "refused Human input minted panel authority"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
     let fresh = human_authority(&process);
     refuse("comp.input.key", json!({"seat":"human","key":"a"}));
-    assert_eq!(human_authority(&process), fresh, "refused Human input revoked panel authority");
+    assert_eq!(
+        human_authority(&process),
+        fresh,
+        "refused Human input revoked panel authority"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
 }
 

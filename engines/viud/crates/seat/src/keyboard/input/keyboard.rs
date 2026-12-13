@@ -377,9 +377,11 @@ fn input_event<I: InputBackend>(
         // Layer-shell focus is seat-local; compositor UI remains in its owning
         // seat's registry. Public shell layers advertise the agent seat too.
         if let Some(surface) = exclusive_layer(_loop) {
-            _loop
-                .state
-                .focus_keyboard(&keyboard, Some(surface), world::comp::panels::input::serial());
+            _loop.state.focus_keyboard(
+                &keyboard,
+                Some(surface),
+                world::comp::panels::input::serial(),
+            );
         }
         !is_dark(_loop)
     } else {
