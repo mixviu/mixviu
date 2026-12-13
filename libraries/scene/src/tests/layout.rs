@@ -31,17 +31,17 @@ fn field_fill_is_optional_boolean_and_conflicts_with_explicit_width() {
         );
     }
     for fill in ["false", "true"] {
-      for width in ["240", r#""= $model.w""#] {
-       for (family, value) in [("field", "value"), ("text", "text")] {
-        let doc = document(&format!(
-            r#"model: {{w: 240}}
+        for width in ["240", r#""= $model.w""#] {
+            for (family, value) in [("field", "value"), ("text", "text")] {
+                let doc = document(&format!(
+                    r#"model: {{w: 240}}
 root: {{widget: "{family}", {value}: "", fill: {fill}, width: {width}}}"#
-        ));
-        assert!(doc.nodes["root"].ports.contains_key("width"));
-        assert!(lint(&doc).iter().any(|d| d.code == "layout-conflict"));
-        assert!(resolve(&doc).is_err());
-       }
-      }
+                ));
+                assert!(doc.nodes["root"].ports.contains_key("width"));
+                assert!(lint(&doc).iter().any(|d| d.code == "layout-conflict"));
+                assert!(resolve(&doc).is_err());
+            }
+        }
     }
     let doc = document(r#"root: {widget: "field", value: "", fill: "true"}"#);
     assert!(lint(&doc).iter().any(|d| d.code == "port-type"));
