@@ -1276,7 +1276,7 @@ async fn region_mesh_dispatch_uses_long_pool_and_replies_once() {
             &reply_timeouts,
             "comp",
             incoming,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let busy = replies.try_recv().unwrap();
@@ -1617,7 +1617,6 @@ async fn placement_intents_and_tiles_query_route_through_control_order() {
             &reply_timeouts,
             "comp-nested",
             incoming,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
         let PortCommand::Window(request) = source.try_recv().expect("placement command admitted")
         else {

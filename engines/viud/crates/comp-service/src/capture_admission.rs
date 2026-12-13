@@ -125,7 +125,7 @@ pub fn admit_input(
     use surfaces::SeatKind;
     match op {
         InputOp::OnSeat { seat: SeatKind::Agent, .. }
-        | InputOp::ReleaseAll | InputOp::PointerOff => Ok(()),
+        | InputOp::ReleaseAll => Ok(()),
         _ => operator,
     }
 }
