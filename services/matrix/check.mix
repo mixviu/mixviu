@@ -12,7 +12,7 @@ fn checked($argv, $opts)
 end
 checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
 checked([$mix, "services/matrix/tests/e2ee_test.mix"], {timeout: 5, env: $env})
-for $script in ["apps/matrix/client-test.mix", "apps/chat/tests/chat_test.mix"]
+for $script in ["apps/matrix/client-test.mix", "apps/chat/client-test.mix"]
   checked(["cargo", "test", "--locked", "-p", "lib-viu", "--test", "app_mix", "--", "--nocapture"],
     {timeout: 1200, env: merge($env, {MIX_TEST_VIU_APP_SCRIPT: realpath($script)}), max_output: 16000000})
 end
