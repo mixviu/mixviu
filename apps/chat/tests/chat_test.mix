@@ -316,7 +316,7 @@ end
   $_ = call("chat-fixture", "fixture.open", {open: false})
   $read_count = receipts()
   $_ = publish_message({room: "!room:example.org", event_id: "$hidden", ts: 1150, text: "while hidden"})
-  check("hidden selected room appends and badges without a receipt", await_rows(6) and receipts() == $read_count and any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
+  check("hidden selected room appends and badges without a receipt", await_model(fn($v)=len($v.rows)==6 and any($v.rooms,fn($r)=$r.id=="!room:example.org" and $r.cells[2]=="1")) and receipts() == $read_count)
   $_ = call("chat-fixture", "fixture.open", {open: true})
   $settled=await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == ""))
   check("reopening marks the shown room read",$settled and receipts() == $read_count + 1)
