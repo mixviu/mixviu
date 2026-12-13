@@ -14,7 +14,7 @@ $paths = require("third_party_files.mix")
 $attribution = require("third_party_attribution.mix")
 $ps = $graph.closure($root)
 $conf = load_data($o.opts.policy ?? ($root .. "/tools/third-party.conf.mix"))
-$fallback = $conf.fallback ?? []
+$fallback = filter($conf.fallback ?? [], fn($e) = $e.when_member == nil or is_file($root .. "/services/" .. $e.when_member .. "/Cargo.toml"))
 $bundled = $conf.bundled ?? {}
 $used = []
 $items = []
