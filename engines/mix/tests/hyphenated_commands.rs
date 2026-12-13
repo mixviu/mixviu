@@ -8,7 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 fn temp_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-hyphenated-{label}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-hyphenated-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn install_command(dir: &Path, name: &str) {

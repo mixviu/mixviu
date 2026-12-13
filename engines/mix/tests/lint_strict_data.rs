@@ -9,7 +9,12 @@ struct TempDir(tempfile::TempDir);
 
 impl TempDir {
     fn new() -> Self {
-        Self(tempfile::Builder::new().prefix("mix-lint-strict-data-").tempdir().expect("create temporary test directory"))
+        Self(
+            tempfile::Builder::new()
+                .prefix("mix-lint-strict-data-")
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
 
     fn write(&self, name: &str, source: &str) -> PathBuf {

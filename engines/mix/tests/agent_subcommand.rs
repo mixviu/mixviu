@@ -8,7 +8,10 @@
 use std::process::Command;
 
 fn temp_prefix(name: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-agent-sub-{name}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-agent-sub-{name}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn mix_agent(prefix: &std::path::Path, args: &[&str]) -> std::process::Output {

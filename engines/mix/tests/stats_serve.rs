@@ -20,7 +20,10 @@ use test_broker::Broker;
 const HARD: Duration = Duration::from_secs(30);
 
 fn temp_dir() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("mix-stats-serve-").tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix("mix-stats-serve-")
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 /// A `mix --serve` citizen with statistics on, in its own process group.

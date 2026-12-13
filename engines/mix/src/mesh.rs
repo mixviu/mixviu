@@ -1212,10 +1212,16 @@ mod tests {
     // ---- write_atomic (the trust root's write path) -----------------
 
     fn scratch(name: &str) -> tempfile::TempDir {
-        tempfile::Builder::new().prefix(&format!("mesh-sign-{name}-")).tempdir().expect("create temporary test directory")
+        tempfile::Builder::new()
+            .prefix(&format!("mesh-sign-{name}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
-    fn signing_fixture(name: &str, mesh_ip: &str) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+    fn signing_fixture(
+        name: &str,
+        mesh_ip: &str,
+    ) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let temp = scratch(name);
         let dir = temp.path();
         let db = dir.join("secrets.db");

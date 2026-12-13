@@ -15,7 +15,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn work_dir(name: &str) -> tempfile::TempDir {
-    let dir = tempfile::Builder::new().prefix(&format!("mix-script-path-{name}-")).tempdir().expect("create temporary test directory");
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("mix-script-path-{name}-"))
+        .tempdir()
+        .expect("create temporary test directory");
     std::fs::create_dir(dir.path().join("sub")).unwrap();
     dir
 }

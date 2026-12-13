@@ -10,7 +10,10 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 fn temp_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-repl-{label}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-repl-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn run_repl(cwd: &Path, input: &str) -> Output {

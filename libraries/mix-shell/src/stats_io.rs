@@ -2197,7 +2197,10 @@ mod tests {
     use mix::stats::{ExecutionMode, StatsContext, current_epoch_day};
 
     fn temp_dir(label: &str) -> tempfile::TempDir {
-        tempfile::Builder::new().prefix(&format!("mix-stats-{label}-")).tempdir().expect("create temporary test directory")
+        tempfile::Builder::new()
+            .prefix(&format!("mix-stats-{label}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
     fn bucket(date: &str, name: &str, count: u64) -> StatsBucket {

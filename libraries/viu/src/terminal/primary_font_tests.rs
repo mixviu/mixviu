@@ -370,5 +370,4 @@ fn damaged_candidate_is_removed_before_selecting_next_face() {
         assert_eq!(primary.path, fixture.path);
         assert!(db.face(bad_id).is_none());
     }
-    std::fs::remove_dir(dir).unwrap();
 }

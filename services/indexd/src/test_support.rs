@@ -10,5 +10,8 @@ pub(crate) fn model_files(config: &crate::config::Config) {
     }
 }
 pub(crate) fn temp_dir(tag: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("indexd-cfg-{tag}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("indexd-cfg-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }

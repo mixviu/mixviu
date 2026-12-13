@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use std::path::PathBuf;
-use std::process::{Command, Output};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -10,9 +8,14 @@ use mesh_trust::inventory::{
     VerifyKey,
 };
 use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::process::{Command, Output};
 
 fn temp_dir(tag: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mesh-sign-{tag}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mesh-sign-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 struct Fixture {

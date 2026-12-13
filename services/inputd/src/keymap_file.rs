@@ -947,7 +947,11 @@ pub(crate) mod tests {
         std::fs::write(&path, "not json").unwrap();
         let opened = open(&path, STAMP);
         assert!(opened.recovered_from.is_some());
-        assert_eq!(take_synced(), [dir.to_path_buf(), dir.to_path_buf()], "recovery");
+        assert_eq!(
+            take_synced(),
+            [dir.to_path_buf(), dir.to_path_buf()],
+            "recovery"
+        );
     }
 
     #[test]
@@ -971,7 +975,10 @@ pub(crate) mod tests {
 
     /// A fresh, empty directory unique to one test.
     fn scratch(tag: &str) -> tempfile::TempDir {
-        tempfile::Builder::new().prefix(&format!("inputd-open-{tag}-")).tempdir().expect("create temporary test directory")
+        tempfile::Builder::new()
+            .prefix(&format!("inputd-open-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
     /// Allow the test child running as uid 65534 to traverse the fixture root.

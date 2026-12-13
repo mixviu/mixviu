@@ -63,7 +63,10 @@ fn plain_process_watch_without_handlers_exits() {
 }
 
 fn scratch_dir(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-lifetime-{label}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-lifetime-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn pid_is_gone(pid: u32) -> bool {

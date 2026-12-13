@@ -31,14 +31,24 @@ struct Sandbox {
 
 impl Sandbox {
     fn new(label: &str) -> Self {
-        let root = tempfile::Builder::new().prefix(&format!("mix-wa-unpriv-{label}-")).tempdir().expect("create temporary test directory");
+        let root = tempfile::Builder::new()
+            .prefix(&format!("mix-wa-unpriv-{label}-"))
+            .tempdir()
+            .expect("create temporary test directory");
         std::fs::create_dir_all(root.path().join("bin")).unwrap();
         std::fs::create_dir_all(root.path().join("work")).unwrap();
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(root.path().join("bin"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            root.path().join("bin"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         std::fs::copy(env!("CARGO_BIN_EXE_mix"), root.path().join("bin/mix")).unwrap();
-        std::fs::set_permissions(root.path().join("bin/mix"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        std::fs::set_permissions(
+            root.path().join("bin/mix"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         if is_root() {
             std::os::unix::fs::chown(root.path().join("work"), Some(NOBODY), Some(NOBODY)).unwrap();
         }

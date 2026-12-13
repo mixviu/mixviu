@@ -26,7 +26,10 @@ struct Bed {
 
 impl Bed {
     fn new(tag: &str) -> Self {
-        let dir = tempfile::Builder::new().prefix(&format!("mix-which-{tag}-")).tempdir().expect("create temporary test directory");
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("mix-which-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory");
 
         // A regular file with NO execute bit — the bug's exhibit.
         let plain = dir.path().join("notrunnable");

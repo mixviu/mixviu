@@ -130,7 +130,10 @@ mod tests {
     }
 
     fn temp_dir(tag: &str) -> tempfile::TempDir {
-        tempfile::Builder::new().prefix(&format!("mix-store-{tag}-")).tempdir().expect("create temporary test directory")
+        tempfile::Builder::new()
+            .prefix(&format!("mix-store-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
     #[test]

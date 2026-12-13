@@ -843,7 +843,10 @@ impl SlowEndpoint {
         // The broker's own root is 0755 for the same reason: a 0700 ancestor
         // fails endpoint verification outright, which would look like a
         // profile problem rather than a fixture one.
-        let root = tempfile::Builder::new().prefix("mix-slow-session-").tempdir().expect("create temporary test directory");
+        let root = tempfile::Builder::new()
+            .prefix("mix-slow-session-")
+            .tempdir()
+            .expect("create temporary test directory");
         std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = root.path().join("bus.sock");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();

@@ -140,7 +140,10 @@ impl Drop for Fixture {
 }
 impl Fixture {
     fn new(names: &[&str]) -> Self {
-        let root = tempfile::Builder::new().prefix("settingsd-bus-").tempdir().expect("create temporary test directory");
+        let root = tempfile::Builder::new()
+            .prefix("settingsd-bus-")
+            .tempdir()
+            .expect("create temporary test directory");
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711)).unwrap();
         let ips: Vec<String> = (0..names.len())
             .map(|i| format!("127.0.0.{}", i + 2))

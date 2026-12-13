@@ -8,7 +8,6 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-
 fn run_args(args: &[&str], stdin: Option<&str>) -> Output {
     // Exercise the entrypoint without sourcing the operator's own .mixrc.
     let fixture_home = tempfile::tempdir().expect("temporary home");

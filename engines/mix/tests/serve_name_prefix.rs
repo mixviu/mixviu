@@ -30,7 +30,12 @@ struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(tag: &str) -> Self {
-        Self(tempfile::Builder::new().prefix(&format!("mix-serve-prefix-{tag}-")).tempdir().expect("create temporary test directory"))
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("mix-serve-prefix-{tag}-"))
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
     fn write(&self, name: &str, contents: &str) -> PathBuf {
         let p = self.0.path().join(name);

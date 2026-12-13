@@ -6,7 +6,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn temp_root(label: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-stats-{label}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-stats-{label}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn command(state: &Path) -> Command {

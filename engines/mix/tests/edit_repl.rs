@@ -33,7 +33,10 @@ fn repl(script: &str) -> Output {
 }
 
 fn workdir(tag: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-edit-repl-{tag}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-edit-repl-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 #[test]

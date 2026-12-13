@@ -310,10 +310,10 @@ mod tests {
     #[test]
     fn swap_after_check_never_writes_symlink_target() {
         let temp = tempfile::TempDir::new().expect("create temporary test directory");
-        let root = temp.path();
+        let root = temp.path().join("macros");
         std::fs::create_dir_all(root.join("ced")).unwrap();
         let path = root.join("ced/safe.mix");
-        let outside = root.join("outside");
+        let outside = temp.path().join("outside");
         std::fs::write(&path, "old").unwrap();
         std::fs::write(&outside, "untouched").unwrap();
         let target = Target::open(&root, &path).unwrap();

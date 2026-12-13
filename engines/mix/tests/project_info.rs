@@ -53,5 +53,4 @@ fn project_info_reports_members_excludes_and_toolchain() {
         "crates/foreman"
     );
     assert!(!json["desktop"].as_bool().unwrap());
-
 }

@@ -1037,7 +1037,10 @@ mod tests {
 
     /// A fresh directory holding `keymap.json` with `text`.
     fn keymap_dir(tag: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::Builder::new().prefix(&format!("inputd-store-{tag}-")).tempdir().expect("create temporary test directory");
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("inputd-store-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory");
         let path = dir.path().join("keymap.json");
         std::fs::write(&path, text).unwrap();
         (dir, path)

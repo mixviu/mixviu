@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn workdir(tag: &str) -> tempfile::TempDir {
-    tempfile::Builder::new().prefix(&format!("mix-edit-{tag}-")).tempdir().expect("create temporary test directory")
+    tempfile::Builder::new()
+        .prefix(&format!("mix-edit-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn seed(dir: &Path, name: &str, body: &str) -> PathBuf {
