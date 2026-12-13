@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixos.dev>
+use super::*;
+use crate::native_client::{NodedClient, UnixConnectOutcome};
+use crate::{BoundedDeliveryEvent, BusMessage};
+use std::collections::BTreeSet;
+
+async fn caller(broker: &test_broker::Broker) -> crate::native_client::VerifiedConnection {
+    let UnixConnectOutcome::VerifiedUnix(caller) =
+        NodedClient::connect_unix("probe", &broker.url, &broker.options(), None).await.unwrap()
+    else { panic!("verified caller") };
+    caller
+}
+
+#[tokio::test]
+async fn native_saturation_counts_every_request_without_blocking_replies() {
+    use crate::native_client::unix::VerifiedIncoming;
+    let broker = test_broker::Broker::start();
+    let options = ConnectionOptions {
+        unix: Some(broker.options()), capacity: Some(2),
+        refuse_overflowed_requests: true, ..Default::default()
+    };
+    let connection = Connection::connect_with_options("target", &broker.url, &options).await.unwrap();
+    let mut incoming = connection.take_native_incoming().unwrap();
+    let probe = caller(&broker).await;
+    // Both broker handlers and the target reader have wire-order barriers:
+    // probe's ping follows its sends, target's ping reply follows the deliveries.
+    for id in 0..100 {
+        let request = BusMessage::new().with_header("to", "target")
+            .with_header("command", "probe").with_header("id", &id.to_string());
+        probe.client().send_raw(&request).await.unwrap();
+    }
+    probe.client().call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+    connection.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+    let ConnectionIncoming::Unix(VerifiedIncoming::Bounded { commands, refusals, gap, lost }) = &mut incoming else { panic!("bounded") };
+    assert_eq!(commands.len(), 2);
+    assert_eq!(refusals.len(), 2);
+    assert!(!gap.load(Ordering::Acquire), "lost requests must not invalidate old consumers");
+    assert_eq!(lost.load(Ordering::Relaxed), 96);
+    let mut ids = BTreeSet::new();
+    for _ in 0..2 {
+        let command = commands.recv().await.unwrap();
+        assert!(ids.insert(command.command().id.clone().unwrap()));
+        assert_eq!(command.trusted_context().unwrap().unix_uid, unsafe { libc::geteuid() });
+        assert_eq!(command.trusted_context().unwrap().unix_gid, unsafe { libc::getegid() });
+    }
+    for _ in 0..2 {
+        let refused = refusals.recv().await.unwrap();
+        assert_eq!(refused.delivery(), crate::native_client::Delivery::Refuse);
+        assert!(ids.insert(refused.command().id.clone().unwrap()));
+    }
+    assert!(matches!(incoming.recv().await, Some((BoundedIncomingEvent::Overflow { dropped: 96 }, None, true, false))));
+    connection.close().await;
+    probe.client().close().await;
+}
+
+#[tokio::test]
+async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
+    let (sender, mut receiver) = contextual::channel(2);
+    let outgoing = SupervisorOutgoing::ContextualBounded(sender);
+    let mut refused = BTreeSet::new();
+    for id in 0..100 {
+        let command = IncomingCommand { generation: 0, from: "probe".into(), command: "probe".into(),
+            id: Some(id.to_string()), args: serde_json::Value::Null, body: String::new(), headers: Default::default() };
+        match outgoing.forward_contextual(BoundedIncomingEvent::Command(command), None, false) {
+            ForwardOutcome::Sent => {},
+            ForwardOutcome::Refused(command) => { assert!(refused.insert(command.id.unwrap())); },
+            ForwardOutcome::Stopped => panic!("receiver alive"),
+        }
+    }
+    assert_eq!(refused.len(), 98);
+    let mut delivered = BTreeSet::new();
+    for _ in 0..2 {
+        let Some(BoundedDeliveryEvent::Command(delivery)) = receiver.recv().await else { panic!("command") };
+        assert!(!refused.contains(delivery.command().id.as_ref().unwrap()));
+        assert!(delivered.insert(delivery.command().id.clone().unwrap()));
+    }
+    assert_eq!(refused.len() + delivered.len(), 100);
+    outgoing.forward_contextual(BoundedIncomingEvent::Overflow { dropped: 96 }, None, true);
+    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Overflow { dropped: 96 })));
+}
+
+#[tokio::test]
+async fn verified_bounded_reconnect_and_busy_use_real_broker() {
+    let mut broker = test_broker::Broker::start();
+    let client = SupervisedClient::connect_options("target", &broker.url)
+        .verified_unix(broker.options()).bounded_incoming_rpc(2).connect().await.unwrap();
+    let mut incoming = client.deliveries_bounded().unwrap();
+    assert!(client.deliveries().is_none());
+    let mut previous = None;
+    for generation in 1..=2 {
+        let probe = caller(&broker).await;
+        // Fill the consumer hop using serialized request/reply probes. A ping
+        // on target's reader is an ordering barrier, not a timed sleep.
+        for id in 0..2 {
+            probe.client().send_raw(&BusMessage::new().with_header("to", "target")
+                .with_header("command", "probe").with_header("id", &format!("held-{id}"))).await.unwrap();
+        }
+        probe.client().call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+        client.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+        // While waiting for the refusal the supervisor can finish filling its hop.
+        let reply = probe.client().call_with_headers_raw("target", "probe", &Default::default(), "").await.unwrap();
+        assert_eq!(reply.0, 10);
+        assert_eq!(reply.2.as_deref(), Some("BUSY"));
+        for _ in 0..2 {
+            let Some(BoundedDeliveryEvent::Command(delivery)) = incoming.recv().await else { panic!("command") };
+            let principal = delivery.principal().unwrap();
+            assert!(delivery.protected_recipient());
+            assert_eq!(principal.unix_uid, unsafe { libc::geteuid() });
+            assert_eq!(principal.unix_gid, unsafe { libc::getegid() });
+            if let Some(epoch) = &previous { assert_ne!(&principal.broker_epoch, epoch); }
+            assert_eq!(delivery.command().generation, generation);
+        }
+        // Drop several notices at the supervisor hop and get one invalidation.
+        // The deterministic hop test separately pins accumulation.
+        if generation == 1 {
+            probe.client().send("target", "epoch", serde_json::Value::Null).await.unwrap();
+            let Some(BoundedDeliveryEvent::Command(delivery)) = incoming.recv().await else { panic!("epoch") };
+            previous = Some(delivery.principal().unwrap().broker_epoch);
+            probe.client().close().await;
+            broker.bounce();
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while client.connection_generation() < 2 || client.state() != ConnState::Connected {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+        } else { probe.client().close().await; }
+    }
+    client.close().await;
+}
+
+#[tokio::test]
+async fn invalid_combinations_and_bounded_tcp_fallback_fail_connect() {
+    let broker = test_broker::Broker::start();
+    for capacity in [0, 1025] {
+        assert!(SupervisedClient::connect_options("bad", &broker.url).verified_unix(broker.options())
+            .bounded_incoming_rpc(capacity).connect().await.is_err());
+    }
+    assert!(SupervisedClient::connect_options("bad", &broker.url).verified_unix(broker.options())
+        .bounded_incoming(2).connect().await.is_err());
+    let mut direct = broker.options();
+    direct.incoming_capacity = Some(2);
+    assert!(SupervisedClient::connect_options("bad", &broker.url).verified_unix(direct).connect().await.is_err());
+    let mut fallback = broker.options();
+    fallback.endpoint = Some(broker.endpoint.with_file_name("absent.sock"));
+    fallback.require_native_session = false;
+    fallback.allow_unverified_tcp_fallback = true;
+    fallback.discover_by_ping = false;
+    assert!(SupervisedClient::connect_options("bad", &broker.url).verified_unix(fallback)
+        .bounded_incoming_rpc(2).connect().await.is_err());
+}

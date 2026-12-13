@@ -85,6 +85,7 @@ enum NativeIncomingSender {
         commands: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         refusals: mpsc::Sender<crate::native_client::unix::VerifiedCommand>,
         gap: Arc<AtomicBool>,
+        lost: Arc<AtomicU64>,
     },
     Unbounded(mpsc::UnboundedSender<IncomingCommand>),
     Bounded(BoundedIncomingSender),
@@ -131,6 +132,7 @@ impl NativeIncomingSender {
                 commands,
                 refusals,
                 gap,
+                lost,
             } => {
                 let bytes = command
                     .headers
@@ -171,7 +173,9 @@ impl NativeIncomingSender {
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
                 // still has its own deadline.
-                let _ = refusals.try_send(refused.refusal());
+                if matches!(refusals.try_send(refused.refusal()), Err(mpsc::error::TrySendError::Full(_))) {
+                    lost.fetch_add(1, Ordering::Relaxed);
+                }
                 NativeSend::Accepted
             }
             Self::Unbounded(sender) => {
@@ -735,16 +739,19 @@ impl NodedClient {
                 // from ever having to wait.
                 let (refusal_tx, refusals) = mpsc::channel(capacity.min(8));
                 let gap = Arc::new(AtomicBool::new(false));
+                let lost = Arc::new(AtomicU64::new(0));
                 (
                     NativeIncomingSender::VerifiedBounded {
                         commands: tx,
                         refusals: refusal_tx,
                         gap: gap.clone(),
+                        lost: lost.clone(),
                     },
                     crate::native_client::unix::VerifiedIncoming::Bounded {
                         commands,
                         refusals,
                         gap,
+                        lost,
                     },
                 )
             }
@@ -1948,6 +1955,7 @@ mod verified_bound_tests {
             commands: tx,
             refusals: refusal_tx,
             gap: gap.clone(),
+            lost: Arc::new(AtomicU64::new(0)),
         };
         let command = |id| IncomingCommand {
             generation: 0,

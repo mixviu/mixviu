@@ -121,6 +121,7 @@ pub use client::{
     ClientError, ConnState, Connection, DEFAULT_NODED_URL, IncomingCommand, MAX_INITIAL_ATTEMPTS,
     RegistrationRejected, RegistrationRejectionKind, SubscriptionRegistry, SupervisedClient,
     SupervisedConnectOptions, SupervisedDelivery, SupervisedError, noded_url,
+    BoundedDeliveryEvent, BoundedDeliveryReceiver,
 };
 
 #[cfg(all(feature = "client", unix))]

@@ -144,6 +144,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let origin = Origin::LocalBus {
             from: "arbitrary".into(),
+            uid: None,
+            gid: None,
         };
         let out = act_with("true", dir.path(), dir.path(), RESTART, "desk-2", &origin)
             .await
@@ -168,6 +170,8 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let origin = Origin::LocalBus {
             from: "agent".into(),
+            uid: None,
+            gid: None,
         };
         let err = act_with("false", dir.path(), &state, STOP, "desk-2", &origin)
             .await
@@ -184,6 +188,8 @@ mod tests {
         std::fs::write(dir.path().join("run/systemd/container"), "systemd-nspawn\n").unwrap();
         let origin = Origin::LocalBus {
             from: "agent".into(),
+            uid: None,
+            gid: None,
         };
         let err = act_with("false", dir.path(), dir.path(), RESTART, "desk-2", &origin)
             .await
