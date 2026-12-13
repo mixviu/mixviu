@@ -1207,6 +1207,7 @@ fn theme_switch_same_stroke_refreshes_all_open_scenes() {
 
 #[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
+    crate::images::with_isolated_embedded_cache(|| {
     let mut ui = SceneUi::new(content(
         "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
         None,
@@ -1246,7 +1247,8 @@ fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() 
     .join()
     .unwrap();
     ui.apply_appearance(look);
-    assert_ne!(after, id(&ui));
+    assert_eq!(after, id(&ui));
+    });
 }
 
 #[test]
