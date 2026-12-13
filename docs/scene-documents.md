@@ -238,13 +238,6 @@ widgets today. The ordinary app renderer has a separate implementation.
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
 
-For a vertical list with `scroll: false`, `row_fit: true` measures each row
-at its available width and uses `row_height` as a minimum. Wrapped text's
-`max_lines` caps its measured height and elides the last line with `…`.
-Hidden templates take no space; gaps separate the remaining rows. The list
-expands to its content (ignoring `max_rows`) and an enclosing scrolling column
-owns scrolling. Scrolling and horizontal lists retain their existing row
-sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
@@ -253,6 +246,13 @@ sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:266` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:270`, `libraries/scene/src/schema.rs:431` |
 
+For a vertical list with `scroll: false`, `row_fit: true` measures each row
+at its available width and uses `row_height` as a minimum. Wrapped text's
+`max_lines` caps its measured height and elides the last line with `…`.
+Hidden templates take no space; gaps separate the remaining rows. The list
+expands to its content (ignoring `max_rows`) and an enclosing scrolling column
+owns scrolling. Scrolling and horizontal lists retain their existing row
+sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
 raster store. Display dimensions are 1..16384 logical pixels. File paths are

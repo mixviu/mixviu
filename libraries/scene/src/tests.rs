@@ -131,14 +131,16 @@ fn window_chrome_port_defaults_true_and_accepts_false() {
 #[test]
 fn list_row_fit_is_an_optional_boolean() {
     for value in ["true", "false", "42", "\"true\""] {
-        let document = valid(&format!("root: {{widget: \"list\", rows: [], row: \"t\", row_height: 24, row_fit: {value}, scroll: false}}\nt: {{widget: \"text\", text: \"x\"}}"));
+        let document = doc(&format!(
+            "root: {{widget: \"list\", rows: [], row: \"t\", row_height: 24, row_fit: {value}, scroll: false}}\nt: {{widget: \"text\", text: \"x\"}}"
+        ));
         if matches!(value, "true" | "false") {
             assert!(resolve(&document).is_ok());
         } else {
             assert!(codes(&document).iter().any(|c| c == "port-type"));
         }
     }
-    let tree = resolve(&valid("root: {widget: \"list\", rows: [], row: \"t\", row_height: 24}\nt: {widget: \"text\", text: \"x\"}")).unwrap();
+    let tree = resolve(&doc("root: {widget: \"list\", rows: [], row: \"t\", row_height: 24}\nt: {widget: \"text\", text: \"x\"}")).unwrap();
     assert!(!tree.nodes["root"].ports.contains_key("row_fit"));
 }
 
