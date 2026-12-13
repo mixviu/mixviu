@@ -16,6 +16,7 @@ check(not $calls.last.ok and contains(model().status,"fixture launch failure"),"
 $calls.launch_fail=false
 ui_apps_exited({args:{id:"ai.storyteller.photocraft",reason:"exit",exit_code:127}})
 check(contains(model().status,"exit 127"),"loader failure after spawn stays visible")
+check($calls.rows[len($calls.rows)-1].command=="notify.send","post-spawn failure surfaces a toast when panel is closed")
 $calls.rows=[]
 ui_details({args:{item:{id:"craft:photocraft"}}})
 check(len($calls.rows)==0 and not model().sel.hidden,"Details selects without launching")

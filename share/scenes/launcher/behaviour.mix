@@ -325,6 +325,9 @@ on apps.exited
   if $a.reason == "exit" and ($a.exit_code ?? 0) != 0 then
     $state.result = "Could not run " .. to_string($a.id ?? "application") .. " (exit " .. to_string($a.exit_code) .. ")"
     publish_view()
+    -- Successful spawn closes the panel before loader failures arrive.
+    -- Keep the error visible even while the Applications panel is closed.
+    $r.call("notify", "notify.send", {summary: "Application failed", body: $state.result, app: "Applications", level: "error", timeout_ms: 8000})
   end
 end
 on apps.changed
