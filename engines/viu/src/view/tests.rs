@@ -930,9 +930,19 @@ fn notification_card_buttons_fit_and_keep_their_item_routes() {
     for width in [260, 380] {
         let mut rt = runtime(&source, (width, 700));
         let card = row_of(&rt, "n_list", "42");
-        for id in ["n_body", "n_button0", "n_button1", "n_button2", "n_button3", "n_dismiss"] {
+        for id in [
+            "n_body",
+            "n_button0",
+            "n_button1",
+            "n_button2",
+            "n_button3",
+            "n_dismiss",
+        ] {
             let rect = text_in_row(&rt, "n_list", "42", id);
-            assert!(card.contains_rect(rect), "{width}: {id} {rect:?} outside {card:?}");
+            assert!(
+                card.contains_rect(rect),
+                "{width}: {id} {rect:?} outside {card:?}"
+            );
             assert!(rect.is_positive(), "{id}: {rect:?}");
         }
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -943,15 +953,21 @@ fn notification_card_buttons_fit_and_keep_their_item_routes() {
             }
         });
         for (id, handler) in [
-            ("n_button0", "notes.press0"), ("n_button1", "notes.press1"),
-            ("n_button2", "notes.press2"), ("n_button3", "notes.press3"),
-            ("n_dismiss", "note_close"), ("n_body", "note_body"),
+            ("n_button0", "notes.press0"),
+            ("n_button1", "notes.press1"),
+            ("n_button2", "notes.press2"),
+            ("n_button3", "notes.press3"),
+            ("n_dismiss", "note_close"),
+            ("n_body", "note_body"),
         ] {
             let at = text_in_row(&rt, "n_list", "42", id).center();
             rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
             rt.tick();
             for pressed in [true, false] {
-                rt.queue_input(Input::Button { code: 0x110, pressed });
+                rt.queue_input(Input::Button {
+                    code: 0x110,
+                    pressed,
+                });
                 rt.tick();
             }
             let events = seen.lock().unwrap();
