@@ -2,5 +2,8 @@
 -- Bounded CBC job: build the bootstrap, then test its real script runtime.
 print(run_argv_must(["mix","tools/release_static.mix"],{timeout:7200,stdout:"inherit",stderr:"inherit"}))
 $static = realpath("target/release/mix-static")
+for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix","tools/try_check.mix","tools/try_download_size.mix","tools/release_static.mix","tools/release_stage.mix","tools/release_stage_check.mix","tools/release_stage_test.mix"]
+  print(run_argv_must([$static,"lint",$file],{timeout:10}))
+end
 print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:30,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
 print(run_argv_must([$static,"tools/release_stage_test.mix"],{timeout:60,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))

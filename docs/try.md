@@ -41,6 +41,13 @@ with the pinned OpenSSH trust files and reuses the desktop installer in Arch.
 Allow time for downloads and package installation. Failed runs keep their
 progress for a retry or removal.
 
+No browser is preinstalled. Setup installs `gtk3` and `alsa-lib` inside the
+machine so Firefox's one-click Install can work. The dry run reports their
+measured extra download: 43,942,652 bytes (41.9 MiB), compared with a fresh
+desktop baseline with an empty package cache on 2026-12-13. Rolling package
+versions may change that estimate. Firefox is one click away under
+Applications, Other.
+
 The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
 (or the printed function key) for MixViu and the printed return key for your
 host desktop. It switches once on start; the host Wayland session keeps its VT.

@@ -49,6 +49,9 @@ fn owned($p)
 end
 fn show_plan($p, $vt)
   for $line in change_list($p, $vt) print("  " .. $line) end
+  -- Measured by tools/try_download_size.mix on 2026-12-13 against the fresh
+  -- desktop baseline, with an empty package cache. Rolling packages may change.
+  print("  Firefox system libraries (gtk3, alsa-lib): 43942652 bytes (41.9 MiB) extra download, measured 2026-12-13; current packages may differ")
 end
 fn offline_plan($base)
   $p = paths_for($base)
@@ -82,6 +85,7 @@ if contains(args(), "--self-test") then
   if exists($p.state) or exists($p.root) then raise("TEST", "dry plan mutated root") end
   $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
   if not $first.ok or not contains($first.stdout,"VT2") or exists($p.state) then raise("TEST","fresh CLI dry run: " .. $first.stderr) end
+  if not contains($first.stdout,"43942652 bytes (41.9 MiB) extra download") then raise("TEST","browser library download missing from dry run") end
   mkdir($p.state, {parents:true})
   write_file($p.state .. "/owner", "mixviu-try-v1\n")
   write_file($p.state .. "/keep", "keep")
@@ -257,6 +261,11 @@ if not ($saved.release ?? false) then
   inside($p.root,["/root/release/mix-" .. $version .. "-x86_64-linux","/root/release/install.mix","--profile","desktop","--version",$version,"--yes"])
   $saved.release = true; save_progress($p,$saved)
 end
+if not ($saved.browser_libraries ?? false) then
+  -- Firefox's system libraries, so the one-click Install works; no browser is installed.
+  inside($p.root,["pacman","-S","--needed","--noconfirm","gtk3","alsa-lib"])
+  $saved.browser_libraries = true; save_progress($p,$saved)
+end
 
 -- 8. Render the shipped native session templates. No mesh configuration or
 -- TCP listener is enabled. The desktop user has its own home in the machine.
@@ -332,3 +341,4 @@ if not $r.ok then
 end
 print("MixViu: Ctrl+Alt+F" .. to_string($vt) .. "; return: Ctrl+Alt+F" .. to_string($saved.back))
 print("sudo ./mix-static try-mixviu.mix stop | status | remove (one command at a time)")
+print("Firefox is one click away under Applications, Other.")
