@@ -894,7 +894,16 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(128 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    use image::ImageDecoder;
+    let mut decoder = reader.into_decoder().ok()?;
+    let mut orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    if let Ok(Some(mut exif)) = decoder.exif_metadata() {
+        normalise_orientation_long(&mut exif);
+        orientation = image::metadata::Orientation::from_exif_chunk(&exif)
+            .unwrap_or(image::metadata::Orientation::NoTransforms);
+    }
+    let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
+    image.apply_orientation(orientation);
     if u64::from(image.width()) * u64::from(image.height()) > 16_777_216 {
         return None;
     }
@@ -903,6 +912,32 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
     ))
+}
+
+// image 0.25 accepts SHORT only. Some cameras encode tag 274 as LONG;
+// normalise just that inline field, then let image parse/apply orientation.
+fn normalise_orientation_long(exif: &mut [u8]) {
+    let little = match exif.get(..4) {
+        Some(b"II\x2a\0") => true,
+        Some(b"MM\0\x2a") => false,
+        _ => return,
+    };
+    let short = |b: &[u8]| if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+    let long = |b: &[u8]| if little { u32::from_le_bytes(b.try_into().unwrap()) } else { u32::from_be_bytes(b.try_into().unwrap()) };
+    let Some(offset) = exif.get(4..8).map(long).and_then(|n| usize::try_from(n).ok()) else { return; };
+    let Some(ifd) = exif.get_mut(offset..) else { return; };
+    let Some(count) = ifd.get(..2).map(short) else { return; };
+    for entry in ifd[2..].chunks_exact_mut(12).take(count as usize) {
+        if short(&entry[..2]) != 274 { continue; }
+        if short(&entry[2..4]) == 4 && long(&entry[4..8]) == 1 {
+            let value = long(&entry[8..12]);
+            let value = u16::try_from(value).unwrap_or(0);
+            entry[2..4].copy_from_slice(&if little { 3u16.to_le_bytes() } else { 3u16.to_be_bytes() });
+            entry[8..10].copy_from_slice(&if little { value.to_le_bytes() } else { value.to_be_bytes() });
+            entry[10..12].fill(0);
+        }
+        return; // The first orientation entry wins, even when malformed.
+    }
 }
 
 pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage> {
@@ -916,6 +951,51 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+
+    #[test]
+    fn viewer_exif_orientations_and_edge_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orientation.jpg");
+        let pixels = image::RgbImage::from_fn(3, 2, |x, y| image::Rgb([(x * 70) as u8, (y * 120) as u8, 40]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100).encode_image(&pixels).unwrap();
+        std::fs::write(&path, &jpeg).unwrap();
+        let baseline = decode_surface(&path).unwrap();
+        // Source pixel indices for EXIF 1..8, including mirrored diagonals.
+        let orders = [vec![0,1,2,3,4,5], vec![2,1,0,5,4,3], vec![5,4,3,2,1,0],
+            vec![3,4,5,0,1,2], vec![0,3,1,4,2,5], vec![3,0,4,1,5,2],
+            vec![5,2,4,1,3,0], vec![2,5,1,4,0,3]];
+        for little in [false, true] {
+            for kind in [3u16, 4] {
+                for value in [0u32, 1,2,3,4,5,6,7,8,9,65536] {
+                    let s = |n: u16| if little { n.to_le_bytes() } else { n.to_be_bytes() };
+                    let l = |n: u32| if little { n.to_le_bytes() } else { n.to_be_bytes() };
+                    let mut exif = if little { b"II\x2a\0".to_vec() } else { b"MM\0\x2a".to_vec() };
+                    exif.extend(l(8)); exif.extend(s(2));
+                    exif.extend(s(274)); exif.extend(s(kind)); exif.extend(l(1));
+                    if kind == 3 { exif.extend(s(u16::try_from(value).unwrap_or(0))); exif.extend([0,0]); }
+                    else { exif.extend(l(value)); }
+                    // A second orientation must never override the first.
+                    exif.extend(s(274)); exif.extend(s(3)); exif.extend(l(1)); exif.extend(s(3)); exif.extend([0,0]);
+                    exif.extend(l(0));
+                    let check = |chunk: &[u8], expected: usize| {
+                        let mut bytes = jpeg[..2].to_vec();
+                        bytes.extend([0xff, 0xe1]);
+                        bytes.extend(((chunk.len() + 8) as u16).to_be_bytes());
+                        bytes.extend(b"Exif\0\0"); bytes.extend(chunk); bytes.extend(&jpeg[2..]);
+                        std::fs::write(&path, bytes).unwrap();
+                        let actual = decode_surface(&path).unwrap();
+                        assert_eq!(actual.size, if expected >= 4 { [2,3] } else { [3,2] });
+                        assert_eq!(actual.pixels, orders[expected].iter().map(|i| baseline.pixels[*i]).collect::<Vec<_>>(), "kind={kind} value={value} little={little}");
+                    };
+                    let expected = if (1..=8).contains(&value) { value as usize - 1 } else { 0 };
+                    check(&exif, expected);
+                    // Incomplete metadata is identity, not a failed image load.
+                    for end in 0..22 { check(&exif[..end], 0); }
+                }
+            }
+        }
+    }
     #[test]
     fn svg_texture_tracks_zoom_and_preview_uses_the_same_decoder() {
         let dir = tempfile::tempdir().unwrap();
