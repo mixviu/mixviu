@@ -9,9 +9,8 @@ left: {widget:"dock",children:["rooms_title","dm","rooms"],placements:{rooms_tit
 rooms_title: {widget:"column",children:["rooms_label"],padding:"design.tool_margin"}
 rooms_label: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
 rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:"design.tool_bar",on_click:"chat.pick"}
-room_row: {"widget":"column","fill":true,"children":["room_sides"],"on_click":"chat.pick","background":"= $item.background","hover":"design.hover","padding":"design.tool_margin","radius":"design.tool_margin"}
-room_sides: {widget:"sides",children:["room_col","unread"]}
-room_col: {"widget":"column","fill":true,"children":["room_name","room_subtitle","room_flags"],"gap":"design.tool_margin"}
+room_row: {"widget":"row","fill":true,"children":["room_col","unread"],"on_click":"chat.pick","background":"= $item.background","hover":"design.hover","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
+room_col: {"widget":"column","grow":1,"min_width":0,"children":["room_name","room_subtitle","room_flags"],"gap":"design.tool_margin"}
 room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":"= $item.has_unread","elide":true,"size":"design.body_size"}
 room_subtitle: {widget:"text",text:"= $item.subtitle",color:"= $item.muted",hidden:"= $item.subtitle == ''",elide:true,size:"design.body_size"}
 room_flags: {"widget":"text","text":"= $item.cells[1]","hidden":"= $item.cells[1] == ''","color":"= $item.muted","elide":true,"size":"design.body_size"}

@@ -4,6 +4,11 @@ Run `viu run apps/chat`. The generic app host owns the normal window and
 shared gold frame. Chat is a view of the `matrix` Bus citizen; it contains
 no Matrix protocol implementation.
 
+Room rows use app selection roles and keep unread counts at the right edge,
+as Email's navigation does. Duplicate display names show the synced canonical
+alias, then the topic, then a short room ID. The shared Lucide `message-square`
+glyph is used by the frame and the `mixviu.chat-symbolic` desktop icon.
+
 `chat.open {room, event_id?, thread?, service?}` accepts a notification target
 before rooms arrive, keeping the newest pending target. Reopening the selected
 room preserves its draft and avoids a timeline fetch. A loaded event is shown;
