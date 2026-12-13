@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $runner=require("startup.mix")
+$apps=require("apps.mix")
 $calls=[]
-$saved={app:[{workspace:3,placement:"floating",float_geometry:{x:10,y:20,w:400,h:300},output:"gone"},{workspace:2,placement:"maximized",float_geometry:{x:0,y:0,w:500,h:400},output:"DP-1"}]}
+$saved={app:[{keep_above:true,all_workspaces:true,workspace:3,placement:"floating",float_geometry:{x:10,y:20,w:400,h:300},output:"gone"},{workspace:2,placement:"maximized",float_geometry:{x:0,y:0,w:500,h:400},output:"DP-1"}]}
 $count=4
 $topology_rc=0
 $expect_rc=0
@@ -27,6 +28,13 @@ $extra=filter($calls,fn($c)=$c.command=="comp.window.expect")[0].body
 if not deep_eq(launch_place(),$hint) or $extra.ordinal!=2 or $extra.workspace!=2 or $extra.output!="DP-1" then raise("RESTORE","explicit hint wins; extra window still armed") end
 $calls=[];$values["apps_startup.place.app.desktop"]=nil
 $runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if launch_place().keep_above!=true or launch_place().all_workspaces!=true then raise("RESTORE","placement flags forwarded") end
+if not $apps.start_valid({id:"app.desktop",place:launch_place()}) then raise("RESTORE","launcher must accept restored flags") end
+for $key in ["keep_above","all_workspaces"]
+  $bad=launch_place()
+  $bad[$key]="true"
+  if $apps.place_valid($bad) then raise("RESTORE","flag requires a boolean") end
+end
 if launch_place().workspace!=3 or launch_place().geometry.w!=400 or launch_place().ordinal!=1 or launch_place().output!=nil then raise("RESTORE","restore without hint drops stale output") end
 $calls=[];$count=1
 $results=$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))

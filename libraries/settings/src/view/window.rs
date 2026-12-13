@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `window.*`: viud's chrome and behaviour, and the framing the toolkit and
 //! viud decor share.
 use super::{Reader, View};
@@ -73,7 +73,7 @@ impl View for Window {
             hint_shown: r.bool("window.hint_shown"),
             active_hint: r.uint("window.active_hint"),
             hint_colour: r.text("window.hint_colour"),
-            gaps: r.uint("window.gaps"),
+            gaps: super::appearance::window_gaps(r),
             controls: Controls {
                 minimize: r.bool("window.controls.minimize"),
                 maximize: r.bool("window.controls.maximize"),

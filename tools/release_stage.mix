@@ -73,7 +73,6 @@ try
       place($root, "etc/release/" .. $name, $name)
       place($root, "etc/release/" .. $name, "etc/release/" .. $name)
     end
-    place($root, "etc/extras.conf.mix", "etc/extras.conf.mix")
     place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
     $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"
     for $f in sort(walk($root))

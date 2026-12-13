@@ -1,5 +1,5 @@
 //! Start, stop and restart for the COS tab. A system unit is controlled
-//! through hostd's `unit.control` command, available to every local caller.
+//! through hostd's `unit.control` command, requiring uid 0 or group hostd.
 //! hostd runs as root, so no sudo and no
 //! polkit prompt is involved. The daemon refuses anything outside the COS list.
 

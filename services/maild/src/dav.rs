@@ -211,7 +211,7 @@ pub(super) fn bad_request() -> Response {
 /// Opaque prefix for DAV sync-tokens (RFC 6578). The token is this prefix
 /// plus the changelog state integer; clients store it verbatim and echo
 /// it back. A URI form maximises client compatibility.
-pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mixviu.ai/ns/sync/";
+pub(super) const SYNC_TOKEN_PREFIX: &str = "https://mix.invalid/ns/sync/";
 const LEGACY_SYNC_TOKEN_PREFIX: &str = "https://mixos.invalid/ns/sync/";
 
 /// Render a changelog state as a DAV sync-token.
@@ -233,6 +233,7 @@ pub(super) fn parse_sync_token(token: Option<&str>) -> Option<i64> {
             }
             let num = t
                 .strip_prefix(SYNC_TOKEN_PREFIX)
+                .or_else(|| t.strip_prefix("https://mixviu.ai/ns/sync/"))
                 .or_else(|| t.strip_prefix(LEGACY_SYNC_TOKEN_PREFIX))
                 .unwrap_or(t);
             num.parse::<i64>().ok()
@@ -280,7 +281,7 @@ mod reach_tests {
 
     #[test]
     fn sync_tokens_emit_new_namespace_and_accept_both() {
-        assert_eq!(sync_token_string("42"), "https://mixviu.ai/ns/sync/42");
+        assert_eq!(sync_token_string("42"), "https://mix.invalid/ns/sync/42");
         for token in [
             "https://mixviu.ai/ns/sync/42",
             "https://mixos.invalid/ns/sync/42",

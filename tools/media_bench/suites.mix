@@ -134,7 +134,7 @@ end
 fn audio_files($o)
   $files = [$o.corpus.."/music-synth.wav"]
   $inventory = []
-  $cache=env("HOME").."/.viu/media/runs/tts-cache"
+  $cache=$core.media_dir($o,"runs/tts-cache")
   $selection=$o.corpus.."/tts-selection.json"
   if not is_file($selection) then
     $candidates=sort(glob($cache.."/**/*.wav"))
@@ -240,7 +240,7 @@ fn episode($o)
     for $part in load_data($copy.."/episode.mix")
       if $part.native ?? false then raise("EPISODE","native desk recording is outside this harness; use an existing non-native run") end
     end
-    $pipeline=env("HOME").."/.viu/media/pipeline"
+    $pipeline=$core.media_dir($o,"pipeline")
     $takes=$episode_support.take_entries($copy)
     if len($takes)==0 then raise("EPISODE","copied run has no assemble.mix take; refusing a partial timing") end
     $one=$o; $one.runs=1
@@ -292,7 +292,7 @@ fn encode($o)
     $quality_source = $o.corpus.."/ui-synth.mkv"
     $command = ff(concat(["-i",$o.corpus.."/ui-synth.mkv","-i",$o.corpus.."/music-synth.wav","-t",to_string($o.seconds),"-map","0:v","-map","1:a","-pix_fmt","yuv420p","-threads","4"],concat($opts,[$file])))
     if $kind == "mp4-x264" then
-      $pipeline = (env("HOME") ?? "/home/user").."/.viu/media/pipeline/assemble.mix"
+      $pipeline = $core.media_dir($o,"pipeline/assemble.mix")
       if not is_file($pipeline) then raise("PIPELINE","assemble.mix missing; no substitute for the current route") end
       $take = $o.out.."/take"
       mkdir($take)

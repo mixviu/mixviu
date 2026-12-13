@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A compiled MixViu theme: the resolved design for one scheme, style, mode
 //! and contrast, together with the context it was compiled for, and how its
 //! windows are framed (decorations and caption side, which change no token).
@@ -194,6 +194,7 @@ pub struct Theme {
     band: design::title_band::Settings,
     overlay: Overlay,
     overlay_style: Option<ResolvedStyle>,
+    desktop_tint: bool,
 }
 
 /// The selection a selection-only file or a full document's legacy record
@@ -208,7 +209,7 @@ struct Selection {
 }
 
 impl Theme {
-    /// The embedded default design in the default selection: studio, dark,
+    /// The embedded default design in the default selection: mono, dark,
     /// normal contrast, the scheme's own style; automatic decorations with
     /// the captions at the right.
     pub fn embedded() -> Self {
@@ -224,8 +225,9 @@ impl Theme {
     /// failure here is a broken build, not a runtime condition.
     pub fn for_context(context: DesignContext) -> Self {
         let document = embedded_document();
-        let mut theme =
-            Self::compile(&document, context).expect("the embedded default design compiles");
+        let context = design::desktop_tint::context(&document, context);
+        let mut theme = Self::compile_inner(&document, context, true)
+            .expect("the embedded default design compiles");
         theme.source_digest = design::source_digest(design::EMBEDDED_DEFAULT_SOURCE);
         theme
     }
@@ -265,7 +267,7 @@ impl Theme {
                     (embedded_document(), selection)
                 }
             };
-        let context = DesignContext {
+        let mut context = DesignContext {
             scheme: axis(selection.scheme.as_deref(), "scheme", Scheme::from_name)?,
             mode: axis(selection.mode.as_deref(), "mode", Mode::from_name)?,
             contrast: Contrast::default(),
@@ -282,7 +284,13 @@ impl Theme {
             app: None,
             accent: design::AccentChoice::Auto,
             tints: design::Tints::default(),
+            role_tints: design::role_tint::Controls::ZERO,
         };
+        // Selection files use today's embedded source; historical full
+        // documents preserve their authored axes and sealed identities.
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         let mut theme = Self::compile(&document, context)?;
         theme.decorations = axis(
             selection.decorations.as_deref(),
@@ -317,7 +325,7 @@ impl Theme {
     fn from_source_in_inner(
         identity: &str,
         source: &str,
-        context: DesignContext,
+        mut context: DesignContext,
     ) -> Result<Self, Error> {
         let document = match design::parse_design_source(SourceIdentity::new(identity), source) {
             Ok(document) => document,
@@ -328,6 +336,9 @@ impl Theme {
                 embedded_document()
             }
         };
+        if document.v1 == embedded_document().v1 {
+            context.scheme = context.scheme.current();
+        }
         Self::compile(&document, context)
     }
 
@@ -378,13 +389,33 @@ impl Theme {
     }
 
     pub fn compile(document: &DesignSourceDocument, context: DesignContext) -> Result<Self, Error> {
-        match design::compile_design_context(document, context.clone()) {
+        Self::compile_inner(document, context, false)
+    }
+
+    fn compile_inner(
+        document: &DesignSourceDocument,
+        context: DesignContext,
+        desktop_tint: bool,
+    ) -> Result<Self, Error> {
+        let compiled = if desktop_tint {
+            design::compile_desktop_context(document, context.clone())
+        } else {
+            design::compile_design_context(document, context.clone())
+        };
+        match compiled {
             DesignCompileResult::Success(success) => {
-                // A design that authors no style family takes the embedded
-                // design's style for its scheme and style axis.
+                // Old custom sources without a style family retain pair
+                // geometry derived from their own metrics. Moving the shipped
+                // hue bindings to the house form must not shrink those sources.
                 let style = match success.candidate.dictionary().style {
                     Some(style) => style,
-                    None => Self::for_context(context.clone()).style,
+                    None => {
+                        let mut fallback = context.clone();
+                        if fallback.style.is_none() && !fallback.scheme.is_chrome_scheme() {
+                            fallback.style = Some(design::Style::Plain);
+                        }
+                        Self::for_context(fallback).style
+                    }
                 };
                 Ok(Self {
                     document: std::sync::Arc::new(document.clone()),
@@ -403,6 +434,7 @@ impl Theme {
                     band: Default::default(),
                     overlay: Overlay::default(),
                     overlay_style: None,
+                    desktop_tint,
                 })
             }
             DesignCompileResult::Fatal(failure) => Err(Error::Compile(failure.diagnostics)),
@@ -455,10 +487,17 @@ impl Theme {
                     })?;
                     Self::from_source_in(&path.display().to_string(), &source, context)?
                 } else {
-                    Self::compile(&self.document, context).map_err(|error| Error::Validation {
-                        digest: self.source_digest.clone(),
-                        error: Box::new(error),
-                    })?
+                    let context = if self.desktop_tint {
+                        design::desktop_tint::context(&self.document, context)
+                    } else {
+                        context
+                    };
+                    Self::compile_inner(&self.document, context, self.desktop_tint).map_err(
+                        |error| Error::Validation {
+                            digest: self.source_digest.clone(),
+                            error: Box::new(error),
+                        },
+                    )?
                 };
                 if self.source_path.is_none() {
                     theme.source_digest = self.source_digest.clone();
@@ -616,9 +655,7 @@ impl Theme {
             return style;
         }
         let mut style = self.style;
-        if self.dictionary().style.is_none()
-            && style.widgets == design::family::style::Widgets::Pairs
-        {
+        if self.dictionary().style.is_none() {
             // Sources predating style families keep deriving pair geometry
             // from their own design metrics before an overlay is applied.
             let dictionary = self.dictionary();
@@ -728,7 +765,7 @@ mod startup_fallback_tests {
         std::fs::write(&path, &bad).unwrap();
         assert!(Theme::read(&path).is_err());
         let fallback = Theme::load_from(&path);
-        assert_eq!(fallback.scheme(), Scheme::Studio);
+        assert_eq!(fallback.scheme(), Scheme::Mono);
         assert_eq!(fallback.mode(), Mode::Dark);
         assert!(
             fallback
@@ -847,9 +884,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_theme_is_studio_dark() {
+    fn embedded_theme_is_mono_dark() {
         let theme = Theme::embedded();
-        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
         assert_eq!(theme.contrast(), Contrast::Normal);
         assert_eq!(theme.context().app, None);
@@ -901,7 +938,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             (light.scheme(), light.mode(), light.contrast()),
-            (Scheme::Pro, Mode::Light, Contrast::High)
+            (Scheme::Mono, Mode::Light, Contrast::High)
         );
     }
 
@@ -985,6 +1022,7 @@ mod tests {
             (Decorations::Server, CaptionSide::Left)
         );
         let plain = Theme::from_source("test", "scheme: \"pro\"\n").unwrap();
+        assert_eq!(plain.scheme(), Scheme::Mono);
         assert_eq!(
             (plain.style_axis(), plain.decorations(), plain.captions()),
             (None, Decorations::Client, CaptionSide::Auto)
@@ -1018,7 +1056,11 @@ mod tests {
             "the document's own selection"
         );
         assert_eq!(theme.style_axis(), Some(design::Style::Classic));
-        assert!(theme.style().bevels, "Classic's forms");
+        assert_eq!(
+            theme.style(),
+            Theme::embedded().style(),
+            "retired style names use the house form"
+        );
         assert_eq!(
             (theme.decorations(), theme.captions()),
             (Decorations::Server, CaptionSide::Left)
@@ -1054,22 +1096,29 @@ mod tests {
         let partial = Theme::from_source("test", "mode: \"light\"\n").unwrap();
         assert_eq!(
             (partial.scheme(), partial.mode()),
-            (Scheme::Studio, Mode::Light),
+            (Scheme::Mono, Mode::Light),
             "an absent axis takes the default"
         );
     }
 
     #[test]
-    fn a_design_without_a_style_family_takes_the_embedded_style() {
+    fn a_design_without_a_style_family_keeps_its_metric_geometry() {
         let mut document = embedded_document();
         document.v1.families.style = None;
         let context = DesignContext {
-            scheme: Scheme::Classic,
+            scheme: Scheme::Ocean,
             ..DesignContext::default()
         };
         let theme = Theme::compile(&document, context.clone()).unwrap();
         assert_eq!(theme.dictionary().style, None);
-        assert_eq!(theme.style(), Theme::for_context(context).style());
+        let style = theme.style();
+        assert_eq!(style.radius, 4, "the source's six-pixel radius metric");
+        assert_eq!(style.window_margin, 8.0, "the source's spacing scale");
+        assert_eq!(style.widgets, design::family::style::Widgets::Chrome);
+        assert_eq!(
+            style.scroll_bars,
+            Theme::for_context(context).style().scroll_bars
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! REPORT (RFC 4791 §7 / RFC 6352 §8) — multiget + query.
 //!
@@ -976,7 +976,7 @@ mod tests {
     fn time_range_recurring_old_start_conservatively_included() {
         // Weekly event started in January — instances may fall in June.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nDTSTART:20260110T090000Z\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(
@@ -992,7 +992,7 @@ mod tests {
         // First instance is after the queried window — no instance can
         // precede DTSTART, so exclusion is safe even for recurrence.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nDTSTART:20261001T090000Z\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(
@@ -1014,7 +1014,7 @@ mod tests {
         // RFC 5545 §3.6.1: a DATE VEVENT without DTEND lasts one day. A
         // June 15 all-day event must match a range starting June 15 noon.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20260615\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(Some("2026-06-15 00:00:00"), None, data);
@@ -1033,7 +1033,7 @@ mod tests {
         // Brisbane event indexed at "2026-05-31 18:00" (true UTC June 1
         // 04:00) must not vanish from a June query.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:b\r\nDTSTART;TZID=Australia/Brisbane:20260531T180000\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(
@@ -1049,7 +1049,7 @@ mod tests {
         // A UTC-stamped event just before the range must stay excluded —
         // slack applies only to non-UTC-certain instants.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:c\r\nDTSTART:20260531T180000Z\r\nDTEND:20260531T190000Z\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(
@@ -1066,7 +1066,7 @@ mod tests {
         // (single) VEVENT as recurring — else an out-of-range one-off
         // with an old DTSTART would leak into every future query.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n\
                  BEGIN:DAYLIGHT\r\nRRULE:FREQ=YEARLY;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n\
                  BEGIN:VEVENT\r\nUID:d\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
@@ -1087,7 +1087,7 @@ mod tests {
         // index has no end for these — a 09:00Z + PT8H event must match
         // a noon query.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:f\r\nDTSTART:20260615T090000Z\r\nDURATION:PT8H\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(Some("2026-06-15 09:00:00"), None, data);
@@ -1103,7 +1103,7 @@ mod tests {
         // UTC DTSTART + TZID DTEND: end certainty matters near the lower
         // range boundary — the event must get slack, not exact compare.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:g\r\nDTSTART:20260531T180000Z\r\n\
                  DTEND;TZID=Australia/Brisbane:20260601T050000\r\nEND:VEVENT\r\n"
         });
@@ -1121,7 +1121,7 @@ mod tests {
         // Slack addition to a client-supplied range edge near the
         // representable maximum must clamp, not overflow.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:h\r\nDTSTART;TZID=X/Y:99991231T220000\r\nEND:VEVENT\r\n"
         });
         let ev = mk_event(Some("9999-12-31 22:00:00"), None, data);
@@ -1137,7 +1137,7 @@ mod tests {
         // RRULE folded across physical lines must still classify as
         // recurring after unfolding.
         let data = serde_json::json!({
-            "mixos:rawICalendar":
+            "mix:rawICalendar":
                 "BEGIN:VEVENT\r\nUID:e\r\nDTSTART:20260110T090000Z\r\nRRU\r\n LE:FREQ=WEEKLY\r\nEND:VEVENT\r\n"
         });
         assert!(vevent_facts(&data).unwrap().recurring);
@@ -1164,7 +1164,7 @@ mod tests {
     #[test]
     fn parses_sync_collection_token() {
         let body = br#"<D:sync-collection xmlns:D="DAV:">
-              <D:sync-token>https://mixos.invalid/ns/sync/7</D:sync-token>
+              <D:sync-token>https://mix.invalid/ns/sync/7</D:sync-token>
               <D:sync-level>1</D:sync-level>
               <D:prop><D:getetag/></D:prop>
             </D:sync-collection>"#;
@@ -1172,7 +1172,7 @@ mod tests {
         assert_eq!(p.kind, Kind::SyncCollection);
         assert_eq!(
             p.sync_token.as_deref(),
-            Some("https://mixos.invalid/ns/sync/7")
+            Some("https://mix.invalid/ns/sync/7")
         );
         assert!(!p.malformed);
     }

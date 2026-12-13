@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DAV auth — reuses `auth::authenticate` (Basic or Bearer) and adds the
 //! `WWW-Authenticate` challenge a DAV client needs (the JMAP path returns

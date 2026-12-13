@@ -23,7 +23,7 @@ $RANGE = {top: [24, 200], bottom: [24, 200], left: [120, 500], right: [120, 500]
 $STEP = {top: 4, bottom: 4, left: 20, right: 20}
 $MAX_PROBLEM_ROWS = 20
 $MAX_CED_DIAGNOSTICS = 500
-$CED_APP_ID = "dev.mixos.ced"
+$CED_APP_ID = "dev.mix.ced"
 $DIAG_SOURCE = "scenes"
 
 -- Every directed command a node of scene.mix names (§4.6 "Clicks → behaviour

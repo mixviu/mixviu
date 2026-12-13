@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- CBC only. Tests own private brokers and headless compositors, never a desk.
 fn blank_check($argv, $environment = {})
   print("STEP_BEGIN " .. join($argv, " "))
