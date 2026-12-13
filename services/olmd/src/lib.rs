@@ -7,6 +7,7 @@ mod daemon;
 mod provision;
 pub mod registry;
 mod requests;
+mod rotation;
 pub mod store;
 pub use daemon::{handle_delivery, main};
 #[cfg(test)]

@@ -38,7 +38,9 @@ running as the same user on the agent host.
 `olm.sync` receives to-device events, device lists, key counts, fallback-key
 types, next_batch and rooms. Each room has `events`, joined `members`, optional
 `encryption` settings and `membership_changed`. To-device input is processed
-first. Membership changes discard the outbound session. The reply contains
+first. Membership changes discard the outbound session. Rotation limits are
+persisted through the SDK store and retained as public metadata across device
+reset; they also survive ordinary process restarts. The reply contains
 decrypted `events` and ready-to-send HTTP `requests`. `olm.sent` acknowledges
 each HTTP response. Failed responses remain pending for a later attempt.
 `olm.encrypt` returns requests to complete before retrying, or encrypted

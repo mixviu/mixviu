@@ -8,7 +8,7 @@ use bus::native_session::BrokerPrincipal;
 use matrix_sdk_common::deserialized_responses::{VerificationLevel, VerificationState};
 use matrix_sdk_crypto::{
     DecryptionSettings, EncryptionSyncChanges, MegolmError, OlmMachine, OlmMachineBuilder,
-    TrustRequirement, olm::EncryptionSettings,
+    TrustRequirement,
 };
 use ruma::{DeviceId, OwnedUserId, RoomId, UserId, events::AnyMessageLikeEventContent, serde::Raw};
 use serde_json::{Value, json};
@@ -24,7 +24,6 @@ pub struct Citizen {
     account: Option<String>,
     machine: Option<OlmMachine>,
     pending: BTreeMap<String, (Kind, Value)>,
-    settings: BTreeMap<String, EncryptionSettings>,
     reset_failed: bool,
 }
 fn settings() -> DecryptionSettings {
@@ -52,7 +51,6 @@ impl Citizen {
             account: None,
             machine: None,
             pending: BTreeMap::new(),
-            settings: BTreeMap::new(),
             reset_failed: false,
         }
     }
@@ -89,6 +87,7 @@ impl Citizen {
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
         let directory = store::machine_dir(&self.root, user.as_str(), device.as_str());
         let marker = directory.join("device.json");
+        let mut rotation = None;
         if reset {
             if directory.exists() {
                 return Err("NEW_DEVICE_REQUIRED");
@@ -96,12 +95,12 @@ impl Citizen {
             let old = self.machine.as_ref().ok_or("RESET_REQUIRED")?;
             let old_directory =
                 store::machine_dir(&self.root, user.as_str(), old.device_id().as_str());
+            rotation = crate::rotation::snapshot(old).await?;
             // A failed reset must never let a later open recreate keys under
             // the retired device ID. Recovery then requires operator repair.
             self.reset_failed = true;
             self.machine = None;
             self.pending.clear();
-            self.settings.clear();
             let archive = old_directory.with_extension(format!(
                 "reset-{}",
                 std::time::SystemTime::now()
@@ -130,6 +129,7 @@ impl Citizen {
             .await
             .map_err(|_| "STORE")?;
         self.machine = Some(machine);
+        crate::rotation::restore(self.machine.as_ref().ok_or("STORE")?, rotation).await?;
         {
             use std::{io::Write, os::unix::fs::OpenOptionsExt};
             let mut file = std::fs::OpenOptions::new()
@@ -262,17 +262,7 @@ impl Citizen {
                         .map_err(|_| "STORE")?;
                 }
                 if let Some(content) = input.get("encryption") {
-                    let mut s = EncryptionSettings::default();
-                    if content["algorithm"] != "m.megolm.v1.aes-sha2" {
-                        return Err("ALGORITHM");
-                    }
-                    if let Some(n) = content["rotation_period_msgs"].as_u64() {
-                        s.rotation_period_msgs = n;
-                    }
-                    if let Some(n) = content["rotation_period_ms"].as_u64() {
-                        s.rotation_period = std::time::Duration::from_millis(n);
-                    }
-                    self.settings.insert(room.clone(), s);
+                    crate::rotation::save(self.machine()?, &room_id, content).await?;
                 }
                 for event in input["events"].as_array().into_iter().flatten() {
                     events.push(json!({"room":room,"event":event}));
@@ -304,11 +294,7 @@ impl Citizen {
                 .insert(id.to_string(), (Kind::Claim, wire.clone()));
             return Ok(json!({"requests":[wire]}));
         }
-        let settings = self
-            .settings
-            .get(room.as_str())
-            .cloned()
-            .unwrap_or_default();
+        let settings = crate::rotation::load(self.machine()?, &room).await?;
         for request in self
             .machine()?
             .share_room_key(&room, users.iter().map(|u| u.as_ref()), settings)
