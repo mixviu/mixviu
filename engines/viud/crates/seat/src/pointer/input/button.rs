@@ -52,6 +52,9 @@ pub fn button_on<I: InputBackend>(
         agent_button::<I>(event, _loop, seat);
         return;
     }
+    if event.state() == ButtonState::Pressed {
+        _loop.state.hover.cancel();
+    }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
     // A relative pointer's continuous pan is untouched — see `extent::release_absolute`.
@@ -288,6 +291,7 @@ fn agent_button<I: InputBackend>(
             &hit,
             &keyboard,
             SERIAL_COUNTER.next_serial(),
+            true,
         );
     }
     pointer.button(

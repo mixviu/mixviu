@@ -318,6 +318,10 @@ pub(crate) fn menu_service(ctx: &Context) -> Option<String> {
     if viewport != egui::ViewportId::ROOT || ctx.data(|d| d.get_temp::<bool>(local)) == Some(true) {
         return None;
     }
+    titlebar_service(ctx)
+}
+
+pub(crate) fn titlebar_service(ctx: &Context) -> Option<String> {
     let registration = ctx.data(|d| d.get_temp::<MenuService>(service_key()))?;
     registration.service.filter(|service| {
         !service.is_empty() && !service.contains('.') && *service == registration.app
@@ -599,6 +603,7 @@ pub fn register_viewport(
     logging::trace!(?owner, name, ?viewport, "owned viewport registered");
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique(("drive-viewport", owner, name)), viewport);
+        d.insert_temp(crate::window_id(viewport, "toolkit.drive.viewport-name"), name.to_owned());
         d.insert_temp(
             crate::window_id(viewport, "toolkit.drive.local-chrome"),
             true,

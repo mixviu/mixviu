@@ -282,6 +282,7 @@ pub fn show_with<S>(
     } else {
         m.title_bar_height
     };
+    hosting::band(ui.ctx(), if server { 0.0 } else { height });
     let panel = egui::Panel::top("toolkit-titlebar")
         .exact_size(height)
         .show_separator_line(!seamless_of(ui.ctx()))

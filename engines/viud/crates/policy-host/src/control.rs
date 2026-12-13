@@ -1185,6 +1185,12 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.inner.comp.drag = None;
         return;
     };
+    if grab.start.is_none() {
+        lp.inner.space_state_mut().state.raise_element(&window, true);
+        if let Some(uuid) = window.uuid() {
+            lp.inner.raise_drawable(uuid);
+        }
+    }
     let Some(owner) = lp.inner.world_of_window(&window) else {
         lp.inner.comp.drag = None;
         return;
