@@ -25,6 +25,11 @@ fn packages($id)
   if starts_with($id, "opensuse") then return "sudo zypper install systemd-container gpg2 curl tar zstd openssh kbd psmisc" end
   return "Install systemd-nspawn, machinectl, GnuPG, curl, tar, zstd, OpenSSH, kbd and psmisc with your distro package manager."
 end
+fn release_age($os,$today)
+  $date = $os.RELEASE_DATE ?? ""
+  if not re_match($date,'^[0-9]{4}-[0-9]{2}-[0-9]{2}$') then return nil end
+  try return ($today - date_parse($date)) / 86400 catch $message return nil end
+end
 fn select_vt($active, $busy)
   for $n in [2,3,4,5,6]
     if $n != $active and not contains($busy, $n) then return $n end
@@ -45,6 +50,16 @@ end
 fn show_plan($p, $vt)
   for $line in change_list($p, $vt) print("  " .. $line) end
 end
+fn offline_plan($base)
+  $p = paths_for($base)
+  $os = os_release(read_file($base .. "/etc/os-release"))
+  print("Host " .. ($os.ID ?? "unknown"))
+  $progress = if is_file($p.state .. "/progress.json") then json_parse(read_file($p.state .. "/progress.json")) else {} end
+  $active = to_number(replace(trim(read_file($base .. "/sys/class/tty/tty0/active")),"tty",""))
+  $vt = $progress.vt ?? select_vt($active,[])
+  show_plan($p,$vt)
+  print("Dry run: no changes made")
+end
 
 -- 2. A test invocation touches only a supplied disposable root, and never
 -- calls a service manager. The app-test entry runs this on CBC.
@@ -53,19 +68,29 @@ if contains(args(), "--self-test") then
   if not starts_with($fake, "/tmp/") or not is_dir($fake) then raise("TEST", "supply a disposable /tmp directory") end
   $o = os_release("ID=debian\nVERSION_ID=\"13\"\n# comment\nBAD LINE\n")
   if $o.ID != "debian" or $o.VERSION_ID != "13" or len(keys($o)) != 2 then raise("TEST", "os-release") end
+  if release_age({RELEASE_DATE:"2026-12-01"},date_parse("2026-12-13")) != 12 or release_age($o,time()) != nil then raise("TEST","release age") end
   if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise("TEST", "VT selection") end
   $refused = false
   try select_vt(1, [2,3,4,5,6]) catch $message $refused = true end
   if not $refused then raise("TEST", "busy VTs accepted") end
   $p = paths_for($fake)
+  mkdir($fake .. "/etc",{parents:true})
+  mkdir($fake .. "/sys/class/tty/tty0",{parents:true})
+  write_file($fake .. "/etc/os-release","ID=debian\nVERSION_ID=13\n")
+  write_file($fake .. "/sys/class/tty/tty0/active","tty1\n")
   show_plan($p, 6)
   if exists($p.state) or exists($p.root) then raise("TEST", "dry plan mutated root") end
+  $first = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
+  if not $first.ok or not contains($first.stdout,"VT2") or exists($p.state) then raise("TEST","fresh CLI dry run: " .. $first.stderr) end
   mkdir($p.state, {parents:true})
   write_file($p.state .. "/owner", "mixviu-try-v1\n")
   write_file($p.state .. "/keep", "keep")
+  write_file($p.state .. "/progress.json",json_encode({vt:6,unpacked:true}))
   for $i in [1,2]
     if not owned($p) then raise("TEST", "rerun ownership") end
-    show_plan($p, 6)
+    $result = run_argv([env("MIX_TEST_MIX_EXE",which("mix")),realpath(script_path()),"--dry-run","--test-root",$fake],{timeout:5})
+    if not $result.ok or not contains($result.stdout,"VT6") or not contains($result.stdout,"Dry run: no changes made") then raise("TEST",$result.stdout .. $result.stderr) end
+    print($result.stdout)
   end
   if read_file($p.state .. "/keep") != "keep" or len(change_list($p,6)) != 5 then raise("TEST", "idempotent plan") end
   print("try-mixviu pure tests PASS")
@@ -74,11 +99,17 @@ end
 
 -- 3. Read options before doing anything. A dry run reads the host and prints
 -- the plan; it makes no directories and downloads nothing.
-$g = getopt(args(), {yes:{}, "dry-run":{}, version:{arg:true}})
+$g = getopt(args(), {yes:{}, "dry-run":{}, version:{arg:true}, "test-root":{arg:true}})
 $action = $g.rest[0] ?? "start"
 if len($g.errors) != 0 or len($g.rest)>1 or not contains(["start","stop","status","remove"],$action) then raise("USAGE", "mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [start|stop|status|remove]") end
 $version = $g.opts.version ?? "1.0.0-preview.1"
 if not re_match($version, '^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid release version") end
+-- Offline fixture planning is read-only and cannot select a mutation path.
+if $g.opts["test-root"] != nil then
+  if not ($g.opts["dry-run"] ?? false) or not starts_with($g.opts["test-root"],"/tmp/") then raise("TEST","--test-root requires --dry-run and a /tmp fixture") end
+  offline_plan($g.opts["test-root"])
+  exit(0)
+end
 $p = paths_for("")
 $machine = "mixviu-try"
 $unit = "systemd-nspawn@" .. $machine .. ".service"
@@ -109,6 +140,7 @@ end
 if $action == "stop" or $action == "remove" then
   if not owned($p) then raise("STATE", "No owned installation") end
   print("Stop " .. $machine .. if $action == "remove" then " and remove only its machine, state, nspawn file and drop-in" else "" end)
+  if $action == "remove" then for $path in [$p.root,$p.state,$p.config,$p.drop] print("  " .. $path) end end
   if $g.opts["dry-run"] ?? false then exit(0) end
   if not ($g.opts.yes ?? false) and readline("Continue? Type yes: ") != "yes" then exit(0) end
   print(run_argv_must(["systemctl","stop",$unit], {timeout:90}))
@@ -118,7 +150,7 @@ if $action == "stop" or $action == "remove" then
     if exists($p.root) then remove_dir($p.root) end
     if is_file($p.config) then remove($p.config) end
     if is_file($p.drop) then remove($p.drop) end
-    print(run_argv_must(["rmdir",dirname($p.drop)]))
+    if is_dir(dirname($p.drop)) then print(run_argv_must(["rmdir",dirname($p.drop)])) end
     remove_dir($p.state)
     print(run_argv_must(["systemctl","daemon-reload"]))
   end
@@ -151,7 +183,10 @@ $space = re_split(trim(run_argv_must(["df","-Pk","/var/lib"])), '\s+')
 -- df's final row ends with: blocks used available capacity mountpoint.
 if to_number($space[len($space)-3]) < 12582912 then raise("DISK", "Need 12 GiB free under /var/lib") end
 print("Host " .. ($os.PRETTY_NAME ?? "unknown"))
-print("Warning: os-release does not reliably date distro releases. Hosts older than one year are untested; continue only with a recent systemd desktop.")
+$age = release_age($os,time())
+if $age == nil then
+  print("Warning: distro age unknown in os-release; continue only with a desktop released within the past year.")
+elif $age > 366 or $age < 0 then raise("DISTRO_AGE","Host release date is outside the supported past year") end
 show_plan($p,$vt)
 print("Return: Ctrl+Alt+F" .. to_string($back) .. "; MixViu: Ctrl+Alt+F" .. to_string($vt))
 if $g.opts["dry-run"] ?? false then print("Dry run: no changes made"); exit(0) end

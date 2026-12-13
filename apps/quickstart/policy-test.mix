@@ -3,6 +3,7 @@
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
 $tmp = trim(run_argv_must(["mktemp","-d"]))
 try
+  if not contains(read_file("docs/try/index.html"),html_escape(read_file("share/quickstart/try-mixviu.mix"))) then raise("TEST","HTML script is stale") end
   $r = run_argv([$mix,"share/quickstart/try-mixviu.mix","--self-test",$tmp],{timeout:10})
   if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",$r.stdout .. $r.stderr) end
   print($r.stdout)

@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Try MixViu</title>
+<style>
+:root{color-scheme:light dark}body{font:1rem/1.6 system-ui,sans-serif;max-width:66rem;margin:2rem auto;padding:0 1.2rem}nav{border-bottom:1px solid;padding-bottom:.6rem}a{color:LinkText}pre,textarea{font: .85rem/1.5 ui-monospace,monospace;border:1px solid GrayText;border-radius:.3rem;padding:1rem;box-sizing:border-box}pre{overflow:auto}textarea{display:block;width:100%;height:32rem;overflow-y:scroll;resize:vertical;background:Canvas;color:CanvasText}h1,h2{line-height:1.2}code{font-family:ui-monospace,monospace}
+</style></head><body>
+<nav><a href="https://mixviu.ai/">MixViu</a> · <a href="../try.md">Markdown source</a> · <a href="https://github.com/mixviu/mixviu">Source repository</a></nav>
+<main><h1>Try MixViu on the Linux box you have</h1>
+<p><strong>Awaiting signed release assets and real display tests.</strong> The static bootstrap and script must be published together before these commands work. No claim of tested hardware support is made yet.</p>
+<p>Use a recent x86_64 systemd Linux desktop, a Wayland login, a GPU with DRM card and render devices, keyboard, a free VT between 2 and 6, and 12 GiB free under <code>/var/lib</code>. Your desktop stays installed. One commented Mix script installs Arch and MixViu in a removable systemd-nspawn machine. No Proxmox or preinstalled MixViu image.</p>
+<h2>1. Download and pin the release key</h2>
+<p>Download <a href="https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/allowed_signers">allowed_signers</a> and <a href="https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/revoked_signers">revoked_signers</a> into your download directory. Every allowed line must name <code>release@mixviu</code> with <code>namespaces="mixviu-release"</code>. Copy its <code>ssh-ed25519</code> key type and base64 public key into <code>release-key.pub</code>.</p>
+<pre>ssh-keygen -lf release-key.pub</pre>
+<p>Compare the fingerprint with <code>SHA256:tUxpB9HCtW8K7kQTEfhS1iutkxk5u8X3drw8igQd5gs</code> at the independent <a href="https://mixviu.ai/release-key/">release key page</a>. Stop if it differs. Keep these pinned trust files beside the script; do not replace them on each run.</p>
+<h2>2. Download and verify Mix and the script</h2>
+<p>The host uses <code>mix-static</code>, the musl build of the Mix shell with no shared libraries. Inside Arch the script installs the normal desktop release. Run these commands in your current shell; stop on any failed signature or checksum:</p>
+<pre>curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig &lt; SHA256SUMS
+test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; test &quot;$(grep -cE &#x27;^[0-9a-f]{64}  try-mixviu\.mix$&#x27; SHA256SUMS)&quot; = 1 &amp;&amp; grep -E &#x27;^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$&#x27; SHA256SUMS &gt; try.SHA256SUMS &amp;&amp; sha256sum -c try.SHA256SUMS
+chmod +x mix-static-1.0.0-preview.1-x86_64-linux
+mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
+</pre>
+<p>The whole script is below. Read it before running it.</p>
+<label for="script">try-mixviu.mix — complete script, read only</label>
+<textarea id="script" readonly spellcheck="false" aria-label="Complete Try MixViu script">-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Try MixViu on a spare VT of an x86_64 systemd Wayland desktop.
+-- Host: one Arch machine, one nspawn file, one unit drop-in and a state
+-- directory. No host packages, user files, boot services or firewall changes.
+-- Downloaded files must pass the signed release checks before running this.
+
+-- 1. Small pure functions keep policy readable and testable. os-release is
+-- data, never shell source. Unknown release dates produce a warning later.
+fn os_release($text)
+  $out = {}
+  for $line in lines($text)
+    $m = re_find($line, &#x27;^([A-Z_]+)=(.*)$&#x27;)
+    if len($m) != 0 then
+      $v = $m[0].groups[1]
+      if (starts_with($v, &#x27;&quot;&#x27;) and ends_with($v, &#x27;&quot;&#x27;)) or (starts_with($v, &quot;&#x27;&quot;) and ends_with($v, &quot;&#x27;&quot;)) then $v = substr($v, 1, len($v)-2) end
+      $out[$m[0].groups[0]] = $v
+    end
+  end
+  return $out
+end
+fn packages($id)
+  if contains([&quot;arch&quot;, &quot;endeavouros&quot;], $id) then return &quot;sudo pacman -S --needed systemd gnupg curl tar zstd openssh util-linux psmisc&quot; end
+  if contains([&quot;debian&quot;, &quot;ubuntu&quot;], $id) then return &quot;sudo apt install systemd-container gnupg curl tar zstd openssh-client kbd psmisc&quot; end
+  if $id == &quot;fedora&quot; then return &quot;sudo dnf install systemd-container gnupg2 curl tar zstd openssh-clients kbd psmisc&quot; end
+  if starts_with($id, &quot;opensuse&quot;) then return &quot;sudo zypper install systemd-container gpg2 curl tar zstd openssh kbd psmisc&quot; end
+  return &quot;Install systemd-nspawn, machinectl, GnuPG, curl, tar, zstd, OpenSSH, kbd and psmisc with your distro package manager.&quot;
+end
+fn release_age($os,$today)
+  $date = $os.RELEASE_DATE ?? &quot;&quot;
+  if not re_match($date,&#x27;^[0-9]{4}-[0-9]{2}-[0-9]{2}$&#x27;) then return nil end
+  try return ($today - date_parse($date)) / 86400 catch $message return nil end
+end
+fn select_vt($active, $busy)
+  for $n in [2,3,4,5,6]
+    if $n != $active and not contains($busy, $n) then return $n end
+  end
+  raise(&quot;VT&quot;, &quot;No free VT between 2 and 6; stop an unused console and retry&quot;)
+end
+fn paths_for($base)
+  return {state:$base .. &quot;/var/lib/mixviu-try&quot;, root:$base .. &quot;/var/lib/machines/mixviu-try&quot;, config:$base .. &quot;/etc/systemd/nspawn/mixviu-try.nspawn&quot;, drop:$base .. &quot;/etc/systemd/system/systemd-nspawn@mixviu-try.service.d/80-try.conf&quot;}
+end
+fn change_list($p, $vt)
+  return [&quot;Arch and MixViu desktop under &quot; .. $p.root, &quot;Downloads, verification keys and progress under &quot; .. $p.state,
+    &quot;Device binds and host networking in &quot; .. $p.config, &quot;Device permissions in &quot; .. $p.drop,
+    &quot;Start mixviu-try and switch to VT&quot; .. to_string($vt) .. &quot;; no automatic start at host boot&quot;]
+end
+fn owned($p)
+  return is_file($p.state .. &quot;/owner&quot;) and read_file($p.state .. &quot;/owner&quot;) == &quot;mixviu-try-v1\n&quot;
+end
+fn show_plan($p, $vt)
+  for $line in change_list($p, $vt) print(&quot;  &quot; .. $line) end
+end
+fn offline_plan($base)
+  $p = paths_for($base)
+  $os = os_release(read_file($base .. &quot;/etc/os-release&quot;))
+  print(&quot;Host &quot; .. ($os.ID ?? &quot;unknown&quot;))
+  $progress = if is_file($p.state .. &quot;/progress.json&quot;) then json_parse(read_file($p.state .. &quot;/progress.json&quot;)) else {} end
+  $active = to_number(replace(trim(read_file($base .. &quot;/sys/class/tty/tty0/active&quot;)),&quot;tty&quot;,&quot;&quot;))
+  $vt = $progress.vt ?? select_vt($active,[])
+  show_plan($p,$vt)
+  print(&quot;Dry run: no changes made&quot;)
+end
+
+-- 2. A test invocation touches only a supplied disposable root, and never
+-- calls a service manager. The app-test entry runs this on CBC.
+if contains(args(), &quot;--self-test&quot;) then
+  $fake = args()[1] ?? &quot;&quot;
+  if not starts_with($fake, &quot;/tmp/&quot;) or not is_dir($fake) then raise(&quot;TEST&quot;, &quot;supply a disposable /tmp directory&quot;) end
+  $o = os_release(&quot;ID=debian\nVERSION_ID=\&quot;13\&quot;\n# comment\nBAD LINE\n&quot;)
+  if $o.ID != &quot;debian&quot; or $o.VERSION_ID != &quot;13&quot; or len(keys($o)) != 2 then raise(&quot;TEST&quot;, &quot;os-release&quot;) end
+  if release_age({RELEASE_DATE:&quot;2026-12-01&quot;},date_parse(&quot;2026-12-13&quot;)) != 12 or release_age($o,time()) != nil then raise(&quot;TEST&quot;,&quot;release age&quot;) end
+  if select_vt(2, [3,4,5]) != 6 or select_vt(1, []) != 2 then raise(&quot;TEST&quot;, &quot;VT selection&quot;) end
+  $refused = false
+  try select_vt(1, [2,3,4,5,6]) catch $message $refused = true end
+  if not $refused then raise(&quot;TEST&quot;, &quot;busy VTs accepted&quot;) end
+  $p = paths_for($fake)
+  mkdir($fake .. &quot;/etc&quot;,{parents:true})
+  mkdir($fake .. &quot;/sys/class/tty/tty0&quot;,{parents:true})
+  write_file($fake .. &quot;/etc/os-release&quot;,&quot;ID=debian\nVERSION_ID=13\n&quot;)
+  write_file($fake .. &quot;/sys/class/tty/tty0/active&quot;,&quot;tty1\n&quot;)
+  show_plan($p, 6)
+  if exists($p.state) or exists($p.root) then raise(&quot;TEST&quot;, &quot;dry plan mutated root&quot;) end
+  $first = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
+  if not $first.ok or not contains($first.stdout,&quot;VT2&quot;) or exists($p.state) then raise(&quot;TEST&quot;,&quot;fresh CLI dry run: &quot; .. $first.stderr) end
+  mkdir($p.state, {parents:true})
+  write_file($p.state .. &quot;/owner&quot;, &quot;mixviu-try-v1\n&quot;)
+  write_file($p.state .. &quot;/keep&quot;, &quot;keep&quot;)
+  write_file($p.state .. &quot;/progress.json&quot;,json_encode({vt:6,unpacked:true}))
+  for $i in [1,2]
+    if not owned($p) then raise(&quot;TEST&quot;, &quot;rerun ownership&quot;) end
+    $result = run_argv([env(&quot;MIX_TEST_MIX_EXE&quot;,which(&quot;mix&quot;)),realpath(script_path()),&quot;--dry-run&quot;,&quot;--test-root&quot;,$fake],{timeout:5})
+    if not $result.ok or not contains($result.stdout,&quot;VT6&quot;) or not contains($result.stdout,&quot;Dry run: no changes made&quot;) then raise(&quot;TEST&quot;,$result.stdout .. $result.stderr) end
+    print($result.stdout)
+  end
+  if read_file($p.state .. &quot;/keep&quot;) != &quot;keep&quot; or len(change_list($p,6)) != 5 then raise(&quot;TEST&quot;, &quot;idempotent plan&quot;) end
+  print(&quot;try-mixviu pure tests PASS&quot;)
+  exit(0)
+end
+
+-- 3. Read options before doing anything. A dry run reads the host and prints
+-- the plan; it makes no directories and downloads nothing.
+$g = getopt(args(), {yes:{}, &quot;dry-run&quot;:{}, version:{arg:true}, &quot;test-root&quot;:{arg:true}})
+$action = $g.rest[0] ?? &quot;start&quot;
+if len($g.errors) != 0 or len($g.rest)&gt;1 or not contains([&quot;start&quot;,&quot;stop&quot;,&quot;status&quot;,&quot;remove&quot;],$action) then raise(&quot;USAGE&quot;, &quot;mix-static try-mixviu.mix [--yes] [--dry-run] [--version V] [start|stop|status|remove]&quot;) end
+$version = $g.opts.version ?? &quot;1.0.0-preview.1&quot;
+if not re_match($version, &#x27;^[0-9][A-Za-z0-9.+-]*$&#x27;) then raise(&quot;VERSION&quot;, &quot;invalid release version&quot;) end
+-- Offline fixture planning is read-only and cannot select a mutation path.
+if $g.opts[&quot;test-root&quot;] != nil then
+  if not ($g.opts[&quot;dry-run&quot;] ?? false) or not starts_with($g.opts[&quot;test-root&quot;],&quot;/tmp/&quot;) then raise(&quot;TEST&quot;,&quot;--test-root requires --dry-run and a /tmp fixture&quot;) end
+  offline_plan($g.opts[&quot;test-root&quot;])
+  exit(0)
+end
+$p = paths_for(&quot;&quot;)
+$machine = &quot;mixviu-try&quot;
+$unit = &quot;systemd-nspawn@&quot; .. $machine .. &quot;.service&quot;
+if uid() != 0 then raise(&quot;ROOT&quot;, &quot;Run sudo ./mix-static try-mixviu.mix&quot;) end
+$os = os_release(read_file(&quot;/etc/os-release&quot;))
+for $tool in [&quot;systemd-nspawn&quot;,&quot;machinectl&quot;,&quot;systemctl&quot;,&quot;curl&quot;,&quot;gpg&quot;,&quot;ssh-keygen&quot;,&quot;tar&quot;,&quot;zstd&quot;,&quot;fgconsole&quot;,&quot;chvt&quot;,&quot;fuser&quot;,&quot;df&quot;]
+  if which($tool) == nil then print(packages($os.ID ?? &quot;&quot;)); raise(&quot;PREREQUISITE&quot;, &quot;Missing &quot; .. $tool .. &quot;; install prerequisites yourself, then retry&quot;) end
+end
+if not is_dir(&quot;/run/systemd/system&quot;) then raise(&quot;SYSTEMD&quot;, &quot;The host must be booted with systemd&quot;) end
+if trim(run_argv_must([&quot;uname&quot;,&quot;-m&quot;])) != &quot;x86_64&quot; then raise(&quot;ARCH&quot;, &quot;x86_64 only&quot;) end
+
+-- 4. Existing machines are recognised by our private marker. Never adopt a
+-- machine or overwrite configuration belonging to somebody else.
+if not owned($p) then
+  for $f in [$p.root,$p.state,$p.config,dirname($p.drop)]
+    if exists($f, {follow_symlinks:false}) then raise(&quot;COLLISION&quot;, &quot;Already exists: &quot; .. $f) end
+  end
+elif realpath($p.state) != $p.state then raise(&quot;STATE&quot;, &quot;State path is a symlink&quot;) end
+$saved = if is_file($p.state .. &quot;/progress.json&quot;) then json_parse(read_file($p.state .. &quot;/progress.json&quot;)) else {} end
+if $action == &quot;start&quot; and ($saved.release ?? false) and run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$unit]).ok then
+  print(&quot;Machine already running on VT&quot; .. to_string($saved.vt) .. &quot;; use status or stop&quot;)
+  exit(0)
+end
+if $action == &quot;status&quot; then
+  print($saved)
+  $r = run_argv([&quot;systemctl&quot;,&quot;status&quot;,&quot;--no-pager&quot;,$unit]); print($r.stdout .. $r.stderr); exit($r.exit_code)
+end
+if $action == &quot;stop&quot; or $action == &quot;remove&quot; then
+  if not owned($p) then raise(&quot;STATE&quot;, &quot;No owned installation&quot;) end
+  print(&quot;Stop &quot; .. $machine .. if $action == &quot;remove&quot; then &quot; and remove only its machine, state, nspawn file and drop-in&quot; else &quot;&quot; end)
+  if $action == &quot;remove&quot; then for $path in [$p.root,$p.state,$p.config,$p.drop] print(&quot;  &quot; .. $path) end end
+  if $g.opts[&quot;dry-run&quot;] ?? false then exit(0) end
+  if not ($g.opts.yes ?? false) and readline(&quot;Continue? Type yes: &quot;) != &quot;yes&quot; then exit(0) end
+  print(run_argv_must([&quot;systemctl&quot;,&quot;stop&quot;,$unit], {timeout:90}))
+  if $saved.back != nil then print(run_argv_must([&quot;chvt&quot;,to_string($saved.back)])) end
+  if $action == &quot;remove&quot; then
+    if exists($p.root) and realpath($p.root) != $p.root then raise(&quot;STATE&quot;, &quot;Machine path is a symlink&quot;) end
+    if exists($p.root) then remove_dir($p.root) end
+    if is_file($p.config) then remove($p.config) end
+    if is_file($p.drop) then remove($p.drop) end
+    if is_dir(dirname($p.drop)) then print(run_argv_must([&quot;rmdir&quot;,dirname($p.drop)])) end
+    remove_dir($p.state)
+    print(run_argv_must([&quot;systemctl&quot;,&quot;daemon-reload&quot;]))
+  end
+  exit(0)
+end
+
+-- 5. Check the seat without changing it. Free means no login session,
+-- getty or process using that tty. Keep the current Wayland VT for return.
+$sessions = run_argv_must([&quot;loginctl&quot;,&quot;list-sessions&quot;,&quot;--no-legend&quot;])
+$wayland = false
+$busy = []
+for $line in lines(trim($sessions))
+  $sid = re_split(trim($line), &#x27;\s+&#x27;)[0]
+  if $sid != nil and $sid != &quot;&quot; then
+    $kind = trim(run_argv_must([&quot;loginctl&quot;,&quot;show-session&quot;,$sid,&quot;-p&quot;,&quot;Type&quot;,&quot;--value&quot;]))
+    if $kind == &quot;wayland&quot; then $wayland = true end
+    $tty = trim(run_argv_must([&quot;loginctl&quot;,&quot;show-session&quot;,$sid,&quot;-p&quot;,&quot;TTY&quot;,&quot;--value&quot;]))
+    if re_match($tty, &#x27;^tty[1-6]$&#x27;) then push($busy, to_number(substr($tty,3))) end
+  end
+end
+if not $wayland then raise(&quot;WAYLAND&quot;, &quot;No host Wayland login session found&quot;) end
+$back = to_number(trim(run_argv_must([&quot;fgconsole&quot;])))
+for $n in [2,3,4,5,6]
+  if run_argv([&quot;fuser&quot;,&quot;/dev/tty&quot; .. to_string($n)]).ok or run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,&quot;getty@tty&quot; .. to_string($n) .. &quot;.service&quot;]).ok then push($busy,$n) end
+end
+$vt = $saved.vt ?? select_vt($back,$busy)
+if $saved.vt != nil and contains($busy,$vt) and not run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$unit]).ok then raise(&quot;VT&quot;, &quot;The saved VT is now occupied&quot;) end
+if len(glob(&quot;/dev/dri/card*&quot;)) == 0 or len(glob(&quot;/dev/dri/renderD*&quot;)) == 0 or len(glob(&quot;/dev/input/event*&quot;)) == 0 then raise(&quot;DEVICES&quot;, &quot;DRM card, render and input devices required&quot;) end
+$space = re_split(trim(run_argv_must([&quot;df&quot;,&quot;-Pk&quot;,&quot;/var/lib&quot;])), &#x27;\s+&#x27;)
+-- df&#x27;s final row ends with: blocks used available capacity mountpoint.
+if to_number($space[len($space)-3]) &lt; 12582912 then raise(&quot;DISK&quot;, &quot;Need 12 GiB free under /var/lib&quot;) end
+print(&quot;Host &quot; .. ($os.PRETTY_NAME ?? &quot;unknown&quot;))
+$age = release_age($os,time())
+if $age == nil then
+  print(&quot;Warning: distro age unknown in os-release; continue only with a desktop released within the past year.&quot;)
+elif $age &gt; 366 or $age &lt; 0 then raise(&quot;DISTRO_AGE&quot;,&quot;Host release date is outside the supported past year&quot;) end
+show_plan($p,$vt)
+print(&quot;Return: Ctrl+Alt+F&quot; .. to_string($back) .. &quot;; MixViu: Ctrl+Alt+F&quot; .. to_string($vt))
+if $g.opts[&quot;dry-run&quot;] ?? false then print(&quot;Dry run: no changes made&quot;); exit(0) end
+if not ($g.opts.yes ?? false) and readline(&quot;Continue? Type yes: &quot;) != &quot;yes&quot; then exit(0) end
+
+-- 6. Reserve our paths and checkpoint each completed phase. Downloads and
+-- partial machine setup stay here for a retry or explicit remove.
+mkdir($p.state,{parents:true}); chmod($p.state,0o700)
+write_file($p.state .. &quot;/owner&quot;,&quot;mixviu-try-v1\n&quot;)
+$saved.vt = $vt
+if $back != $vt then $saved.back = $back end
+fn save_progress($p,$saved)
+  write_file($p.state .. &quot;/progress.json&quot;,json_encode($saved))
+end
+save_progress($p,$saved)
+fn fetch($url,$path)
+  print(run_argv_must([&quot;curl&quot;,&quot;--proto&quot;,&quot;=https&quot;,&quot;--tlsv1.2&quot;,&quot;-fL&quot;,&quot;--retry&quot;,&quot;3&quot;,&quot;-o&quot;,$path,$url],{timeout:1800}))
+end
+fn inside($root,$argv)
+  return run_argv_must(concat([&quot;systemd-nspawn&quot;,&quot;--quiet&quot;,&quot;--settings=no&quot;,&quot;--register=no&quot;,&quot;-D&quot;,$root,&quot;--&quot;],$argv),{timeout:1800,stdout:&quot;inherit&quot;,stderr:&quot;inherit&quot;})
+end
+if not ($saved.arch ?? false) then
+  if not ($saved.unpacked ?? false) then
+  -- Arch&#x27;s official bootstrap is not a prebuilt MixViu image. Pin the
+  -- primary key, verify in an isolated GnuPG home, then and only then unpack.
+  $fingerprint = &quot;3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C&quot;
+  print(&quot;Arch bootstrap signing key: &quot; .. $fingerprint .. &quot; (check https://archlinux.org/download/)&quot;)
+  mkdir($p.state .. &quot;/gnupg&quot;,{parents:true}); chmod($p.state .. &quot;/gnupg&quot;,0o700)
+  $gp = [&quot;gpg&quot;,&quot;--batch&quot;,&quot;--homedir&quot;,$p.state .. &quot;/gnupg&quot;]
+  run_argv_must(concat($gp,[&quot;--auto-key-locate&quot;,&quot;clear,wkd&quot;,&quot;--locate-external-key&quot;,&quot;pierre@archlinux.org&quot;]),{timeout:120})
+  $keys = run_argv_must(concat($gp,[&quot;--with-colons&quot;,&quot;--fingerprint&quot;,&quot;pierre@archlinux.org&quot;]))
+  if not contains($keys,&quot;fpr:::::::::&quot; .. $fingerprint .. &quot;:&quot;) then raise(&quot;ARCH_KEY&quot;,&quot;Unexpected bootstrap signing key&quot;) end
+  $url = &quot;https://geo.mirror.pkgbuild.com/iso/2026.12.01/archlinux-bootstrap-x86_64.tar.zst&quot;
+  fetch($url,$p.state .. &quot;/arch.tar.zst&quot;); fetch($url .. &quot;.sig&quot;,$p.state .. &quot;/arch.sig&quot;)
+  $proof = run_argv_must(concat($gp,[&quot;--status-fd&quot;,&quot;1&quot;,&quot;--verify&quot;,$p.state .. &quot;/arch.sig&quot;,$p.state .. &quot;/arch.tar.zst&quot;]))
+  if not contains($proof,&quot;[GNUPG:] VALIDSIG &quot; .. $fingerprint .. &quot; &quot;) and not re_match($proof,&#x27;(?m)^\[GNUPG:\] VALIDSIG .* &#x27; .. $fingerprint .. &#x27;$&#x27;) then raise(&quot;ARCH_SIGNATURE&quot;,&quot;Bootstrap signature does not match pinned key&quot;) end
+  mkdir($p.root,{parents:true})
+  print(run_argv_must([&quot;tar&quot;,&quot;--zstd&quot;,&quot;--numeric-owner&quot;,&quot;--strip-components=1&quot;,&quot;-xpf&quot;,$p.state .. &quot;/arch.tar.zst&quot;,&quot;-C&quot;,$p.root],{timeout:300}))
+  $saved.unpacked = true; save_progress($p,$saved)
+  end
+  if exists($p.root .. &quot;/etc/resolv.conf&quot;,{follow_symlinks:false}) then remove($p.root .. &quot;/etc/resolv.conf&quot;) end
+  write_file($p.root .. &quot;/etc/resolv.conf&quot;,read_file(&quot;/etc/resolv.conf&quot;))
+  write_file($p.root .. &quot;/etc/pacman.d/mirrorlist&quot;,&#x27;Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch&#x27; .. &quot;\n&quot;)
+  inside($p.root,[&quot;pacman-key&quot;,&quot;--init&quot;]); inside($p.root,[&quot;pacman-key&quot;,&quot;--populate&quot;,&quot;archlinux&quot;])
+  inside($p.root,[&quot;pacman&quot;,&quot;-Syu&quot;,&quot;--noconfirm&quot;,&quot;base&quot;,&quot;seatd&quot;,&quot;mesa&quot;,&quot;libinput&quot;,&quot;libxkbcommon&quot;,&quot;xkeyboard-config&quot;,&quot;pipewire&quot;,&quot;wireplumber&quot;,&quot;openssh&quot;,&quot;curl&quot;,&quot;ttf-dejavu&quot;])
+  $saved.arch = true; save_progress($p,$saved)
+end
+
+-- 7. Verify the release using the trust files pinned beside this script.
+-- Reuse the installer inside Arch; it verifies the selected archives again.
+if not ($saved.release ?? false) then
+  $base = &quot;https://github.com/mixviu/mixviu/releases/download/v&quot; .. $version .. &quot;/&quot;
+  $assets = $p.root .. &quot;/root/release&quot;
+  mkdir($assets,{parents:true})
+  for $f in [&quot;allowed_signers&quot;,&quot;revoked_signers&quot;]
+    $src = dirname(realpath(script_path())) .. &quot;/&quot; .. $f
+    if not is_file($src) then raise(&quot;TRUST&quot;,&quot;Keep verified allowed_signers and revoked_signers beside this script&quot;) end
+    copy($src,$assets .. &quot;/&quot; .. $f)
+  end
+  for $f in [&quot;SHA256SUMS&quot;,&quot;SHA256SUMS.sig&quot;,&quot;install.mix&quot;,&quot;mix-&quot; .. $version .. &quot;-x86_64-linux&quot;] fetch($base .. $f,$assets .. &quot;/&quot; .. $f) end
+  $sums = read_file($assets .. &quot;/SHA256SUMS&quot;)
+  run_argv_must([&quot;ssh-keygen&quot;,&quot;-Y&quot;,&quot;verify&quot;,&quot;-f&quot;,$assets .. &quot;/allowed_signers&quot;,&quot;-r&quot;,$assets .. &quot;/revoked_signers&quot;,&quot;-I&quot;,&quot;release@mixviu&quot;,&quot;-n&quot;,&quot;mixviu-release&quot;,&quot;-s&quot;,$assets .. &quot;/SHA256SUMS.sig&quot;],{stdin:$sums})
+  for $f in [&quot;install.mix&quot;,&quot;mix-&quot; .. $version .. &quot;-x86_64-linux&quot;]
+    $rows = filter(lines($sums),fn($l)=ends_with($l,&quot;  &quot; .. $f))
+    if len($rows)!=1 or $rows[0] != hash_file($assets .. &quot;/&quot; .. $f,&quot;sha256&quot;) .. &quot;  &quot; .. $f then raise(&quot;CHECKSUM&quot;,&quot;Invalid checksum for &quot; .. $f) end
+  end
+  chmod($assets .. &quot;/mix-&quot; .. $version .. &quot;-x86_64-linux&quot;,0o755)
+  inside($p.root,[&quot;/root/release/mix-&quot; .. $version .. &quot;-x86_64-linux&quot;,&quot;/root/release/install.mix&quot;,&quot;--profile&quot;,&quot;desktop&quot;,&quot;--version&quot;,$version,&quot;--yes&quot;])
+  $saved.release = true; save_progress($p,$saved)
+end
+
+-- 8. Render the shipped native session templates. No mesh configuration or
+-- TCP listener is enabled. The desktop user has its own home in the machine.
+$account = run_argv([&quot;systemd-nspawn&quot;,&quot;--quiet&quot;,&quot;--settings=no&quot;,&quot;--register=no&quot;,&quot;-D&quot;,$p.root,&quot;--&quot;,&quot;id&quot;,&quot;-u&quot;,&quot;mix&quot;])
+if not $account.ok then inside($p.root,[&quot;useradd&quot;,&quot;--create-home&quot;,&quot;--shell&quot;,&quot;/opt/mix/bin/mix&quot;,&quot;mix&quot;]) end
+inside($p.root,[&quot;usermod&quot;,&quot;-aG&quot;,&quot;video,render,input,audio&quot;,&quot;mix&quot;])
+$units = $p.root .. &quot;/etc/systemd/system&quot;
+$etc = $p.root .. &quot;/etc/mix&quot;
+mkdir($etc .. &quot;/session&quot;,{parents:true})
+write_file($etc .. &quot;/node.conf.mix&quot;,data_encode({node:&quot;try&quot;,mesh:&quot;example.internal&quot;,noded:{account:&quot;mix&quot;,listen:[],unix_socket:&quot;/run/mix/session/&quot; .. to_string($vt) .. &quot;/noded/bus.sock&quot;}},true))
+$session = &quot;/run/mix/session/&quot; .. to_string($vt)
+$envtext = join([&quot;PATH=/opt/mix/bin:/usr/bin&quot;, &quot;HOME=/home/mix&quot;, &quot;MIX_PREFIX=/opt/mix&quot;, &quot;MIX_ETC=/etc/mix&quot;, &quot;MIX_VAR=/var/lib/mix&quot;, &quot;MIX_RUN=&quot; .. $session,
+  &quot;MIX_SHARE=/opt/mix/share&quot;, &quot;MIX_NODE_CONFIG=/etc/mix/node.conf.mix&quot;, &quot;MIX_NODED_URL=unix://&quot; .. $session .. &quot;/noded/bus.sock&quot;,
+  &quot;XDG_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;XDG_SESSION_TYPE=wayland&quot;, &quot;XDG_CURRENT_DESKTOP=MixViu&quot;,
+  &quot;WAYLAND_DISPLAY=wayland-mix&quot;, &quot;MIX_VIUD_OUTPUT_SCALE=1&quot;, &quot;MIX_VIUD_CONFIG=/home/mix/.config/mix/viud.json&quot;,
+  &quot;SEATD_SOCK=/run/seatd.sock&quot;, &quot;PIPEWIRE_RUNTIME_DIR=&quot; .. $session .. &quot;/desktop&quot;, &quot;&quot;],&quot;\n&quot;)
+write_file($etc .. &quot;/session/&quot; .. to_string($vt) .. &quot;.env&quot;,$envtext)
+for $name in [&quot;noded@.service&quot;,&quot;viud@.service&quot;,&quot;apps@.service&quot;,&quot;scenes@.service&quot;]
+  $template = read_file($p.root .. &quot;/opt/mix/share/mixviu/units/&quot; .. $name)
+  for $pair in [[&quot;prefix&quot;,&quot;/opt/mix&quot;],[&quot;run&quot;,&quot;/run/mix&quot;],[&quot;var&quot;,&quot;/var/lib/mix&quot;],[&quot;etc&quot;,&quot;/etc/mix&quot;],[&quot;share&quot;,&quot;/opt/mix/share&quot;]]
+    $template = replace($template,&quot;@{&quot; .. $pair[0] .. &quot;}&quot;,$pair[1])
+  end
+  if contains($template,&quot;@{&quot;) then raise(&quot;TEMPLATE&quot;,&quot;Unresolved path in &quot; .. $name) end
+  -- Use the existing video group for the seat socket; no host groups change.
+  $template = replace($template,&quot;SupplementaryGroups=seat&quot;,&quot;SupplementaryGroups=video&quot;)
+  write_file($units .. &quot;/&quot; .. $name,$template)
+end
+write_file($units .. &quot;/seatd@.service&quot;, &quot;[Unit]\nDescription=Seat for MixViu VT%i\nPartOf=session@%i.target\n[Service]\nExecStart=/usr/bin/seatd -g video\nRestart=on-failure\n&quot;)
+for $name in [&quot;pipewire&quot;,&quot;wireplumber&quot;]
+  write_file($units .. &quot;/&quot; .. $name .. &quot;@.service&quot;, &quot;[Unit]\nDescription=&quot; .. $name .. &quot; for MixViu\nPartOf=session@%i.target\nAfter=viud@%i.service\n[Service]\nUser=mix\nEnvironmentFile=/etc/mix/session/%i.env\nExecStart=/usr/bin/&quot; .. $name .. &quot;\nRestart=on-failure\n&quot;)
+end
+write_file($units .. &quot;/session@.target&quot;,&quot;[Unit]\nDescription=MixViu trial session on VT%i\nRequires=noded@%i.service viud@%i.service\nWants=apps@%i.service scenes@%i.service pipewire@%i.service wireplumber@%i.service\nAfter=noded@%i.service viud@%i.service\n&quot;)
+for $dir in [$session .. &quot;/desktop&quot;,$session .. &quot;/noded&quot;,&quot;/var/lib/mix/session/&quot; .. to_string($vt),&quot;/home/mix/.config/mix&quot;]
+  inside($p.root,[&quot;install&quot;,&quot;-d&quot;,&quot;-o&quot;,&quot;mix&quot;,&quot;-g&quot;,&quot;mix&quot;,&quot;-m&quot;,&quot;0700&quot;,$dir])
+end
+-- Runtime directories must also be recreated at every boot, before the units.
+mkdir($p.root .. &quot;/etc/tmpfiles.d&quot;,{parents:true})
+write_file($p.root .. &quot;/etc/tmpfiles.d/mixviu-try.conf&quot;,join([
+  &quot;d /run/mix 0755 root root -&quot;, &quot;d /run/mix/session 0755 root root -&quot;,
+  &quot;d &quot; .. $session .. &quot; 0711 mix mix -&quot;, &quot;d &quot; .. $session .. &quot;/desktop 0700 mix mix -&quot;,
+  &quot;d &quot; .. $session .. &quot;/noded 0711 mix mix -&quot;, &quot;&quot;],&quot;\n&quot;))
+
+-- 9. nspawn uses the host network namespace: no veth, bridge, DHCP or host
+-- firewall changes. The native Bus has only a Unix socket. This privileged
+-- device-sharing trial is for trusted code, not isolation of hostile apps.
+mkdir(dirname($p.config),{parents:true}); mkdir(dirname($p.drop),{parents:true})
+$binds = [&quot;[Exec]&quot;,&quot;Boot=yes&quot;,&quot;PrivateUsers=no&quot;,&quot;Capability=CAP_SYS_TTY_CONFIG&quot;,&quot;ResolvConf=copy-host&quot;,&quot;[Network]&quot;,&quot;VirtualEthernet=no&quot;,&quot;Private=no&quot;,&quot;[Files]&quot;,
+  &quot;Bind=/dev/dri&quot;,&quot;Bind=/dev/input&quot;,&quot;Bind=/dev/tty0&quot;,&quot;Bind=/dev/tty&quot; .. to_string($vt),&quot;BindReadOnly=/run/udev&quot;]
+if is_dir(&quot;/dev/snd&quot;) then push($binds,&quot;Bind=/dev/snd&quot;) end
+write_file($p.config,join($binds,&quot;\n&quot;) .. &quot;\n&quot;)
+write_file($p.drop,join([&quot;[Service]&quot;,&quot;DeviceAllow=char-drm rwm&quot;,&quot;DeviceAllow=char-input rwm&quot;,&quot;DeviceAllow=char-alsa rwm&quot;,
+  &quot;DeviceAllow=/dev/tty0 rwm&quot;,&quot;DeviceAllow=/dev/tty rwm&quot;,&quot;DeviceAllow=/dev/tty&quot; .. to_string($vt) .. &quot; rwm&quot;,&quot;&quot;],&quot;\n&quot;))
+print(run_argv_must([&quot;systemctl&quot;,&quot;daemon-reload&quot;]))
+
+-- 10. Start only this machine, then the session. Record the return VT before
+-- switching. Ctrl+Alt+F keys are also available if startup fails.
+if not run_argv([&quot;systemctl&quot;,&quot;is-active&quot;,&quot;--quiet&quot;,$unit]).ok then
+  print(run_argv_must([&quot;systemctl&quot;,&quot;start&quot;,$unit],{timeout:120}))
+end
+$ready = false
+for $attempt in range(0,30)
+  $boot = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;is-system-running&quot;])
+  if contains([&quot;running&quot;,&quot;degraded&quot;],trim($boot.stdout)) then $ready = true; break end
+  sleep(1)
+end
+if not $ready then raise(&quot;BOOT&quot;,&quot;Machine did not boot; inspect journalctl -u &quot; .. $unit) end
+print(run_argv_must([&quot;chvt&quot;,to_string($vt)]))
+$r = run_argv([&quot;systemctl&quot;,&quot;-M&quot;,$machine,&quot;start&quot;,&quot;session@&quot; .. to_string($vt) .. &quot;.target&quot;],{timeout:90})
+if not $r.ok then
+  $return = run_argv([&quot;chvt&quot;,to_string($saved.back)])
+  if not $return.ok then print($return.stderr) end
+  raise(&quot;SESSION&quot;,$r.stdout .. $r.stderr .. &quot;; inspect journalctl -M mixviu-try&quot;)
+end
+print(&quot;MixViu: Ctrl+Alt+F&quot; .. to_string($vt) .. &quot;; return: Ctrl+Alt+F&quot; .. to_string($saved.back))
+print(&quot;sudo ./mix-static try-mixviu.mix stop | status | remove (one command at a time)&quot;)
+</textarea>
+<p><a download="try-mixviu.mix" href="https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix">Download try-mixviu.mix</a></p>
+<p>After both checks pass:</p>
+<pre>sudo ./mix-static try-mixviu.mix</pre>
+<p>The script checks prerequisites, prints every host path it will change, then asks for one <code>yes</code>. <code>--dry-run</code> only checks and prints; <code>--yes</code> skips confirmation. Missing tools produce your distro's install command and stop; the script never installs host packages. Unknown distro age produces a warning.</p>
+<h2>What to expect</h2>
+<p>Allow time for downloads and package installation. The official Arch bootstrap is verified with GnuPG in a private key directory. Its pinned primary key is <code>3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C</code>, obtained via WKD for <code>pierre@archlinux.org</code>; compare it with <a href="https://archlinux.org/download/">Arch's verification instructions</a>. Only the new machine's packages are updated. The MixViu installer checks the signed release again. Interrupted setup keeps checkpoints for a rerun or removal.</p>
+<p>The script prints the chosen VT and the host's return VT. Use <strong>Ctrl+Alt+F2</strong> (or its printed function key) to reach MixViu, and the printed return key to reach your host desktop. It switches once on start. From a terminal on the host:</p>
+<pre>sudo ./mix-static try-mixviu.mix status
+sudo ./mix-static try-mixviu.mix stop
+sudo ./mix-static try-mixviu.mix start
+sudo ./mix-static try-mixviu.mix remove</pre>
+<p>Remove stops the machine and removes its root, state, nspawn file and unit drop-in. Downloads and trust files stay in your download directory. Nothing starts automatically at host boot. Diagnose with <code>journalctl -u systemd-nspawn@mixviu-try.service</code> and <code>journalctl -M mixviu-try</code>.</p>
+<p>The machine shares the host network namespace. No veth, bridge, DHCP, host firewall changes or enabled TCP service. The native Bus uses a Unix socket. DRM, input, the selected VT, read-only udev metadata and optional sound devices are bound into the machine. Seatd, PipeWire and WirePlumber run inside it. This privileged device-sharing path is for trusted software.</p>
+<h2>Limits</h2>
+<p>ARM, X11-only, missing VTs and nested/headless hosts are outside this path. Proprietary graphics drivers are unverified. Audio, hotplug, suspend and VT return await physical tests on Arch and a non-Arch desktop. A recent distro name alone does not establish hardware support.</p>
+</main></body></html>
