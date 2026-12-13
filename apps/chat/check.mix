@@ -23,6 +23,7 @@ for $line in lines($built.stdout)
 end
 if $env.MIX_TEST_CHAT_HOST_EXE==nil then raise("CHAT_CHECK","Native chat_host binary was not built") end
 checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
+checked([$mix,"services/matrix/tests/rooms_metadata_test.mix"],{timeout:5,env:$env})
 checked([$mix,"apps/chat/rooms-test.mix"],{timeout:5,env:$env})
 checked([$mix,"share/icons/install.mix","--check"])
 checked([$mix,"tools/verify-icons.mix"])
