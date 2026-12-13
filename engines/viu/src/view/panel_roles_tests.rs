@@ -45,7 +45,9 @@ fn recalibrated_house_panel_colours() {
         ],
     ];
     // Dark muted ink was brightened by the contrast repair approved on 2026-12-13.
-    let repaired_dark_muted = ["#c9dadf", "#e0cfcd", "#dad4cf", "#cfdbd0", "#e3d0c7", "#d6d6d6"];
+    let repaired_dark_muted = [
+        "#c9dadf", "#e0cfcd", "#dad4cf", "#cfdbd0", "#e3d0c7", "#d6d6d6",
+    ];
     for (scheme_index, scheme) in design::Scheme::REVISION_ONE.into_iter().enumerate() {
         for (mode_index, mode) in [design::Mode::Light, design::Mode::Dark]
             .into_iter()
@@ -97,8 +99,8 @@ fn recalibrated_house_panel_colours() {
                     expected = design::SrgbColour::from_hex(change[1].as_str().unwrap()).unwrap();
                 }
                 if mode == design::Mode::Dark && name == "muted" {
-                    expected = design::SrgbColour::from_hex(repaired_dark_muted[scheme_index])
-                        .unwrap();
+                    expected =
+                        design::SrgbColour::from_hex(repaired_dark_muted[scheme_index]).unwrap();
                 }
                 assert_eq!(
                     actual.to_array(),
