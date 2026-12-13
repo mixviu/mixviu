@@ -65,7 +65,13 @@ fn email_list_fixture_equivalence_bounds_and_2000_row_cost() {
                 reference = Some(rows);
             }
             let start = Instant::now();
-            let mut view = SceneView::with_model(&bundle.scene, model).unwrap();
+            let mut view = SceneView::with_model(&bundle.scene, model.clone()).unwrap_or_else(|error| {
+                let mut doc = scene::parse(&bundle.scene).unwrap();
+                doc.model = Some(model);
+                let tree = scene::resolve(&doc).unwrap();
+                let missing: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.widget == "control" && !n.ports.contains_key("definition")).map(|(id, _)| id).collect();
+                panic!("{error}; missing definitions: {missing:?}");
+            });
             let adapter_ms = start.elapsed().as_secs_f64() * 1000.0;
             let ctx = egui::Context::default();
             let start = Instant::now();

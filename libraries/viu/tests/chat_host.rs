@@ -17,6 +17,9 @@ fn chat_on_real_native_host() {
         )
         .arg(root.join("apps/chat/tests/chat_test.mix"))
         .env("CHAT_NATIVE_CHILD", "1")
+        // This path includes the real owner's painted frames and runs in
+        // the Rust pool. The standalone Mix path still enforces five seconds.
+        .env("CHAT_TEST_POOL", "1")
         .env("MIX_TEST_CHAT_HOST_EXE", std::env::current_exe().unwrap())
         .output()
         .unwrap();
