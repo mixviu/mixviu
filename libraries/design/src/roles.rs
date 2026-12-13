@@ -343,24 +343,6 @@ pub struct Roles {
     pub status_fallbacks: Vec<&'static str>,
 }
 
-/// Window outlines must survive identical window/backdrop surfaces on dim
-/// displays. Resolve an opaque neutral role at 2.5:1, after sRGB quantisation.
-pub fn window_border(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
-    let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
-    (0..=1000)
-        .map(|i| gamma(surface, ink, i as f32 / 1000.0))
-        .find(|c| ratio(*c, surface) >= 2.5)
-        .unwrap_or(ink)
-}
-
-/// Inactive outlines retain one quarter of the active outline's sRGB step.
-/// The active outline remains unchanged; no inactive 1.5:1 floor applies.
-pub fn window_border_inactive(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
-    let (_, surface, _) = crate::surface::shared(&d.colours, mode);
-    let active = window_border(d, mode);
-    gamma(surface, active, 0.25)
-}
-
 impl Roles {
     pub fn resolve(
         d: &crate::ResolvedDictionary,
@@ -637,11 +619,6 @@ impl Roles {
             ("border", border),
             ("border.strong", strong_border),
             ("separator", separator),
-            ("window.border", fixed(window_border(d, mode))),
-            (
-                "window.border.inactive",
-                fixed(window_border_inactive(d, mode)),
-            ),
             ("accent", primary),
             ("accent.hover", primary_hover),
             ("accent.soft", fixed(soft)),
@@ -732,6 +709,17 @@ impl Roles {
 
     pub fn colour(&self, name: &str) -> Option<LinearRgba> {
         self.values.get(name).map(|r| r.colour)
+    }
+
+    /// Every native window outline shares the panel edge's border role.
+    /// Inactive windows keep one quarter of its sRGB step from the surface.
+    pub fn window_outline(&self, focused: bool) -> Option<LinearRgba> {
+        let border = self.colour("border")?;
+        Some(if focused {
+            border
+        } else {
+            gamma(self.colour("surface")?, border, 0.25)
+        })
     }
 
     /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
@@ -904,6 +892,13 @@ mod tests {
                                 panic!("{scheme:?} {mode:?} {contrast:?} {strength}: {e}")
                             });
                         let c = |name| roles.values[name].colour;
+                        assert_eq!(roles.window_outline(true), roles.panel("border"));
+                        assert_eq!(
+                            roles.window_outline(false),
+                            Some(gamma(c("surface"), c("border"), 0.25))
+                        );
+                        assert!(!roles.values.contains_key("window.border"));
+                        assert!(!roles.values.contains_key("window.border.inactive"));
                         let high = contrast == Contrast::High;
                         assert_eq!(c("surface"), roles.scale.neutral[0]);
                         if high {

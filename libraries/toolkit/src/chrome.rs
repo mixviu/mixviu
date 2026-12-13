@@ -476,7 +476,8 @@ impl Chrome {
 
     pub(crate) fn for_roles(theme: &Theme) -> Self {
         let style = theme.style();
-        let palette = Palette::from_roles(&crate::style::roles(theme));
+        let roles = crate::style::roles(theme);
+        let palette = Palette::from_roles(&roles);
         let metrics = Metrics::of(&style);
         Self {
             mode: theme.mode(),
@@ -492,7 +493,7 @@ impl Chrome {
             band: theme.band(),
             frame: design::frame::Frame {
                 radius: style.radius_lg as f32,
-                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary())
+                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary(), &roles)
             },
         }
     }

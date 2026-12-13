@@ -319,9 +319,9 @@ pub fn wire(
 
     // Server-side chrome (decor): the theme, from the shared design tokens
     // and the `chrome_style` preference, read once at startup.
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&_loop.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
 
     // ---- Advertised-mode snapshot for the settings Display panel (kernel → rim).
     //      The UI reads OUTPUT_MODES_SNAPSHOT directly. mHz = vrefresh*1000.

@@ -571,9 +571,9 @@ where
         let focused = protocols::window::ident::surface(window)
             .is_some_and(|surface| protocols::window::ident::keyboard_focused(&surface));
         let border = if focused {
-            theme.palette.window_border
+            theme.palette.outline_focused
         } else {
-            theme.palette.window_border_inactive
+            theme.palette.outline_unfocused
         };
         let b = s;
         // A client supplying its own rounded alpha still gets a rounded
