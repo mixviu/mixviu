@@ -1576,6 +1576,14 @@ fn gold_dialog(
             json!({"choice":choices[i]["id"],"field":field,"instance":value["instance"]}),
         );
         Dialog::reset(ui.ctx(), key);
+    } else if shown.dismissed {
+        emit(
+            events,
+            id,
+            "answer",
+            json!({"choice":"close","instance":value["instance"]}),
+        );
+        Dialog::reset(ui.ctx(), key);
     }
     ui.allocate_rect(shown.rect, egui::Sense::hover())
 }
