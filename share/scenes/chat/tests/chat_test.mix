@@ -66,6 +66,19 @@ end
 fn room_calls()
   return call("matrix", "fixture.rooms.state").value.calls
 end
+fn publications()
+  return call("chat-fixture", "fixture.state").value.publications
+end
+fn await_publication($previous)
+  for $i = 1 to 100
+    if publications() > $previous then return true end
+    sleep(0.005)
+  end
+  return false
+end
+fn timeline_calls()
+  return call("matrix", "fixture.rooms.state").value.timelines
+end
 fn receipts()
   return len(filter(requests(), fn($v) = contains($v.path, "/receipt/m.read/")))
 end
@@ -101,28 +114,35 @@ try
     $entry = replace($entry, "lib/" .. $lib .. ".mix", $matrix .. "/scripts/lib/" .. $lib .. ".mix")
   end
   $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
-  -- Hold a real projected room snapshot across a yield, so the invite/message
-  -- interleaving is deterministic rather than a timing-dependent race test.
+  -- Hold a real projected snapshot until fixture.rooms.control releases it.
+  -- Tests await live model publication before releasing the rooms reply.
   $entry = replace($entry, 'on matrix.rooms desc "joined/invited rooms, including encrypted flags"
   answer("rooms", $event.args ?? {})
 end', '$room_calls = 0
-$rooms_delay = false
+$rooms_hold = false
 $rooms_fail = false
+$timeline_calls = 0
 on matrix.rooms async
   $room_calls = $room_calls + 1
   $snapshot = $client.perform($C, $S, "rooms", {}).result
   if $rooms_fail then reply(10, "{}"); return end
-  if $rooms_delay then sleep(0.08) end
+  while $rooms_hold
+    sleep(0.005)
+  end
   reply(0, json_encode($snapshot))
 end
 on fixture.rooms.state
-  reply(0, json_encode({calls: $room_calls}))
+  reply(0, json_encode({calls: $room_calls, timelines: $timeline_calls}))
 end
 on fixture.rooms.control
-  $rooms_delay = $event.args.delay == true
+  $rooms_hold = $event.args.hold == true
   $rooms_fail = $event.args.fail == true
   reply(0, "{}")
 end')
+  $entry = replace($entry, '  answer("timeline", $event.args ?? {})', '  $timeline_calls = $timeline_calls + 1
+  answer("timeline", $event.args ?? {})')
+  $entry = replace($entry, '  answer("send", $event.args ?? {})', '  if $event.args.text == "fixture send failure" then reply(10, "{}"); return end
+  answer("send", $event.args ?? {})')
   -- Test-only event injection goes through the real citizen's batch reducer
   -- and publisher. There is no hook in the shipped entrypoint.
   $entry = $entry .. '
@@ -185,9 +205,9 @@ end
   check("hidden selected room appends and badges without a receipt", await_rows(6) and receipts() == $read_count and any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
   $_ = call("chat-fixture", "fixture.open", {open: true})
   check("reopening marks the shown room read", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == "")) and receipts() == $read_count + 1)
+  $published = publications()
   $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$own-other", sender: "@agent:example.org", ts: 1190, text: "our other client"})
-  sleep(0.01)
-  check("own echo in another room does not badge", any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
+  check("own echo in another room does not badge", await_publication($published) and any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
   $_ = publish_message({room: "!encrypted:example.org", event_id: "$other", ts: 1200, text: "not displayed"})
   $bumped = false
   for $i = 1 to 100
@@ -199,8 +219,10 @@ end
   sleep(0.01)
   $after_replay = chat_model()
   check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
+  $timelines = timeline_calls()
   check("encrypted room shows Element note and disables composer", call("scene-chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
-  $_ = call("matrix", "fixture.rooms.control", {delay: true})
+  check("known encrypted selection skips timeline RPC", timeline_calls() == $timelines)
+  $_ = call("matrix", "fixture.rooms.control", {hold: true})
   $before_refresh = room_calls()
   $_ = call("matrix", "fixture.batch", {next_batch: "new-invite", rooms: {invite: {"!new:example.org": {invite_state: {events: [{type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}]}}}}})
   for $i = 1 to 100
@@ -208,7 +230,10 @@ end
     sleep(0.005)
   end
   check("invite refresh is in flight", room_calls() == $before_refresh + 1)
+  $published = publications()
   $_ = publish_message({room: "!room:example.org", event_id: "$during-refresh", ts: 1300, text: "during room snapshot"})
+  check("live message handled while snapshot held", await_publication($published) and len(chat_model().rooms) == 3)
+  $_ = call("matrix", "fixture.rooms.control", {})
   $invited = false
   for $i = 1 to 100
     if len(chat_model().rooms) == 4 then $invited = true; break end
@@ -222,13 +247,31 @@ end
   $before_refresh = room_calls()
   check("new DM submits user and selects created room", call("scene-chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
   check("DM takes one snapshot", room_calls() == $before_refresh + 1)
+  check("send failure retains draft and reports note", call("scene-chat", "chat.send", {value: "fixture send failure"}).rc != 0 and chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
+  $_ = call("scene-chat", "chat.refresh")
+  check("background room refresh preserves send error", chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
   $before_refresh = room_calls()
+  $_ = call("matrix", "fixture.rooms.control", {hold: true})
   $_ = publish_message({room: "!external:example.org", event_id: "$unknown-1", ts: 1400, text: "joined elsewhere"})
+  for $i = 1 to 100
+    if room_calls() > $before_refresh then break end
+    sleep(0.005)
+  end
+  check("unknown discovery snapshot held", room_calls() == $before_refresh + 1)
+  $published = publications()
   $_ = publish_message({room: "!external:example.org", event_id: "$unknown-2", ts: 1401, text: "more traffic"})
+  check("second unknown message handled before release", await_publication($published))
+  $_ = call("matrix", "fixture.rooms.control", {})
   check("unknown room triggers a coalesced refresh", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!external:example.org")) and room_calls() == $before_refresh + 1)
   $_ = call("matrix", "fixture.rooms.control", {fail: true})
+  $before_refresh = room_calls()
+  $_ = publish_message({room: "!retry:example.org", event_id: "$retry-1", ts: 1500, text: "discover while unavailable"})
+  check("unknown room refresh failure shows note", await_model(fn($v) = $v.note == "Could not load rooms") and room_calls() == $before_refresh + 1 and not any(chat_model().rooms, fn($v) = $v.id == "!retry:example.org"))
+  $_ = call("matrix", "fixture.rooms.control", {})
+  $_ = publish_message({room: "!retry:example.org", event_id: "$retry-2", ts: 1501, text: "retry discovery"})
+  check("unknown room discovery retries after failure", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!retry:example.org")) and room_calls() == $before_refresh + 2 and chat_model().note == "")
+  $_ = call("matrix", "fixture.rooms.control", {fail: true})
   $_ = call("scene-chat", "chat.refresh")
-  check("room refresh failure shows note", chat_model().note == "Could not load rooms")
   $_ = call("matrix", "fixture.batch", {next_batch: "left-direct", rooms: {leave: {"!direct:example.org": {}}}})
   $_ = call("matrix", "fixture.rooms.control", {})
   $_ = call("scene-chat", "chat.refresh")

@@ -69,13 +69,14 @@ fn refresh()
     end
     $state.rooms = $snapshot
     $state.unknown = []
-    $state.note = ""
+    if $state.note == "Could not load rooms" then $state.note = "" end
     if $state.room != nil and not any($state.rooms, fn($v) = $v.room == $state.room and $v.membership == "join") then
       $state.selection = $state.selection + 1
       $state.room = nil; $state.rows = []; $state.before = nil; $state.draft = ""
       $state.encrypted = false; $state.loading = false
     end
   else
+    $state.unknown = []
     $state.note = "Could not load rooms"
   end
   return display()
@@ -142,6 +143,7 @@ fn select_room($room)
   $state.room = $room; $state.rows = []; $state.before = nil; $state.draft = ""
   $state.encrypted = $matches[0].encrypted == true
   $state.loading = false
+  if $state.encrypted then $state.note = ""; return display() end
   return load_page(false)
 end
 
