@@ -9,8 +9,8 @@
 //!
 //! Needs DBUS_SESSION_BUS_ADDRESS for a session whose portald serves
 //! ScreenCast.
-use futures_util::StreamExt;
 use clap::Parser;
+use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
@@ -166,8 +166,12 @@ async fn main() -> anyhow::Result<()> {
         .body()
         .deserialize()?;
     let result = if let Some(frames) = args.frames {
-        let node = streams.first().ok_or_else(|| anyhow::anyhow!("no stream"))?.0;
-        tokio::task::spawn_blocking(move || probe_frames::consume(remote.into(), node, frames)).await?
+        let node = streams
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no stream"))?
+            .0;
+        tokio::task::spawn_blocking(move || probe_frames::consume(remote.into(), node, frames))
+            .await?
     } else {
         eprintln!("holding the session for {}s", args.hold);
         tokio::time::sleep(Duration::from_secs(args.hold)).await;

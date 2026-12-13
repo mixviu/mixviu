@@ -9,7 +9,14 @@ use std::time::{Duration, Instant};
 
 /// Check only BGR samples: neither the unused x byte nor row padding is content.
 /// Refuse empty, truncated, or invalid layouts instead of counting them as frames.
-fn content(bytes: &[u8], offset: usize, size: usize, stride: i32, width: u32, height: u32) -> Option<bool> {
+fn content(
+    bytes: &[u8],
+    offset: usize,
+    size: usize,
+    stride: i32,
+    width: u32,
+    height: u32,
+) -> Option<bool> {
     let row = usize::try_from(width).ok()?.checked_mul(4)?;
     let stride = usize::try_from(stride).ok()?;
     let height = usize::try_from(height).ok()?;
@@ -20,8 +27,11 @@ fn content(bytes: &[u8], offset: usize, size: usize, stride: i32, width: u32, he
     let chunk = bytes.get(offset..offset.checked_add(size)?)?;
     let image = chunk.get(..needed)?;
     let first = image[0];
-    Some((0..height).any(|y| image[y * stride..y * stride + row]
-        .chunks_exact(4).any(|pixel| pixel[..3].iter().any(|v| *v != first))))
+    Some((0..height).any(|y| {
+        image[y * stride..y * stride + row]
+            .chunks_exact(4)
+            .any(|pixel| pixel[..3].iter().any(|v| *v != first))
+    }))
 }
 
 #[derive(Default)]
@@ -39,21 +49,29 @@ pub fn consume(fd: OwnedFd, node: u32, wanted: u32) -> anyhow::Result<()> {
     let context = pw::context::ContextRc::new(&mainloop, None)?;
     // Use the portal's remote, including its permissions, rather than the default socket.
     let core = context.connect_fd_rc(fd, None)?;
-    let stream = pw::stream::StreamRc::new(core.clone(), "screencast-probe", pw::properties::properties! {
-        *pw::keys::MEDIA_TYPE => "Video",
-        *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::MEDIA_ROLE => "Screen",
-    })?;
+    let stream = pw::stream::StreamRc::new(
+        core.clone(),
+        "screencast-probe",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Video",
+            *pw::keys::MEDIA_CATEGORY => "Capture",
+            *pw::keys::MEDIA_ROLE => "Screen",
+        },
+    )?;
     let state = Rc::new(RefCell::new(State::default()));
-    let _core_listener = core.add_listener_local().error({
-        let state = state.clone();
-        let mainloop = mainloop.clone();
-        move |_, _, _, message| {
-            state.borrow_mut().error = Some(message.to_owned());
-            mainloop.quit();
-        }
-    }).register();
-    let _listener = stream.add_local_listener_with_user_data(state.clone())
+    let _core_listener = core
+        .add_listener_local()
+        .error({
+            let state = state.clone();
+            let mainloop = mainloop.clone();
+            move |_, _, _, message| {
+                state.borrow_mut().error = Some(message.to_owned());
+                mainloop.quit();
+            }
+        })
+        .register();
+    let _listener = stream
+        .add_local_listener_with_user_data(state.clone())
         .state_changed({
             let mainloop = mainloop.clone();
             move |_, state, _, new| {
@@ -80,22 +98,38 @@ pub fn consume(fd: OwnedFd, node: u32, wanted: u32) -> anyhow::Result<()> {
         .process({
             let mainloop = mainloop.clone();
             move |stream, state| {
-                let Some(mut buffer) = stream.dequeue_buffer() else { return };
-                let Some(block) = buffer.datas_mut().first_mut() else { return };
+                let Some(mut buffer) = stream.dequeue_buffer() else {
+                    return;
+                };
+                let Some(block) = buffer.datas_mut().first_mut() else {
+                    return;
+                };
                 let offset = block.chunk().offset() as usize;
                 let size = block.chunk().size() as usize;
                 let stride = block.chunk().stride();
                 let Some(bytes) = block.data() else { return };
                 let mut state = state.borrow_mut();
                 let dimensions = state.format.size();
-                if state.format.format() != spa::param::video::VideoFormat::BGRx { return; }
-                if let Some(has_content) = content(bytes, offset, size, stride, dimensions.width, dimensions.height) {
+                if state.format.format() != spa::param::video::VideoFormat::BGRx {
+                    return;
+                }
+                if let Some(has_content) = content(
+                    bytes,
+                    offset,
+                    size,
+                    stride,
+                    dimensions.width,
+                    dimensions.height,
+                ) {
                     state.frames += 1;
                     state.content |= has_content;
-                    if state.frames >= wanted { mainloop.quit(); }
+                    if state.frames >= wanted {
+                        mainloop.quit();
+                    }
                 }
             }
-        }).register()?;
+        })
+        .register()?;
     let offer = spa::pod::object! {
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
@@ -104,28 +138,48 @@ pub fn consume(fd: OwnedFd, node: u32, wanted: u32) -> anyhow::Result<()> {
         spa::pod::property!(spa::param::format::FormatProperties::VideoFormat, Id, spa::param::video::VideoFormat::BGRx),
     };
     let bytes = spa::pod::serialize::PodSerializer::serialize(
-        std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(offer),
-    ).map_err(|e| anyhow::anyhow!("format pod: {e:?}"))?.0.into_inner();
-    stream.connect(spa::utils::Direction::Input, Some(node),
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(offer),
+    )
+    .map_err(|e| anyhow::anyhow!("format pod: {e:?}"))?
+    .0
+    .into_inner();
+    stream.connect(
+        spa::utils::Direction::Input,
+        Some(node),
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-        &mut [spa::pod::Pod::from_bytes(&bytes).ok_or_else(|| anyhow::anyhow!("invalid format pod"))?])?;
+        &mut [spa::pod::Pod::from_bytes(&bytes)
+            .ok_or_else(|| anyhow::anyhow!("invalid format pod"))?],
+    )?;
     let timer = mainloop.loop_().add_timer({
         let mainloop = mainloop.clone();
         move |_| mainloop.quit()
     });
-    timer.update_timer(Some(Duration::from_secs(60)), None).into_sync_result()?;
+    timer
+        .update_timer(Some(Duration::from_secs(60)), None)
+        .into_sync_result()?;
     mainloop.run();
     let state = state.borrow();
-    println!("{}", serde_json::json!({
-        "width": state.format.size().width,
-        "height": state.format.size().height,
-        "format": format!("{:?}", state.format.format()),
-        "frames": state.frames,
-        "elapsed": started.elapsed().as_secs_f64(),
-        "content": state.content,
-    }));
-    if let Some(error) = &state.error { anyhow::bail!("PipeWire: {error}"); }
-    anyhow::ensure!(state.frames >= wanted, "timed out: received {}/{} frames", state.frames, wanted);
+    println!(
+        "{}",
+        serde_json::json!({
+            "width": state.format.size().width,
+            "height": state.format.size().height,
+            "format": format!("{:?}", state.format.format()),
+            "frames": state.frames,
+            "elapsed": started.elapsed().as_secs_f64(),
+            "content": state.content,
+        })
+    );
+    if let Some(error) = &state.error {
+        anyhow::bail!("PipeWire: {error}");
+    }
+    anyhow::ensure!(
+        state.frames >= wanted,
+        "timed out: received {}/{} frames",
+        state.frames,
+        wanted
+    );
     Ok(())
 }
 
@@ -135,7 +189,9 @@ mod tests {
 
     #[test]
     fn checks_pixels_not_padding_or_unused_channel() {
-        let mut bytes = vec![99, 99, 7, 7, 7, 255, 7, 7, 7, 0, 42, 42, 7, 7, 7, 255, 7, 7, 7, 0];
+        let mut bytes = vec![
+            99, 99, 7, 7, 7, 255, 7, 7, 7, 0, 42, 42, 7, 7, 7, 255, 7, 7, 7, 0,
+        ];
         assert_eq!(content(&bytes, 2, 18, 10, 2, 2), Some(false));
         bytes[16] = 8;
         assert_eq!(content(&bytes, 2, 18, 10, 2, 2), Some(true));
