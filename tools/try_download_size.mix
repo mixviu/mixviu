@@ -6,8 +6,11 @@ $tmp = trim(run_argv_must(["mktemp","-d"]))
 try
   mkdir($tmp .. "/db/local",{parents:true})
   mkdir($tmp .. "/db/sync",{parents:true})
-  for $repo in ["core","extra"] copy("/var/lib/pacman/sync/" .. $repo .. ".db",$tmp .. "/db/sync/" .. $repo .. ".db") end
-  write_file($tmp .. "/pacman.conf","[options]\nArchitecture = x86_64\n[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n[extra]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n")
+  for $repo in ["core","extra"]
+    copy("/var/lib/pacman/sync/" .. $repo .. ".db",$tmp .. "/db/sync/" .. $repo .. ".db")
+    if is_file("/var/lib/pacman/sync/" .. $repo .. ".db.sig") then copy("/var/lib/pacman/sync/" .. $repo .. ".db.sig",$tmp .. "/db/sync/" .. $repo .. ".db.sig") end
+  end
+  write_file($tmp .. "/pacman.conf","[options]\nArchitecture = x86_64\nSigLevel = Required DatabaseOptional\n[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n[extra]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n")
   $baseline = ["base","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pipewire","wireplumber","openssh","curl","ttf-dejavu"]
   $baseline = unique(concat($baseline,concat(load_data("etc/release/deps.conf.mix").server,load_data("etc/release/deps.conf.mix").desktop)))
   $command = ["pacman","--config",$tmp .. "/pacman.conf","--dbpath",$tmp .. "/db","-Sp","--noconfirm","--print-format","%n %v %s"]
