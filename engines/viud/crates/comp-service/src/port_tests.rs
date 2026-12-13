@@ -1276,6 +1276,7 @@ async fn region_mesh_dispatch_uses_long_pool_and_replies_once() {
             &reply_timeouts,
             "comp",
             incoming,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let busy = replies.try_recv().unwrap();
@@ -1375,6 +1376,7 @@ async fn registry_diffs_reach_the_compositor_as_the_live_set() {
             &reply_timeouts,
             "comp-nested",
             delivery,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::ServicesLive(live)) = source.try_recv() else {
@@ -1425,6 +1427,7 @@ async fn panel_commands_dispatch_by_literal_command_under_a_non_default_service(
             &reply_timeouts,
             "comp-nested",
             incoming,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     // The service-prefixed spelling is not a command, and a typo names its field.
@@ -1496,6 +1499,7 @@ async fn window_wait_and_forced_close_take_the_long_pool() {
             &reply_timeouts,
             "comp-nested",
             incoming,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::Long(wait)) = source.try_recv() else {
@@ -1613,6 +1617,7 @@ async fn placement_intents_and_tiles_query_route_through_control_order() {
             &reply_timeouts,
             "comp-nested",
             incoming,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
         let PortCommand::Window(request) = source.try_recv().expect("placement command admitted")
         else {
@@ -1652,6 +1657,7 @@ async fn input_commands_cross_ingress_in_order_and_long_commands_release_their_s
             &reply_timeouts,
             "comp-nested",
             incoming,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     };
     dispatch("comp.input.pointer.move", 1, json!({"x": 1, "y": 2}));
@@ -1972,6 +1978,7 @@ async fn mesh_origin_noded_claims_do_not_steer_the_broker_state() {
             &reply_timeouts,
             "comp-nested",
             forged,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     assert!(
@@ -1989,6 +1996,7 @@ async fn mesh_origin_noded_claims_do_not_steer_the_broker_state() {
         &reply_timeouts,
         "comp-nested",
         idle("local"),
+        Err(crate::capture_admission::Refusal::CallerUnverified),
     );
     let Ok(PortCommand::WatchState { active, .. }) = source.try_recv() else {
         panic!("the local broker's idle notice still lands");
@@ -3211,3 +3219,46 @@ async fn viud_truth_is_admitted_as_a_control_and_near_misses_stay_unknown() {
     assert!(source.try_recv().is_err(), "a near miss is never admitted");
     responders.abort_all();
 }
+#[tokio::test]
+async fn human_input_refusal_never_reaches_compositor_ingress() {
+    for operator in [Err(crate::capture_admission::Refusal::CallerUnverified), Ok(())] {
+        let (ingress, source, depth) = test_ingress();
+        let mut responders = JoinSet::new();
+        let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
+        let long_permits = Arc::new(Semaphore::new(LONG_COMMAND_PERMITS));
+        let (reply_sender, mut replies) = tokio_mpsc::channel(8);
+        let reply_timeouts = Arc::new(AtomicU64::new(0));
+        for (name, args) in [
+            ("comp.input.pointer.move", json!({"seat":"human","x":17,"y":23})),
+            ("comp.input.sequence", json!({"seat":"human","steps":[
+                {"command":"comp.input.key","args":{"seat":"agent","key":"a","action":"press"}},
+                {"command":"comp.input.pointer.move","args":{"x":31,"y":41}}
+            ]})),
+            ("comp.input.release_all", json!({"seat":"human"})),
+        ] {
+            let mut incoming = command(name, 1);
+            incoming.body = args.to_string();
+            incoming.args = args;
+            dispatch_incoming(&ingress, &mut responders, &permits, &long_permits,
+                &reply_sender, &reply_timeouts, "comp", incoming, operator);
+        }
+        if operator.is_err() {
+            // No Input or Long request can run: no holds, pointer changes,
+            // counted events, human activity clock or idle resets are possible.
+            assert!(source.try_recv().is_err());
+            assert_eq!(depth.load(Ordering::Acquire), 0);
+            for _ in 0..3 {
+                let reply = replies.try_recv().unwrap();
+                assert_eq!(reply.rc, 10);
+                assert!(reply.body.contains("caller_unverified"));
+            }
+        } else {
+            // Negative control for the former open admission: the same calls
+            // enter the queue and violate the refusal/no-trace assertions.
+            assert_eq!(depth.load(Ordering::Acquire), 3);
+            assert!(source.try_recv().is_ok());
+            assert!(replies.try_recv().is_err());
+        }
+    }
+}
+

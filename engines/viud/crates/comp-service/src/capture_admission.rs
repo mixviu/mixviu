@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Capture authority until native session roles and grants are defined.
+//! Local operator admission for capture and Human-seat input.
 use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;
 
@@ -93,6 +93,14 @@ pub fn admit(
     if class != Some(CommandClass::Capture) {
         return Ok(());
     }
+    admit_operator(principal, protected_recipient, own_uid)
+}
+
+pub fn admit_operator(
+    principal: Option<&BrokerPrincipal>,
+    protected_recipient: bool,
+    own_uid: u32,
+) -> Result<(), Refusal> {
     let principal = principal
         .filter(|_| protected_recipient)
         .ok_or(Refusal::CallerUnverified)?;
@@ -101,10 +109,41 @@ pub fn admit(
         Assurance::LocalUnix | Assurance::SessionBound => {}
         _ => return Err(Refusal::CallerUnverified),
     }
-    if principal.unix_uid != own_uid {
+    if principal.unix_uid == 0 || principal.unix_uid != own_uid {
         return Err(Refusal::CallerUid);
     }
     Ok(())
+}
+
+/// Unwrapped input is Human input in the parsed model. Bare cleanup is
+/// deliberately open; an explicit seat wrapper scopes cleanup too.
+pub fn admit_input(
+    op: &comp_model::request::InputOp,
+    operator: Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use comp_model::request::InputOp;
+    use surfaces::SeatKind;
+    match op {
+        InputOp::OnSeat { seat: SeatKind::Agent, .. }
+        | InputOp::ReleaseAll | InputOp::PointerOff => Ok(()),
+        _ => operator,
+    }
+}
+
+pub fn admit_long(
+    op: &comp_model::request::LongOp,
+    operator: Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use comp_model::request::LongOp;
+    match op {
+        LongOp::Sequence(steps) | LongOp::SeatedSequence { steps, .. } => {
+            for step in steps {
+                admit_input(&step.op, operator)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -171,12 +210,39 @@ mod tests {
                 None,
                 Some(CommandClass::Read),
                 Some(CommandClass::Window),
-                Some(CommandClass::Input),
                 Some(CommandClass::Debug),
             ] {
                 assert_eq!(admit(class, caller, protected, 1000), Ok(()), "{label}");
             }
+            use comp_model::request::parse_input_op;
+            let operator = admit_operator(caller, protected, 1000);
+            for (seat, verdict) in [("human", expected), ("agent", Ok(()))] {
+                let op = parse_input_op("comp.input.key", &serde_json::json!({"seat":seat,"key":"a"})).unwrap();
+                assert_eq!(admit_input(&op, operator), verdict, "{label}: {seat}");
+            }
         }
+    }
+
+    #[test]
+    fn cleanup_and_sequence_admission_use_parsed_seats() {
+        use comp_model::request::{parse_input_op, parse_sequence};
+        use serde_json::json;
+        let refused = Err(Refusal::CallerUnverified);
+        for (args, expected) in [(json!({}), Ok(())), (json!({"seat":"agent"}), Ok(())),
+            (json!({"seat":"human"}), refused)] {
+            let op = parse_input_op("comp.input.release_all", &args).unwrap();
+            assert_eq!(admit_input(&op, refused), expected);
+        }
+        let seq = parse_sequence(&json!({"seat":"human","steps":[
+            {"command":"comp.input.release_all","args":{"seat":"agent"}},
+            {"command":"comp.input.release_all"}
+        ]})).unwrap();
+        assert_eq!(admit_long(&seq, refused), refused);
+        assert_eq!(admit_long(&seq, Ok(())), Ok(()));
+        // Former Input-class admission was open: this control must differ.
+        let op = parse_input_op("comp.input.key", &json!({"seat":"human","key":"a"})).unwrap();
+        assert_ne!(admit_input(&op, refused), admit(Some(CommandClass::Input), None, false, 1000));
+        assert_eq!(admit_operator(Some(&principal(0, Assurance::LocalUnix)), true, 0), Err(Refusal::CallerUid));
     }
 
     #[test]

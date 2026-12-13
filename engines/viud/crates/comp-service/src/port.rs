@@ -1285,6 +1285,8 @@ async fn worker_loop<F, Fut, C>(
                         PendingReply::new(delivery.into_command(), (0, Arc::from(callers.snapshot(protected).to_string()))));
                     continue;
                 }
+                let operator = crate::capture_admission::admit_operator(
+                    delivery.principal(), delivery.protected_recipient(), own_uid);
                 let command = delivery.into_command();
                 if crate::chrome::enabled() && command.is_topic_delivery() {
                     let _ = chrome_sender.try_send(bus::IncomingCommand {
@@ -1344,6 +1346,7 @@ async fn worker_loop<F, Fut, C>(
                     &reply_timeouts,
                     &service,
                     command,
+                    operator,
                 );
             }
             completed = responders.join_next(), if !responders.is_empty() => {
@@ -1481,6 +1484,7 @@ fn handle_incoming(
         reply_timeouts,
         service,
         command,
+        Err(crate::capture_admission::Refusal::CallerUnverified),
     );
 }
 
@@ -1542,6 +1546,7 @@ fn dispatch_incoming(
     reply_timeouts: &Arc<AtomicU64>,
     service: &str,
     command: bus::IncomingCommand,
+    operator: Result<(), crate::capture_admission::Refusal>,
 ) {
     while let Some(completed) = responders.try_join_next() {
         if let Err(error) = completed {
@@ -1676,7 +1681,13 @@ fn dispatch_incoming(
                 PendingReply::new(command, (0, Arc::from(PING_BODY))),
             );
         }
-        Request::Long(op) => spawn_long_command(
+        Request::Long(op) => {
+            if let Err(refusal) = crate::capture_admission::admit_long(&op, operator) {
+                queue_reply(reply_sender, reply_timeouts,
+                    PendingReply::new(command, error(refusal.as_str())));
+                return;
+            }
+            spawn_long_command(
             ingress,
             responders,
             long_permits,
@@ -1684,7 +1695,7 @@ fn dispatch_incoming(
             reply_timeouts,
             command,
             op,
-        ),
+        )},
         Request::Read {
             command: command_name,
             scope,
@@ -1735,7 +1746,14 @@ fn dispatch_incoming(
                     generation,
                 } => ingress.request_set_fenced(path, value, generation),
                 Request::Window(op) => ingress.request_window(op),
-                Request::Input(op) => ingress.request_input(op),
+                Request::Input(op) => {
+                    if let Err(refusal) = crate::capture_admission::admit_input(&op, operator) {
+                        queue_reply(reply_sender, reply_timeouts,
+                            PendingReply::new(command, error(refusal.as_str())));
+                        return;
+                    }
+                    ingress.request_input(op)
+                },
                 Request::Panel(mut op) => {
                     // Only the broker's stamp names the holder service.
                     op.sender.clone_from(&command.from);
