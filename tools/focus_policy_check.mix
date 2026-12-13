@@ -35,7 +35,7 @@ $engine_seal=run_argv_must(concat(["sha256sum"],$engine_paths))
 $test_env.MIX_TEST_E2E_EXE=$engines.."/mix"
 if contains(args(),"--all") then
   $metadata=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
-  $changed=["settings","toolkit","lib-viu","viud","seat","decor","dispatcher","policy-host","comp-service","headless","frames"]
+  $changed=["settings","toolkit","lib-viu","viud","seat","decor","dispatcher","policy-host","comp-service","headless","frames","world"]
   $packages=[]
   for $p in $metadata.packages
     if contains($metadata.workspace_members,$p.id) and (contains($changed,$p.name) or any($p.dependencies,function($d) return contains($changed,$d.name) end)) then

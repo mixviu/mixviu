@@ -1186,29 +1186,7 @@ pub fn apply_interactive(lp: &mut Loop) {
         return;
     };
     if grab.start.is_none() {
-        lp.inner
-            .space_state_mut()
-            .state
-            .raise_element(&window, true);
-        if let Some(uuid) = window.uuid() {
-            lp.inner.raise_drawable(uuid);
-        }
-        let fullscreen = lp
-            .inner
-            .space_state()
-            .state
-            .elements()
-            .find(|w| w.is_fullscreen() && *w != &window)
-            .cloned();
-        if let Some(fullscreen) = fullscreen {
-            lp.inner
-                .space_state_mut()
-                .state
-                .raise_element(&fullscreen, false);
-            if let Some(uuid) = fullscreen.uuid() {
-                lp.inner.raise_drawable(uuid);
-            }
-        }
+        lp.inner.raise_window(&window, true);
     }
     let Some(owner) = lp.inner.world_of_window(&window) else {
         lp.inner.comp.drag = None;

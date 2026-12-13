@@ -1309,6 +1309,37 @@ impl Orchestrator {
             .insert_top(crate::order::track::base::ComponentId(uuid), layer);
     }
 
+    /// Raise in both the hosted Space and the draw/hit order, keeping any
+    /// fullscreen peer above the raised window.
+    pub fn raise_window(&mut self, window: &smithay::desktop::Window, activate: bool) {
+        self.raise_window_in_stacks(window, activate);
+        self.keep_fullscreen_above(window);
+    }
+
+    /// Keep a fullscreen peer above the target of a focus-only press as well.
+    pub fn keep_fullscreen_above(&mut self, window: &smithay::desktop::Window) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        let fullscreen = self
+            .space_state()
+            .state
+            .elements()
+            .find(|peer| peer.is_fullscreen() && *peer != window)
+            .cloned();
+        if let Some(fullscreen) = fullscreen {
+            self.raise_window_in_stacks(&fullscreen, false);
+        }
+    }
+
+    fn raise_window_in_stacks(&mut self, window: &smithay::desktop::Window, activate: bool) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        self.space_state_mut().state.raise_element(window, activate);
+        if let Some(uuid) = window.uuid() {
+            self.raise_drawable(uuid);
+        }
+    }
+
     /// Raise a drawable to the top of the spatial world's draw-order authority
     /// (windows mirror `space.raise_element`; UI raises on interaction). Lazily
     /// registers if absent.

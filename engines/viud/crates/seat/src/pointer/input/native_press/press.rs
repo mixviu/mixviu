@@ -13,7 +13,6 @@ use world::surface::interface::hit::SurfaceHit;
 // Trait import: provides `uuid()` / `is_fullscreen()` on `Window` below.
 use protocols::window::ident;
 use protocols::window::shell;
-use world::window::interface::record::window::LoopWindow;
 
 // This is only called on presses when there was a surface hit.
 // Currently, I cancel wayland focus on a different place. so please provide a snippet on how to invoke the de-activation.
@@ -241,39 +240,14 @@ pub fn apply_focus_on(
                 || matches!(hit, SurfaceHit::WindowChrome { .. })
                 || band
             {
-                _loop
-                    .inner
-                    .space_state_mut()
-                    .state
-                    .raise_element(window, true);
-                if let Some(uuid) = window.uuid() {
-                    _loop.inner.raise_drawable(uuid);
-                }
+                _loop.inner.raise_window(window, true);
+            } else {
+                _loop.inner.keep_fullscreen_above(window);
             }
 
             for w in _loop.inner.space_state().state.elements() {
                 w.set_activated(w == window);
                 shell::send_pending(w);
-            }
-
-            // A fullscreen window must stay above its peers even when another
-            // window (outside its bounds) is raised.
-            let fullscreen = _loop
-                .inner
-                .space_state()
-                .state
-                .elements()
-                .find(|w| w.is_fullscreen() && *w != window)
-                .cloned();
-            if let Some(fullscreen) = fullscreen {
-                _loop
-                    .inner
-                    .space_state_mut()
-                    .state
-                    .raise_element(&fullscreen, false);
-                if let Some(uuid) = fullscreen.uuid() {
-                    _loop.inner.raise_drawable(uuid);
-                }
             }
 
             // KEYBOARD focus is a property of the WINDOW, not of where the click fell —
