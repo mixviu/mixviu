@@ -1446,9 +1446,10 @@ impl SceneView {
                         } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
                             draw(ui);
                         } else {
+                            let viewport=node.ports.get("viewport")==Some(&Value::Bool(true));
                             let shown=egui::ScrollArea::vertical()
-                                .max_height(if node.ports.get("viewport")==Some(&Value::Bool(true)) {ui.available_height()} else {280.0})
-                                .auto_shrink([false, false])
+                                .max_height(if viewport {ui.available_height()} else {280.0})
+                                .auto_shrink(if viewport {[false, false]} else {[true, true]})
                                 .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
