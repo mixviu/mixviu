@@ -24,7 +24,7 @@ pub struct Connection {
 pub(crate) enum ConnectionIncoming {
     Legacy(NativeIncomingReceiver),
     #[cfg(unix)]
-    Unix(crate::native_client::unix::VerifiedIncoming),
+    Unix(crate::native_client::unix::VerifiedIncoming, bool),
 }
 
 impl ConnectionIncoming {
@@ -42,7 +42,7 @@ impl ConnectionIncoming {
                 .await
                 .map(|event| (event, None, false, false)),
             #[cfg(unix)]
-            Self::Unix(receiver) => {
+            Self::Unix(receiver, command_due) => {
                 use crate::native_client::unix::{Delivery, VerifiedIncoming};
                 use std::sync::atomic::Ordering;
                 let delivery = match receiver {
@@ -53,8 +53,16 @@ impl ConnectionIncoming {
                         gap,
                         lost,
                     } => {
+                        // At most one control event may overtake queued work.
+                        // Leave counters/flags pending until the next turn.
+                        if *command_due && let Ok(command) = commands.try_recv() {
+                            *command_due = false;
+                            let (command, principal) = command.into_parts();
+                            return Some((crate::native_client::BoundedIncomingEvent::Command(command), principal, true, false));
+                        }
                         let dropped = lost.swap(0, Ordering::Relaxed);
                         if dropped != 0 {
+                            *command_due = true;
                             return Some((
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped },
                                 None,
@@ -63,6 +71,7 @@ impl ConnectionIncoming {
                             ));
                         }
                         if gap.swap(false, Ordering::AcqRel) {
+                            *command_due = true;
                             return Some((
                                 crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
                                 None,
@@ -72,16 +81,20 @@ impl ConnectionIncoming {
                         }
                         tokio::select! {
                             biased;
+                            command = commands.recv() => match command {
+                                Some(command) => Some(command),
+                                None => refusals.recv().await,
+                            },
                             refused = refusals.recv() => match refused {
                                 Some(refused) => Some(refused),
                                 None => commands.recv().await,
                             },
-                            command = commands.recv() => command,
                         }
                     }
                 };
                 delivery.map(|delivery| {
                     if delivery.delivery() == Delivery::Gap {
+                        *command_due = true;
                         return (
                             crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
                             None,
@@ -90,6 +103,7 @@ impl ConnectionIncoming {
                         );
                     }
                     let refuse = delivery.delivery() == Delivery::Refuse;
+                    *command_due = refuse;
                     let (command, principal) = delivery.into_parts();
                     (
                         crate::native_client::BoundedIncomingEvent::Command(command),
@@ -167,7 +181,7 @@ impl Connection {
                     return Ok(Self {
                         name: name.to_owned(),
                         inner,
-                        incoming: Mutex::new(Some(ConnectionIncoming::Unix(incoming))),
+                        incoming: Mutex::new(Some(ConnectionIncoming::Unix(incoming, false))),
                         protected_recipient: true,
                     });
                 }
@@ -197,6 +211,9 @@ impl Connection {
                     });
                 }
             }
+        }
+        if options.refuse_overflowed_requests && options.capacity == Some(0) {
+            return Err(ClientError::Native(anyhow::anyhow!("bounded incoming capacity must be non-zero")));
         }
         let inner = NodedClient::connect_with_provenance_and_capacity(
             name,

@@ -265,19 +265,14 @@ impl SupervisedConnectOptions {
     /// On verified Unix the reader never waits or writes: if its refusal
     /// queue also fills, a request is lost and counted in the contextual
     /// overflow event instead of receiving a reply.
+    /// A BUSY write that misses REFUSAL_LIMIT leaves the request unanswered
+    /// and uncounted; its caller's deadline covers that transport failure.
     ///
     /// In this mode, when the connection drops, the supervisor closes it
     /// best-effort, within 100 ms, and releases its handle before redialling.
     /// That is not a guarantee of physical close: another holder of the
     /// connection can keep it open past the bound.
     pub fn bounded_incoming_rpc(mut self, capacity: usize) -> Self {
-        #[cfg(not(unix))]
-        let contextual = false;
-        #[cfg(unix)]
-        let contextual = self.connection.unix.is_some();
-        if !contextual {
-            assert!(capacity > 0, "bounded incoming capacity must be non-zero");
-        }
         self.connection.capacity = Some(capacity);
         self.connection.refuse_overflowed_requests = true;
         self
@@ -496,7 +491,7 @@ impl SupervisedClient {
                 (SupervisorOutgoing::ContextualBounded(sender), None, None)
             }
             Some(capacity) => {
-                let (sender, receiver) = bounded_incoming_channel(capacity);
+                let (sender, receiver) = bounded_incoming_channel(capacity.max(1));
                 (SupervisorOutgoing::Bounded(sender), None, Some(receiver))
             }
             None => {

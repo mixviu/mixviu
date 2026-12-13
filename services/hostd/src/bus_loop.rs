@@ -58,7 +58,10 @@ async fn serve_client(host: Host, client: Arc<SupervisedClient>) -> anyhow::Resu
                 let now = *state.borrow_and_update();
                 tracing::info!(?now, "hostd Bus connection state");
                 if now == ConnState::Fatal {
-                    anyhow::bail!("Bus registration rejected; another hostd holds the name");
+                    if let Some(rejection) = client.registration_rejection() {
+                        anyhow::bail!("Bus registration rejected: {rejection}");
+                    }
+                    anyhow::bail!("Bus supervisor entered Fatal without a registration diagnostic");
                 }
                 if now == ConnState::Connected {
                     let root = host.root.clone();

@@ -67,7 +67,7 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         refusals,
         gap,
         lost,
-    }) = &mut incoming
+    }, _) = &mut incoming
     else {
         panic!("bounded")
     };
@@ -119,6 +119,9 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         .call("noded", "noded.ping", serde_json::Value::Null)
         .await
         .unwrap();
+    // The preceding loss notification already used the control turn: queued
+    // work gets the next turn even though notices have raised another gap.
+    assert!(matches!(incoming.recv().await, Some((BoundedIncomingEvent::Command(_), _, true, false))));
     assert!(matches!(
         incoming.recv().await,
         Some((
@@ -133,11 +136,11 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         refusals,
         gap,
         lost,
-    }) = &incoming
+    }, _) = &incoming
     else {
         panic!("bounded")
     };
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands.len(), 1);
     assert_eq!(refusals.len(), 0);
     assert!(!gap.load(Ordering::Acquire));
     assert_eq!(lost.load(Ordering::Relaxed), 0);
@@ -198,6 +201,7 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
             ForwardOutcome::Sent
         ));
     }
+    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Command(_))));
     assert!(matches!(
         receiver.recv().await,
         Some(BoundedDeliveryEvent::Overflow { dropped: 2 })
@@ -206,10 +210,66 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
         receiver.recv().await,
         Some(BoundedDeliveryEvent::Command(_))
     ));
-    assert!(matches!(
-        receiver.recv().await,
-        Some(BoundedDeliveryEvent::Command(_))
-    ));
+}
+
+fn queued(id: usize) -> IncomingCommand {
+    IncomingCommand { generation: 0, from: "peer".into(), command: "work".into(),
+        id: Some(id.to_string()), args: serde_json::Value::Null,
+        body: String::new(), headers: Default::default() }
+}
+
+#[tokio::test]
+async fn connection_commands_progress_with_controls_replenished_on_every_poll() {
+    use crate::native_client::unix::{VerifiedCommand, VerifiedIncoming};
+    use std::sync::atomic::AtomicBool;
+    for (gaps, losses, refusals) in [(true, false, false), (false, false, true), (false, true, false), (true, true, true)] {
+        let (tx, commands) = mpsc::channel(4);
+        let (rtx, rx) = mpsc::channel(2);
+        let gap = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(AtomicU64::new(0));
+        let mut lane = ConnectionIncoming::Unix(VerifiedIncoming::Bounded {
+            commands, refusals: rx, gap: gap.clone(), lost: lost.clone(),
+        }, false);
+        for id in 0..4 { tx.try_send(VerifiedCommand::new(queued(id), None)).ok().unwrap(); }
+        let mut delivered = 0;
+        for _ in 0..8 {
+            if gaps { gap.store(true, Ordering::Release); }
+            if losses { lost.fetch_add(1, Ordering::Relaxed); }
+            if refusals {
+                while rtx.capacity() > 0 {
+                    rtx.try_send(VerifiedCommand::new(queued(99), None).refusal()).ok().unwrap();
+                }
+            }
+            let event = futures_util::poll!(std::pin::pin!(lane.recv()));
+            let std::task::Poll::Ready(Some((event, principal, _, refused))) = event else { panic!("queued work must be ready") };
+            assert!(principal.is_none());
+            if let BoundedIncomingEvent::Command(command) = event && !refused {
+                assert_eq!(command.id.as_deref(), Some(delivered.to_string().as_str()));
+                delivered += 1;
+            }
+            if delivered == 4 { break; }
+        }
+        assert_eq!(delivered, 4, "four queued commands within eight recv calls");
+    }
+}
+
+#[tokio::test]
+async fn consumer_commands_progress_with_overflow_replenished_on_every_poll() {
+    let (sender, mut lane) = contextual::channel(4);
+    for id in 0..4 { sender.try_send(SupervisedDelivery::legacy(queued(id))).ok().unwrap(); }
+    let mut delivered = 0;
+    for _ in 0..8 {
+        sender.record_overflow(1);
+        let event = futures_util::poll!(std::pin::pin!(lane.recv()));
+        let std::task::Poll::Ready(Some(event)) = event else { panic!("queued work must be ready") };
+        if let BoundedDeliveryEvent::Command(delivery) = event {
+            assert_eq!(delivery.command().id.as_deref(), Some(delivered.to_string().as_str()));
+            delivered += 1;
+        }
+    }
+    assert_eq!(delivered, 4);
+    // Deferred losses survive the command turn, without double-counting.
+    assert!(matches!(lane.recv().await, Some(BoundedDeliveryEvent::Overflow { dropped: 1 })));
 }
 
 #[tokio::test]
@@ -310,6 +370,9 @@ async fn invalid_combinations_and_bounded_tcp_fallback_fail_connect() {
                 .await
                 .is_err()
         );
+        assert!(SupervisedClient::connect_options("bad", &broker.url)
+            .bounded_incoming_rpc(capacity).verified_unix(options(&broker))
+            .connect().await.is_err());
     }
     assert!(
         SupervisedClient::connect_options("bad", &broker.url)
