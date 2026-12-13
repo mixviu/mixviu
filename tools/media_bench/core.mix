@@ -9,7 +9,7 @@ fn options($argv)
       $o.keep=true; $i=$i+1
     else
       if $i+1>=len($argv) then raise("ARGS","expected option value") end
-      if not contains(["suite","engine","variant","corpus","out","runs","compare","episode-run","budget"], $k) then raise("ARGS", "unknown option " .. $k) end
+      if not contains(["suite","engine","variant","corpus","out","runs","compare","episode-run","budget","media"], $k) then raise("ARGS", "unknown option " .. $k) end
       if starts_with($argv[$i+1],"-") then raise("ARGS","option value cannot start with -") end
       $o[$k] = $argv[$i+1]
       $i = $i + 2
@@ -23,6 +23,12 @@ end
 fn safe_path($path)
   if not re_match($path,'^(/|\./)?[A-Za-z0-9_][A-Za-z0-9_./-]*$') or contains($path,"..") then raise("PATH","unsafe path: "..$path) end
   return $path
+end
+-- The private media tree (pipeline/ and runs/tts-cache) is never assumed:
+-- suites that need it ask for --media DIR.
+fn media_dir($o,$sub)
+  if $o.media == nil then raise("ARGS","--media DIR required: the media tree holding pipeline/ and runs/tts-cache") end
+  return $o.media.."/"..$sub
 end
 fn absolute_path($raw,$cwd)
   safe_path($raw)
