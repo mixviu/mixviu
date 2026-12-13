@@ -56,6 +56,11 @@ impl ConnectionIncoming {
                         // At most one control event may overtake queued work.
                         // Leave counters/flags pending until the next turn.
                         if *command_due && let Ok(command) = commands.try_recv() {
+                            // The reader enqueues only `VerifiedCommand::new`
+                            // on this lane (native.rs, NativeSender::VerifiedBounded):
+                            // gaps travel on the `gap` flag and refusals on
+                            // their own lane, so no marker can be skipped here.
+                            debug_assert!(command.delivery() == Delivery::Command);
                             *command_due = false;
                             let (command, principal) = command.into_parts();
                             return Some((

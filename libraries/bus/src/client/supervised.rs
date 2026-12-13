@@ -267,6 +267,10 @@ impl SupervisedConnectOptions {
     /// overflow event instead of receiving a reply.
     /// A BUSY write that misses REFUSAL_LIMIT leaves the request unanswered
     /// and uncounted; its caller's deadline covers that transport failure.
+    /// Queued refusals yield to queued commands: under a sustained command
+    /// backlog a refused caller may get no reply before its own deadline.
+    /// Work keeps flowing, and once the refusal queue fills the loss is
+    /// counted as above.
     ///
     /// In this mode, when the connection drops, the supervisor closes it
     /// best-effort, within 100 ms, and releases its handle before redialling.
