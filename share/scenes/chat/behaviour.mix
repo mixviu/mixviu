@@ -6,7 +6,7 @@ $r = require($LIB .. "/runtime.mix")
 $ctx = $r.scene_context("chat")
 $state = {ready: false, queued: false, sequence: 0, selection: 0, configured: false,
   user: nil, rooms: [], room: nil, rows: [], before: nil, encrypted: false,
-  seen: [], draft: "", dm: "", note: "", loading: false, sending: false}
+  seen: [], versions: {}, unknown: [], open: false, draft: "", dm: "", note: "", loading: false, sending: false}
 
 fn model()
   $rooms = []
@@ -25,7 +25,7 @@ fn model()
       color: $row.own ? "panel.accent" : "panel.foreground"})
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
-  return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? "Select a room" : "") : "Matrix is not configured on this desk",
+  return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? (len($state.rooms) == 0 ? "No rooms yet. Start a direct message or join an invitation" : "Select a room") : "") : "Matrix is not configured on this desk",
     rooms: $rooms, rows: $rows, room: $state.room, title: $room.name ?? "Chat", topic: $room.topic ?? "",
     encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
     can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
@@ -46,6 +46,7 @@ fn schedule()
 end
 fn refresh()
   $sequence = $state.sequence
+  $versions = $state.versions
   $status = $r.call("matrix", "matrix.status", {})
   $rooms = {ok: false}
   if $status.ok and $status.value.logged_in == true then $rooms = $r.call("matrix", "matrix.rooms", {}) end
@@ -57,7 +58,23 @@ fn refresh()
     $state.note = ""
   elif $rooms.ok then
     $state.user = $status.value.user
-    $state.rooms = $rooms.value.rooms
+    $snapshot = $rooms.value.rooms
+    -- A snapshot must not erase live unread changes made while its RPC yielded.
+    for $i = 0 to len($snapshot) - 1
+      $id = $snapshot[$i].room
+      if ($state.versions[$id] ?? 0) != ($versions[$id] ?? 0) then
+        $live = filter($state.rooms, fn($v) = $v.room == $id)[0] ?? {}
+        $snapshot[$i] = merge($snapshot[$i], {unread: $live.unread ?? 0, last_ts: $live.last_ts, encrypted: $live.encrypted == true or $snapshot[$i].encrypted == true})
+      end
+    end
+    $state.rooms = $snapshot
+    $state.unknown = []
+    $state.note = ""
+    if $state.room != nil and not any($state.rooms, fn($v) = $v.room == $state.room and $v.membership == "join") then
+      $state.selection = $state.selection + 1
+      $state.room = nil; $state.rows = []; $state.before = nil; $state.draft = ""
+      $state.encrypted = false; $state.loading = false
+    end
   else
     $state.note = "Could not load rooms"
   end
@@ -72,11 +89,12 @@ fn merged_rows($rows)
   return sort_by($out, fn($row) = $row.ts)
 end
 fn mark_read()
-  if $state.room == nil or len($state.rows) == 0 then return end
+  if not $state.open or $state.room == nil or $state.encrypted or len($state.rows) == 0 then return end
   $room = $state.room
   $event_id = $state.rows[len($state.rows) - 1].event_id
   $out = $r.call("matrix", "matrix.read", {room: $room, event: $event_id})
   if $out.ok then
+    $state.versions[$room] = ($state.versions[$room] ?? 0) + 1
     for $i = 0 to len($state.rooms) - 1
       if $state.rooms[$i].room == $room then $state.rooms[$i].unread = 0 end
     end
@@ -109,11 +127,14 @@ fn load_page($earlier)
 end
 fn select_room($room)
   $matches = filter($state.rooms, fn($v) = $v.room == $room)
-  if len($matches) != 1 then return $r.failure("no_room", "Unknown room") end
+  if len($matches) != 1 then
+    $state.note = "Room is not available yet"; $_ = display()
+    return $r.failure("no_room", "Unknown room")
+  end
   if $matches[0].membership == "invite" then
     $out = $r.call("matrix", "matrix.join", {room: $room})
     if not $out.ok then $state.note = "Could not join room"; $_ = display(); return $out end
-    schedule()
+    $state.sequence = $state.sequence + 1
     $out = refresh()
     if not $out.ok then return $out end
   end
@@ -165,7 +186,7 @@ on chat.dm async
   if $out.ok then
     $room = $out.value.room
     $state.dm = ""
-    schedule()
+    $state.sequence = $state.sequence + 1
     $_ = refresh()
     $out = select_room($room)
   else
@@ -178,21 +199,27 @@ on matrix.message async
   $message = $r.event_args($event)
   if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
   $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
-  -- Supersede an in-flight room snapshot before applying the live increment.
-  $state.sequence = $state.sequence + 1
   if not $state.configured then schedule(); return end
+  $known = false
   for $i = 0 to len($state.rooms) - 1
     if $state.rooms[$i].room == $message.room then
+      $known = true
+      $state.versions[$message.room] = ($state.versions[$message.room] ?? 0) + 1
       if $message.encrypted == true then $state.rooms[$i].encrypted = true end
       $state.rooms[$i].last_ts = $message.ts
-      if $message.room != $state.room then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
+      if ($message.room != $state.room or not $state.open) and $message.sender != $state.user then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
     end
+  end
+  if not $known and not contains($state.unknown, $message.room) then
+    $state.unknown = concat($state.unknown, [$message.room])
+    schedule()
   end
   if $message.room == $state.room then
     if $message.encrypted == true then
       $state.encrypted = true; $state.rows = []; $state.before = nil
     elif not $state.encrypted and type($message.text) == "string" and type($message.ts) == "number" then
-      $state.rows = slice(merged_rows(concat($state.rows, [merge($message, {own: $message.sender == $state.user})])), -500)
+      -- Replace a provisional send echo with the server timestamp on arrival.
+      $state.rows = slice(merged_rows(concat(filter($state.rows, fn($v) = $v.event_id != $message.event_id), [merge($message, {own: $message.sender == $state.user})])), -500)
       mark_read()
     end
   end
@@ -200,6 +227,11 @@ on matrix.message async
 end
 on matrix.invite
   schedule()
+end
+on scenes.changed async
+  $was_open = $state.open
+  $state.open = any($r.event_args($event).scenes ?? [], fn($v) = $v.name == $ctx.name and $v.open == true)
+  if $state.open and not $was_open then mark_read(); $_ = display() end
 end
 on chat
   $r.respond($r.popup($ctx, "toggle"))
@@ -219,6 +251,7 @@ on props.changed
 end
 subscribe("matrix.message")
 subscribe("matrix.invite")
+subscribe("scenes.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $state.ready = $r.ready($ctx).ok
 if $state.ready then schedule() end

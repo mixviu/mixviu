@@ -21,6 +21,10 @@ end
 on fixture.state
   reply(0, json_encode({model: $model, publications: $models, launches: $launches}))
 end
+on fixture.open
+  $_ = publish("scenes.changed", json_encode({scenes: [{name: "chat", open: $event.args.open}]}), {command: "scenes.changed"})
+  reply(0, "{}")
+end
 on fixture.launch.reset
   $installed = $event.args.installed
   $enabled = $event.args.enabled

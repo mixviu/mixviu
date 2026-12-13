@@ -56,6 +56,19 @@ fn await_rows($count)
   end
   return false
 end
+fn await_model($predicate)
+  for $i = 1 to 100
+    if $predicate(chat_model()) then return true end
+    sleep(0.005)
+  end
+  return false
+end
+fn room_calls()
+  return call("matrix", "fixture.rooms.state").value.calls
+end
+fn receipts()
+  return len(filter(requests(), fn($v) = contains($v.path, "/receipt/m.read/")))
+end
 mkdir($tmp .. "/config/mix", {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "chat-test"})
@@ -88,6 +101,28 @@ try
     $entry = replace($entry, "lib/" .. $lib .. ".mix", $matrix .. "/scripts/lib/" .. $lib .. ".mix")
   end
   $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
+  -- Hold a real projected room snapshot across a yield, so the invite/message
+  -- interleaving is deterministic rather than a timing-dependent race test.
+  $entry = replace($entry, 'on matrix.rooms desc "joined/invited rooms, including encrypted flags"
+  answer("rooms", $event.args ?? {})
+end', '$room_calls = 0
+$rooms_delay = false
+$rooms_fail = false
+on matrix.rooms async
+  $room_calls = $room_calls + 1
+  $snapshot = $client.perform($C, $S, "rooms", {}).result
+  if $rooms_fail then reply(10, "{}"); return end
+  if $rooms_delay then sleep(0.08) end
+  reply(0, json_encode($snapshot))
+end
+on fixture.rooms.state
+  reply(0, json_encode({calls: $room_calls}))
+end
+on fixture.rooms.control
+  $rooms_delay = $event.args.delay == true
+  $rooms_fail = $event.args.fail == true
+  reply(0, "{}")
+end')
   -- Test-only event injection goes through the real citizen's batch reducer
   -- and publisher. There is no hook in the shipped entrypoint.
   $entry = $entry .. '
@@ -124,6 +159,7 @@ end
   check("room refresh succeeds", call("scene-chat", "chat.refresh").rc == 0)
   $m = chat_model()
   check("room model has selection prompt, invitations first, unread and encrypted marker", $m.empty == "Select a room" and len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
+  $_ = call("chat-fixture", "fixture.open", {open: true})
   $picked = call("scene-chat", "chat.pick", {item: {id: "!room:example.org"}})
   check("Unix-connected Chat loads local-only timeline", $picked.rc == 0)
   $m = chat_model()
@@ -141,6 +177,17 @@ end
   check("composer on_submit uses send handler", contains($scene, '"on_submit":"chat.send"'))
   check("send via on_submit succeeds and clears draft", call("scene-chat", "chat.send", {value: "from composer"}).rc == 0 and chat_model().draft == "" and chat_model().rows[4].cells[2] == "from composer")
   check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
+  $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: "from composer"})
+  check("server echo replaces provisional timestamp without duplication", await_model(fn($v) = len($v.rows) == 5 and $v.rows[2].id == "$sent"))
+  $_ = call("chat-fixture", "fixture.open", {open: false})
+  $read_count = receipts()
+  $_ = publish_message({room: "!room:example.org", event_id: "$hidden", ts: 1150, text: "while hidden"})
+  check("hidden selected room appends and badges without a receipt", await_rows(6) and receipts() == $read_count and any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
+  $_ = call("chat-fixture", "fixture.open", {open: true})
+  check("reopening marks the shown room read", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == "")) and receipts() == $read_count + 1)
+  $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$own-other", sender: "@agent:example.org", ts: 1190, text: "our other client"})
+  sleep(0.01)
+  check("own echo in another room does not badge", any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
   $_ = publish_message({room: "!encrypted:example.org", event_id: "$other", ts: 1200, text: "not displayed"})
   $bumped = false
   for $i = 1 to 100
@@ -153,15 +200,45 @@ end
   $after_replay = chat_model()
   check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
   check("encrypted room shows Element note and disables composer", call("scene-chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
+  $_ = call("matrix", "fixture.rooms.control", {delay: true})
+  $before_refresh = room_calls()
   $_ = call("matrix", "fixture.batch", {next_batch: "new-invite", rooms: {invite: {"!new:example.org": {invite_state: {events: [{type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}]}}}}})
+  for $i = 1 to 100
+    if room_calls() > $before_refresh then break end
+    sleep(0.005)
+  end
+  check("invite refresh is in flight", room_calls() == $before_refresh + 1)
+  $_ = publish_message({room: "!room:example.org", event_id: "$during-refresh", ts: 1300, text: "during room snapshot"})
   $invited = false
   for $i = 1 to 100
     if len(chat_model().rooms) == 4 then $invited = true; break end
     sleep(0.005)
   end
-  check("matrix.invite refreshes room list", $invited)
+  check("invite refresh survives concurrent messages", $invited and room_calls() == $before_refresh + 1)
+  check("refresh preserves concurrent unread increment", any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
+  $before_refresh = room_calls()
   check("invitation row explicitly joins", call("scene-chat", "chat.pick", {item: {id: "!invite:example.org"}}).rc == 0 and any(requests(), fn($v) = starts_with($v.path, "/join/")))
+  check("join takes one snapshot", room_calls() == $before_refresh + 1)
+  $before_refresh = room_calls()
   check("new DM submits user and selects created room", call("scene-chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
+  check("DM takes one snapshot", room_calls() == $before_refresh + 1)
+  $before_refresh = room_calls()
+  $_ = publish_message({room: "!external:example.org", event_id: "$unknown-1", ts: 1400, text: "joined elsewhere"})
+  $_ = publish_message({room: "!external:example.org", event_id: "$unknown-2", ts: 1401, text: "more traffic"})
+  check("unknown room triggers a coalesced refresh", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!external:example.org")) and room_calls() == $before_refresh + 1)
+  $_ = call("matrix", "fixture.rooms.control", {fail: true})
+  $_ = call("scene-chat", "chat.refresh")
+  check("room refresh failure shows note", chat_model().note == "Could not load rooms")
+  $_ = call("matrix", "fixture.batch", {next_batch: "left-direct", rooms: {leave: {"!direct:example.org": {}}}})
+  $_ = call("matrix", "fixture.rooms.control", {})
+  $_ = call("scene-chat", "chat.refresh")
+  check("successful refresh clears stale note and vanished selection", chat_model().room == nil and len(chat_model().rows) == 0 and not chat_model().can_send and chat_model().note == "")
+  for $room in call("matrix", "matrix.rooms").value.rooms
+    $leave = {}; $leave[$room.room] = {}
+    $_ = call("matrix", "fixture.batch", {next_batch: "left-all", rooms: {leave: $leave}})
+  end
+  $_ = call("scene-chat", "chat.refresh")
+  check("configured empty room list has useful copy", starts_with(chat_model().empty, "No rooms yet."))
   $_ = call("matrix", "fixture.logged", {value: false})
   check("not logged in is the same empty state", call("scene-chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
   check("loader received live model publications", call("chat-fixture", "fixture.state").value.publications > 5)
