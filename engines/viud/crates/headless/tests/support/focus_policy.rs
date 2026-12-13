@@ -146,7 +146,8 @@ impl Fixture {
         }
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
-        let process = process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale);
+        let process =
+            process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale);
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
         // Ordinary --headless intentionally has no Human input sources.
