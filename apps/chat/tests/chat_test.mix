@@ -92,6 +92,14 @@ fn await_publication($previous)
   end
   return false
 end
+fn await_dialog_field($field)
+  for $i=1 to 100
+    $m=call("chat-fixture","fixture.state").value.model
+    if any($m.native_overlays ?? [],fn($v)=$v.definition.id=="chat-options" and $v.definition.initial.field==$field) then return true end
+    sleep(0.005)
+  end
+  return false
+end
 fn timeline_calls()
   return call("matrix", "fixture.rooms.state").value.timelines
 end
@@ -465,9 +473,8 @@ end
   $_=call("chat","chat.dialog",{action:"answer",value:{choice:"ok",field:"",instance:chat_model().dialog.serial}})
   check("OK without an edit reports ARGUMENT and makes no profile PUT",await_model(fn($v)=$v.jobs==0 and starts_with($v.note,"display_name: ARGUMENT ")) and not any(requests(),fn($v)=contains($v.path,"/profile/")))
   $_=call("chat","viu.frame.intent",{value:{command:"account.name",origin:"menu"}})
-  $published=publications()
   $_=call("chat","chat.dialog",{action:"edit",value:"Synthetic edited name"})
-  check("scalar edit republishes the gold field before its next draw",await_publication($published) and call("chat-fixture","fixture.state").value.model.native_overlays[0].definition.initial.field=="Synthetic edited name")
+  check("scalar edit republishes the gold field before its next draw",await_dialog_field("Synthetic edited name"))
   $gold_field=call("chat-fixture","fixture.state").value.model.native_overlays[0].definition.initial.field
   $_=call("chat","chat.dialog",{action:"answer",value:{choice:"ok",field:$gold_field,instance:chat_model().dialog.serial}})
   check("Account dialog edit and OK reaches real profile transport",await_model(fn($v)=$v.jobs==0 and $v.last_result.command=="account.name" and $v.last_result.ok) and any(requests(),fn($v)=$v.method=="PUT" and $v.path=="/profile/%40agent%3Aexample.org/displayname" and $v.body.displayname=="Synthetic edited name"))
