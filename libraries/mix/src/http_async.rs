@@ -138,12 +138,20 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
         let started = Instant::now();
         let url = request.url.clone();
         let explicit = request.opts.max_redirects.is_some();
-        let worker = tokio::task::spawn_blocking(move || request.execute());
+        if shutdown.as_ref().is_some_and(|shutdown| *shutdown.borrow()) {
+            return Ok(http_buffered::Outcome::interrupted(url, explicit, started).into_value());
+        }
+        let mut worker = tokio::task::spawn_blocking(move || request.execute());
         let outcome = eval.await_with_class_c_yield(async move {
             tokio::select! {
                 biased;
-                () = serve_stopped(shutdown) => Ok(http_buffered::Outcome::interrupted(url, explicit, started)),
-                result = worker => result.map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}"))),
+                () = serve_stopped(shutdown) => {
+                    // Prevent a queued worker starting after shutdown. An
+                    // already-running blocking request ends at process exit.
+                    worker.abort();
+                    Ok(http_buffered::Outcome::interrupted(url, explicit, started))
+                },
+                result = &mut worker => result.map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}"))),
             }
         }).await??;
         return Ok(outcome.into_value());
@@ -198,7 +206,9 @@ async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
 
 async fn serve_stopped(shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
     match shutdown {
-        Some(mut shutdown) => { let _ = shutdown.wait_for(|stopped| *stopped).await; }
+        Some(mut shutdown) => {
+            let _ = shutdown.wait_for(|stopped| *stopped).await;
+        }
         None => std::future::pending::<()>().await,
     }
 }
@@ -380,7 +390,12 @@ async fn perform(
                 };
             }
             let response = match eval
-                .await_with_class_c_yield(io_wait(request.send(), &flag, deadline, shutdown.clone()))
+                .await_with_class_c_yield(io_wait(
+                    request.send(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
                 .await?
             {
                 Ok(Ok(response)) => response,
@@ -509,7 +524,12 @@ async fn perform(
         }
         loop {
             let chunk = match eval
-                .await_with_class_c_yield(io_wait(response.chunk(), &flag, deadline, shutdown.clone()))
+                .await_with_class_c_yield(io_wait(
+                    response.chunk(),
+                    &flag,
+                    deadline,
+                    shutdown.clone(),
+                ))
                 .await?
             {
                 Ok(Ok(chunk)) => chunk,

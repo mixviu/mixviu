@@ -65,7 +65,10 @@ impl Outcome {
     pub(super) fn interrupted(current: String, explicit: bool, started: Instant) -> Self {
         Self {
             response: None,
-            failure: Some(Failure::new("HTTP_INTERRUPTED", "HTTP request interrupted by serve shutdown")),
+            failure: Some(Failure::new(
+                "HTTP_INTERRUPTED",
+                "HTTP request interrupted by serve shutdown",
+            )),
             location: None,
             current,
             explicit,
