@@ -33,9 +33,13 @@ message_text: {"widget":"text","text":"= $item.cells[2]","color":"design.text","
 compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
 note: {"widget":"text","text":"= $model.note","color":"design.text_dim","wrap":true}
 message_actions: {widget:"row",children:["reply_action","react_action","copy_action","link_action"],hidden:"= $model.message != $item.id",gap:"design.tool_margin"}
-reply_action: {widget:"button",label:"Reply",on_click:"chat.message.reply"}
-react_action: {widget:"button",label:"👍",on_click:"chat.message.react"}
-copy_action: {widget:"button",label:"Copy text",on_click:"chat.message.copy"}
-link_action: {widget:"button",label:"Copy link",on_click:"chat.message.link"}
+reply_action: {widget:"row",children:["reply_label"],on_click:"chat.message.reply",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+react_action: {widget:"row",children:["react_label"],on_click:"chat.message.react",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+copy_action: {widget:"row",children:["copy_label"],on_click:"chat.message.copy",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+link_action: {widget:"row",children:["link_label"],on_click:"chat.message.link",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+reply_label: {widget:"text",text:"Reply",color:"design.text"}
+react_label: {widget:"text",text:"👍",color:"design.text"}
+copy_label: {widget:"text",text:"Copy text",color:"design.text"}
+link_label: {widget:"text",text:"Copy link",color:"design.text"}
 reply_note: {widget:"text",text:"= $model.reply_note",hidden:"= $model.reply_note == ''",color:"design.text_dim"}
 ```
