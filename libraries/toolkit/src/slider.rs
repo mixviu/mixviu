@@ -30,7 +30,7 @@ use egui::accesskit::{Action, ActionData};
 use egui::emath::GuiRounding;
 use egui::{
     Color32, Event, EventFilter, Key, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, TextStyle,
-    Ui, Vec2, Widget, WidgetInfo, pos2, vec2,
+    Ui, Widget, WidgetInfo, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -429,7 +429,6 @@ impl Widget for Slider<'_> {
             ui.input_mut(|i| {
                 i.events.retain(|e| !matches!(e, Event::MouseWheel { delta, .. } if delta.y != 0.0));
                 i.smooth_scroll_delta.y = 0.0;
-                i.raw_scroll_delta.y = 0.0;
             });
         }
         if *value != before {
