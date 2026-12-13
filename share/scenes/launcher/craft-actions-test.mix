@@ -14,24 +14,24 @@ $calls.rows=[]
 ui_details({args:{item:{id:"craft:photocraft"}}})
 check(len($calls.rows)==0 and not model().sel.hidden,"Details selects without launching")
 check(model().sel.update=="Update to 2.0" and not model().sel.remove_hidden and not model().sel.libs_hidden,"moved update, remove and missing-library details")
-ui_update({args:{}})
+ui_row_action({args:{item:{id:"craft:photocraft"}}})
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.update",args:{apps:["photocraft"]}}),"update routed to releasesd")
 $calls.rows=[]
 ui_remove({args:{}})
 check($calls.rows[0].command=="releases.remove" and $calls.rows[0].args.app=="photocraft","remove routed to releasesd")
 $calls.rows=[]
 ui_pick({args:{item:{id:"craft:vectorcraft"}}})
-check(len($calls.rows)==0 and model().sel.primary=="Install","available row opens existing details")
-ui_primary({args:{}})
+check(len($calls.rows)==0 and model().sel.primary_hidden,"available row does not install until icon click")
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.install",args:{app:"vectorcraft"}}),"install routed to releases.install")
-check(any($calls.models,fn($m)=contains($m.status,"extracting")),"release progress rendered during install")
+check(any($calls.models,fn($m)=any($m.rows,fn($row)=$row.cells[8]=="extracting…")),"release progress rendered during install")
 check(model().status=="Installed vectorcraft","completion survives refresh")
 $calls.release_rc=1
-ui_primary({args:{}})
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and contains(model().status,"fixture failure"),"install failure remains visible")
 $state.busy="another"
 $calls.rows=[]
-ui_primary({args:{}})
+ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and len($calls.rows)==0,"busy operation cannot start a second install")
 $state.busy=""
 ui_filter({args:{value:"nothing"}})

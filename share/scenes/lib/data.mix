@@ -186,6 +186,11 @@ end
 fn craft_entry($apps, $name)
   for $a in $apps
     if contains($a.exec ?? "", "/opt/" .. $name .. "/current/") then return $a end
+    -- Packaged Craft releases use a reverse-DNS desktop id and a bare Exec.
+    -- Match whole identifiers, never substrings (photo is not photocraft).
+    $id = lower(re_replace($a.id ?? "", "\\.desktop$", ""))
+    $exe = split(trim($a.exec ?? ""), " ")[0] ?? ""
+    if $id == $name or ends_with($id, "." .. $name) or basename($exe) == $name then return $a end
   end
   return nil
 end
@@ -206,11 +211,11 @@ fn application_entries($apps, $releases, $prefix, $running = [])
     $seen[$row.app] = true
     $e = craft_entry($apps, $row.app)
     if $e != nil then push($craft_ids, $e.id) end
-    $installed = $e != nil and $row.installed != nil
+    $installed = $e != nil
     $update = $installed and $row.status == "update" ? $row.latest : nil
     push($entries, {key: "craft:" .. $row.app, kind: "craft", title: $row.title ?? $row.app, name: $row.title ?? $row.app,
       last_used: $installed ? $e.last_used : nil,
-      sub: "Craft app · " .. ($installed ? $row.installed : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
+      sub: "Craft app · " .. ($installed ? ($row.installed ?? "installed") : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
       icon: $e != nil ? ($e.icon ?? "") : "icon:package",
       badge: $installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : "")),
       installed: $installed, launch_id: $installed ? $e.id : nil, app: $row.app, update: $update, libs: $row.missing_libs ?? []})

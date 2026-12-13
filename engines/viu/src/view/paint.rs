@@ -547,7 +547,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                                 emit.push(SceneMessage::Context(route));
                             }
                         }
-                        response.hovered()
+                        // Descendant list targets may own the click while the
+                        // enclosing row must keep its hover fill and ink.
+                        response.contains_pointer()
                     } else {
                         false
                     };

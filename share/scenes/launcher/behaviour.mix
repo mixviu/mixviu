@@ -8,7 +8,7 @@ $ctx = $r.scene_context("launcher")
 $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
-$state = {query: "", tab: "mixviu", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+$state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
   open: false, sequence: 0, queued: false, ready: false}
 
 fn running_ids()
@@ -63,7 +63,14 @@ fn model()
   for $e in $state.entries
     if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
-      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $e.badge, $e.kind, $e.installed == false ? "panel.muted" : "panel.foreground", $e.badge == "running" ? "Running" : ($e.badge == "download" ? "Not installed: click to install" : ($e.badge == "update" ? "Update available" : ""))]})
+      $busy = $e.app != nil and $state.busy == $e.app
+      $badge = $e.badge
+      if $state.variant != "A" and $e.installed and $badge == "" then $badge = "installed" end
+      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $badge, $e.kind,
+        $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
+        $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
+        $state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background",
+        $busy ? ($state.phase == "" ? "Starting…" : $state.phase .. "…") : ""]})
     end
   end
   $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
@@ -74,9 +81,9 @@ fn model()
     $sel.name = $e.title
     $sel.sub = $e.sub
     $sel.primary = if $e.installed then "Open" elif $state.busy == $e.app then "Installing…" else "Install" end
-    $sel.primary_hidden = $state.busy != "" and not $e.installed
+    $sel.primary_hidden = not $e.installed
     $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end
-    $sel.update_hidden = $e.update == nil or $state.busy != ""
+    $sel.update_hidden = true
     $sel.remove_hidden = $e.kind != "craft" or not $e.installed or $state.busy != ""
     if len($e.libs) > 0 then
       $sel.libs = "This computer lacks " .. join($e.libs, ", ") .. "; parts of the app (such as sound) may not work."
@@ -86,9 +93,8 @@ fn model()
   -- The last operation's result outlives refreshes; collect() owns only note.
   $status = if $state.result != "" then $state.result else $state.note end
   if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
-  if $state.tab != "craft" then $status = "" end
   $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
+  return {query: $state.query, tab: $state.tab, variant: $state.variant, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
     tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
@@ -148,7 +154,11 @@ fn primary()
   if $e == nil then return $r.failure("no_selection", "Select an app first") end
   if $e.installed then
     $out = $r.call($APPS, "apps.launch", {id: $e.launch_id})
-    if not $out.ok then return $out end
+    if not $out.ok then
+      $state.result = "Could not start " .. $e.title .. ": " .. to_string($out.value.message ?? $out.value.error ?? "launch failed")
+      publish_view()
+      return $out
+    end
     $closed = $r.popup($ctx, "close")
     if not $closed.ok then return $closed end
     return {ok: true, rc: 0, value: {launched: $e.launch_id}}
@@ -172,6 +182,20 @@ on tab
 end
 on launcher.tab
   $r.respond(set_tab($r.event_args($event).tab))
+end
+on launcher.style
+  $variant = $r.event_args($event).variant
+  if not contains(["A", "B", "C"], $variant) then $r.respond($r.failure("invalid_args", "variant must be A, B or C")); return end
+  $state.variant = $variant
+  $r.respond(publish_view())
+end
+on row_action async
+  $state.selected = $r.item_id($event)
+  $e = selected_entry()
+  if $e == nil or $e.kind != "craft" then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  if not $e.installed then $r.respond(releases_op("install", $e.app))
+  elif $e.update != nil then $r.respond(releases_op("update", $e.app))
+  else $r.respond(publish_view()) end
 end
 on details
   $state.selected = $r.item_id($event)
@@ -236,6 +260,9 @@ end
 on launcher.state
   reply(0, json_encode(model()))
 end
+on launcher.commands
+  reply(0, json_encode(["launcher.open", "launcher.close", "launcher.state", "launcher.refresh", "launcher.search", "launcher.select", "launcher.launch", "launcher.tab", "launcher.style"]))
+end
 on launcher.refresh async
   $r.respond($r.refresh_result(fn() = refresh()))
 end
@@ -285,6 +312,13 @@ on releases.progress
     publish_view()
   end
 end
+on apps.exited
+  $a = $r.event_args($event)
+  if $a.reason == "exit" and ($a.exit_code ?? 0) != 0 then
+    $state.result = "Could not run " .. to_string($a.id ?? "application") .. " (exit " .. to_string($a.exit_code) .. ")"
+    publish_view()
+  end
+end
 on apps.changed
   $state.icons = {}
   schedule()
@@ -302,6 +336,7 @@ on bus.connected
   schedule()
 end
 subscribe($APPS .. ".changed")
+subscribe($APPS .. ".exited")
 subscribe("scenes.changed")
 subscribe($APPS .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")

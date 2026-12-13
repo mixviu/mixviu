@@ -50,6 +50,9 @@ $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIX")
 $icon_ctx = $a.icon_ctx()
 $icon_theme = $a.default_theme()
 $terminal_cmd = "mix:prefix/bin/term --"
+-- v4l-utils ships optional Qt frontends without requiring their Qt runtime.
+-- Explicit menu policy avoids running arbitrary Exec binaries during scans.
+$hidden_entries = ["qv4l2", "qvidcap"]
 $last_used_path = mix_path("var", "apps/last-used.json", {tier: "user"})
 $last_used = $a.last_used_load($last_used_path)
 
@@ -101,7 +104,7 @@ on "apps.list" desc "list visible applications sorted by name (category, query o
     for each $e in $apps
       -- NoDisplay entries stay launchable (apps.get/apps.launch) but are
       -- hidden from the menu listing.
-      if not $e.no_display and ($category == "" or contains($e.categories, $category)) and $a.match_query($e, $query) then
+      if $a.menu_visible($e, $hidden_entries) and ($category == "" or contains($e.categories, $category)) and $a.match_query($e, $query) then
         $out = concat($out, [$a.project_list($e, $last_used[$e.id])])
       end
     end
@@ -547,6 +550,8 @@ on "apps.props.watch" desc "read citizen properties: apps.count, apps.icon_theme
   $path = get_or($args, "path", "")
   if $path == "" then
     reply(0, json_encode({"apps.count": len($apps), "apps.icon_theme": $icon_theme, "apps.terminal": $terminal_cmd, "apps.allow_argv": $allow_argv, "apps.open_schemes": $open_schemes}))
+  elif $path == "apps.hidden_entries" then
+    reply(0, json_encode({path: $path, value: $hidden_entries}))
   elif $path == "apps.open_schemes" then
     reply(0, json_encode({path: $path, value: $open_schemes}))
   elif $path == "apps.allow_argv" then
@@ -569,6 +574,14 @@ on "apps.props.set" desc "set a local citizen property (icon_theme, terminal, al
   if not local_origin() then
     record_row("refused", {reason: "property_set_forbidden"})
     reply(10, json_encode({error: "forbidden", error_code: "FORBIDDEN"}))
+  elif $path == "apps.hidden_entries" then
+    if type($value) != "list" or not all($value, fn($id) = type($id) == "string" and $id != "") then
+      reply(10, json_encode({error: "invalid_request"}))
+    else
+      $hidden_entries = $value
+      publish(serve_name() .. ".changed", json_encode({reason: "hidden_entries"}), {command: "apps.changed"})
+      reply(0, json_encode({path: $path, value: $hidden_entries}))
+    end
   elif $path == "apps.open_schemes" then
     if type($value) != "list" or len(filter($value, fn($s) = not $a.scheme_valid($s) or $s != lower($s) or $s == "file")) > 0 then
       record_row("refused", {reason: "invalid_property_value"})
