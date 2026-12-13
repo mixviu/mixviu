@@ -18,9 +18,12 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
         "../../design/tests/fixtures/contrast-repair-approved.json"
     ))
     .unwrap();
-    let muted_highlights =
-        [editor::HlClass::Comment, editor::HlClass::Punctuation, editor::HlClass::Meta]
-            .map(|class| format!("highlight.{}", class as usize));
+    let muted_highlights = [
+        editor::HlClass::Comment,
+        editor::HlClass::Punctuation,
+        editor::HlClass::Meta,
+    ]
+    .map(|class| format!("highlight.{}", class as usize));
     let mut fitted_checked = 0;
     assert_eq!(before.len(), 6 * 2 * 45);
     let mut differences = vec![];
@@ -36,8 +39,8 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
             });
             let palette = editor::Palette::from_theme(&theme);
             let roles = toolkit::style::roles(&theme);
-            let repaired_muted = repaired[format!("{}/{}", scheme.name(), mode.name())]
-                .get("/flat/text_dim");
+            let repaired_muted =
+                repaired[format!("{}/{}", scheme.name(), mode.name())].get("/flat/text_dim");
             assert_eq!(
                 palette.background,
                 editor::palette::text_area_background(
