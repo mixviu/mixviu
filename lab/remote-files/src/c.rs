@@ -1,4 +1,5 @@
-//! Disposable FTP/explicit FTPS/implicit FTPS client. Never disables verification.
+mod verify;
+// Disposable FTP/explicit FTPS/implicit FTPS client. Never disables verification.
 use std::{fs::File,io::{Read,Write,BufReader},sync::Arc,time::Instant};
 use suppaftp::{RustlsFtpStream,RustlsConnector,Mode,types::FileType};
 type R<T> = Result<T,Box<dyn std::error::Error>>;
@@ -17,5 +18,5 @@ fn main()->R<()> {let a:Vec<_>=std::env::args().collect();let mut roots=rustls::
  let t=Instant::now();let rows=s.list(Some("entries"))?;assert_eq!(rows.len(),10000);for row in &rows {let _=suppaftp::list::File::try_from(row.as_str())?;}println!("list_ms={}",t.elapsed().as_secs_f64()*1000.);
  s.mkdir("scratch")?;s.rename("scratch","renamed")?;s.rmdir("renamed")?;assert_eq!(s.size("payload")?,1_000_000_000);let _mtime=s.mdtm("payload")?;
  for upload in [false,true]{let t=Instant::now();let n=transfer(&mut s,if upload{"upload-c"}else{"payload"},&a[4],upload,&mut |_|true)?;println!("{}_bytes={n} seconds={}",if upload{"up"}else{"down"},t.elapsed().as_secs_f64());}
- s.rm("upload-c")?;assert!(transfer(&mut s,"payload",&a[4],false,&mut |_|false).unwrap_err().to_string().contains("cancelled"));s.quit()?;Ok(())
+ verify::same(format!("{}/payload",a[6]),&a[4])?;verify::same(format!("{}/payload",a[6]),format!("{}/upload-c",a[6]))?;s.rm("upload-c")?;assert!(transfer(&mut s,"payload",&a[4],false,&mut |_|false).unwrap_err().to_string().contains("cancelled"));s.quit()?;Ok(())
 }

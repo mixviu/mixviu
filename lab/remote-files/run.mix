@@ -1,0 +1,82 @@
+-- Disposable, checkout + /tmp only. Run via CBC, never on a desk.
+$root=trim(run_argv_must(["mktemp","-d","/tmp/dopus-remote-XXXXXX"]))
+$base=cwd().."/lab/remote-files/target/release/"
+$children=[]
+$failures=0
+fn checked($argv)
+  $r=run_argv($argv,{timeout:1800,max_output:1000000})
+  if not $r.ok then print($r);raise("LAB","command failed") end
+  return $r.stdout
+end
+fn measured($name,$argv)
+  print("MEASURE "..$name)
+  $r=run_argv(concat([$base.."measure"],$argv),{timeout:600,max_output:1000000})
+  print(join(filter(split($r.stdout,"\n"),fn($line)=re_match($line,"^(connect_ms|list_ms|up_bytes|down_bytes|measure |curl )")),"\n"));print($r.stderr)
+  return $r.ok
+end
+try
+  checked(["cargo","build","--release","--manifest-path","lab/remote-files/Cargo.toml","--all-features"])
+  checked([$base.."fixture","prepare",$root])
+  checked(["ssh-keygen","-q","-t","ed25519","-N","","-f",$root.."/host"])
+  checked(["ssh-keygen","-q","-t","ed25519","-N","","-f",$root.."/user"])
+  $user=trim(checked(["id","-un"]))
+  write_file($root.."/sshd.conf","Port 32222\nListenAddress 127.0.0.1\nHostKey "..$root.."/host\nPidFile "..$root.."/sshd.pid\nAuthorizedKeysFile "..$root.."/user.pub\nStrictModes no\nPermitRootLogin yes\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nSubsystem sftp internal-sftp\n")
+  write_file($root.."/known_hosts","[127.0.0.1]:32222 "..trim(read_file($root.."/host.pub")).."\n")
+  write_file($root.."/ssh.conf","Host fixture\n HostName 127.0.0.1\n Port 32222\n User "..$user.."\n IdentityFile "..$root.."/user\n IdentitiesOnly yes\n UserKnownHostsFile "..$root.."/known_hosts\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n BatchMode yes\n")
+  push($children,spawn([which("sshd"),"-D","-e","-f",$root.."/sshd.conf"],{stderr:$root.."/sshd.log",die_with_parent:true}))
+  checked(["openssl","req","-x509","-newkey","ed25519","-nodes","-keyout",$root.."/ca.key","-out",$root.."/ca.pem","-days","1","-subj","/CN=Remote lab CA","-addext","basicConstraints=critical,CA:TRUE"])
+  checked(["openssl","req","-new","-newkey","ed25519","-nodes","-keyout",$root.."/server.key","-out",$root.."/server.csr","-subj","/CN=localhost"])
+  write_file($root.."/extensions","subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
+  checked(["openssl","x509","-req","-in",$root.."/server.csr","-CA",$root.."/ca.pem","-CAkey",$root.."/ca.key","-CAcreateserial","-days","1","-extfile",$root.."/extensions","-out",$root.."/server.pem"])
+  for $spec in [{port:"32221",mode:"explicit"},{port:"32220",mode:"implicit"}]
+    push($children,spawn([$base.."fixture",$root,"127.0.0.1:"..$spec.port,$root.."/server.pem",$root.."/server.key",$spec.mode],{stderr:$root.."/"..$spec.mode..".log",die_with_parent:true}))
+  end
+  sleep(1)
+  write_file($root.."/quit.batch","quit\n")
+  write_file($root.."/list.batch","ls -l "..$root.."/entries\nquit\n")
+  write_file($root.."/get.batch","get "..$root.."/payload "..$root.."/baseline-download\nquit\n")
+  write_file($root.."/put.batch","put "..$root.."/payload "..$root.."/baseline-upload\nquit\n")
+  for $round=1 to 3
+    print("ROUND "..$round)
+    for $spec in [{name:"A",argv:[$base.."a",$root.."/ssh.conf",$root,$root.."/download-a"]},{name:"B",argv:[$base.."b","32222",$root.."/known_hosts",$root.."/user",$user,$root,$root.."/download-b"]}]
+      if not measured($spec.name,$spec.argv) then $failures=$failures+1 end
+    end
+    for $mode in ["ftp","explicit","implicit"]
+      $port=if $mode=="implicit" then "32220" else "32221" end
+      for $passive in ["epsv","pasv"]
+        if not measured("C-"..$mode.."-"..$passive,[$base.."c",$mode,"localhost:"..$port,$root.."/ca.pem",$root.."/download-c",$passive,$root]) then $failures=$failures+1 end
+      end
+    end
+    for $op in ["quit","list","get","put"]
+      if not measured("baseline-sftp-"..$op,["sftp","-q","-F",$root.."/ssh.conf","-b",$root.."/"..$op..".batch","fixture"]) then $failures=$failures+1 end
+    end
+    for $mode in ["ftp","explicit","implicit"]
+      $port=if $mode=="implicit" then "32220" else "32221" end
+      $scheme=if $mode=="implicit" then "ftps" else "ftp" end
+      $url=$scheme.."://localhost:"..$port.."/"
+      $args=["curl","-fsS","--cacert",$root.."/ca.pem","--user","anonymous:lab@example.invalid","--write-out","curl connect_s=%{time_connect} tls_s=%{time_appconnect} start_s=%{time_starttransfer} total_s=%{time_total} bytes=%{size_download} speed=%{speed_download}\n"]
+      if $mode=="explicit" then $args=concat($args,["--ssl-reqd"]) end
+      for $op in ["list","get","put"]
+        $opargs=if $op=="put" then ["-T",$root.."/payload",$url.."baseline-upload"] else ["-o",$root.."/curl-output",$url..(if $op=="list" then "entries/" else "payload" end)] end
+        if not measured("baseline-curl-"..$mode.."-"..$op,concat($args,$opargs)) then $failures=$failures+1 end
+      end
+    end
+  end
+  -- Untrusted CA must fail before credentials; this is deliberately no trust file.
+  for $mode in ["explicit","implicit"]
+    $port=if $mode=="implicit" then "32220" else "32221" end
+    $r=run_argv([$base.."c",$mode,"localhost:"..$port,"-",$root.."/rejected"],{timeout:10})
+    print({negative:"untrusted-ca",mode:$mode,result:$r})
+    if $r.ok then $failures=$failures+1 end
+  end
+catch $message
+  print($message);$failures=$failures+1
+finally
+  for $child in $children print(run_argv(["kill","-TERM",to_string($child)])) end
+  for $log in ["sshd","explicit","implicit"]
+    if is_file($root.."/"..$log..".log") then print(read_file($root.."/"..$log..".log")) end
+  end
+  print(run_argv(["rm","-rf","--",$root]))
+end
+print("LAB_FAILURES="..$failures)
+exit(if $failures==0 then 0 else 1 end)

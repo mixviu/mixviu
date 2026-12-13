@@ -1,4 +1,5 @@
-//! Disposable russh + russh-sftp specimen. Fixture keys only; strict verification.
+mod verify;
+// Disposable russh + russh-sftp specimen. Fixture keys only; strict verification.
 use std::{sync::Arc,time::Instant};
 use russh::{client,keys::{load_secret_key,check_known_hosts_path,PrivateKeyWithHashAlg,PublicKeyOrCertificate}};
 use russh_sftp::client::SftpSession;
@@ -24,6 +25,6 @@ async fn main()->anyhow::Result<()> {let a:Vec<_>=std::env::args().collect();let
  let root=&a[5];let t=Instant::now();let entries=s.read_dir(format!("{root}/entries")).await?;let n=entries.map(|e|{let _=(e.file_name(),e.metadata(),e.file_type());1}).sum::<usize>();assert_eq!(n,10000);println!("list_ms={}",t.elapsed().as_secs_f64()*1000.);
  s.create_dir(format!("{root}/scratch")).await?;s.rename(format!("{root}/scratch"),format!("{root}/renamed")).await?;s.remove_dir(format!("{root}/renamed")).await?;assert_eq!(s.metadata(format!("{root}/payload")).await?.len(),1_000_000_000);
  for upload in [false,true]{let t=Instant::now();let n=transfer(&s,&format!("{root}/{}",if upload{"upload-b"}else{"payload"}),&a[6],upload,&mut |_|true).await?;println!("{}_bytes={n} seconds={}",if upload{"up"}else{"down"},t.elapsed().as_secs_f64());}
- s.remove_file(format!("{root}/upload-b")).await?;
+ verify::same(format!("{root}/payload"),&a[6])?;verify::same(format!("{root}/payload"),format!("{root}/upload-b"))?;s.remove_file(format!("{root}/upload-b")).await?;
  assert!(transfer(&s,&format!("{root}/payload"),&a[6],false,&mut |_|false).await.unwrap_err().to_string().contains("cancelled"));s.close().await?;Ok(())
 }

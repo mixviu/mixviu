@@ -1,4 +1,5 @@
-//! Disposable SFTP v3 wire client. No sftp CLI output parsing.
+mod verify;
+// Disposable SFTP v3 wire client. No sftp CLI output parsing.
 use std::{io::{self,Read,Write},process::{Child,ChildStdin,ChildStdout,Command,Stdio},fs::File,time::Instant};
 type R<T> = Result<T,Box<dyn std::error::Error>>;
 fn u32b(b:&mut Vec<u8>,n:u32){b.extend(n.to_be_bytes())}
@@ -32,5 +33,5 @@ impl Sftp {
  }Ok(done)})();let closed=self.close(&h);match result{Ok(n)=>{closed?;Ok(n)},Err(e)=>{let _=self.child.kill();Err(e)}}}
 }
 fn main()->R<()> {let a:Vec<_>=std::env::args().collect();let t=Instant::now();let mut s=Sftp::connect(&a[1])?;println!("connect_ms={}",t.elapsed().as_secs_f64()*1000.);let root=&a[2];let t=Instant::now();assert_eq!(s.list(&format!("{root}/entries"))?,10000);println!("list_ms={}",t.elapsed().as_secs_f64()*1000.);s.mutation(14,&format!("{root}/scratch"),None)?;s.mutation(18,&format!("{root}/scratch"),Some(&format!("{root}/renamed")))?;s.mutation(15,&format!("{root}/renamed"),None)?;
- for upload in [false,true]{let t=Instant::now();let n=s.transfer(&format!("{root}/{}",if upload{"upload-a"}else{"payload"}),&a[3],upload,&mut |_|true)?;println!("{}_bytes={n} seconds={}",if upload{"up"}else{"down"},t.elapsed().as_secs_f64());}s.mutation(13,&format!("{root}/upload-a"),None)?;
+ for upload in [false,true]{let t=Instant::now();let n=s.transfer(&format!("{root}/{}",if upload{"upload-a"}else{"payload"}),&a[3],upload,&mut |_|true)?;println!("{}_bytes={n} seconds={}",if upload{"up"}else{"down"},t.elapsed().as_secs_f64());}verify::same(format!("{root}/payload"),&a[3])?;verify::same(format!("{root}/payload"),format!("{root}/upload-a"))?;s.mutation(13,&format!("{root}/upload-a"),None)?;
  assert!(s.transfer(&format!("{root}/payload"),&a[3],false,&mut |_|false).unwrap_err().to_string().contains("cancelled"));Ok(())}
