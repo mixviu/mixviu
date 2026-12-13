@@ -242,7 +242,7 @@ mod tests {
         let mut clicks = Clicks::default();
         clicks.press(&W, ChromePart::TitlebarDrag, p, 1000, false);
         assert_eq!(
-            clicks.press(&W, ChromePart::TitlebarDrag, p, 1401, false),
+            clicks.press(&W, ChromePart::TitlebarDrag, p, 1301, false),
             Some(Intent::Move),
             "too slow"
         );

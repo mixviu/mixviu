@@ -127,7 +127,7 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.click",
-            json!({"label":"string (or id)","id":"node id as decimal text (or label)","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
+            json!({"label":"string (or id or key)","id":"node id as decimal text (or label or key)","key":"stable scene id (or label or id)","within":"optional ancestor scene key or label","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
             "Move to a node's centre, then press and release there in one pass; a label names a control before a tooltip or label that repeats it; answers with the resulting menu and focus",
             false,
         ),
