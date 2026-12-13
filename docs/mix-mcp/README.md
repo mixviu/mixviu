@@ -121,7 +121,7 @@ tool names must not be reused.
 
 ### Worked example: an agent drives Calc
 
-This transcript was captured on a running desk session. The client was a
+This transcript was captured on 2026-12-13 on a running desk session. The client was a
 plain stdio MCP client, not a model, so each line below is exactly what an
 agent sends and gets back. The bridge ran as the session user against the
 session's Bus:
@@ -161,22 +161,27 @@ their `structuredContent`.
    The handle belongs to this MCP session. Only the same session can pass it
    to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
 
-3. Ask Calc what it can do: `{"name": "app_actions", "arguments": {"service": "calc"}}`.
+3. Ask Calc what it can do. The `app_*` tools take the Bus service name
+   (`calc`), not the launcher id (`mixviu.calc`):
+   `{"name": "app_actions", "arguments": {"service": "calc"}}`.
    Each row carries a JSON Schema for its parameters, so the agent needs no
-   other documentation. Two of the ten rows:
+   other documentation. The reply, with eight of its ten rows left out:
 
    ```json
-   {"class": "intent", "enabled": true, "id": "calc.expression",
-    "label": "Calculate an expression (left to right)",
-    "schema": {"additionalProperties": false, "type": "object", "required": ["expression"],
-               "properties": {"expression": {"type": "string", "minLength": 1, "maxLength": 256}}}}
-   {"class": "query", "enabled": true, "id": "calc.read", "label": "Read the display",
-    "schema": {"additionalProperties": false, "type": "object"}}
+   {"command": "calc.actions", "service": "calc", "result": {"actions": [
+     {"class": "intent", "enabled": true, "id": "calc.expression",
+      "label": "Calculate an expression (left to right)",
+      "schema": {"additionalProperties": false, "type": "object", "required": ["expression"],
+                 "properties": {"expression": {"type": "string", "minLength": 1, "maxLength": 256}}}},
+     {"class": "query", "enabled": true, "id": "calc.read", "label": "Read the display",
+      "schema": {"additionalProperties": false, "type": "object"}}
+   ]}}
    ```
 
    `class` separates commands that change state (`intent`) from reads
-   (`query`). `menu` and `shortcut`, when present, are the same rows the
-   window's menu bar shows.
+   (`query`). Some rows also carry `menu` and `shortcut` fields (for example
+   `calc.clear`: `"menu": "Edit", "shortcut": "Escape"`); these match the
+   window's own menu bar and key bindings.
 
 4. Run a command:
 
@@ -190,12 +195,19 @@ their `structuredContent`.
    ```
 
    The window on the glass shows `100`, as if the keys had been pressed.
-   `{"service": "calc", "id": "calc.read"}` returns the same display later
-   without changing anything.
+   A later read changes nothing and returns the same display:
+   `{"name": "app_execute", "arguments": {"service": "calc", "id": "calc.read"}}`.
 
-Calc does not answer `app.describe`; `app_describe` returns the citizen's
-`UNKNOWN_COMMAND` error, which lists every command it handles. Apps that
-expose state commands (Files, for example) answer it.
+`app_describe` sends the literal command `app.describe`, and Calc does not
+handle it. The tool error passes the citizen's reply through, which names
+every command Calc does handle:
+
+```text
+UNKNOWN_COMMAND: unknown command 'app.describe' (this citizen handles: calc.actions,
+calc.backspace, calc.clear, ... viu.timer; HELP lists them)
+```
+
+Apps that expose state commands (Files, for example) answer `app.describe`.
 
 ### Knowledge tools
 
