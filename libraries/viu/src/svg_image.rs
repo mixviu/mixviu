@@ -229,5 +229,7 @@ mod hammer;
 fn svg_parser_hammer() {
     let seed = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4"><rect width="8" height="4" fill="#123456"/></svg>"##;
     assert!(Svg::parse(seed).is_ok());
-    hammer::hammer("SVG", seed, |bytes| { let _ = Svg::parse(bytes); });
+    hammer::hammer("SVG", seed, |bytes| {
+        let _ = Svg::parse(bytes);
+    });
 }

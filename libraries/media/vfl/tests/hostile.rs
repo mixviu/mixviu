@@ -3,17 +3,43 @@ mod hammer;
 
 #[test]
 fn vfl_parser_hammer() {
-    use media_vfl::{Frame, Pixels, Writer, reader::{Reader, Markers}};
-    let root = std::env::temp_dir().join(format!("vfl-hammer-{}-{}", std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    use media_vfl::{
+        Frame, Pixels, Writer,
+        reader::{Markers, Reader},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "vfl-hammer-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
     let mut w = Writer::new(root.clone(), 2, 2, 30).unwrap();
     w.origin(0).unwrap();
-    w.frame(Frame { slot: 0, pixels: Pixels::Bgra(vec![1;16].into()) }).unwrap();
-    w.frame(Frame { slot: 1, pixels: Pixels::Marker(serde_json::json!({"seq":0,"t_us":0,"frame":0,"label":"seed","data":null})) }).unwrap();
+    w.frame(Frame {
+        slot: 0,
+        pixels: Pixels::Bgra(vec![1; 16].into()),
+    })
+    .unwrap();
+    w.frame(Frame {
+        slot: 1,
+        pixels: Pixels::Marker(
+            serde_json::json!({"seq":0,"t_us":0,"frame":0,"label":"seed","data":null}),
+        ),
+    })
+    .unwrap();
     w.finish(1, 0, 0, None, true).unwrap();
     drop(w);
     assert!(Reader::open(&root).unwrap().read().unwrap().is_some());
-    for file in ["manifest.json", "chunk-000000.bin", "frames.jsonl", "markers.jsonl", "complete.json", "chunk-000000.json"] {
+    for file in [
+        "manifest.json",
+        "chunk-000000.bin",
+        "frames.jsonl",
+        "markers.jsonl",
+        "complete.json",
+        "chunk-000000.json",
+    ] {
         let path = root.join(file);
         let original = std::fs::read(&path).unwrap();
         let dir = root.clone();

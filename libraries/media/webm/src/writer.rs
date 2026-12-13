@@ -326,9 +326,11 @@ impl<W: Write + Seek> Writer<W> {
             self.discard_ns = 0;
         } else {
             self.cluster_body.push(0xa3);
-            self.cluster_body.extend_from_slice(&size(data.len() as u64 + 4)?);
+            self.cluster_body
+                .extend_from_slice(&size(data.len() as u64 + 4)?);
             self.cluster_body.push(0x80 | track);
-            self.cluster_body.extend_from_slice(&((t - base) as i16).to_be_bytes());
+            self.cluster_body
+                .extend_from_slice(&((t - base) as i16).to_be_bytes());
             self.cluster_body.push(if key { 0x80 } else { 0 });
             self.cluster_body.extend_from_slice(data);
         }

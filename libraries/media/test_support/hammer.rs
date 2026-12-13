@@ -33,15 +33,12 @@ pub struct Mutation {
 ///
 /// An empty seed yields no copies, since there is no byte to edit.
 ///
-/// ```
-/// use craft_testkit::hostile::mutations;
-///
-/// let all: Vec<_> = mutations(&[0, 1, 2, 3], 2).collect();
-/// assert_eq!(all[1].label, "trunc2");
-/// assert_eq!(all[1].bytes, [0, 1]);
-/// ```
 pub fn mutations(seed: &[u8], rounds: usize) -> Mutations<'_> {
-    Mutations { seed, rng: Rng((0x5EED_F00D ^ seed.len() as u64) | 1), remaining: if seed.is_empty() { 0 } else { rounds } }
+    Mutations {
+        seed,
+        rng: Rng((0x5EED_F00D ^ seed.len() as u64) | 1),
+        remaining: if seed.is_empty() { 0 } else { rounds },
+    }
 }
 
 /// The iterator [`mutations`] returns.
@@ -93,10 +90,16 @@ impl Iterator for Mutations<'_> {
                     let all = if be { v.to_be_bytes() } else { v.to_le_bytes() };
                     let bytes = if be { &all[8 - w..] } else { &all[..w] };
                     let end = (pos + w).min(d.len());
-                    if let (Some(target), Some(source)) = (d.get_mut(pos..end), bytes.get(..end - pos)) {
+                    if let (Some(target), Some(source)) =
+                        (d.get_mut(pos..end), bytes.get(..end - pos))
+                    {
                         target.copy_from_slice(source);
                     }
-                    let _ = write!(label, "put{w}{}[{pos}]={v:#x}", if be { "be" } else { "le" });
+                    let _ = write!(
+                        label,
+                        "put{w}{}[{pos}]={v:#x}",
+                        if be { "be" } else { "le" }
+                    );
                 }
                 5 => {
                     let n = 1 + rng.below(16);
@@ -124,27 +127,43 @@ impl ExactSizeIterator for Mutations<'_> {}
 /// Replay by running the named test; seed name, round and edit label identify
 /// the exact bytes. A single worker avoids a thread per input.
 pub fn hammer(name: &str, seed: &[u8], mut parse: impl FnMut(&[u8]) + Send + 'static) {
-    use std::{panic::{catch_unwind, AssertUnwindSafe}, sync::mpsc, time::Duration};
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::mpsc,
+        time::Duration,
+    };
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let (done, results) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         while let Ok(bytes) = rx.recv() {
             let result = catch_unwind(AssertUnwindSafe(|| parse(&bytes))).map_err(|p| {
-                p.downcast_ref::<String>().cloned()
+                p.downcast_ref::<String>()
+                    .cloned()
                     .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                     .unwrap_or_else(|| "non-text panic".into())
             });
-            if done.send(result).is_err() { break; }
+            if done.send(result).is_err() {
+                break;
+            }
         }
     });
-    let cases = std::iter::once(Mutation { bytes: seed.to_vec(), label: "seed".into() })
-        .chain((0..seed.len()).map(|n| Mutation { bytes: seed[..n].to_vec(), label: format!("prefix[{n}]") }))
-        .chain(mutations(seed, 2_000).enumerate().map(|(n, mut m)| { m.label = format!("round[{n}] {}", m.label); m }));
+    let cases = std::iter::once(Mutation {
+        bytes: seed.to_vec(),
+        label: "seed".into(),
+    })
+    .chain((0..seed.len()).map(|n| Mutation {
+        bytes: seed[..n].to_vec(),
+        label: format!("prefix[{n}]"),
+    }))
+    .chain(mutations(seed, 2_000).enumerate().map(|(n, mut m)| {
+        m.label = format!("round[{n}] {}", m.label);
+        m
+    }));
     for case in cases {
         let label = format!("{name}: {} len={}", case.label, case.bytes.len());
         tx.send(case.bytes).expect("hammer worker");
         match results.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => {},
+            Ok(Ok(())) => {}
             Ok(Err(panic)) => panic!("{label}: {panic}"),
             Err(error) => panic!("{label}: per-case deadline 5s: {error}"),
         }
@@ -156,8 +175,9 @@ pub fn hammer(name: &str, seed: &[u8], mut parse: impl FnMut(&[u8]) + Send + 'st
 #[test]
 fn mutation_replay_matches_pinned_source() {
     let cases: Vec<_> = mutations(&[0, 1, 2, 3], 4).collect();
-    assert_eq!(cases.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
-        ["put1be[3]=0x0", "trunc2", "put4le[1]=0x1", "put4be[0]=0x1"]);
+    assert_eq!(
+        cases.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
+        ["put1be[3]=0x0", "trunc2", "put4le[1]=0x1", "put4be[0]=0x1"]
+    );
     assert_eq!(cases, mutations(&[0, 1, 2, 3], 4).collect::<Vec<_>>());
 }
-
