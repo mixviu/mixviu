@@ -3,7 +3,7 @@ $frame = require("../../libraries/viu/mix/gold-frame.mix")
 $actions = json_parse(read_file(path_join(dirname(script_path()), "actions.json")))
 fn target($args)
   if type($args) != "map" then raise("INVALID_ARGUMENT", "Expected a notification target") end
-  if type($args.room) != "string" or len($args.room) > 255 or not re_match($args.room, "^![^\\s:]+:[^\\s]+$") then
+  if type($args.room) != "string" or len($args.room) > 255 or not re_match($args.room, "^![^\\s:]+(:[^\\s]+)?$") then
     raise("INVALID_ARGUMENT", "room must be a Matrix room ID (at most 255 characters)")
   end
   $out = {room: $args.room}
