@@ -7,7 +7,16 @@
 --                                     unix_connect, or the connection failed;
 --                                     sent says whether the request may have
 --                                     reached hostd (then its outcome is unknown)
-$SOCKET = env("MIX_HOSTD_SOCKET", mix_path("run", "hostd/hostd.sock", {tier: "system"}))
+-- The socket unit listens at the system run root (@{run}, /opt/mix/run on a
+-- desk). A desk session sets MIX_RUN to its own run/session/N, which
+-- mix_path honours even for tier system, so try the prefix's run directory
+-- first and fall back to the resolver (hosts with another layout).
+fn default_socket()
+  $prefixed = mix_path("prefix", "run/hostd/hostd.sock")
+  if exists($prefixed) then return $prefixed end
+  return mix_path("run", "hostd/hostd.sock", {tier: "system"})
+end
+$SOCKET = env("MIX_HOSTD_SOCKET", default_socket())
 -- net.state on a host with many links passes 64 KiB.
 $MAX_REPLY = 1048576
 

@@ -3,7 +3,11 @@ $fixture=require("../../libraries/viu/tests/monitor_procfs.mix");$root=$fixture.
 try
 $c=require($root.."/monitor/core.mix");$a=require($root.."/monitor/actions.mix");$w=require("wire.mix")
 $s=$c.initial();$registry=$a.registry($s)
-if len($registry)!=45 or len(unique(map($registry,fn($a)=$a.id)))!=45 then raise("ACTIONS","Gold registry identity/count") end
+if len($registry)!=31 or len(unique(map($registry,fn($a)=$a.id)))!=31 then raise("ACTIONS","Gold registry identity/count") end
+for $name in ["pro","studio","classic","breeze","adwaita","plain","mixos"]
+  if any($registry,fn($action)=$action.id=="view.theme."..$name or $action.id=="view.style."..$name) then raise("ACTIONS","Retired theme choice") end
+  if $a.theme_edit($s.theme_choice,{scheme:$name}).ok or $a.theme_edit($s.theme_choice,{style:$name}).ok then raise("THEME","Retired theme edit") end
+end
 if filter($registry,fn($a)=$a.id=="process.end")[0].enabled then raise("ACTIONS","No signal without a selected row") end
 $s.selected=42;$s.processes=[{pid:42,uid:1000,name:"example",user:"user",cpu:1,memory:1024,cmdline:"example --flag"}];$s.processes_loaded=true;$s.total=12
 if not filter($a.registry($s),fn($a)=$a.id=="process.end")[0].enabled then raise("ACTIONS","Local selected row admission") end

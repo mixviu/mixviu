@@ -2,20 +2,28 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use decor::{ChromeStyle, ChromeTheme, Palette};
 use design::TypographyRole;
+use settings::view::View;
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
 use toolkit::theme::Theme;
 #[derive(Clone, Debug)]
 pub struct Look {
     pub theme: Arc<Theme>,
+    /// Scene geometry follows the existing session look's modifiers and tunes.
+    pub length_style: design::ResolvedStyle,
     pub text_scale: f32,
     pub window_style: ChromeStyle,
     native: decor::appearance::Look,
 }
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let native = decor::appearance::build(snapshot)?;
+    let theme: Theme = (*native.theme).clone().into();
+    let length_style =
+        toolkit::session_look::look_or(&settings::view::Look::of(&snapshot.values), None, &theme)
+            .style();
     Ok(Look {
-        theme: Arc::new((*native.theme).clone().into()),
+        theme: Arc::new(theme),
+        length_style,
         text_scale: native.text_scale,
         window_style: native.window_style,
         native,

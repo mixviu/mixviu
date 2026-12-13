@@ -420,8 +420,11 @@ mod tests {
                         for (role, minimum) in [
                             ("ink", 7.0),
                             ("ink.muted", if high { 7.0 } else { 4.5 }),
-                            ("ink.faint", if high { 4.5 } else { 3.0 }),
-                            ("border", if high { 3.0 } else { 1.3 }),
+                            ("ink.faint", 4.5),
+                            // Resting card borders retain the house look;
+                            // field/control outlines own the 3:1 contract.
+                            ("border", 1.3),
+                            ("border.strong", 3.0),
                             ("focus", 3.0),
                             ("accent", 3.0),
                             ("accent.hover", 3.0),

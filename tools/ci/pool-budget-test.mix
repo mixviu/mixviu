@@ -1,0 +1,64 @@
+-- Pure policy and disposable history checks; no Rust build or worker needed.
+$budget = require("pool_budget.mix")
+fn check($ok, $message)
+  if not $ok then raise("TEST", $message) end
+end
+check(deep_eq($budget.limits(16), {cores: 16, slots: 8, threads: 2, budget: 16}), "16-core defaults")
+for $cores in [1, 2, 3, 4, 8, 16, 32, 64]
+  $limit = $budget.limits($cores)
+  check($limit.budget <= $cores and $limit.slots >= 1 and $limit.threads >= 1, "core-derived bound")
+end
+check($budget.limits(16, 6, 3).budget == 18, "explicit measurement budget")
+for $bad in [0, -1, 1.5, "bad", true, false, []]
+  $refused = false
+  try
+    $budget.limits(16, $bad)
+  catch $err
+    $refused = true
+  end
+  check($refused, "invalid slots accepted")
+end
+$serial = $budget.cap(["binary", "filter", "--test-threads", "1"], {}, 4)
+check($serial.threads == 1 and $serial.env.RUST_TEST_THREADS == "1", "capture stays serial")
+check(deep_eq($serial.argv, ["binary", "--test-threads=1", "filter"]), "separate harness flag canonicalised")
+check($budget.cap(["binary", "--test-threads=128"], {}, 2).threads == 2, "argv cap")
+check($budget.cap(["binary"], {RUST_TEST_THREADS: "1"}, 2).threads == 1, "stricter inherited cap")
+check(deep_eq($budget.cap(["custom"], {}, 2).argv, ["custom"]), "custom harness argv changed")
+check(deep_eq($budget.cap(["binary", "--", "--test-threads=8"], {}, 2).argv,
+  ["binary", "--", "--test-threads=8"]), "literal filter changed")
+$refused = false
+try
+  $budget.cap(["binary", "--test-threads"], {}, 2)
+catch $err
+  $refused = true
+end
+check($refused, "missing harness value accepted")
+$ordered = $budget.schedule([{key: "new"}, {key: "short"}, {key: "long"}, {key: "tie"}], {long: 20, tie: 20, short: 1})
+check(deep_eq(map($ordered, fn($j) = $j.key), ["long", "tie", "short", "new"]), "longest-first or stable ties")
+$temp = trim(run_argv_must(["mktemp", "-d", "/var/tmp/pool-budget-XXXXXX"]))
+try
+  $path = $temp .. "/history.json"
+  check(deep_eq($budget.history($path), {}), "missing history")
+  $budget.save($path, {other: 9}, {binaries: [{key: "long", s: 20}, {key: "long", s: 0.05}, {key: "short", s: 1}]})
+  check(deep_eq($budget.history($path), {other: 9, long: 20, short: 1}), "history lost another selection")
+  $budget.save($path, $budget.history($path), {binaries: [{key: "long", s: 5}]})
+  check($budget.history($path).long == 5, "history kept an obsolete slower run")
+  for $invalid in ["broken", '{"version":2,"durations":{}}', '{"version":1,"durations":{"bad":-1}}', '{"version":1,"durations":{"bad":true}}']
+    write_file($path, $invalid)
+    check(deep_eq($budget.history($path), {}), "invalid history accepted")
+  end
+  $config = $temp .. "/overrides.conf.mix"
+  write_file($config, data_encode({overrides: [{package: "pkg", target: "binary", threads: 1}]}))
+  check($budget.load_overrides($config)["pkg/binary"] == 1, "override load")
+  $refused = false
+  write_file($config, data_encode({overrides: [{package: "pkg", target: "binary", threads: true}]}))
+  try
+    $budget.load_overrides($config)
+  catch $err
+    $refused = true
+  end
+  check($refused, "boolean override accepted")
+finally
+  remove_dir($temp)
+end
+print("pool budget: passed")

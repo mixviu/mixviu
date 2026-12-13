@@ -522,33 +522,10 @@ fn chrome_visuals(
     v.indent_has_left_vline = false;
     Ok(v)
 }
+/// One scroll-bar mapping for every surface: the toolkit's (see its note on
+/// why solid bars are expressed as allocated floating bars).
 fn scroll(t: &ResolvedStyle) -> egui::style::ScrollStyle {
-    let solid = t.scroll_bars == design::family::style::ScrollBars::Solid;
-    egui::style::ScrollStyle {
-        floating: !solid,
-        bar_width: if solid {
-            t.scroll_width
-        } else {
-            t.scroll_width_hot
-        } as f32,
-        floating_width: t.scroll_width as f32,
-        floating_allocated_width: if solid {
-            0.0
-        } else {
-            t.scroll_allocated as f32
-        },
-        handle_min_length: t.scroll_handle_min as f32,
-        bar_inner_margin: t.scroll_margin as f32,
-        bar_outer_margin: t.scroll_outer_margin as f32,
-        foreground_color: true,
-        dormant_background_opacity: t.scroll_track_alpha_rest as f32,
-        active_background_opacity: t.scroll_track_alpha_active as f32,
-        interact_background_opacity: t.scroll_track_alpha_hot as f32,
-        dormant_handle_opacity: t.scroll_handle_alpha_rest as f32,
-        active_handle_opacity: t.scroll_handle_alpha_active as f32,
-        interact_handle_opacity: t.scroll_handle_alpha_hot as f32,
-        ..egui::style::ScrollStyle::solid()
-    }
+    toolkit::style::scroll_style(t)
 }
 
 #[cfg(test)]

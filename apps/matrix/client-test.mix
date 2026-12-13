@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- app_mix's eight-worker runtime runs the same bounded service integration.
+$bins = require("../../tests/lib/binaries.mix")
+$test = realpath(dirname(script_path()) .. "/../../services/matrix/tests/service_test.mix")
+$r = run_argv([$bins.binary("mix"), $test], {timeout: 5, env: {
+  MIX_TEST_MIX_EXE: $bins.binary("mix"), MIX_TEST_NODED_EXE: $bins.binary("noded")}})
+print($r.stdout)
+if not $r.ok then raise("MATRIX_TEST", $r.stderr) end

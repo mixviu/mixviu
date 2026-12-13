@@ -144,7 +144,7 @@ pub fn panel_palette_preview(
 }
 
 /// What one surface draws: an accepted revision and its prepared rows.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Content {
     pub tree: ResolvedScene,
     pub lists: crate::templates::PreparedLists,
@@ -295,14 +295,24 @@ pub(crate) fn flag(node: &Node, port: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The rows a vertical list shows before it scrolls: Quoin's
-/// `min(rows, max_rows (8)).max(1) * (row_height + gap)`.
+/// The vertical list's intrinsic viewport: gaps occur only between rows.
 pub fn list_height(node: &Node) -> f32 {
-    let shown = rows(node)
-        .len()
-        .min(number(node, "max_rows").unwrap_or(8.0) as usize)
-        .max(1);
-    shown as f32 * (number(node, "row_height").unwrap_or(24.0) + number(node, "gap").unwrap_or(0.0))
+    let count = rows(node).len();
+    let shown = if list_scrolls(node) {
+        count.min(number(node, "max_rows").unwrap_or(8.0) as usize)
+    } else {
+        count
+    };
+    shown as f32 * number(node, "row_height").unwrap_or(24.0)
+        + shown.saturating_sub(1) as f32 * number(node, "gap").unwrap_or(0.0)
+}
+
+/// Lists scroll by default; an explicit false expands them into their parent.
+fn list_scrolls(node: &Node) -> bool {
+    node.ports
+        .get("scroll")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
 }
 
 /// Where a node's ports are read from: the document, or one list row's
@@ -387,6 +397,7 @@ fn embedded(dialog: bool) -> Arc<Theme> {
 pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
+    authored: Arc<Content>,
     look: Option<Arc<Look>>,
     fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
@@ -411,7 +422,7 @@ pub struct SceneUi {
 
 impl SceneUi {
     pub fn new(content: Arc<Content>) -> SceneUi {
-        SceneUi {
+        let mut ui = SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
             images: crate::images::prepare(
@@ -419,6 +430,7 @@ impl SceneUi {
                 &content.lists,
                 toolkit::icons::DEFAULT_STROKE,
             ),
+            authored: content.clone(),
             content,
             look: None,
             fallback_theme: None,
@@ -429,7 +441,9 @@ impl SceneUi {
             scroll: BTreeMap::new(),
             installed: None,
             focused: None,
-        }
+        };
+        ui.resolve_lengths();
+        ui
     }
 
     #[cfg(test)]
@@ -442,6 +456,7 @@ impl SceneUi {
     pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
         let mut ui = Self::new(content);
         ui.fallback_theme = Some(theme);
+        ui.resolve_lengths();
         ui
     }
 
@@ -471,6 +486,8 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
+        self.look = Some(look.clone());
+        self.resolve_lengths();
         // Theme precedence can change while stroke and scene content stay fixed.
         {
             self.images = crate::images::prepare(
@@ -488,8 +505,39 @@ impl SceneUi {
                 .collect();
             self.textures.retain(|(id, _, _), _| live.contains(id));
         }
-        self.look = Some(look);
         self.installed = None;
+    }
+
+    fn resolve_lengths(&mut self) {
+        let style = self
+            .look
+            .as_ref()
+            .map_or_else(|| self.theme().style(), |look| look.length_style);
+        let lengths = viu::lengths::Lengths::new(&style);
+        let mut content = (*self.authored).clone();
+        let result = lengths.scene(&mut content.tree).and_then(|()| {
+            for list in content.lists.values_mut() {
+                for nodes in list.instances.values_mut() {
+                    for (id, node) in nodes {
+                        lengths.node(id, node)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                if self.content.as_ref() != &content {
+                    self.content = Arc::new(content);
+                }
+                self.images = crate::images::prepare(
+                    &self.content.tree,
+                    &self.content.lists,
+                    toolkit::icons::stroke_width(&self.theme()),
+                );
+            }
+            Err(error) => tracing::error!(?error, "scene length validation failed"),
+        }
     }
 
     /// The text metrics layout and paint use: the design's ui and mono roles
@@ -534,6 +582,7 @@ impl SceneUi {
     }
 
     /// How far list `list` is scrolled.
+    #[cfg(test)]
     pub(crate) fn scrolled(&self, list: &str) -> f32 {
         self.scroll.get(list).copied().unwrap_or(0.0)
     }
@@ -640,7 +689,8 @@ impl SceneUi {
                 if self.content.dialog != content.dialog {
                     self.installed = None;
                 }
-                self.content = content;
+                self.authored = content;
+                self.resolve_lengths();
             }
             SceneMessage::Appearance(look) => self.apply_appearance(look),
             SceneMessage::Input(_, key, value) => {

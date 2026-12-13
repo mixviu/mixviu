@@ -1,0 +1,62 @@
+-- version: 0.1.0
+-- The shipped scene catalogue, derived from the directory it lives in. One
+-- source for install.mix and sync.mix, so the two can no longer drift from
+-- each other or from what the scenes require.
+--
+-- The rule is the bundle's (tools/apps_bundle.mix runtime_file): every *.mix
+-- directly in lib/ and in each scene directory (a subdirectory with a
+-- scene.mix), minus tests (*-test.mix, *_test.mix and tests/ directories).
+-- A new lib helper or scene-side module ships without editing a list.
+-- share/scenes/catalogue-test.mix installs the result and checks that every
+-- require in it resolves.
+
+fn is_test($name)
+  return ends_with($name, "-test.mix") or ends_with($name, "_test.mix")
+end
+
+-- The shipped *.mix files directly in $dir, sorted by name.
+fn shipped_files($dir)
+  $out = []
+  for $path in glob($dir .. "/*.mix")
+    $name = basename($path)
+    if not is_test($name) and not is_dir($path) then push($out, $name) end
+  end
+  return sort($out)
+end
+
+-- Scene directories under $source: every subdirectory except lib/ that holds
+-- a scene.mix, sorted by name.
+fn scene_dirs($source)
+  $out = []
+  for $path in glob($source .. "/*/scene.mix")
+    $dir = basename(dirname($path))
+    if $dir != "lib" then push($out, $dir) end
+  end
+  return sort($out)
+end
+
+-- [[dir, [file, ...]], ...]: lib/ first, then each scene directory.
+fn catalogue_groups($source)
+  $out = [["lib", shipped_files($source .. "/lib")]]
+  for $dir in scene_dirs($source)
+    push($out, [$dir, shipped_files($source .. "/" .. $dir)])
+  end
+  return $out
+end
+
+-- The files under $dest that differ from (or are missing against) $source, as
+-- [[dir, file], ...]. A catalogue written before a lib file existed gets that
+-- file here, so sync.mix also repairs an older install.
+fn sync_plan($source, $dest)
+  $changed = []
+  for $g in catalogue_groups($source)
+    for $f in $g[1]
+      $src = $source .. "/" .. $g[0] .. "/" .. $f
+      $dst = $dest .. "/" .. $g[0] .. "/" .. $f
+      if not exists($dst) or read_file($dst) != read_file($src) then
+        push($changed, [$g[0], $f])
+      end
+    end
+  end
+  return $changed
+end
