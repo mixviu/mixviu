@@ -136,6 +136,7 @@ pub fn new_dispatch(
         _,
     >(display_handle, Some(&primary_selection), |_| true);
     Dispatch {
+        hover: Default::default(),
         primary_selection,
         wlr_data_control,
         ext_data_control,

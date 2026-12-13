@@ -19,12 +19,43 @@ use smithay::utils::{Logical, Rectangle, Size};
 use crate::theme::ChromeTheme;
 
 thread_local! {
+    static FOCUS_POLICY: Cell<FocusPolicy> = Cell::new(FocusPolicy { follows: true, delay_ms: 250, titlebar: true });
+    static TITLE_BANDS: RefCell<BTreeMap<String, BTreeMap<String, f64>>> = const { RefCell::new(BTreeMap::new()) };
     static THEME: RefCell<Option<Rc<ChromeTheme>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static MENU_SERVICES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static MENU_EMIT: RefCell<Option<MenuEmit>> = const { RefCell::new(None) };
     static ACTIONS: RefCell<BTreeMap<String, icons::Bar>> = const { RefCell::new(BTreeMap::new()) };
     static ACTION_EMIT: RefCell<Option<ActionEmit>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusPolicy {
+    pub follows: bool,
+    pub delay_ms: u32,
+    pub titlebar: bool,
+}
+pub fn focus_policy() -> FocusPolicy { FOCUS_POLICY.get() }
+pub fn install_focus_policy(policy: FocusPolicy) { FOCUS_POLICY.set(policy); }
+
+/// Bind only to the declaring service's app-id namespace. Forms cannot name a window.
+pub fn chrome_service(window: &Window) -> Option<String> {
+    let app = app_id(window)?;
+    let service = app.strip_prefix("dev.mix.")?.split('.').next()?;
+    MENU_SERVICES.with_borrow(|live| live.contains(service).then(|| service.to_owned()))
+}
+
+pub fn update_title_bands(service: &str, bands: BTreeMap<String, f64>) {
+    if !MENU_SERVICES.with_borrow(|live| live.contains(service)) { return; }
+    let bands = bands.into_iter().filter(|(_, h)| h.is_finite() && *h >= 0.0).collect();
+    TITLE_BANDS.with_borrow_mut(|all| { all.insert(service.to_owned(), bands); });
+}
+
+pub fn title_band(window: &Window) -> Option<f64> {
+    let service = chrome_service(window)?;
+    let app = app_id(window)?;
+    let viewport = menu_viewport(&app).unwrap_or("");
+    TITLE_BANDS.with_borrow(|all| all.get(&service)?.get(viewport).copied())
 }
 
 type MenuEmit = Rc<dyn Fn(&str, Option<&str>, design::MenuSide, f32) -> bool>;
@@ -121,6 +152,7 @@ pub fn menu_services(services: BTreeSet<String>) -> bool {
                 || theme.band.place == design::ActionsPlace::Titlebar
         });
     MENU_SERVICES.with_borrow(|live| {
+        TITLE_BANDS.with_borrow_mut(|bands| bands.retain(|service, _| live.contains(service)));
         ACTIONS.with_borrow_mut(|bars| bars.retain(|service, _| live.contains(service)))
     });
     if repaint {
