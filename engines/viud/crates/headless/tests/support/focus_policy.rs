@@ -953,3 +953,68 @@ fn placement_focus_10_anywhere_content_click_raises() {
     f.assert_focus("b");
     assert_ne!(f.order(), order);
 }
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
+    if as_session_user("placement_focus_11_map_keeps_input_and_draw_stacks_in_sync") {
+        return;
+    }
+    let mut f = Fixture::new("focus-map-stack", true, 30, "titlebar");
+    let a = f.row("a")["id"].clone();
+    let b = f.row("b")["id"].clone();
+    let map = |f: &mut Fixture, name| {
+        let mut client = Pattern::sized(
+            UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+            &format!("dev.mix.focus{name}"),
+            (300, 220),
+            false,
+        );
+        client.pump();
+        f.pump_for(50);
+        client
+    };
+    let assert_stacks = |f: &Fixture, expected: &[Value]| {
+        let truth = f.bus.call(COMP, "viud.truth", json!({}));
+        let draw = f.bus.call(COMP, "comp.props.get", json!({"path":"stack"}));
+        let draw: Vec<_> = draw
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|id| expected.contains(id))
+            .cloned()
+            .collect();
+        let seats = f
+            .bus
+            .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+        assert_eq!(
+            (
+                &truth["engine"]["space_order"],
+                draw.as_slice(),
+                &seats["human"]["pointer_focus"]["id"],
+            ),
+            (&json!(expected), expected, &expected[0]),
+            "Space order, draw order, and Human pointer hit"
+        );
+    };
+
+    // The next ordinary window maps under the stationary Human pointer.
+    f.motion("human", "b", 140, 200);
+    f.pump_for(100);
+    f.focus("a", true);
+    let _c = map(&mut f, "c");
+    let c = f.row("c")["id"].clone();
+    f.assert_focus("a");
+    assert_stacks(&f, &[c.clone(), a.clone(), b.clone()]);
+
+    f.a.allow_resize();
+    f.a.fullscreen(true);
+    f.a.commit_configured_size();
+    f.pump_for(50);
+    assert_stacks(&f, &[a.clone(), c.clone(), b.clone()]);
+    let _d = map(&mut f, "d");
+    let d = f.row("d")["id"].clone();
+    f.motion("human", "d", 50, 80);
+    f.assert_focus("a");
+    assert_stacks(&f, &[a, d, c, b]);
+}
