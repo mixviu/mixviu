@@ -152,10 +152,6 @@ fn ink_walk(scale: &Scale, mode: Mode, contrast: Contrast, fills: &[LinearRgba])
         .map(|i| Role::at(&scale.accent, i))
         .chain((contrast == Contrast::High).then(|| terminal(mode)))
         .find(|ink| fills.iter().all(|fill| ratio(ink.colour, *fill) >= floor))
-        .or_else(|| {
-            let colour = ensure_contrast(scale.accent[5], fills, floor);
-            fills.iter().all(|fill| ratio(colour, *fill) >= floor).then(|| fixed(colour))
-        })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -350,7 +346,12 @@ fn walk(
 /// Adapted from craft-libs; see provenance/craft-contrast.md.
 fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -> LinearRgba {
     use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
-    let score = |colour| backgrounds.iter().map(|bg| ratio(colour, *bg)).fold(f64::INFINITY, f64::min);
+    let score = |colour| {
+        backgrounds
+            .iter()
+            .map(|bg| ratio(colour, *bg))
+            .fold(f64::INFINITY, f64::min)
+    };
     if score(source) >= floor {
         return source;
     }
