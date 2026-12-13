@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC only: native subscription startup/reconnect regression and Chat checks.
+fn checked($argv,$opts={})
+  $out=run_argv($argv,merge({timeout:1200,stderr:"stdout",max_output:16000000},$opts))
+  print($out.stdout)
+  if not $out.ok then exit($out.exit_code ?? 124) end
+end
+if contains(args(),"--prepare") then
+  $paths=["libraries/viu/src/native_bus.rs","libraries/viu/tests/startup_bus.rs"]
+  try
+    checked(["cargo","fmt","-p","lib-viu"])
+    print("CHAT_FMT_BEGIN")
+    print(run_argv_must(concat(["git","diff","--"],$paths)))
+    print("CHAT_FMT_END")
+  finally
+    print(run_argv_must(concat(["git","checkout","-q","--"],$paths)))
+  end
+else
+  checked(["cargo","fmt","-p","lib-viu","--","--check"])
+end
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","startup_bus","--","--nocapture"])
+if contains(args(),"--prepare") then exit(0) end
+for $package in ["mix","mixd","noded"]
+  checked(["cargo","build","--locked","-p",$package])
+end
+$mix=realpath("target/debug/mix")
+$env={MIX_TEST_MIX_EXE:$mix,MIX_TEST_NODED_EXE:realpath("target/debug/noded")}
+checked([$mix,"apps/chat/rooms-test.mix"],{timeout:5,env:$env})
+checked([$mix,"apps/chat/tests/chat_test.mix"],{timeout:5,env:$env})
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"],{env:$env})
+checked([$mix,"tools/ci/test_pool.mix","--jobs","8","--","--locked","-p","lib-viu","--features","test-support","--test","app_mix"],{env:merge($env,{CHAT_TEST_POOL:"1"})})
+checked(["cargo","test","--locked","-p","scene","--all-targets"])
+checked(["cargo","test","--locked","-p","viu","--all-targets"])
+checked(["cargo","clippy","--locked","-p","scene","-p","lib-viu","-p","viu","--features","lib-viu/test-support","--all-targets"])
