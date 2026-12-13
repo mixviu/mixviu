@@ -14,7 +14,11 @@ if $config!="" then
 end
 -- The default root is ours to create; a configured root must already exist.
 $default_roots=$core.defaults().roots
-if deep_eq($cfg.roots,$default_roots) and not is_dir($default_roots[0]) then mkdir($default_roots[0]) end
+if deep_eq($cfg.roots,$default_roots) then
+  for $root in $default_roots
+    if not is_dir($root) then mkdir($root) end
+  end
+end
 $state=$core.fresh($cfg)
 -- One citizen for this user on this host, including accidental alternate
 -- Bus names. A non-blocking process-held lock survives hot reloads.
