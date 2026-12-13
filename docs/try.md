@@ -1,0 +1,70 @@
+# Try MixViu on the Linux box you have
+
+This path is awaiting a signed release containing `mix-static` and physical
+display tests on Arch and a non-Arch host. It is not yet a verified hardware
+support claim. The commands below are the release procedure users will follow.
+
+Use a recent x86_64 Linux desktop booted with systemd, a Wayland login, GPU
+with a DRM card and render node, keyboard, and a free VT between 2 and 6.
+Allow 12 GiB under `/var/lib`. No Proxmox or preinstalled MixViu image is needed.
+The host keeps its desktop; Arch and MixViu live in one removable machine.
+
+1. Download the static Mix bootstrap and trust files from the same release.
+   Follow [the release-key verification](install.md) first: pin
+   `allowed_signers` and `revoked_signers`, check the public key fingerprint
+   independently at <https://mixviu.ai/release-key/>, and keep both trust files
+   beside the script. Download `SHA256SUMS` and `SHA256SUMS.sig` too.
+2. Download `try-mixviu.mix`, shown in full on [the HTML page](try/index.html).
+   Verify the signature and the exact checksum entries for both files before
+   making the bootstrap executable. These commands run in your existing shell:
+
+```text
+curl -fL --remote-name-all https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/mix-static-1.0.0-preview.1-x86_64-linux https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/try-mixviu.mix https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS https://github.com/mixviu/mixviu/releases/download/v1.0.0-preview.1/SHA256SUMS.sig
+ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS
+test "$(grep -cE '^[0-9a-f]{64}  mix-static-1\.0\.0-preview\.1-x86_64-linux$' SHA256SUMS)" = 1 && test "$(grep -cE '^[0-9a-f]{64}  try-mixviu\.mix$' SHA256SUMS)" = 1 && grep -E '^[0-9a-f]{64}  (mix-static-1\.0\.0-preview\.1-x86_64-linux|try-mixviu\.mix)$' SHA256SUMS > try.SHA256SUMS && sha256sum -c try.SHA256SUMS
+chmod +x mix-static-1.0.0-preview.1-x86_64-linux
+mv mix-static-1.0.0-preview.1-x86_64-linux mix-static
+sudo ./mix-static try-mixviu.mix
+```
+
+Stop if any verification command fails. The script prints every host path it
+will change and asks for one `yes`. `--dry-run` only checks and prints;
+`--yes` skips confirmation. It reports missing host tools and the distro's
+install command, then stops. It never installs host packages. os-release does
+not consistently contain release dates; an unknown age produces a warning.
+
+It verifies the official Arch bootstrap with GnuPG/WKD and the pinned primary
+fingerprint `3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C`, then initialises Arch's
+keyring and updates only the new machine. See [Arch's verification
+instructions](https://archlinux.org/download/). It verifies the MixViu release
+with the pinned OpenSSH trust files and reuses the desktop installer in Arch.
+Allow time for downloads and package installation. Failed runs keep their
+progress for a retry or removal.
+
+The script prints the selected VT and your return VT. Use **Ctrl+Alt+F2**
+(or the printed function key) for MixViu and the printed return key for your
+host desktop. It switches once on start; the host Wayland session keeps its VT.
+From the host terminal:
+
+```text
+sudo ./mix-static try-mixviu.mix status
+sudo ./mix-static try-mixviu.mix stop
+sudo ./mix-static try-mixviu.mix start
+sudo ./mix-static try-mixviu.mix remove
+```
+
+Removal stops the machine and removes its root, state, nspawn configuration
+and unit drop-in. It keeps your downloaded bootstrap, script and trust files.
+Nothing is enabled at host boot. Use `journalctl -u
+systemd-nspawn@mixviu-try.service` and `journalctl -M mixviu-try` for diagnostics.
+
+The machine shares the host network namespace, with no veth, bridge, DHCP or
+firewall changes. Its Bus uses a Unix socket and no network service is enabled.
+It binds DRM, input, the selected VT, udev metadata and optional sound devices.
+Seatd handles the seat; PipeWire and WirePlumber run in the machine. Device
+sharing requires privileges: this is for trusted software, not hostile apps.
+
+ARM, X11-only hosts, missing VTs, nested/headless desktops and proprietary GPU
+driver compatibility are not covered. Audio, hotplug, suspend and switching
+back still require the physical test matrix. Recent distro versions are the
+target, not a guarantee from the host distro's name alone.

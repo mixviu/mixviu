@@ -65,6 +65,10 @@ try
   for $name in ["allowed_signers", "revoked_signers"] place($out, "etc/release/" .. $name, $name) end
   place($out, $bin .. "/mix", "mix-" .. $v .. "-x86_64-linux")
   chmod($out .. "/mix-" .. $v .. "-x86_64-linux", 0o755)
+  -- Standalone host bootstrap; never put musl binaries in the Arch profiles.
+  place($out, $bin .. "/mix-static", "mix-static-" .. $v .. "-x86_64-linux")
+  chmod($out .. "/mix-static-" .. $v .. "-x86_64-linux", 0o755)
+  place($out, "share/quickstart/try-mixviu.mix", "try-mixviu.mix")
   $rows = []
   for $profile in ["server", "desktop"]
     $root = $work .. "/" .. $profile

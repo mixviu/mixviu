@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure script policy only; never boots a machine or changes a real host.
+$mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+$tmp = trim(run_argv_must(["mktemp","-d"]))
+try
+  $r = run_argv([$mix,"share/quickstart/try-mixviu.mix","--self-test",$tmp],{timeout:10})
+  if not $r.ok or not contains($r.stdout,"pure tests PASS") then raise("TEST",$r.stdout .. $r.stderr) end
+  print($r.stdout)
+catch $message, $error
+  remove_dir($tmp); raise($error.code,$message)
+end
+remove_dir($tmp)

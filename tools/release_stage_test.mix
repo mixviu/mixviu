@@ -27,6 +27,7 @@ try
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
+  write_file($tmp .. "/bin/mix-static", "static bootstrap fixture")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
   chmod($tmp .. "/bin/mixd",0o755)

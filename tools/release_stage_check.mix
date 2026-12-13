@@ -5,6 +5,7 @@ $release = load_data("tools/release-set.conf.mix")
 for $b in $release.binaries
   print(run_argv_must(["cargo","build","--release","--locked","-p",$b.package,"--bin",$b.name], {timeout:7200, stdout:"inherit", stderr:"inherit", env:{CARGO_BUILD_JOBS:"2"}}))
 end
+print(run_argv_must(["mix","tools/release_static.mix"], {timeout:7200, stdout:"inherit", stderr:"inherit"}))
 $deps = require("release_deps.mix")
 $derived = $deps.check("target/release", load_data("etc/release/deps.conf.mix"))
 print("DERIVED etc/release/deps.conf.mix\n" .. data_encode($derived, true))

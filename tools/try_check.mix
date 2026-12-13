@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Bounded CBC job: build the bootstrap, then test its real script runtime.
+print(run_argv_must(["mix","tools/release_static.mix"],{timeout:7200,stdout:"inherit",stderr:"inherit"}))
+$static = realpath("target/release/mix-static")
+print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:30,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
+print(run_argv_must([$static,"tools/release_stage_test.mix"],{timeout:60,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
