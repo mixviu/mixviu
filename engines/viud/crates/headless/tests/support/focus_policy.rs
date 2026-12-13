@@ -298,8 +298,22 @@ impl Fixture {
         let truth = self.bus.call(COMP, "viud.truth", json!({}));
         assert_eq!(truth["focus"]["window"], target(&self.row(name)), "{truth}");
         assert_eq!(self.row(name)["activated"], true);
-        assert!(if name == "a" { self.a.state.activated } else { self.b.state.activated }, "client did not receive activation");
-        assert!(!if name == "a" { self.b.state.activated } else { self.a.state.activated }, "the other client remained activated");
+        assert!(
+            if name == "a" {
+                self.a.state.activated
+            } else {
+                self.b.state.activated
+            },
+            "client did not receive activation"
+        );
+        assert!(
+            !if name == "a" {
+                self.b.state.activated
+            } else {
+                self.a.state.activated
+            },
+            "the other client remained activated"
+        );
         assert_eq!(
             if name == "a" {
                 &self.a.state.keyboard_focus
@@ -431,8 +445,14 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     c.pump();
     f.pump_for(50);
     f.assert_focus("a");
-    let pointer = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
-    assert_eq!(pointer["human"]["pointer_focus"]["id"], f.row("c")["id"], "new C must map under the standing pointer");
+    let pointer = f
+        .bus
+        .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(
+        pointer["human"]["pointer_focus"]["id"],
+        f.row("c")["id"],
+        "new C must map under the standing pointer"
+    );
     f.place("c", 500, 100);
     c.allow_resize();
     f.pump_for(50);
@@ -443,7 +463,10 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     resize["width"] = json!(350);
     resize["height"] = json!(240);
     f.bus.call(COMP, "comp.window.place", resize);
+    c.pump();
     f.pump_for(100);
+    assert_eq!(f.row("c")["width"], 350);
+    assert_eq!(f.row("c")["height"], 240);
     f.assert_focus("a");
     let mut raise = target(&f.row("c"));
     f.bus.call(COMP, "comp.window.raise", raise.take());
@@ -570,7 +593,10 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
     f.assert_focus("a");
     let constraint = f.a.confine_region(300, 220);
     f.pump_for(30);
-    assert!(f.a.state.confined, "the guard proof requires an active constraint");
+    assert!(
+        f.a.state.confined,
+        "the guard proof requires an active constraint"
+    );
     f.bus.call(
         COMP,
         "comp.input.pointer.move",
@@ -732,20 +758,23 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.focus("a", true);
 
     let _app = TitlebarApp(
-        std::process::Command::new(bus::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")))
-            .arg("--serve")
-            .arg(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/support/focus_titlebar.mix"),
-            )
-            .args(["--name", "focusa"])
-            .env("MIX_NODED_URL", &f.bus.url)
-            .env("MIX_RUN", f.bus.root().join("run"))
-            .env("MIX_ETC", f.bus.root().join("etc"))
-            .env("MIX_VAR", f.bus.root().join("var"))
-            .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-            .spawn()
-            .unwrap(),
+        std::process::Command::new(bus::test_binaries::binary(
+            "mix",
+            env!("CARGO_MANIFEST_DIR"),
+        ))
+        .arg("--serve")
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/support/focus_titlebar.mix"),
+        )
+        .args(["--name", "focusa"])
+        .env("MIX_NODED_URL", &f.bus.url)
+        .env("MIX_RUN", f.bus.root().join("run"))
+        .env("MIX_ETC", f.bus.root().join("etc"))
+        .env("MIX_VAR", f.bus.root().join("var"))
+        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
+        .spawn()
+        .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {

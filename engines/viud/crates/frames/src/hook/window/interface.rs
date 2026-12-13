@@ -486,7 +486,13 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         // continue through activate_window independently of this map policy.
         let pointer_focus = decor::window::focus_policy().follows
             && state.state.seat.seat.get_pointer().is_some()
-            && state.state.seat.seat.get_keyboard().and_then(|k| k.current_focus()).is_some();
+            && state
+                .state
+                .seat
+                .seat
+                .get_keyboard()
+                .and_then(|k| k.current_focus())
+                .is_some();
         if visible && !pointer_focus {
             activate_window(state, window.clone());
         }
