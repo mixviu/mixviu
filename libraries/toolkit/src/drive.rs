@@ -641,7 +641,11 @@ enum Target {
     Id(NodeId),
     Label(String),
     Key(String),
-    Scoped { target: Box<Target>, within: Option<String>, index: Option<usize> },
+    Scoped {
+        target: Box<Target>,
+        within: Option<String>,
+        index: Option<usize>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1711,31 +1715,64 @@ impl Drive {
             return Err("no frame has been drawn yet".into());
         }
         let found: Vec<_> = match target {
-            Target::Scoped { target, within, index } => {
+            Target::Scoped {
+                target,
+                within,
+                index,
+            } => {
                 let scope = if let Some(within) = within {
-                    Some(self.find(&Target::Key(within.clone())).or_else(|_| self.find(&Target::Label(within.clone())))?.0)
-                } else { None };
+                    Some(
+                        self.find(&Target::Key(within.clone()))
+                            .or_else(|_| self.find(&Target::Label(within.clone())))?
+                            .0,
+                    )
+                } else {
+                    None
+                };
                 let mut ordered = Vec::new();
-                let roots: Vec<_> = scope.into_iter().chain(self.tree.iter().filter(|_| scope.is_none()).filter_map(|t| t.tree.as_ref().map(|t| t.root))).collect();
+                let roots: Vec<_> = scope
+                    .into_iter()
+                    .chain(
+                        self.tree
+                            .iter()
+                            .filter(|_| scope.is_none())
+                            .filter_map(|t| t.tree.as_ref().map(|t| t.root)),
+                    )
+                    .collect();
                 let mut stack = roots;
                 while let Some(id) = stack.pop() {
                     if let Some(node) = nodes.get(&id) {
                         let matches = match target.as_ref() {
                             Target::Id(wanted) => *wanted == id,
                             Target::Key(key) => node.author_id() == Some(key.as_str()),
-                            Target::Label(text) => label(node) == Some(text.as_str()) || node.placeholder() == Some(text.as_str()),
+                            Target::Label(text) => {
+                                label(node) == Some(text.as_str())
+                                    || node.placeholder() == Some(text.as_str())
+                            }
                             Target::Scoped { .. } => false,
                         };
-                        if matches { ordered.push((id, *node)); }
+                        if matches {
+                            ordered.push((id, *node));
+                        }
                         stack.extend(node.children().iter().rev().copied());
                     }
                 }
-                if matches!(target.as_ref(), Target::Label(_)) && ordered.iter().any(|(_, n)| actionable(n.role())) {
+                if matches!(target.as_ref(), Target::Label(_))
+                    && ordered.iter().any(|(_, n)| actionable(n.role()))
+                {
                     ordered.retain(|(_, n)| actionable(n.role()));
                 }
-                if let Some(index) = index { ordered.get(*index).copied().into_iter().collect() } else { ordered }
+                if let Some(index) = index {
+                    ordered.get(*index).copied().into_iter().collect()
+                } else {
+                    ordered
+                }
             }
-            Target::Key(key) => nodes.iter().filter(|(_, n)| n.author_id() == Some(key.as_str())).map(|(id, n)| (*id, *n)).collect(),
+            Target::Key(key) => nodes
+                .iter()
+                .filter(|(_, n)| n.author_id() == Some(key.as_str()))
+                .map(|(id, n)| (*id, *n))
+                .collect(),
             Target::Id(id) => nodes.get(id).map(|n| (*id, *n)).into_iter().collect(),
             Target::Label(text) => {
                 let by = |f: fn(&Node) -> Option<&str>| -> Vec<(NodeId, &Node)> {
@@ -2003,15 +2040,39 @@ fn parse_id(id: &Value) -> Result<NodeId, String> {
 fn click(args: &Value) -> Result<Job, String> {
     let target = match (args.get("id"), args.get("label"), args.get("key")) {
         (Some(id), None, None) => Target::Id(parse_id(id)?),
-        (None, None, Some(key)) => Target::Key(key.as_str().ok_or("key must be a string")?.to_owned()),
+        (None, None, Some(key)) => {
+            Target::Key(key.as_str().ok_or("key must be a string")?.to_owned())
+        }
         (None, Some(label), None) => {
             Target::Label(label.as_str().ok_or("label must be a string")?.to_owned())
         }
         _ => return Err("give exactly one of label, id and key".into()),
     };
-    let within = args.get("within").map(|v| v.as_str().map(str::to_owned).ok_or("within must be a string")).transpose()?;
-    let index = args.get("index").map(|v| v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("index must be a non-negative integer")).transpose()?;
-    let target = if within.is_some() || index.is_some() { Target::Scoped { target: Box::new(target), within, index } } else { target };
+    let within = args
+        .get("within")
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or("within must be a string")
+        })
+        .transpose()?;
+    let index = args
+        .get("index")
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or("index must be a non-negative integer")
+        })
+        .transpose()?;
+    let target = if within.is_some() || index.is_some() {
+        Target::Scoped {
+            target: Box::new(target),
+            within,
+            index,
+        }
+    } else {
+        target
+    };
     let double = match args.get("double") {
         None => false,
         Some(double) => double.as_bool().ok_or("double must be a bool")?,

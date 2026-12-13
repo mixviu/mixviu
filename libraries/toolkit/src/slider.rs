@@ -170,7 +170,9 @@ struct WheelLatch {
 
 impl WheelLatch {
     fn feed(&mut self, time: f64, phase: egui::TouchPhase, eligible: bool) -> bool {
-        if phase == egui::TouchPhase::Start || (!self.active && self.last.is_none_or(|last| time - last > 0.3)) {
+        if phase == egui::TouchPhase::Start
+            || (!self.active && self.last.is_none_or(|last| time - last > 0.3))
+        {
             self.owns = eligible;
         }
         match phase {
@@ -316,6 +318,9 @@ impl Widget for Slider<'_> {
         };
         let wheel_id = id.with("wheel-latch");
         let mut latch: WheelLatch = ui.data(|d| d.get_temp(wheel_id)).unwrap_or_default();
+        if !enabled || wheel.is_none() {
+            latch = WheelLatch::default();
+        }
         let mut stepped_wheel = false;
         let (time, events, shift) = ui.input(|i| (i.time, i.events.clone(), i.modifiers.shift));
         let mut effects = Vec::new();
@@ -367,7 +372,10 @@ impl Widget for Slider<'_> {
                     );
                 }
                 Event::MouseWheel { delta, phase, .. } => {
-                    if !latch.feed(time, *phase, hovered && focused && wheel.is_some()) || !focused || delta.y == 0.0 {
+                    if !latch.feed(time, *phase, hovered && focused && wheel.is_some())
+                        || !focused
+                        || delta.y == 0.0
+                    {
                         continue;
                     }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
@@ -431,13 +439,19 @@ impl Widget for Slider<'_> {
         }
         ui.data_mut(|d| d.insert_temp(id, gesture));
         ui.data_mut(|d| d.insert_temp(wheel_id, latch));
-        if stepped_wheel || (latch.owns && focused && latch.last.is_some_and(|last| time - last <= 0.3)) {
+        if stepped_wheel
+            || (latch.owns && focused && latch.last.is_some_and(|last| time - last <= 0.3))
+        {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
                 for event in &mut i.events {
-                    if let Event::MouseWheel { delta, .. } = event { delta.y = 0.0; }
+                    if let Event::MouseWheel { delta, .. } = event {
+                        delta.y = 0.0;
+                    }
                 }
-                i.events.retain(|e| !matches!(e, Event::MouseWheel { delta, .. } if *delta == egui::Vec2::ZERO));
+                i.events.retain(
+                    |e| !matches!(e, Event::MouseWheel { delta, .. } if *delta == egui::Vec2::ZERO),
+                );
                 i.smooth_scroll_delta.y = 0.0;
             });
         }
@@ -667,24 +681,41 @@ mod tests {
         let mut rect = Rect::NOTHING;
         let mut frame = |time: f64, pointer: Pos2, wheel: bool, focus: bool| {
             let mut offset = 0.0;
-            ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
-                time: Some(time),
-                events: [vec![Event::PointerMoved(pointer)], if wheel { vec![Event::MouseWheel {
-                    source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move,
-                    unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -12.0), modifiers: egui::Modifiers::NONE,
-                }] } else { vec![] }].concat(),
-                ..Default::default()
-            }, |ui| {
-                let shown = egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.label("Preferences");
-                    let response = ui.add(Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
-                    rect = response.rect;
-                    if focus { response.request_focus(); }
-                    ui.add_space(800.0);
-                });
-                offset = shown.state.clamped_offset().y;
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    time: Some(time),
+                    events: [
+                        vec![Event::PointerMoved(pointer)],
+                        if wheel {
+                            vec![Event::MouseWheel {
+                                source: egui::MouseWheelSource::Unknown,
+                                phase: egui::TouchPhase::Move,
+                                unit: egui::MouseWheelUnit::Point,
+                                delta: vec2(0.0, -12.0),
+                                modifiers: egui::Modifiers::NONE,
+                            }]
+                        } else {
+                            vec![]
+                        },
+                    ]
+                    .concat(),
+                    ..Default::default()
+                },
+                |ui| {
+                    let shown = egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.label("Preferences");
+                        let response = ui.add(Slider::new(&mut value, 0.0..=100.0).wheel(1.0));
+                        rect = response.rect;
+                        if focus {
+                            response.request_focus();
+                        }
+                        ui.add_space(800.0);
+                    });
+                    offset = shown.state.clamped_offset().y;
+                },
+            )
+            .drop_without_applying_deltas();
             (value, rect, offset)
         };
         let (_, slider, _) = frame(0.0, Pos2::ZERO, false, false);
@@ -697,13 +728,22 @@ mod tests {
         let (value, _, offset_before) = frame(1.02, slider.center(), true, true);
         assert_eq!(value, 49.0, "a focused slider takes a fresh gesture");
         let (value, _, offset_after) = frame(1.03, pos2(200.0, 150.0), true, true);
-        assert_eq!(value, 48.0, "the wheel stays with the slider outside its bounds");
+        assert_eq!(
+            value, 48.0,
+            "the wheel stays with the slider outside its bounds"
+        );
         assert_eq!(offset_before, offset_after);
         let mut latch = WheelLatch::default();
         assert!(!latch.feed(1.0, egui::TouchPhase::Move, false));
-        assert!(!latch.feed(1.1, egui::TouchPhase::Move, true), "focus acquired mid-scroll cannot steal it");
+        assert!(
+            !latch.feed(1.1, egui::TouchPhase::Move, true),
+            "focus acquired mid-scroll cannot steal it"
+        );
         assert!(latch.feed(1.5, egui::TouchPhase::Start, true));
-        assert!(latch.feed(2.6, egui::TouchPhase::Move, false), "device phases survive a pause");
+        assert!(
+            latch.feed(2.6, egui::TouchPhase::Move, false),
+            "device phases survive a pause"
+        );
         assert!(latch.feed(2.7, egui::TouchPhase::End, false));
         assert!(!latch.feed(3.1, egui::TouchPhase::Move, false));
     }

@@ -21,7 +21,8 @@ pub fn double_click_millis() -> u32 {
     (crate::window::installed().map_or_else(
         || theme::theme::Theme::embedded().style().double_click_time,
         |theme| theme.action_style.double_click_time,
-    ) * 1000.0).round() as u32
+    ) * 1000.0)
+        .round() as u32
 }
 /// The titlebar double-click slop (logical px).
 pub const DOUBLE_CLICK_SLOP: f32 = design::DOUBLE_CLICK_DISTANCE;
