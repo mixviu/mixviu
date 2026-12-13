@@ -71,8 +71,8 @@ impl Fixture {
         let process = process::spawn_native_size(label, &bus.url, bus.root(), "1280x720");
         bus.ready(COMP);
         let stream = || UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
-        let a = Pattern::sized(stream(), "dev.mix.focus-a", (300, 220), false);
-        let b = Pattern::sized(stream(), "dev.mix.focus-b", (300, 220), false);
+        let a = Pattern::sized(stream(), "dev.mix.focus_a", (300, 220), false);
+        let b = Pattern::sized(stream(), "dev.mix.focus_b", (300, 220), false);
         let mut f = Self {
             process,
             a,
@@ -129,7 +129,7 @@ impl Fixture {
             .as_array()
             .unwrap()
             .iter()
-            .find(|r| r["app_id"] == format!("dev.mix.focus-{name}"))
+            .find(|r| r["app_id"] == format!("dev.mix.focus_{name}"))
             .unwrap()
             .clone()
     }
@@ -290,7 +290,7 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     assert_eq!(pointer["human"]["pointer_focus"]["id"], f.row("b")["id"]);
     let mut c = Pattern::sized(
         UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
-        "dev.mix.focus-c",
+        "dev.mix.focus_c",
         (300, 220),
         false,
     );
@@ -327,7 +327,7 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_05_background_never_clears_keyboard() {
-    let mut f = Fixture::new("focus-background", true, 30, "titlebar");
+    let mut f = Fixture::new("focus_background", true, 30, "titlebar");
     f.bus.call(
         COMP,
         "comp.input.pointer.move",
@@ -483,7 +483,7 @@ fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_08_agent_motion_changes_neither_keyboard() {
-    let mut f = Fixture::new("focus-agent", true, 30, "titlebar");
+    let mut f = Fixture::new("focus_agent", true, 30, "titlebar");
     f.pump_for(550); // Human delivery yield expires independently of hover policy.
     let before = f
         .bus
@@ -540,7 +540,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/support/focus_titlebar.mix"),
         )
-        .args(["--name", "focus-a"])
+        .args(["--name", "focus_a"])
         .env("MIX_NODED_URL", &f.bus.url)
         .env("MIX_RUN", f.bus.root().join("run"))
         .env("MIX_ETC", f.bus.root().join("etc"))
@@ -550,7 +550,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
         .unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let reply = f.bus.request("focus-a", "fixture.state", json!({}));
+        let reply = f.bus.request("focus_a", "fixture.state", json!({}));
         if reply["rc"] == 0 && reply["body"]["reads"].as_u64().unwrap_or(0) > 0 {
             break;
         }
@@ -578,11 +578,11 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.click("agent");
     assert_eq!(f.order(), order);
 
-    // The declaring registration is focus-a; claiming focus-b cannot attach its band.
+    // The declaring registration is focus_a; claiming focus_b cannot attach its band.
     f.bus.call(
-        "focus-a",
+        "focus_a",
         "fixture.band",
-        json!({"service":"focus-b","bands":{"":200}}),
+        json!({"service":"focus_b","bands":{"":200}}),
     );
     f.pump_for(150);
     f.focus("a", true);
@@ -595,7 +595,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_10_anywhere_content_click_raises() {
-    let mut f = Fixture::new("focus-anywhere", false, 30, "anywhere");
+    let mut f = Fixture::new("focus_anywhere", false, 30, "anywhere");
     let order = f.order();
     f.motion("human", "b", 50, 80);
     f.click("human");

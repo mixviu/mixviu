@@ -26,7 +26,25 @@ if contains(args(),"--all") then
   checked(concat(["cargo","test","--locked","--all-targets"],$packages))
 end
 $test=["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture"]
-checked(concat($test,["focus_policy::placement_focus_","--","--ignored","--test-threads=1"]))
+$build=run_argv_must(concat($test,["--no-run","--message-format","json"]),{timeout:3600,stderr:"inherit"})
+$exe=nil
+for $line in lines($build)
+  if starts_with($line,"{") then
+    $artifact=json_parse($line)
+    if $artifact.reason=="compiler-artifact" and $artifact.target.name=="capture" and $artifact.executable!=nil then $exe=realpath($artifact.executable) end
+  end
+end
+if $exe==nil then raise("CAPTURE_BUILD","missing capture executable") end
+-- CBC is root. The compositor, its private broker and its Human-seat caller
+-- must instead share a real unprivileged uid, exactly as a desktop session does.
+$runner=[]
+if trim(run_argv_must(["id","-u"]))=="0" then
+  $groups=[]
+  for $node in glob("/dev/dri/renderD*") push($groups,trim(run_argv_must(["stat","-c","%g",$node]))) end
+  $group_arg=if length($groups)>0 then "--groups="..join(unique($groups),",") else "--clear-groups" end
+  $runner=["setpriv","--reuid=65534","--regid=65534",$group_arg]
+end
+checked(concat($runner,[$exe,"focus_policy::placement_focus_","--ignored","--test-threads=1"]))
 if contains(args(),"--negative-control") then
   $path="engines/viud/crates/seat/src/pointer/input.rs"
   $original=read_file($path)
@@ -35,7 +53,7 @@ if contains(args(),"--negative-control") then
   try
     write_file($path,$mutated)
     checked(["cargo","build","--locked","-p","viud","--features","test-support"])
-    $r=run_argv(concat($test,["focus_policy::placement_focus_04_stationary_pointer_cannot_steal_keyboard","--","--ignored","--exact","--nocapture","--test-threads=1"]),{timeout:180,env:$test_env,stderr:"stdout",max_output:16000000})
+    $r=run_argv(concat($runner,[$exe,"focus_policy::placement_focus_04_stationary_pointer_cannot_steal_keyboard","--ignored","--exact","--nocapture","--test-threads=1"]),{timeout:180,env:$test_env,stderr:"stdout",max_output:16000000})
     print($r.stdout)
     if $r.exit_code != 101 or not contains($r.stdout,"placement_focus_04_stationary_pointer_cannot_steal_keyboard") or not contains($r.stdout,"assertion `left == right` failed") then
       raise("CONTROL","insecure stationary retarget must fail the security assertion")
