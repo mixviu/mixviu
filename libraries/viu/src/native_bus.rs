@@ -473,13 +473,15 @@ impl Endpoint {
     /// it creates no broker, socket, dispatcher or secondary service identity.
     pub fn backend(&self) -> crate::runtime::BackendFactory {
         let client = self.client.clone();
-        Box::new(move || Rc::new(Bridge { client }))
+        let enabled = self.thread.is_some();
+        Box::new(move || Rc::new(Bridge { client, enabled }))
     }
     pub fn backend_maker(&self) -> crate::runtime::BackendMaker {
         let shared = self.client.clone();
+        let enabled = self.thread.is_some();
         Arc::new(move || {
             let client = shared.clone();
-            Box::new(move || Rc::new(Bridge { client }))
+            Box::new(move || Rc::new(Bridge { client, enabled }))
         })
     }
     pub fn client(&self) -> Option<Arc<SupervisedClient>> {
@@ -605,6 +607,7 @@ impl SendOnly {
 }
 pub struct Bridge {
     client: SharedClient,
+    enabled: bool,
 }
 impl Bridge {
     fn native(&self) -> MixResult<Arc<SupervisedClient>> {
@@ -618,6 +621,11 @@ impl Bridge {
     /// than permanently poisoning the evaluator on a transient transport edge.
     /// Ordinary RPCs retain their existing fail-fast semantics.
     async fn subscription(&self, topic: &str, subscribe: bool) -> MixResult<()> {
+        // An explicitly offline host has no registration to await. Apps such
+        // as OSD rely on this immediate refusal to arm their own retry timer.
+        if !self.enabled {
+            return Err(failure("native Bus not connected"));
+        }
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut ready = self.client.subscribe();
             let native = loop {
@@ -953,6 +961,30 @@ pub fn activate_existing_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicitly_offline_subscriptions_fail_without_waiting_for_registration() {
+        let endpoint = Endpoint::offline();
+        let bridge = endpoint.backend()();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for subscribe in [true, false] {
+                let result = tokio::time::timeout(Duration::from_millis(100), async {
+                    if subscribe {
+                        bridge.subscribe_topic("offline.topic").await
+                    } else {
+                        bridge.unsubscribe_topic("offline.topic").await
+                    }
+                })
+                .await
+                .expect("offline host has no registration to wait for");
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains("native Bus not connected"));
+            }
+        });
+    }
     #[test]
     fn passive_stats_native_loop_plain_namespaced_and_multi_instance() {
         use ::bus::native_client::{NodedClient, UnixConnectOutcome};
