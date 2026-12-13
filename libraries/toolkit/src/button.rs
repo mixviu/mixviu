@@ -51,6 +51,7 @@ pub struct IconButton {
     selected: bool,
     kind: IconKind,
     tooltip: Option<String>,
+    titlebar: bool,
 }
 
 impl IconButton {
@@ -61,6 +62,7 @@ impl IconButton {
             selected: false,
             kind: IconKind::Bar,
             tooltip: None,
+            titlebar: false,
         }
     }
 
@@ -73,6 +75,12 @@ impl IconButton {
     /// Toggled on.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Title-band actions share the menu titles' ink, retaining their fills.
+    pub fn titlebar(mut self) -> Self {
+        self.titlebar = true;
         self
     }
 
@@ -97,6 +105,7 @@ impl Widget for IconButton {
             selected,
             kind,
             tooltip,
+            titlebar,
         } = self;
         let size = size.unwrap_or(Chrome::of(ui.ctx()).style.icon_button as f32);
         let (rect, response) = ui.allocate_exact_size(
@@ -122,6 +131,7 @@ impl Widget for IconButton {
                 IconKind::Rail if hot => (Some(p.hover), None, p.text),
                 IconKind::Rail => (None, None, p.text_faint),
             };
+            let tint = if titlebar { p.text_dim } else { tint };
             let radius = chrome.metrics.radius_sm;
             let painter = ui.painter();
             if let Some(fill) = fill {
