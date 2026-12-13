@@ -816,7 +816,7 @@ for each $id, $node in fence($panel_source)
     $tipped = $tipped + 1
   end
 end
-check($tipped == 10, "launcher, pager, tasks, tray, notes, volume, network, apps, settings and clock have tips (" .. to_string($tipped) .. ")")
+check($tipped == 9, "launcher, pager, tasks, tray, notes, volume, network, settings and clock have tips (" .. to_string($tipped) .. ")")
 
 -- ── the network popup: read-only links, addresses, route and DNS ─────────
 $net_lib = require($root .. "/share/scenes/lib/network.mix")
@@ -1099,8 +1099,8 @@ $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
 check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
 check(fence($panel_source).st_settings.on_click == "settings", "Settings button dispatches settings")
-check(fence($panel_source).status.children[4] == "st_settings" and fence($panel_source).status.children[3] == "st_apps", "Apps then Settings close the status applets")
-check(fence($panel_source).st_apps.on_click == "apps_panel", "Apps button dispatches apps_panel")
+check(fence($panel_source).status.children[3] == "st_settings" and len(fence($panel_source).status.children)==4, "Settings closes the status applets")
+check(not has_key(fence($panel_source), "st_apps"), "grid button removed")
 check($models.panel({open:{settings:true}}, {}, 0).settings.background == "panel.selected" and $models.panel({}, {}, 0).settings.background == nil, "Settings tints only while open")
 check($models.panel({}, {}, 0).settings.icon == "icon:settings" and $models.panel({}, {}, 0).settings.tip.title == "Settings", "Settings has an embedded icon and tooltip")
 check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Settings handler uses the loader")

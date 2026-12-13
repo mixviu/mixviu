@@ -181,9 +181,18 @@ end
 
 fn application_entries($apps, $releases, $prefix, $running = [])
   $entries = []
+  -- Prefer the current canonical identity, regardless of registry order.
+  $current = {}
+  for $a in $apps
+    $id = canonical_app_id($a.id)
+    if not has_key($current, $id) or $a.id == $id then $current[$id] = $a end
+  end
+  $apps = values($current)
   $craft_ids = []
+  $seen = {}
   for $row in $releases
-    if $row.category != "creative" then continue end
+    if $row.category != "creative" or has_key($seen, $row.app) then continue end
+    $seen[$row.app] = true
     $e = craft_entry($apps, $row.app)
     if $e != nil then push($craft_ids, $e.id) end
     $installed = $e != nil and $row.installed != nil
@@ -192,7 +201,7 @@ fn application_entries($apps, $releases, $prefix, $running = [])
       last_used: $installed ? $e.last_used : nil,
       sub: "Craft app · " .. ($installed ? $row.installed : ($row.latest != nil ? "latest " .. $row.latest : $row.repo)),
       icon: $e != nil ? ($e.icon ?? "") : "icon:package",
-      badge: $installed and contains($running, $e.id) ? "Running" : ($update != nil ? "Update" : ""),
+      badge: $installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : "")),
       installed: $installed, launch_id: $installed ? $e.id : nil, app: $row.app, update: $update, libs: $row.missing_libs ?? []})
   end
   for $a in $apps
@@ -202,14 +211,14 @@ fn application_entries($apps, $releases, $prefix, $running = [])
     if $sub == "" then $sub = $a.comment ?? "" end
     $kind = $native ? "mixviu" : "other"
     push($entries, {key: $kind .. ":" .. $a.id, kind: $kind, title: $a.name ?? $a.id, name: $a.name ?? $a.id, last_used: $a.last_used, sub: $sub,
-      icon: $a.icon ?? "", badge: contains($running, $a.id) ? "Running" : "", installed: true,
+      icon: $a.icon ?? "", badge: contains($running, $a.id) ? "running" : "", installed: true,
       launch_id: $a.id, app: nil, update: nil, libs: []})
   end
   return by_recent($entries)
 end
 
-fn application_matches($entry, $tab, $view, $query)
+fn application_matches($entry, $tab, $query)
   $q = lower($query)
-  return ($entry.kind == $tab and ($tab != "craft" or $entry.installed == ($view == "installed")) and
+  return ($entry.kind == $tab and
     ($q == "" or contains(lower($entry.title), $q) or contains(lower($entry.sub), $q)))
 end

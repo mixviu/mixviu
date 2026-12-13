@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Exact occurrence/value exemptions only; never a whole file.
 {allow:[
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"size\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":11},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_col\"],\"gap\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":1},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"h\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_icon\"],\"w\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":32},
@@ -31,15 +30,6 @@
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"root\"],\"padding\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":16},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"search\"],\"width\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":380},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"status\"],\"size\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":11},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_available\"],\"height\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":28},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_available\"],\"padding\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":10},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_available\"],\"radius\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":14},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_available_t\"],\"size\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":12},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_installed\"],\"height\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":28},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_installed\"],\"padding\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":10},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_installed\"],\"radius\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":14},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"view_installed_t\"],\"size\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":12},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"views\"],\"gap\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":6},
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-badges\"],\"size\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":12},
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-list\"],\"row_height\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":148},
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-page\"],\"gap\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":8},
@@ -48,11 +38,6 @@
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-swatch\"],\"max_width\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":32},
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-swatch\"],\"min_width\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":32},
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"colours-value\"],\"gap\",\"length\",0]","reason":"Colours page (colour manager day 1b, #625): stacks on #617, not on the length-token resolver #622; convert to design length tokens once both are on main (TODO-design).","value":3},
-{"id":"[\"share/scenes/panel/scene.mix\",\"scene\",[\"st_apps\"],\"height\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":40},
-{"id":"[\"share/scenes/panel/scene.mix\",\"scene\",[\"st_apps\"],\"padding\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":8},
-{"id":"[\"share/scenes/panel/scene.mix\",\"scene\",[\"st_apps\"],\"radius\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":6},
-{"id":"[\"share/scenes/panel/scene.mix\",\"scene\",[\"st_apps_i\"],\"h\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":24},
-{"id":"[\"share/scenes/panel/scene.mix\",\"scene\",[\"st_apps_i\"],\"w\",\"length\",0]","reason":"Apps panel (Solstice ruling 2026-12-08): size copied from the launcher/settings scenes until theming has size tokens.","value":24},
 {"id":"[\"share/scenes/launcher/behaviour.mix\",\"function:icon_path\",[\"{0\"],\"size\",\"length\",0]","reason":"Apps panel: icon request size, the same 48 as the launcher's apps.icon call.","value":48},
 {"id":"[\"apps/gallery/deck-pages/brand.scene.mix\",\"scene\",[\"root.0\"],\"gap\",\"length\",0]","reason":"Presentation sample content at root.0.gap; canvas root and filler remain guarded.","value":28},
 {"id":"[\"apps/gallery/deck-pages/brand.scene.mix\",\"scene\",[\"root.0.0\"],\"h\",\"length\",0]","reason":"Presentation sample content at root.0.0.h; canvas root and filler remain guarded.","value":200},
@@ -506,5 +491,8 @@
 {"id":"[\"apps/gallery/scene.mix\",\"scene\",[\"motion-transition\",\"expression:color\"],\"color\",\"colour\",1]","reason":"Deliberate before/after colour endpoints in the motion sample, not gallery chrome.","value":"#4488ff"},
 {"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"body\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
 {"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"error\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
-{"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"muted\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14}
+{"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"muted\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_running\"],\"size\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":11},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"w\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"h\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16}
 ]}

@@ -19,7 +19,6 @@ check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.update
 $calls.rows=[]
 ui_remove({args:{}})
 check($calls.rows[0].command=="releases.remove" and $calls.rows[0].args.app=="photocraft","remove routed to releasesd")
-ui_view({args:{node:"view_available"}})
 $calls.rows=[]
 ui_pick({args:{item:{id:"craft:vectorcraft"}}})
 check(len($calls.rows)==0 and model().sel.primary=="Install","available row opens existing details")

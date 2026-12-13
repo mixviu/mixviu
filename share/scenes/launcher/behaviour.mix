@@ -8,8 +8,8 @@ $ctx = $r.scene_context("launcher")
 $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
-$state = {query: "", tab: "mixviu", view: "installed", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, queued: false, ready: false, order: []}
+$state = {query: "", tab: "mixviu", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
+  open: false, sequence: 0, queued: false, ready: false}
 
 fn running_ids()
   $out = $r.call($APPS, "apps.running", {})
@@ -42,7 +42,6 @@ fn collect()
   $resolved = []
   for $e in $entries
     $e.icon = starts_with($e.icon, "icon:") ? $e.icon : icon_path($e.icon)
-    if $e.app != nil and $state.busy == $e.app then $e.badge = "Installing…" end
     push($resolved, $e)
   end
   return {ok: true, rc: 0, value: {entries: $resolved, note: $note}}
@@ -50,7 +49,7 @@ end
 
 fn selected_entry()
   for each $e in $state.entries
-    if $e.key == $state.selected and $p.application_matches($e, $state.tab, $state.view, $state.query) then return $e end
+    if $e.key == $state.selected and $p.application_matches($e, $state.tab, $state.query) then return $e end
   end
   return nil
 end
@@ -62,9 +61,9 @@ end
 fn model()
   $rows = []
   for $e in $state.entries
-    if $p.application_matches($e, $state.tab, $state.view, $state.query) then
+    if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
-      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $e.badge, $e.kind]})
+      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $e.badge, $e.kind, $e.installed == false ? "panel.muted" : "panel.foreground", $e.badge == "running" ? "Running" : ($e.badge == "download" ? "Not installed: click to install" : ($e.badge == "update" ? "Update available" : ""))]})
     end
   end
   $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
@@ -88,10 +87,9 @@ fn model()
   $status = if $state.result != "" then $state.result else $state.note end
   if $state.busy != "" then $status = "Installing " .. $state.busy .. ($state.phase != "" ? ": " .. $state.phase : "") .. "…" end
   if $state.tab != "craft" then $status = "" end
-  $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" elif $state.view == "installed" then "No Craft apps installed" else "No Craft apps available" end
-  return {query: $state.query, tab: $state.tab, craft_hidden: $state.tab != "craft", empty: len($rows) == 0, empty_text: $empty_text, view: $state.view, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
-    tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")},
-    chips: {installed: chip($state.view == "installed"), available: chip($state.view == "available")}}
+  $empty_text = if $state.query != "" then "No matching apps" elif $state.tab == "other" then "No other apps installed" elif $state.tab == "mixviu" then "No MixViu apps installed" else "No Craft apps available" end
+  return {query: $state.query, tab: $state.tab, empty: len($rows) == 0, empty_text: $empty_text, count: to_string(len($rows)) .. " apps", rows: $rows, status: $status, sel: $sel,
+    tabs: {mixviu: chip($state.tab == "mixviu"), craft: chip($state.tab == "craft"), other: chip($state.tab == "other")}}
 end
 
 fn publish_view()
@@ -112,17 +110,6 @@ fn schedule()
   end
 end
 
--- Keep surviving rows in place during updates; new entries append. An open
--- transition clears this snapshot so by_recent decides the next visit.
-fn apply_entries($entries)
-  $positions = {}
-  for $i = 0 to len($state.order) - 1
-    $positions[$state.order[$i]] = $i
-  end
-  $state.entries = sort_by($entries, fn($e) = $positions[$e.key] ?? len($state.order))
-  $state.order = map($state.entries, fn($e) = $e.key)
-end
-
 fn refresh()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
@@ -130,7 +117,7 @@ fn refresh()
   $got = collect()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer request replaced this result") end
   if not $got.ok then return $got end
-  apply_entries($got.value.entries)
+  $state.entries = $got.value.entries
   if $state.busy == "" then $state.note = $got.value.note end
   return publish_view()
 end
@@ -208,26 +195,17 @@ end
 on launcher.search
   $a = $r.event_args($event)
   $tab = $a.tab ?? $state.tab
-  $view = $a.view ?? $state.view
   $limit = $a.limit ?? 50
-  if type($a.query) != "string" or not contains(["mixviu", "craft", "other"], $tab) or not contains(["installed", "available"], $view) or type($limit) != "number" or $limit < 1 or $limit > 50 or floor($limit) != $limit then
-    $r.respond($r.failure("invalid_args", "query, tab, view and limit (1 to 50) must be valid")); return
+  if type($a.query) != "string" or not contains(["mixviu", "craft", "other"], $tab) or type($limit) != "number" or $limit < 1 or $limit > 50 or floor($limit) != $limit then
+    $r.respond($r.failure("invalid_args", "query, tab and limit (1 to 50) must be valid")); return
   end
-  $items = filter($state.entries, fn($e) = $p.application_matches($e, $tab, $view, $a.query))
-  reply(0, json_encode({query: $a.query, tab: $tab, view: $view, count: len($items), items: slice($items, 0, $limit)}))
+  $items = filter($state.entries, fn($e) = $p.application_matches($e, $tab, $a.query))
+  reply(0, json_encode({query: $a.query, tab: $tab, count: len($items), items: slice($items, 0, $limit)}))
 end
 on filter
   $a = $r.event_args($event)
   if type($a.value) != "string" then $r.respond($r.failure("invalid_args", "value must be a string")); return end
   $state.query = slice($a.value, 0, 128)
-  publish_view()
-  reply(0, "{}")
-end
-on view
-  $node = $r.event_args($event).node ?? ""
-  if not contains(["view_installed", "view_available"], $node) then $r.respond($r.failure("invalid_args", "node must name a view chip")); return end
-  $state.view = slice($node, 5)
-  $state.selected = ""
   publish_view()
   reply(0, "{}")
 end
@@ -265,7 +243,6 @@ on launcher.select
   $a = $r.event_args($event)
   if type($a.id) != "string" then $r.respond($r.failure("invalid_args", "id is required")); return end
   $state.selected = $a.id
-  if $a.view != nil and contains(["installed", "available"], $a.view) then $state.view = $a.view end
   publish_view()
   reply(0, json_encode(model().sel))
 end
@@ -277,7 +254,6 @@ on launcher.open async
   $state.tab = $tab
   if $a.query != nil then $state.query = slice($a.query, 0, 128) end
   $state.selected = ""
-  if not $state.open then $state.order = [] end
   schedule()
   $r.respond($r.popup($ctx, "open"))
 end
@@ -295,7 +271,6 @@ on scenes.changed
     if type($row) == "map" and $row.name == $ctx.name and $row.open == true then $open = true end
   end
   if $open and not $state.open then
-    $state.order = []
     schedule()
   end
   $state.open = $open

@@ -9,8 +9,10 @@ check(deep_eq($initial,$header), "authored default matches the shipped model")
 $nodes = data_parse(before(after($scene,"```mix\n"),"\n```"))
 check(deep_eq($nodes.tabs.children,["tab_mixviu","tab_craft","tab_other"]) and $nodes.tabs.wrap==false,"one non-wrapping row of three tabs")
 check(not has_key($nodes,"cats1") and not has_key($nodes,"cat_pinned"),"category chip rows retired")
-check($nodes.list.on_click=="pick" and $nodes.app_details.on_click=="details","launch and details have separate click targets")
-check($nodes.app_details.hidden=="= $item.cells[4] != \"craft\"","details only on Craft rows")
+check($nodes.list.on_click=="pick" and $nodes.list.on_context=="details","row click launches; right-click opens Craft Details")
+check(not has_key($nodes,"views") and not has_key($header,"view"),"one list without view state")
+check($nodes.app_badge.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
+check($nodes.app_running.text=="●" and $nodes.app_running.color=="panel.accent" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
 $got = collect()
 check($got.ok, "fixture registry and releases reply collected")
 $state.entries = $got.value.entries
@@ -25,13 +27,17 @@ check(len(model().rows)==1 and model().rows[0].cells[0]=="Firefox","same search 
 ui_filter({args:{value:""}})
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Firefox","Thunderbird"]),"every foreign entry sorted by name")
 ui_launcher_tab({args:{tab:"craft"}})
-check(len(model().rows)==1 and model().rows[0].id=="craft:photocraft","Craft installed split")
+check(len(model().rows)==2,"installed and catalogue Craft apps share one list")
+check(model().rows[0].cells[3]=="running" and model().rows[0].cells[6]=="Running","running badge")
+check(model().rows[1].cells[3]=="download" and model().rows[1].cells[5]=="panel.muted" and model().rows[1].cells[6]=="Not installed: click to install","available badge and muted name")
+$catalogue[0].status="update"
+$entries=$p.application_entries($registry,$catalogue,$prefix,[])
+check(filter($entries,fn($e)=$e.key=="craft:photocraft")[0].badge=="update","update badge")
+$catalogue[0].status="current"
+$entries=$p.application_entries($registry,$catalogue,$prefix,[])
+check(filter($entries,fn($e)=$e.key=="craft:photocraft")[0].badge=="","installed idle has no badge")
 ui_filter({args:{value:"Vector"}})
-check(model().empty,"Craft installed search stays inside the view")
-ui_view({args:{node:"view_available"}})
-check(len(model().rows)==1 and model().rows[0].id=="craft:vectorcraft","Craft available search")
-ui_filter({args:{value:"Photo"}})
-check(model().empty,"available search excludes installed Craft")
+check(len(model().rows)==1 and model().rows[0].id=="craft:vectorcraft","search includes catalogue apps")
 ui_filter({args:{value:""}})
 $state.entries=[]
 ui_launcher_tab({args:{tab:"other"}})
@@ -42,27 +48,20 @@ $registry[0].last_used=10
 $registry[4].last_used=20
 $registry=concat($registry,[{id:"craft-v",name:"VectorCraft",path:"/home/user/.local/share/applications/v.desktop",exec:"/home/user/opt/vectorcraft/current/bin/vectorcraft",last_used:30}])
 $catalogue[1].installed="3.0"
-$state.order=[]
-apply_entries(collect().value.entries)
+$state.entries=collect().value.entries
 for $tab,$names in {mixviu:["Zebra","Alpha"],other:["Thunderbird","Firefox"],craft:["VectorCraft","PhotoCraft"]}
   set_tab($tab)
-  ui_view({args:{node:"view_installed"}})
   check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),$names),"by_recent orders " .. $tab)
 end
-$before=map($state.entries,fn($e)=$e.key)
 $registry[1].last_used=100
 $registry[2].last_used=100
 $registry[3].last_used=100
 $registry[0].comment="Refreshed subtitle"
 $state.open=true
-apply_entries(collect().value.entries)
-check(deep_eq(map($state.entries,fn($e)=$e.key),$before),"refresh preserves open-panel row order across all tabs")
-ui_scenes_changed({args:{scenes:[{name:"launcher",open:false}]}})
-ui_scenes_changed({args:{scenes:[{name:"launcher",open:true}]}})
-apply_entries(collect().value.entries)
+$state.entries=collect().value.entries
 for $tab,$first in {mixviu:"Alpha",other:"Firefox",craft:"PhotoCraft"}
   set_tab($tab)
-  check(model().rows[0].cells[0]==$first,"reopening captures fresh recency for " .. $tab)
+  check(model().rows[0].cells[0]==$first,"refresh captures fresh recency for " .. $tab)
 end
 $state.entries=[]
 set_tab("other")
@@ -71,5 +70,8 @@ for $i=0 to 504
 end
 check(len(model().rows)==500,"launcher retains its 500-row cap")
 check(all(model().rows,fn($row)=all($row.cells,fn($cell)=type($cell)=="string")),"furniture list cells retain their string-only contract")
-print("PASS Applications classification, active-tab search, Craft split, empty state, static tabs and recency frozen until reopen")
+
+$dupes=$p.application_entries([{id:"mixviu.term",name:"Legacy"},{id:"dev.mix.term",name:"Current"}],[],$prefix)
+check(len($dupes)==1 and $dupes[0].title=="Current","canonical duplicate retains current entry")
+print("PASS Applications unified lists, badges, search, recency, name ties and canonical identity")
 ')

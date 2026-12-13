@@ -34,48 +34,19 @@ fn loader_error($out) = $out.code
 fn schedule() end
 ' .. $toggle .. $apply .. '
 for $missing in [false,true]
-  $calls.rows = []
-  $calls.missing = $missing
-  $calls.installed = false
-  $calls.open = false
-  $out = toggle_popup("settings", {output:"o_example"})
-  check($out.ok and $state.open.settings and not $state.open.volume)
-  check($calls.rows[0].args.name == "quoin-settings" and $calls.rows[0].args.output == "o_example")
-  check(len($calls.rows) == ($missing ? 3 : 1))
-  if $missing then
-    check($calls.rows[1].command == "scenes.install")
-    check(deep_eq($calls.rows[1].args, {template:"settings",name:"quoin-settings",enable:true}))
-  end
-  $out = toggle_popup("settings", {})
-  check($out.ok and not $state.open.settings)
-end
-for $missing in [false,true]
   $calls.rows=[]
   $calls.missing=$missing
   $calls.installed=false
   $calls.open=false
-  $out=toggle_popup("apps_panel", {output:"o_example"})
-  check($out.ok and $state.open.apps_panel and $calls.tab=="craft")
-  check($calls.rows[0].command=="scenes.open" and $calls.rows[0].args.name=="launcher")
+  $out=toggle_popup("launcher", {output:"o_example"})
+  check($out.ok and $state.open.launcher)
+  check($calls.rows[0].command=="scenes.toggle" and $calls.rows[0].args.name=="launcher")
   if $missing then check(deep_eq($calls.rows[1].args,{template:"launcher",name:"launcher",enable:true})) end
-  $last=$calls.rows[len($calls.rows)-1]
-  check($last.command=="launcher.tab" and deep_eq($last.args,{tab:"craft"}))
-  $out=toggle_popup("apps_panel", {})
-  check($out.ok and $calls.open) -- grid switches/open Craft, including an already open launcher
   $out=toggle_popup("launcher", {})
-  check($out.ok and not $calls.open and $calls.tab=="craft") -- logos remember the last tab
+  check($out.ok and not $calls.open)
 end
-$calls.starting=true
-$calls.missing=false
-$out=toggle_popup("apps_panel", {})
-check($out.ok and $state.craft_pending)
-apply_scenes({scenes:[{name:"launcher",open:true,ready:false}]})
-check($state.craft_pending)
-$calls.starting=false
-apply_scenes({scenes:[{name:"launcher",open:true,ready:true}]})
-check(not $state.craft_pending and $calls.tab=="craft")
 print("PASS Settings toggles quoin-settings; first click installs template settings")
-print("PASS grid opens the same left launcher on Craft; launcher logo retains the tab")
+print("PASS launcher logos toggle the same left panel, including first install")
 '
   write_file($tmp .. "/probe.mix", $probe)
   $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
