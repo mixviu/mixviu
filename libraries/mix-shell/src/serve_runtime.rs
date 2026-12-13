@@ -885,6 +885,7 @@ mod tests {
         );
 
         // Missing file → rc:10, no flag.
+        std::fs::remove_file(&path).unwrap();
         let out = r
             .handle_reserved("RELOAD", None, "", &[], true)
             .expect("reserved");
