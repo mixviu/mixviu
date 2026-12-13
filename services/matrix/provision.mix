@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline olmd must be stopped while this explicitly invoked provisioner runs.
+-- Usage: mix provision.mix MATRIX_CONFIG PASSWORD_FILE PASSPHRASE_FILE
+-- Every secret is a 0600 file; arguments are paths, never secret values.
+$config = require("scripts/lib/config.mix")
+$client = require("scripts/lib/client.mix")
+$transport = require("scripts/lib/transport.mix")
+if len(args()) != 3 then raise("USAGE", "provision.mix MATRIX_CONFIG PASSWORD_FILE PASSPHRASE_FILE") end
+fn checked_secret($path)
+  $s = stat($path, {follow_symlinks: false})
+  if not $s.is_file or $s.is_symlink or $s.uid != uid() or $s.perm != 0o600 then raise("SECRET_FILE", "expected an owned regular 0600 file") end
+  return read_file($path)
+end
+$c = $config.load(args()[0])
+$c.token = $config.token($c)
+$c.http = fn($m,$u,$b,$h,$o) = $transport.http($m,$u,$b,$h,$o)
+$c.wait = fn($seconds) = sleep($seconds)
+$password = checked_secret(args()[1])
+$passphrase = args()[2]
+if not starts_with($passphrase, "/") or dirname($passphrase) != dirname($c.token_file) or $passphrase == $c.token_file then raise("PASSPHRASE", "passphrase must be a separate file beside the token") end
+if not exists($passphrase) then
+  $bytes = read_file_bytes("/dev/urandom", 32)
+  if bytes_len($bytes) != 32 then raise("RANDOM", "entropy read failed") end
+  write_atomic($passphrase, bytes_to_hex($bytes), {durability: "file", mode: 0o600})
+end
+$_ = checked_secret($passphrase)
+$who = $client.verify($c)
+if type($who.device_id) != "string" then raise("DEVICE", "whoami must identify the token device") end
+$temporary = mix_path("cache", "matrix/provision-" .. uuid())
+mkdir($temporary, {parents: true})
+chmod($temporary, 0o700)
+try
+  $input = $temporary .. "/input.conf.mix"
+  $output = $temporary .. "/requests.json"
+  write_atomic($input, data_encode({user_id: $c.user_id, device_id: $who.device_id, token_file: $c.token_file, passphrase_file: $passphrase}), {mode: 0o600})
+  -- The helper opens the same encrypted store and retains all private keys.
+  -- Only signed public upload requests are written to the output file.
+  $helper = which("olmd")
+  if $helper == nil then raise("OLM", "olmd personality is not installed") end
+  $r = run_argv([$helper, "--provision", $input, $output], {timeout: 30, max_output: 1024})
+  if not $r.ok then raise("OLM", "offline cross-signing bootstrap refused") end
+  for $request in json_parse(checked_secret($output)).requests
+    if not starts_with($request.path, "/_matrix/client/") then raise("OLM_REQUEST", "invalid bootstrap request path") end
+    $headers = {Authorization: "Bearer " .. $c.token, "Content-Type": "application/json"}
+    $response = $c.http($request.method, $c.homeserver .. $request.path, $request.body, $headers, {timeout: 40, max_redirects: 0})
+    if $response.status == 401 and $request.id == "cross-signing" then
+      $challenge = json_parse($response.body)
+      if type($challenge.session) != "string" then raise("UIAA", "missing authentication session") end
+      $request.body.auth = {type: "m.login.password", session: $challenge.session, identifier: {type: "m.id.user", user: $c.user_id}, password: $password}
+      $response = $c.http($request.method, $c.homeserver .. $request.path, $request.body, $headers, {timeout: 40, max_redirects: 0})
+    end
+    if $response.status < 200 or $response.status >= 300 then raise("BOOTSTRAP", "cross-signing upload failed") end
+  end
+  print("Cross-signing public keys and device signature uploaded")
+finally
+  remove_dir($temporary)
+end

@@ -44,16 +44,16 @@ fn announce($command, $value)
   check(any($calls, fn($c) = $c.verb == "olm.sync"), "sync before publish")
   push($published, $value)
 end
-$c = {homeserver: "https://matrix.example.test", token: "synthetic", user_id: "@fixture:example.test", device_id: "FIXTURE", rooms: {}, http: http, wait: fn($n) = nil, olm: olm, crypto_ready: true}
+$c = {homeserver: "https://matrix.example.test", token: "synthetic", user_id: "@fixture:example.test", device_id: "FIXTURE", rooms: {}, http: fn($method,$url,$body,$headers,$opts) = http($method,$url,$body,$headers,$opts), wait: fn($n) = nil, olm: fn($verb,$value) = olm($verb,$value), crypto_ready: true}
 check($crypto.open($c), "open scripted crypto")
 $events = map(["$good", "$bad", "$late"], fn($id) = {type: "m.room.encrypted", event_id: $id, sender: "@peer:example.test", origin_server_ts: 1, content: {}})
 $batch = {next_batch: "one", rooms: {join: {"!secret:example.test": {state: {events: [{type: "m.room.encryption", content: {algorithm: "m.megolm.v1.aes-sha2"}}]}, timeline: {events: $events}}}}}
 $p = $crypto.prepare($c, $client.initial(), $batch, $client.api)
-$state = $client.batch($p.state, $p.batch, $c.user_id, announce)
+$state = $client.batch($p.state, $p.batch, $c.user_id, fn($command,$value) = announce($command,$value))
 check(len($published) == 3 and $published[0].text == "decrypted synthetic text" and $published[0].trust == "cross_signed", "decrypted projection")
 check($published[1].error_code == "MISMATCH" and $published[1].text == nil and $published[2].error_code == "NO_KEY", "failed crypto never projects text")
 $p = $crypto.prepare($c, $state, $batch, $client.api)
-$state = $client.batch($p.state, $p.batch, $c.user_id, announce)
+$state = $client.batch($p.state, $p.batch, $c.user_id, fn($command,$value) = announce($command,$value))
 check(len($published) == 3, "event ID replay suppressed")
 check(len(filter($http, fn($r) = contains($r.url, "/joined_members"))) == 1, "members fetched once")
 $before = len($calls)
