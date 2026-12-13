@@ -142,7 +142,7 @@ Every refusal clears the previous manifest:
 | 21 | More than 512 names (duplicates count), or body exceeds 198145 bytes |
 | 22 | A name exceeds 64 bytes |
 | 23 | A name exceeds six dot-separated segments |
-| 24 | Empty segment or character outside `[A-Za-z0-9_]`, including `@` |
+| 24 | Empty segment or character outside `[A-Za-z0-9_-]`, including `@` |
 | 25 | More than 64 admitted attempts in the last 60 seconds for this connection |
 | 26 | No current registration owned by this connection |
 
