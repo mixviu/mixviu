@@ -15,10 +15,32 @@ room preserves its draft and avoids a timeline fetch. A loaded event is shown;
 otherwise the newest message is shown. Thread targets open the room. Unknown
 rooms leave the window open with a note. Unknown target keys are ignored.
 
-`chat.actions` lists `open` and `state`; `chat.execute {id, params}` runs them.
+`chat.actions` declares the room, message, notification, view and account
+actions as well as `open` and `state`; `chat.execute {id, params}` runs them.
 `chat.state` includes the selected room and timeline model, pending job count
 and latest completed action. Focus/bottom state and notification activation
 are after Solstice. The app has no launch, restore or window-focus code.
+
+Room offers join by ID/alias, confirmed leave, invite, direct message,
+mark all as read and room info. Its Notifications submenu shows the current
+room push rule: All, Mentions only, Mute or the server default. Mark all uses
+metadata history for encrypted rooms and preserves newer unread events.
+Message actions appear inside the hovered or selected message row and in the
+Message menu: quote/reply, thumbs-up reaction, copy text and copy matrix.to link.
+Replies use `m.relates_to.m.in_reply_to`. Encryption settings and decryption
+remain outside this round.
+
+View stores membership/name event visibility, compact layout and timestamps
+in `$XDG_CONFIG_HOME/mix/chat.conf.mix`, using the existing atomic app config
+pattern. Membership/name events use `matrix.room_event`; they do not badge
+rooms or enter the message notification route. Account sets a display name or
+confirms desk-only sign-out. Sign-out removes the local token even when remote
+revocation fails, and reports that limit. Escape and stale dialog answers never
+confirm destructive actions. No account token or remote error body is shown.
+
+`mix apps/chat/menus-check.mix` is the scoped CBC check for these controls,
+including transcript tests, standalone Chat integration and the eight-worker
+app test runtime. It does not ship a desk or run the merge gate.
 
 All Matrix RPCs run through Viu's existing Jobs facility, as in Email. The
 interpreter applies their completions to the reviewed reducer: refreshes carry

@@ -90,6 +90,7 @@ fn pump_jobs()
   end
 end
 fn schedule()
+  if $state.signed_out==true then return end
   $state.sequence=$state.sequence+1
   if $state.refreshing then $state.refresh_again=true else refresh() end
 end
@@ -136,7 +137,7 @@ fn apply_snapshot($status,$rooms,$versions)
     $state.rooms = []; $state.room = nil; $state.rows = []; $state.before = nil
     $state.selection = $state.selection + 1
     $state.loading = false
-    $state.note = ""
+    if $state.signed_out!=true then $state.note = "" end
   elif $rooms.ok then
     $state.user = $status.value.user
     $snapshot = $rooms.value.rooms
@@ -233,6 +234,7 @@ fn complete($work,$out)
       if $kind=="info" and $m.selection==$state.selection then show_dialog("room.info","Room info",nil,$options.info_text($out.value)) end
       if $kind=="leave" then schedule() end
       if $kind=="logout" then
+        $state.signed_out=true
         $state.configured=false;$state.room=nil;$state.rooms=[];$state.rows=[];$state.draft="";$state.reply_to=nil;$state.message=nil
         $state.note=if $out.value.remote_revoked then "Signed out of this desk" else "Signed out of this desk. The server could not revoke the token while offline." end
       end

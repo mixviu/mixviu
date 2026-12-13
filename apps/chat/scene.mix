@@ -15,7 +15,6 @@ room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","b
 room_subtitle: {widget:"text",text:"= $item.subtitle",color:"= $item.muted",hidden:"= $item.subtitle == ''",elide:true,size:"design.body_size"}
 room_flags: {"widget":"text","text":"= $item.cells[1]","hidden":"= $item.cells[1] == ''","color":"= $item.muted","elide":true,"size":"design.body_size"}
 unread: {"widget":"text","text":"= $item.badge","hidden":"= not $item.has_unread","bold":true,"color":"= $item.color","size":"design.body_size"}
-dm: {"widget":"field","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
 right: {widget:"dock",children:["header","compose","messages"],placements:{header:{edge:"top",size:"content"},compose:{edge:"bottom",size:"content"},messages:{edge:"fill"}}}
 header: {widget:"column",native_spacing:true,padding:"design.tool_margin",children:["title","topic","empty","encrypted","note","earlier","reply_note"]}
 empty: {widget:"text",text:"= $model.empty",color:"design.text_dim",wrap:true,hidden:"= $model.empty == \"\""}

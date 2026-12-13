@@ -14,7 +14,9 @@ fn menus($s)
       if $group=="Message" then $row.enabled=$s.message!=nil and $s.encrypted!=true end
       push($rows,$row)
     end
-    push($out,{id:$group,label:if $group=="Notifications" then "Notifications ("..(($s.notifications ?? {})[$s.room] ?? "default")..")" else $group end,enabled:true,children:$rows})
+    $entry={id:$group,label:if $group=="Notifications" then "Notifications ("..(($s.notifications ?? {})[$s.room] ?? "default")..")" else $group end,enabled:true,children:$rows}
+    if $group=="Notifications" then $out[0].children=concat($out[0].children,[$entry])
+    else push($out,$entry) end
   end
   return $out
 end

@@ -29,9 +29,9 @@ print("Chat room presentation: selection, badge, alias/topic/ID disambiguation a
 $o=require("options.mix")
 $s={configured:true,room:"!room:example.org",settings:{timestamps:true,compact:false,events:false},notifications:{"!room:example.org":"mentions"},message:"$test"}
 $menus=$o.menus($s)
-expect(len($menus)==5 and len($menus[0].children)==6,"everyday menus and room actions")
-expect($menus[2].children[1].checked and not $menus[2].children[0].checked,"notification state shown")
-expect($menus[3].children[2].checked,"view state shown")
+expect(len($menus)==4 and len($menus[0].children)==7,"everyday menus and room actions")
+expect($menus[0].children[6].children[1].checked and not $menus[0].children[6].children[0].checked,"notification state shown in Room menu")
+expect($menus[2].children[2].checked,"view state shown")
 $s.dialog={id:"account.logout",serial:1,title:"Sign out",body:"Ends this desk session"}
 $d=$o.dialog($s)[0].definition.initial
 expect($d.choices[1].cancel and $d.choices[1].default,"destructive dialogs default to cancel")
