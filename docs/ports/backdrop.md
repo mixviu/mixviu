@@ -43,7 +43,7 @@ Backdrop has **no chooser or settings window** at this revision. `main` starts
 only `LayerOptions::background`, or the standalone `--probe` layer program.
 There is no ordinary app window to decorate. The shared window frame therefore
 does not apply to this surface; adding one would diverge from gold. Wallpaper
-selection in Prefs belongs to that app. Backdrop's live train overlay is a
+selection in prefs belongs to that app. Backdrop's live train overlay is a
 separate required state, not a chooser.
 
 Corrections to the round-one inventory (gold wins):
@@ -104,10 +104,10 @@ supersession and durable store, complete command descriptors/state/replies,
 slideshow controller and crossfade, live theme and event-driven settings,
 probe, train 2D/3D/queues/history/gate/alerts/visibility, simultaneous outputs
 and hotplug, exact release artifacts and all matched captures, whole/region
-diff inspection, Bus/Prefs witnesses and owned-process cleanup.
+diff inspection, Bus/prefs witnesses and owned-process cleanup.
 
 Current visual evidence is historical six-mode AE=0 only; no new SSIM,
-regions, output/hotplug or live Prefs acceptance is claimed here.
+regions, output/hotplug or live prefs acceptance is claimed here.
 
 Exact checked code: `d825c2ae665c1d6fe06d73708242f84bb3682774` on
 `lab/parity-backdrop`. CI gate,
@@ -124,8 +124,8 @@ of the new renderer witness were fixed without changing assertions.
 
 ## Round two — 2026-11-07: historical, superseded
 
-This checkpoint was **NOT ACCEPTED**. Its live-Prefs question is now resolved
-by Mark's standing mandate, “Live Prefs beats gold”: retain the live follower
+This checkpoint was **NOT ACCEPTED**. Its live-prefs question is now resolved
+by Mark's standing mandate, “Live prefs beats gold”: retain the live follower
 as a Mark-mandated improvement and compare pixels at matched settings.
 Round three below replaces the open acceptance findings in this section.
 
@@ -138,7 +138,7 @@ revision above. No per-app Rust, deployment, installation or VT action.
 
 | Gold capability | Implementation and evidence | Acceptance still required |
 |---|---|---|
-| Frame / chooser | Surveyed gold: background and standalone probe only; no chooser or ordinary window. Shared window frame is inapplicable. | None invented; Prefs owns wallpaper selection. |
+| Frame / chooser | Surveyed gold: background and standalone probe only; no chooser or ordinary window. Shared window frame is inapplicable. | None invented; prefs owns wallpaper selection. |
 | Strict document and launch | Mix schema/CLI, gold limits, canonicalisation; six Mix suites include launch/document/controller cases. | Native CLI failure/help/exit-code matrix. |
 | Transactional set | Mix controller holds native replies, decodes in Jobs before commit, stores durably, preserves applied document/pixels on decode refusal, fences superseded scope ownership. | Native supersession, storage failures and all error envelopes. |
 | Retained image fill | Shared bounded gold decoder and fit geometry, retained raster/texture leases, opaque compositing, original dimensions, all five image modes. | Fractional scale and resource-starvation native witnesses. |
@@ -147,7 +147,7 @@ revision above. No per-app Rust, deployment, installation or VT action.
 | Probe | Mix standalone offline launch variant, generic native configure/presentation/input events and forwarded JSON output. | Native probe capture/input/CLI acceptance. |
 | Multi-output / removal | Shared store across output views; native removal hooks and renderer-budget ownership tests. | Simultaneous output/hotplug not witnessed. Exact reference limit below. |
 | Bus | All 12 HELP descriptors match gold exactly; ping/state/set and train view switches exercised through native Bus. Held transaction receipts work. | Complete arguments/refusals/replies/topics/action-executed and debug matrix. |
-| Live Prefs | Generic layer host follows native settings session; same-PID live dark-to-light change captured. | Fable decision: gold does not follow this change. Other appearance keys and authority recovery unaccepted. |
+| Live prefs | Generic layer host follows native settings session; same-PID live dark-to-light change captured. | Fable decision: gold does not follow this change. Other appearance keys and authority recovery unaccepted. |
 
 ### Exact release and native recipe
 
@@ -174,7 +174,7 @@ An owned native noded broker, pinned compd and private settingsd used separate
 home/config/data/cache/runtime/settings/auth roots. Gold then candidate used
 the same canonical `backdrop` identity against those services. Captures are
 1040×680, scale 1, Studio dark / comfortable, output `headless-0`; light was
-applied live only at the final state. No live desktop identity or Prefs was
+applied live only at the final state. No live desktop identity or prefs was
 used. Native state was polled until pending cleared and the active revision
 was presented before capture. Train services were deliberately absent for
 the captured unavailable state, not replaced with fabricated data.
@@ -206,7 +206,7 @@ the ten-state sheet were inspected. The legend is not silently classified
 as hinting and the live-theme difference is not accepted. Earlier private
 `pair.wHauXr` captures used the debug artifact at `5893c425f99f`; those
 preliminary metrics agree with the release run but do not attest release
-bytes. `pair.jzOvOS` independently records gold-only live Prefs behaviour.
+bytes. `pair.jzOvOS` independently records gold-only live prefs behaviour.
 
 ### Behaviour and compatibility findings
 
@@ -268,7 +268,7 @@ recorded below as requested.** No outstanding implementation item or Fable
 question remains. Simultaneous physical outputs/hotplug is not claimed as a
 native compositor pass.
 
-Mark resolved the round-two Prefs question in the standing brief: **Live Prefs
+Mark resolved the round-two prefs question in the standing brief: **Live prefs
 beats gold**. The follower remains a Mark-mandated improvement. The pinned
 app loads `Theme::load()` once; the port accepts live settings revisions.
 Visual comparisons therefore use matched resolved settings, including a
@@ -278,7 +278,7 @@ fresh-start gold light capture. This is not an outstanding Fable decision.
 
 | Capability | Implementation and acceptance path |
 |---|---|
-| Frame and chooser | Gold has background and standalone probe layers only. There is no chooser/settings window or client frame to port; Prefs owns selection. |
+| Frame and chooser | Gold has background and standalone probe layers only. There is no chooser/settings window or client frame to port; prefs owns selection. |
 | Wallpaper and document | Mix retains the complete source document; shared gold-derived decoder retains PNG/JPEG/WebP, all five image fits, alpha/fallback compositing, 3840 retained-side and 512 MiB CPU/GPU budgets. Strict schema, four-source accounting, folder discovery and 4096 slides remain covered. |
 | Transactional set | Jobs decode before commit, held replies settle once, store precedes application, scope closure fences superseded work, same-path replacement rereads bytes. Decode/store refusals preserve active revision and pixels. |
 | Slideshow | Independent schedules, folder/list discovery, deterministic traversal policy, shuffle cycles, singleton sleep, failed entries, manual next, half-second outgoing-image ownership and timed advancement are wired into the Mix controller. |
@@ -286,7 +286,7 @@ fresh-start gold light capture. This is not an outstanding Fable decision.
 | Presented state | Native output readbacks report train content and consecutive view-frame counts. Train retains the last presented wallpaper revision while hidden slideshow revisions advance. Counts remain truthful native readings. |
 | Probe and launch | Offline probe uses native configure/presentation/input; app-authored help, service validation, startup syntax/semantic exit codes and mandatory Bus registration live on the generic host. |
 | Bus and topics | All twelve gold descriptors and command names, successful/refused replies, debug controls/paging and v2 action-executed events. View replies survive nested native sends; nullary set/next events carry null params/result. No gold app properties or macro commands were found; the earlier inventory's macro claim was too broad. |
-| Live Prefs | Same-process settings follower covers the toolkit inputs and app overrides. Accepted appearance is retained separately on authority loss; active key/input values still clear. Recovery accepts the new authority snapshot. |
+| Live prefs | Same-process settings follower covers the toolkit inputs and app overrides. Accepted appearance is retained separately on authority loss; active key/input values still clear. Recovery accepts the new authority snapshot. |
 | Outputs and resources | Per-output overrides/default fallback, shared retained handles, native removal hooks, fractional scale and budget release/wake tests. The exact compositor limit below constrains simultaneous-output capture. |
 
 The history legend's round-two corner difference was a settings mismatch:
@@ -315,10 +315,10 @@ separate home/config/data/cache/runtime/settings/auth, canonical `backdrop`
 used sequentially, source archive, Bus requests/replies, PNGs, dimensions and
 hash receipts. No desktop identity, install or VT restart was used.
 
-- `round3-final-recipe/pair.O2JKhK`: full native feature/Bus/Prefs run,
+- `round3-final-recipe/pair.O2JKhK`: full native feature/Bus/prefs run,
   1040×680 logical/physical, scale 1, Studio dark/comfortable, matched large
   radius 12; 30 comparison sets, five inspection sheets, native probe input,
-  real service readbacks, 17 Prefs captures, authority recovery and CLI cases.
+  real service readbacks, 17 prefs captures, authority recovery and CLI cases.
 - `round3-scale-final/pair.0WiSou`: 1040×680 logical, 1560×1020 physical,
   scale 1.5; eleven matched wallpaper/theme/train/probe comparison sets.
 - `round3-settled-recipe/pair.TCi63W`: three further scale-1 populated train
@@ -353,7 +353,7 @@ at 490. Fractional-scale unavailable-state crops and all wallpaper/probe
 rectangles are retained in their own region maps. No score threshold or
 unexplained visual difference was waived.
 
-### Functional, Bus, topics and Prefs results
+### Functional, Bus, topics and prefs results
 
 `audit-result.json` records **48/48 compatible requests across all twelve
 commands**, including invalid view arguments, nullary shapes, document

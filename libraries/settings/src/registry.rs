@@ -4,7 +4,7 @@
 //!
 //! Every key is a [`KeyDef`] in one static table per prefix: its kind and
 //! range, its default, its class (stored, applied, live or state), its owner,
-//! Prefs page and render domains. The store this registry validates is
+//! prefs page and render domains. The store this registry validates is
 //! [`Values`], a sparse map of authored non-default values keyed by full
 //! dotted path. [`apply`] is the one generic write and [`validate`] the one
 //! validator, both driven by the tables plus the registered cross-key
@@ -287,7 +287,7 @@ pub struct KeyDef {
     pub read: Option<&'static str>,
     pub write: Option<&'static str>,
     pub domains: &'static [Domain],
-    /// The Prefs page; none for state keys.
+    /// The prefs page; none for state keys.
     pub page: Option<&'static str>,
     pub since: &'static str,
     /// Visibility in Preferences; agents always see every key.
@@ -296,7 +296,7 @@ pub struct KeyDef {
     pub mix_only: bool,
     /// Read only by the Mix exporters over the Bus.
     pub export_only: bool,
-    /// When the value takes effect (recorded for Prefs; never refused).
+    /// When the value takes effect (recorded for prefs; never refused).
     pub used_when: Option<&'static str>,
     /// Ids of the [`constraint::CONSTRAINTS`] that cover this key.
     pub constraints: &'static [&'static str],
