@@ -264,11 +264,11 @@ async fn push_burst_filter_close_and_account_isolation() {
 }
 
 #[tokio::test]
-async fn push_dav_put_has_one_contact_event() {
+async fn push_dav_put_has_one_contact_card_event() {
     let f = Fixture::new().await;
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
-    let mut events = f.events("types=Contact&ping=0").await;
+    let mut events = f.events("types=ContactCard&ping=0").await;
     f.client
         .put(format!("{}/dav/addressbooks/1/{book}/push.vcf", f.url))
         .basic_auth("alice@example.com", Some("password"))
@@ -281,8 +281,8 @@ async fn push_dav_put_has_one_contact_event() {
         .unwrap();
     let changed = events.state().await;
     assert_eq!(
-        changed["Contact"],
-        f.call("Contact/get", json!({})).await["state"]
+        changed["ContactCard"],
+        f.call("ContactCard/get", json!({})).await["state"]
     );
     assert_eq!(changed.as_object().unwrap().len(), 1);
     events.quiet().await;
