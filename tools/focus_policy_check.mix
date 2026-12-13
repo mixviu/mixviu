@@ -20,12 +20,14 @@ if contains(args(),"--all") then
   $packages=[]
   for $p in $metadata.packages
     if contains($metadata.workspace_members,$p.id) and (contains($changed,$p.name) or any($p.dependencies,function($d) return contains($changed,$d.name) end)) then
-      push($packages,"-p"); push($packages,$p.name)
+      push($packages,$p.name)
     end
   end
   print({changed_and_direct_dependants:$packages})
-  checked(concat(["cargo","clippy","--locked","--all-targets"],$packages))
-  checked(concat(["cargo","test","--locked","--all-targets"],$packages))
+  for $package in $packages
+    checked(["cargo","clippy","--locked","-p",$package,"--all-targets"])
+    checked(["cargo","test","--locked","-p",$package,"--all-targets"])
+  end
 end
 $test=["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture"]
 $build=run_argv_must(concat($test,["--no-run","--message-format","json"]),{timeout:3600,stderr:"inherit"})
