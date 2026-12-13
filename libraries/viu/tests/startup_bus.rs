@@ -53,6 +53,9 @@ fn until(host: &mut Harness, condition: impl Fn(&Harness) -> bool) {
     while !condition(host) {
         host.pump();
         assert!(host.error().is_empty(), "{}", host.error());
+        if host.ready() {
+            host.draw();
+        }
         assert!(
             Instant::now() < deadline,
             "native app did not converge: {:?}",
