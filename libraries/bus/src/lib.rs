@@ -52,6 +52,7 @@ impl ManifestNameError {
 
 /// Validate one command name at its zero-based position in the manifest.
 /// Dotted segments contain ASCII letters, digits, underscores or hyphens.
+/// A segment may not start or end with a hyphen.
 pub fn validate_manifest_name(name: &str, index: usize) -> Result<(), ManifestNameError> {
     if index >= MAX_MANIFEST_NAMES {
         return Err(ManifestNameError::Count);
@@ -64,6 +65,8 @@ pub fn validate_manifest_name(name: &str, index: usize) -> Result<(), ManifestNa
     }
     if name.split('.').any(|part| {
         part.is_empty()
+            || part.starts_with('-')
+            || part.ends_with('-')
             || !part
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -84,6 +87,7 @@ mod manifest_name_tests {
             "scene-chat.props.get".into(),
             "example-rpc".into(),
             "A_1.b-c".into(),
+            "a--b.c".into(),
         ] {
             assert_eq!(validate_manifest_name(&name, 511), Ok(()));
         }
@@ -98,6 +102,12 @@ mod manifest_name_tests {
             ("a.".into(), 0, ManifestNameError::Charset),
             ("a/b".into(), 0, ManifestNameError::Charset),
             ("a+b".into(), 0, ManifestNameError::Charset),
+            ("a.-b".into(), 0, ManifestNameError::Charset),
+            ("-x.verb".into(), 0, ManifestNameError::Charset),
+            ("a-.b".into(), 0, ManifestNameError::Charset),
+            ("a.b-".into(), 0, ManifestNameError::Charset),
+            ("-".into(), 0, ManifestNameError::Charset),
+            ("a b".into(), 0, ManifestNameError::Charset),
             ("é".into(), 0, ManifestNameError::Charset),
         ] {
             assert_eq!(validate_manifest_name(&name, index), Err(error));
