@@ -394,7 +394,7 @@ fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> Li
 
 /// Complete post-walk floor pass.
 /// Group all constraints for a foreground so one fix honours every background.
-fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) {
+fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) -> Result<(), &'static str> {
     let mut seen = std::collections::BTreeSet::new();
     for pair in PAIRS {
         if !seen.insert(pair.foreground) {
@@ -415,6 +415,42 @@ fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) {
             values.insert(pair.foreground, fixed(repaired));
         }
     }
+    // Some fills cannot support the requested ink floor even at black/white.
+    // Move that fill only after foreground repair, checking every incoming
+    // and outgoing requirement so a later repair cannot undo a passing pair.
+    for _ in 0..PAIRS.len() {
+        let mut changed = false;
+        for pair in PAIRS {
+            if pair.measure(values[pair.foreground].colour, values[pair.background].colour)
+                >= pair.floor_at(contrast) {
+                continue;
+            }
+            for name in [pair.background, pair.foreground] {
+                let source = values[name].colour;
+                let score = |colour| PAIRS.iter()
+                    .filter(|p| p.foreground == name || p.background == name)
+                    .map(|p| {
+                        let foreground = if p.foreground == name { colour } else { values[p.foreground].colour };
+                        let background = if p.background == name { colour } else { values[p.background].colour };
+                        p.measure(foreground, background) / p.floor_at(contrast)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                let repaired = repair_lightness(source, score);
+                if score(repaired) >= 1.0 && repaired != source {
+                    values.insert(name, fixed(repaired));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if PAIRS.iter().all(|p| p.measure(values[p.foreground].colour, values[p.background].colour) >= p.floor_at(contrast)) {
+            return Ok(());
+        }
+        if !changed {
+            break;
+        }
+    }
+    Err("role pair repair cannot meet every floor")
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that
@@ -792,7 +828,7 @@ impl Roles {
             Some(recipe) => recipe.apply(&mut values, contrast)?,
             None => Default::default(),
         };
-        repair_pairs(&mut values, contrast);
+        repair_pairs(&mut values, contrast)?;
         Ok(Self {
             tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
             tint_held,
