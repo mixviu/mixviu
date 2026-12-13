@@ -1,0 +1,5 @@
+for $p in ["id", "sshd", "sftp", "curl", "openssl", "ssh-keygen", "time"]
+  print({program:$p,path:which($p)})
+end
+print(run_argv(["id"]))
+print(run_argv(["cargo","metadata","--manifest-path","lab/remote-files/Cargo.toml","--format-version","1","--all-features"],{max_output:2000}))
