@@ -10,7 +10,7 @@ publish = false
 default = []
 b = ["dep:russh", "dep:russh-sftp", "dep:tokio", "dep:anyhow"]
 c = ["dep:suppaftp", "dep:rustls", "dep:rustls-native-certs", "dep:rustls-pemfile"]
-fixture = ["dep:libunftp", "dep:unftp-sbe-fs", "dep:tokio"]
+fixture = ["dep:rustls", "dep:rustls-pemfile"]
 
 [dependencies]
 anyhow = { version = "1", optional = true }
@@ -21,8 +21,6 @@ suppaftp = { version = "=13.1.0", default-features = false, features = ["rustls-
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 rustls-native-certs = { version = "0.8", optional = true }
 rustls-pemfile = { version = "2", optional = true }
-libunftp = { version = "=0.27.1", default-features = false, features = ["ring"], optional = true }
-unftp-sbe-fs = { version = "=0.4.2", optional = true }
 
 [[bin]]
 name = "a"
@@ -42,3 +40,7 @@ required-features = ["c"]
 name = "fixture"
 path = "src/fixture.rs"
 required-features = ["fixture"]
+
+[[bin]]
+name = "measure"
+path = "src/measure.rs"
