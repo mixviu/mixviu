@@ -1,7 +1,7 @@
 # Photographs (Wikimedia Commons)
 
 Each photo is free to use with the credit below. Each was cropped to 3840x2160
-(centre crop, JPEG quality 92) from the original; the crop is the only change.
+(centre crop) and re-encoded as JPEG at quality 92; there are no other edits.
 Sources are the Commons file pages.
 
 | File | Author | Licence | Source |
@@ -19,5 +19,5 @@ Notes:
   4.0, the licence linked above.
 - The Zanskar photographer asks to be contacted before commercial use.
   This set is not commercial, but record that if the set is ever sold.
-- This file ships in the release bundle beside the photos
+- `CREDITS.md` ships in the release bundle beside the photos
   (`tools/apps_bundle.mix` places every tracked file under `share/wallpapers`).
