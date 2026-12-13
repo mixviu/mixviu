@@ -88,6 +88,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(label: &str, follows: bool, delay: u32, raise: &str) -> Self {
+        Self::with_policy(label, Some((follows, delay, raise)))
+    }
+
+    fn with_policy(label: &str, policy: Option<(bool, u32, &str)>) -> Self {
         // Z1 admits the session user, never root or a mesh-origin caller.
         assert_ne!(
             unsafe { libc::geteuid() },
@@ -137,7 +141,9 @@ impl Fixture {
             assert!(Instant::now() < deadline, "settingsd did not start: {read}");
             thread::sleep(Duration::from_millis(10));
         }
-        Self::write(&bus, follows, delay, raise);
+        if let Some((follows, delay, raise)) = policy {
+            Self::write(&bus, follows, delay, raise);
+        }
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
         let process = process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap);
@@ -160,6 +166,7 @@ impl Fixture {
             stop: Some(stop),
             settings: Some(settings),
         };
+        let (follows, delay, raise) = policy.unwrap_or((true, 250, "titlebar"));
         f.wait_policy(follows, delay, raise);
         f.pump_for(50);
         f.place("a", 100, 100);

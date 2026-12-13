@@ -30,7 +30,7 @@ fn device_move(f: &Fixture, x: i32, y: i32) -> Value {
 }
 
 pub(super) fn run() {
-    let mut f = Fixture::new("focus-overlap", true, 250, "titlebar");
+    let mut f = Fixture::with_policy("focus-overlap", None);
     let root = &f.process.root;
     let prefix = root.join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
@@ -61,7 +61,7 @@ pub(super) fn run() {
             .env("XDG_CACHE_HOME", root.join("cache"))
             .env("HOME", root)
             .env("MIX_PREFIX", &prefix)
-            .env("MIX_DECORATIONS", "csd")
+            .env_remove("MIX_DECORATIONS")
             .env("MIX_COMP_SERVICE", COMP)
             .env("MIX_SETTINGS_INSTANCE", "headless-test")
             .env("MIX_NODED_URL", &f.bus.url)
@@ -110,7 +110,6 @@ pub(super) fn run() {
     place_on_top(&term_row, 50, 65);
     place_on_top(&dopus_row, 320, 120);
     f.pump_for(100);
-    let stack = |f: &Fixture| f.bus.call(COMP, "comp.props.get", json!({"path":"stack"}));
     let order = stack(&f);
     assert_eq!(order[0], dopus_row["id"]);
     assert_eq!(order[1], term_row["id"]);
@@ -130,25 +129,72 @@ pub(super) fn run() {
     let ahead = device_move(&f, 400, 240);
     assert_eq!(ahead["pointer_focus"]["id"], dopus_row["id"], "{ahead}");
     assert_eq!(ahead["keyboard_focus"]["id"], dopus_row["id"], "{ahead}");
-    let crossing = device_move(&f, 110, 240);
-    assert_eq!(
-        crossing["pointer_focus"]["id"], term_row["id"],
-        "{crossing}"
-    );
-    f.pump_for(400);
-    let seats = f
-        .bus
-        .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
-    assert_eq!(seats["human"]["pointer"], crossing["pointer"]);
-    assert_eq!(
-        seats["human"]["keyboard_focus"]["id"], term_row["id"],
-        "{seats}"
-    );
-    assert_eq!(stack(&f), order, "hover raised the back window");
+    assert_term_hover(&mut f, &term_row, &dopus_row, ["q", "z", "v"], "plain");
 
-    let marker = "qzv";
-    assert!(!snapshot(&f)["body"].as_str().unwrap().contains(marker));
-    for key in ["q", "z", "v"] {
+    // Put Term ahead first, then raise Dopus with the real CSD click from the report.
+    let raise_term = |f: &Fixture| {
+        let mut args = target(&term_row);
+        args["raise"] = json!(true);
+        f.bus.call(COMP, "comp.window.focus", args);
+        assert_eq!(stack(f)[0], term_row["id"]);
+    };
+    let form = f.bus.call("dopus", "dopus.ui.titlebar.form", json!({}));
+    let band = form["bands"][""].as_f64().unwrap();
+    assert!(band > 0.0, "Dopus must draw CSD: {form}");
+    let dopus_top = windows
+        .iter()
+        .find(|row| row["id"] == dopus_row["id"])
+        .unwrap()["y"]
+        .as_f64()
+        .unwrap();
+    let title_y = (dopus_top + band / 2.0).round() as i32;
+    assert!(contains(&dopus_row["id"], 1100.0, f64::from(title_y)));
+    assert!(!contains(&term_row["id"], 1100.0, f64::from(title_y)));
+    raise_term(&f);
+    let at_title = device_move(&f, 1100, title_y);
+    assert_eq!(at_title["pointer_focus"]["id"], dopus_row["id"], "{at_title}");
+    f.click("human");
+    assert_term_hover(&mut f, &term_row, &dopus_row, ["j", "q", "x"], "CSD press");
+
+    // SSD uses the compositor's decoration press and move-grab path.
+    Fixture::set(&f.bus, json!({"window.decorations":"ssd"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let bar = loop {
+        let truth = f.bus.call(COMP, "viud.truth", json!({}));
+        let bar = &truth["chrome"]["windows"][dopus_row["id"].to_string()]["titlebar"];
+        if bar.is_array() {
+            break bar.clone();
+        }
+        assert!(Instant::now() < deadline, "Dopus did not switch to SSD");
+        f.pump_for(20);
+    };
+    raise_term(&f);
+    let title_y = (bar[1].as_f64().unwrap() + bar[3].as_f64().unwrap() / 2.0).round() as i32;
+    device_move(&f, 1100, title_y);
+    f.click("human");
+    assert_term_hover(&mut f, &term_row, &dopus_row, ["v", "q", "j"], "SSD press");
+}
+
+fn stack(f: &Fixture) -> Value {
+    f.bus.call(COMP, "comp.props.get", json!({"path":"stack"}))
+}
+
+fn assert_term_hover(f: &mut Fixture, term: &Value, dopus: &Value, keys: [&str; 3], case: &str) {
+    let order = stack(f);
+    assert_eq!(order[0], dopus["id"], "{case}: {order}");
+    assert_eq!(order[1], term["id"], "{case}: {order}");
+    let crossing = device_move(f, 110, 240);
+    assert_eq!(crossing["pointer_focus"]["id"], term["id"], "{case}: {crossing}");
+    f.pump_for(400);
+    let seats = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"], crossing["pointer"], "{case}");
+    assert_eq!(seats["human"]["keyboard_focus"]["id"], term["id"], "{case}: {seats}");
+    assert_eq!(stack(f), order, "{case}: hover raised the back window");
+
+    let snapshot = |f: &Fixture| f.bus.request_raw("term", "term.snapshot", json!({}));
+    let marker = keys.concat();
+    assert!(!snapshot(f)["body"].as_str().unwrap().contains(&marker));
+    for key in keys {
         f.bus.call(
             COMP,
             "comp.input.key",
@@ -157,15 +203,15 @@ pub(super) fn run() {
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let reply = snapshot(&f);
-        if reply["body"].as_str().is_some_and(|s| s.contains(marker)) {
+        let reply = snapshot(f);
+        if reply["body"].as_str().is_some_and(|s| s.contains(&marker)) {
             break;
         }
         assert!(
             Instant::now() < deadline,
-            "Term did not receive the keys: {reply}"
+            "{case}: Term did not receive the keys: {reply}"
         );
         f.pump_for(20);
     }
-    assert_eq!(stack(&f), order, "typing raised the back window");
+    assert_eq!(stack(f), order, "{case}: typing raised the back window");
 }
