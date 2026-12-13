@@ -923,7 +923,8 @@ mod tests {
                 );
             }
             std::fs::remove_file(scratch.path().join(old_icon)).unwrap();
-            std::fs::remove_file(scratch.path().join(format!("applications/{old}.desktop"))).unwrap();
+            std::fs::remove_file(scratch.path().join(format!("applications/{old}.desktop")))
+                .unwrap();
             assert_eq!(
                 lookup.find(&format!("{old}-symbolic"), 24),
                 Some(scratch.path().join(new_icon))
