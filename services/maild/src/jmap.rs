@@ -1048,6 +1048,7 @@ const PUSH_TYPES: &[&str] = &[
     "Calendar",
     "CalendarEvent",
     "AddressBook",
+    "ContactCard",
     "Contact",
     "Identity",
     "EmailSubmission",
