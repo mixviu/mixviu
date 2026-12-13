@@ -212,14 +212,20 @@ impl Fixture {
             "send \"osd-comp-headless\" \"osd.show\" timeout=10 body={}\nprint(json_encode({{rc:$rc,body:$result}}))\nexit(0)\n",
             serde_json::to_string(&args.to_string()).unwrap()
         )).unwrap();
-        let output = std::process::Command::new(bus::test_binaries::binary("mixd", env!("CARGO_MANIFEST_DIR")))
-            .arg("--serve").arg(script).args(["--name", "focus-osd-owner"])
-            .env("MIX_NODED_URL", &self.bus.url)
-            .env("MIX_RUN", self.bus.root().join("run"))
-            .env("MIX_ETC", self.bus.root().join("etc"))
-            .env("MIX_VAR", self.bus.root().join("var"))
-            .env("MIX_NODE_CONFIG", self.bus.root().join("etc/node.conf.mix"))
-            .output().unwrap();
+        let output = std::process::Command::new(bus::test_binaries::binary(
+            "mixd",
+            env!("CARGO_MANIFEST_DIR"),
+        ))
+        .arg("--serve")
+        .arg(script)
+        .args(["--name", "focus-osd-owner"])
+        .env("MIX_NODED_URL", &self.bus.url)
+        .env("MIX_RUN", self.bus.root().join("run"))
+        .env("MIX_ETC", self.bus.root().join("etc"))
+        .env("MIX_VAR", self.bus.root().join("var"))
+        .env("MIX_NODE_CONFIG", self.bus.root().join("etc/node.conf.mix"))
+        .output()
+        .unwrap();
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let reply: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
@@ -473,7 +479,8 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     assert_eq!(
         pointer["human"]["pointer_focus"]["id"],
         f.row("c")["id"],
-        "new C must map under the standing pointer: {pointer}; {}", f.bus.call(COMP, "viud.truth", json!({}))
+        "new C must map under the standing pointer: {pointer}; {}",
+        f.bus.call(COMP, "viud.truth", json!({}))
     );
     f.place("c", 500, 100);
     c.allow_resize();
@@ -536,8 +543,13 @@ fn placement_focus_05_background_never_clears_keyboard() {
     );
     f.pump_for(100);
     f.assert_focus("a");
-    let pointer = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
-    assert!(!pointer["human"]["pointer_focus"].is_null(), "the OSD proof must hit a mapped surface: {pointer}");
+    let pointer = f
+        .bus
+        .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(
+        !pointer["human"]["pointer_focus"].is_null(),
+        "the OSD proof must hit a mapped surface: {pointer}"
+    );
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
     for namespace in ["viu-panel-bottom", "focus-topbar"] {
         let (surface, role) = f.a.layer(namespace, Layer::Top, 0xff222222);
