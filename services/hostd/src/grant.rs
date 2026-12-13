@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// Root, the primary hostd gid, or a named member may write. Read the local
 /// files afresh on every call; no NSS or libc lookups. Missing files/group
-/// or malformed records fail closed. uid 0 needs no account files.
+/// or malformed/ambiguous account records fail closed. uid 0 needs no account files.
 pub fn authorised(root: &Path, uid: u32, gid: u32) -> bool {
     if uid == 0 {
         return true;
@@ -47,6 +47,15 @@ pub fn authorised(root: &Path, uid: u32, gid: u32) -> bool {
             account = Some(fields[0]);
         }
     }
+    if account.is_some_and(|name| {
+        passwd
+            .lines()
+            .filter(|line| line.split(':').next() == Some(name))
+            .count()
+            != 1
+    }) {
+        return false;
+    }
     grant.is_some_and(|(group_gid, members)| {
         gid == group_gid
             || account.is_some_and(|name| members.split(',').any(|member| member == name))
@@ -56,6 +65,28 @@ pub fn authorised(root: &Path, uid: u32, gid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_accounts_and_hostd_groups_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("etc")).unwrap();
+        let account = "user:x:1000:1000::/:/bin/false\n";
+        for (passwd, groups) in [
+            // Same caller name, different uid, in either record order.
+            (format!("{account}user:x:1001:1001::/:/bin/false\n"), "hostd:x:123:user\n"),
+            (format!("user:x:1001:1001::/:/bin/false\n{account}"), "hostd:x:123:user\n"),
+            // Same caller uid, different name.
+            (format!("{account}other:x:1000:1001::/:/bin/false\n"), "hostd:x:123:user\n"),
+            // More than one hostd group record.
+            (account.to_owned(), "hostd:x:123:user\nhostd:x:124:user\n"),
+        ] {
+            std::fs::write(root.join("etc/passwd"), passwd).unwrap();
+            std::fs::write(root.join("etc/group"), groups).unwrap();
+            assert!(!authorised(root, 1000, 1000));
+            assert!(!authorised(root, 1000, 123));
+        }
+    }
 
     #[test]
     fn local_files_grant_and_revoke_without_caching() {

@@ -920,5 +920,9 @@ mod tests {
             .unwrap();
         assert_eq!(result["caller"], json!(socket_caller()));
         assert!(result["frozen"].is_null());
+        let bus_status = dispatch(&host, "hostd.status", &json!({}), &local_bus())
+            .await
+            .unwrap();
+        assert_eq!(bus_status["caller"], json!(local_bus()));
     }
 }
