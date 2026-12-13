@@ -330,9 +330,16 @@ with no compositor: properties, the request and session paths, the Responses,
 refused source types and cursor modes, ownership, `Start` answering 2 with
 nothing to capture, `Close`, and sessions retired when their owner leaves.
 Capture itself needs viud and PipeWire. On a desktop session,
-`cargo run -p portald --example screencast_probe` drives one session and holds
-it so a consumer can attach, for example
-`gst-launch-1.0 pipewiresrc target-object=<serial> ! videoconvert ! autovideosink`.
+`cargo run -p portald --example screencast_probe -- --frames 30` drives one
+session and consumes 30 BGRx video buffers through the returned PipeWire remote.
+It prints one JSON line with width, height, format, frames, elapsed seconds and
+content (whether any frame's colour samples are not all one value). Padding and
+the unused x channel do not count as content. It exits non-zero on a stream
+error or if fewer than 30 valid frames arrive within 60 seconds. Portal
+responses also have a 60-second deadline. Diagnostics go to stderr.
+Without `--frames`, it holds the session for 20 seconds (or the positional
+duration). The example's unit test checks synthetic buffers, offsets, stride,
+padding and truncation; CBC's contract fixture has no compositor to cast.
 
 Native tests embed the real noded via [test-broker](../test-broker/README.md)
 and run the production settingsd loop. They cover initial fetch, live

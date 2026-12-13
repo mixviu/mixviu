@@ -3,7 +3,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- Test the shipped behaviour's pure title/body model without a live desktop.
 $root = realpath(dirname(realpath($0)) .. "/../../..")
 $source = read_file($root .. "/share/scenes/toast/behaviour.mix")
-$pure = "$LINE_CHARS = " .. before(after($source, "$LINE_CHARS = "), "\nfn refresh()")
+$pure = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. "$LINE_CHARS = " .. before(after($source, "$LINE_CHARS = "), "\nfn refresh()")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/toast-summary.XXXXXXXX"]))
 $checks = '
 fn check($ok)

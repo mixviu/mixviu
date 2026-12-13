@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use crate::resolve::values as resolver;
 use crate::{AppOverride, Panel};
@@ -145,7 +145,7 @@ fn roundness_from_a_null_style_takes_the_schemes_own_style() {
 /// The format-4 table keeps its old Plain roundness when importing a hue
 /// scheme. The live binding uses MixViu; importing old choices must not
 /// reinterpret their roundness. Only the authored schemes: format 4 cannot hold
-/// the derived `mixos`, so a migrated record never names it.
+/// the derived `mix`, so a migrated record never names it.
 #[test]
 fn scheme_style_follows_the_embedded_binding() {
     let doc = design::parse_design_source(
@@ -546,7 +546,7 @@ fn email_accounts_are_one_array_leaf() {
 #[test]
 fn an_empty_record_keeps_its_scheme_and_frozen_auto_decorations() {
     // The format-4 record always serialises `scheme` (model.rs), and today's
-    // default scheme is studio, not the v2 default mixos (§2.2). Two values
+    // default scheme is studio, not the v2 default mix (§2.2). Two values
     // survive: that explicit scheme and the frozen auto decorations.
     let m = migrated(&Desktop::default());
     assert_eq!(m.values.len(), 1, "{:?}", m.values);

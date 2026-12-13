@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
@@ -470,7 +470,12 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
-        let offset = ((1.0 - snap.visible_fraction) * snap.thickness_px).round() as i32;
+        let edge = shell_edge(&self.edge).expect("panel edge");
+        let gap = state
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap());
+        let layout = edges::panel_layout(edge, &snap, gap, has_content);
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -484,17 +489,11 @@ impl LayerProgram for Program {
             state.tips.remove(output);
             state.wake();
         }
-        let margin = match self.edge.as_str() {
-            "left" => (0, 0, 0, -offset),
-            "right" => (0, -offset, 0, 0),
-            "top" => (-offset, 0, 0, 0),
-            _ => (0, 0, -offset, 0),
-        };
         LayerPresentation {
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
-            exclusive_zone: Some(snap.exclusive_zone_px.round() as i32),
+            exclusive_zone: Some(layout.exclusive_zone),
             size: Some(if self.edge == "left" || self.edge == "right" {
                 (snap.thickness_px as u32, 0)
             } else {
@@ -502,7 +501,7 @@ impl LayerProgram for Program {
             }),
             // Panel modes change geometry/reserve, never trusted overlay priority.
             layer: Some(Layer::Top),
-            margin: Some(margin),
+            margin: Some(layout.margin),
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
@@ -550,7 +549,9 @@ impl LayerProgram for Program {
         // The strip belongs to the layer surface, so it shares the panel's
         // offset and lifetime. During motion it remains plain panel surface.
         let strip = if fully_visible {
-            design::roles::window_border(theme.dictionary(), theme.mode())
+            toolkit::style::roles(&theme)
+                .colour("border")
+                .expect("panel border role")
         } else {
             design::surface::shared(&theme.dictionary().colours, theme.mode()).1
         };

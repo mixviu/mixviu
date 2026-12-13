@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Reusable data-authored media tiles, framed preview and native file picker.
 //! Categories, scans, persistence and selection policy belong to the caller.
 use crate::{settings_browser::Look, widgets::Intent};

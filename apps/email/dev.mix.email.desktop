@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Email
+Comment=Read and send mail
+Exec=/opt/mix/bin/email
+Icon=dev.mix.email-symbolic
+Terminal=false
+Categories=Network;Email;
+StartupWMClass=dev.mix.email

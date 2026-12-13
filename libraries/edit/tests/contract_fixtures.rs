@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Golden contract fixtures (ced E0 plan §4.2, Stage S).
 //!
 //! File names: `<command>.<request|reply|refusal>[.<case>].json` and

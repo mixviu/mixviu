@@ -19,7 +19,7 @@ fn registered_name($suffix)
   end
   raise("ENV_REGISTRY", "unregistered suffix " .. $suffix)
 end
-$run = $n.new_run("/tmp/mixos-portal-chooser")
+$run = $n.new_run("/tmp/mix-portal-chooser")
 $tmp = $run.path
 $broker = nil
 $session = nil

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The flex layout vocabulary: described ports, legacy conflicts and
 //! model-bound constraints.
 
@@ -11,6 +11,38 @@ fn document(body: &str) -> SceneDocument {
         "---\nscene: 1\nname: layout\ncitizen: test\n---\n```mix\n{body}\n```\n"
     ))
     .unwrap()
+}
+
+#[test]
+fn field_fill_is_optional_boolean_and_conflicts_with_explicit_width() {
+    let port = describe("field")
+        .unwrap()
+        .into_iter()
+        .find(|p| p.path == "fill")
+        .unwrap();
+    assert_eq!(port.ty, "bool");
+    assert_eq!(port.default, Some(json!(false)));
+    for fill in ["", ", fill: false", ", fill: true"] {
+        let doc = document(&format!(r#"root: {{widget: "field", value: ""{fill}}}"#));
+        assert!(!lint(&doc).iter().any(|d| d.severity == Severity::Error));
+        assert_eq!(
+            resolve(&doc).unwrap().nodes["root"].ports["fill"],
+            json!(fill.ends_with("true"))
+        );
+    }
+    for fill in ["false", "true"] {
+        for width in ["240", r#""= $model.w""#] {
+            let mut doc = document(&format!(
+                r#"root: {{widget: "field", value: "", fill: {fill}, width: {width}}}"#
+            ));
+            doc.model = Some(json!({"w": 240}));
+            assert!(doc.nodes["root"].ports.contains_key("width"));
+            assert!(lint(&doc).iter().any(|d| d.code == "layout-conflict"));
+            assert!(resolve(&doc).is_err());
+        }
+    }
+    let doc = document(r#"root: {widget: "field", value: "", fill: "true"}"#);
+    assert!(lint(&doc).iter().any(|d| d.code == "port-type"));
 }
 
 #[test]

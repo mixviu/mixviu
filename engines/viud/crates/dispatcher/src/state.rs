@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 // #![feature(trait_alias)]
 
@@ -2210,6 +2210,19 @@ mod handler_impls {
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::xdg_names(
                 &surface,
             ));
+        }
+        fn parent_changed(&mut self, surface: ToplevelSurface) {
+            self.push_surface_event(
+                crate::wire::trait_::surface_event::SurfaceEvent::TransientFor {
+                    handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(
+                        surface.wl_surface(),
+                    ),
+                    owner: surface
+                        .parent()
+                        .as_ref()
+                        .map(crate::wire::trait_::surface_event::SurfaceHandle::wl),
+                },
+            );
         }
         fn new_toplevel(&mut self, surface: ToplevelSurface) {
             self.push_surface_event(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The settings key registry (key space v2): one declaration per key.
 //!
 //! Every key is a [`KeyDef`] in one static table per prefix: its kind and
@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 7;
+pub const REGISTRY_VERSION: u32 = 8;
 pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
@@ -293,7 +293,7 @@ pub struct KeyDef {
     /// Visibility in Preferences; agents always see every key.
     pub tier: Option<&'static str>,
     /// No COSMIC counterpart.
-    pub mixos_only: bool,
+    pub mix_only: bool,
     /// Read only by the Mix exporters over the Bus.
     pub export_only: bool,
     /// When the value takes effect (recorded for Prefs; never refused).
@@ -316,7 +316,7 @@ impl KeyDef {
             page: None,
             since: SINCE,
             tier: None,
-            mixos_only: false,
+            mix_only: false,
             export_only: false,
             used_when: None,
             constraints: &[],
@@ -379,9 +379,9 @@ impl KeyDef {
             ..self
         }
     }
-    pub const fn mixos(self) -> Self {
+    pub const fn mix(self) -> Self {
         Self {
-            mixos_only: true,
+            mix_only: true,
             ..self
         }
     }

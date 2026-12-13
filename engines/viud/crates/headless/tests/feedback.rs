@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Read default DMA-BUF feedback over the real headless Wayland socket.
 #[path = "support/process.rs"]
 mod process;

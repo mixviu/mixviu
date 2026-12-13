@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Plain action-button hover state. The client owns tooltip timing/drawing.
 use serde_json::{Value, json};
 use world::state::Loop;

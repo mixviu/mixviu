@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Independent-rate probe against an owned render-node viud. Run with
 //! --nocapture to retain the baseline and positive-control summary lines.
 //! For timing, select an optimised viud through MIX_TEST_VIUD_EXE. The

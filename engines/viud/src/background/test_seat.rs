@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Explicit inherited-descriptor fake seat. Only enabled by the registered
 //! test variable; it never opens a seat or performs a KMS ioctl. Renderer
 //! transfer, GPU_BINDING borrowing, frame timers and session edges are real.
@@ -53,6 +53,11 @@ fn activate(seat: &Rc<RefCell<Seat>>, state: &mut Loop, ack: u8) {
         return;
     }
     if fixture.binding.is_none() {
+        // Use the same chrome initialisation as native::wire::entry::wire.
+        // A seat attachment must retain the look already accepted offscreen.
+        decor::window::initialise(
+            decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
+        );
         let renderer =
             headless::wire::take_renderer().expect("fixture takes the original renderer once");
         let node = DrmNode::from_path(&fixture.render_node).expect("fixture render node");

@@ -286,6 +286,7 @@ impl Runtime {
                         eval.register("viu_markdown_detect",crate::native_primitives::markdown_detect());
                         eval.register("viu_markdown_html",crate::native_primitives::markdown_html());
                         eval.register("viu_palette",crate::native_primitives::palette());
+                        eval.register("viu_icons",crate::native_primitives::icon_names());
                         eval.register("viu_instants",crate::native_primitives::instants());
                         #[cfg(feature = "test-support")]
                         if services.test_cpu_probe {

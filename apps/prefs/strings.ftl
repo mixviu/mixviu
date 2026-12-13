@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 title = Preferences
 file = File
 view = View
@@ -69,7 +69,7 @@ look-captions = Window buttons
 look-window-style = Window style
 look-window-style-mac = MacOS
 look-window-style-win11 = Win11
-look-window-style-mixos = MixViu
+look-window-style-mix = MixViu
 look-menu-style = Menus
 look-menu-style-bar = Menu bar
 look-menu-style-button = Menu button
@@ -868,7 +868,7 @@ settings-window-caption-side-center = Centre
 settings-window-caption-side-right = Right
 settings-window-style-mac = MacOS
 settings-window-style-win11 = Win11
-settings-window-style-mixos = MixViu
+settings-window-style-mix = MixViu
 settings-window-menu-style-bar = Menu bar
 settings-window-menu-style-button = Menu button
 settings-window-menu-style-titlebar = In the title bar

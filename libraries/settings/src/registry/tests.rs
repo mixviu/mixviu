@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use serde_json::json;
 
@@ -180,6 +180,9 @@ pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
         }
     };
     match path.as_str() {
+        // Explicit zero is authored but has the same geometry as comfortable
+        // Auto. Coverage needs a sample that changes the effective view too.
+        "window.gaps" => batch[0].1 = json!(8),
         "wallpaper.slideshow.enabled" => {
             batch.push(("wallpaper.slideshow.folder".into(), "/srv/walls".into()))
         }
@@ -320,7 +323,7 @@ fn the_counts_match_the_design() {
     let expected = BTreeMap::from([
         ("accessibility", (16, 0)),
         ("agent_seat", (3, 0)),
-        ("appearance", (16, 0)),
+        ("appearance", (18, 0)),
         ("apps", (4, 0)),
         ("apps_default+", (8, 0)),
         ("ced", (4, 0)),
@@ -351,10 +354,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 167);
+    assert_eq!(desktop.len(), 169);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 152);
-    assert_eq!(keys().len(), 206);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
+    assert_eq!(keys().len(), 208);
 }
 
 #[test]
@@ -491,7 +494,10 @@ fn values_are_normalised() {
     let upper = Values::from([("appearance.accent".into(), json!("#A1B2C3"))]);
     assert!(validate(&upper).is_err());
     let default = Values::from([("window.gaps".into(), json!(0))]);
-    assert!(validate(&default).is_err());
+    assert!(
+        validate(&default).is_ok(),
+        "explicit zero overrides density"
+    );
 }
 
 #[test]
@@ -880,7 +886,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 16);
+    assert_eq!(paths.len(), 18);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);

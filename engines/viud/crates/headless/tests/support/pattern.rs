@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {
@@ -751,6 +751,30 @@ impl Pattern {
     pub fn solid_buffer(&mut self, colour: u32) {
         let (w, h) = self.state.size;
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
+    }
+
+    #[allow(dead_code)] // Shared client; only the placement capture uses dialogs.
+    pub fn dialog(&mut self, name: &str, colour: u32) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id(name.into());
+        top.set_parent(Some(&self._top));
+        top.set_min_size(200, 160);
+        top.set_max_size(200, 160);
+        surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.state.configured_surface.as_ref() != Some(&xdg) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "dialog configure timed out");
+        }
+        let buffer = buffer(&self.shm, &qh, 200, 160, |_, _| colour);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 160);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, xdg, top)
     }
 
     pub fn remap(&mut self) {

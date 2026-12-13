@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The look's authored inputs: `appearance.*`, the `state.*` keys the mode
 //! resolves from, the per-app overrides `apps.<app>.*` and `tune.*`. These
 //! are the values as authored (the mode may be `auto`); [`super::Look`]
@@ -30,6 +30,10 @@ pub struct Appearance {
     pub control_tint: Option<String>,
     /// `normal` or `high`.
     pub contrast: String,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     /// The geometry axes, as `design::geometry` names them (A4, A5).
     #[serde(with = "roundness_name")]
     pub roundness: Roundness,
@@ -92,6 +96,24 @@ impl From<Accent> for String {
 /// `comfortable` is its `Standard`.
 pub use design::geometry::{Density, Roundness};
 
+/// Density's gap defaults. Comfortable preserves the original desktop geometry.
+/// Both native layout and Prefs previews resolve through this view.
+pub fn density_gaps(density: Density) -> (u32, bool) {
+    match density {
+        Density::Spacious => (8, true),
+        Density::Compact | Density::Standard => (0, false),
+    }
+}
+
+pub(super) fn gap_defaults(r: &Reader) -> (u32, bool) {
+    density_gaps(Density::from_name(&r.text("appearance.density")).unwrap_or_default())
+}
+
+pub(super) fn window_gaps(r: &Reader) -> u32 {
+    r.opt_uint("window.gaps")
+        .unwrap_or_else(|| gap_defaults(r).0)
+}
+
 /// A geometry axis on the wire by its settings name.
 macro_rules! by_name {
     ($module:ident, $ty:ty, $what:literal) => {
@@ -141,6 +163,8 @@ impl View for Appearance {
             text_tint: None,
             control_tint: None,
             contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
             roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
             density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
             frosted: Frosted {
@@ -179,6 +203,8 @@ impl Appearance {
             text_tint: colour_or_auto(r, "appearance.text_tint"),
             control_tint: colour_or_auto(r, "appearance.control_tint"),
             contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
             roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
             density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
             frosted: Frosted {
