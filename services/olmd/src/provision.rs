@@ -23,14 +23,15 @@ pub async fn run(input: &Path, output: &Path) -> Result<(), &'static str> {
     let uid = unsafe { libc::geteuid() };
     let root = store::state_root()?;
     store::private_directory(&root, uid)?;
-    let _lease = store::lease(&root, user.as_str(), uid)?;
+    let _lease = store::machine_lease(&root, user.as_str(), device.as_str(), uid)?;
     let config = Config {
         token_file: cfg.token_file,
         passphrase_file: cfg.passphrase_file,
         caller: "uid".into(),
+        max_machines: 4,
     };
     let passphrase = store::secret(&config, &root, uid)?;
-    let directory = store::account_dir(&root, user.as_str());
+    let directory = store::machine_dir(&root, user.as_str(),device.as_str());
     store::private_directory(&directory, uid)?;
     let sql = matrix_sdk_sqlite::SqliteCryptoStore::open(&directory, Some(passphrase.as_str()))
         .await

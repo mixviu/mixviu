@@ -62,6 +62,7 @@ pub fn outgoing(id: &str, request: &AnyOutgoingRequest) -> Result<(Kind, Value),
 pub fn device(
     r: &matrix_sdk_crypto::types::requests::ToDeviceRequest,
 ) -> Result<Value, &'static str> {
+    if r.event_type.to_string() != "m.room.encrypted" { return Err("UNSUPPORTED_REQUEST"); }
     let req = send_event_to_device::v3::Request::new_raw(
         r.event_type.clone(),
         r.txn_id.clone(),

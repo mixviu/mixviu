@@ -4,8 +4,8 @@ use bus::{
     native_session::HexBytes,
 };
 use olmd::{
-    boundary::{Boundary, VERBS},
-    citizen::Citizen,
+    boundary::VERBS,
+    registry::Registry,
     store::Config,
 };
 use serde_json::{Value, json};
@@ -26,7 +26,8 @@ async fn native(
 #[tokio::test]
 async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_native_feeders() {
     tokio::task::LocalSet::new().run_until(async {
-    let broker = test_broker::Broker::start();
+    let started=std::time::Instant::now();
+    let mut broker = test_broker::Broker::bounce_stable();
     let directory = tempfile::tempdir().unwrap();
     let secrets = directory.path().join("credentials");
     std::fs::create_dir(&secrets).unwrap();
@@ -34,27 +35,26 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
     let passphrase = secrets.join("crypto.passphrase");
     std::fs::write(&passphrase, "synthetic-passphrase-for-offline-tests-only").unwrap();
     std::fs::set_permissions(&passphrase, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let server = native(&broker, "olm").await;
-    let epoch = server.session_context().await.unwrap().broker_epoch;
+    let server = std::sync::Arc::new(bus::SupervisedClient::connect_options("olm",&broker.url).verified_unix(broker.options()).fatal_on_registration_rejection(true).connect().await.unwrap());
+    let epoch = server.native_context().await.unwrap().1;
     let uid = unsafe { libc::geteuid() };
-    let mut citizen = Citizen::new(
-        Boundary::new(uid, "test-node".into(), epoch, "uid").unwrap(),
+    let root=directory.path().join("crypto");
+    let mut citizen = Registry::new(
         Config {
             token_file: secrets.join("token"),
             passphrase_file: passphrase,
             caller: "uid".into(),
+            max_machines:1,
         },
-        directory.path().join("crypto"),
-        uid,
-    );
+        root.clone(),uid,"test-node".into(),epoch,
+    ).unwrap();
+    let mut deliveries=server.deliveries().unwrap();
+    let responder=server.clone();
     let task = tokio::task::spawn_local(async move {
-        while let Some(delivery) = server.recv_shared().await {
+        while let Some(delivery) = deliveries.recv().await {
             let c = delivery.command();
-            let (rc, value) = citizen
-                .handle(&c.command, c.args.clone(), delivery.trusted_context())
-                .await;
-            server
-                .client()
+            let (rc, value) = olmd::handle_delivery(&mut citizen,&responder,&delivery).await;
+            responder
                 .respond(c, rc, &value.to_string())
                 .await
                 .unwrap();
@@ -83,7 +83,9 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
             .await
             .is_ok()
     );
-    for verb in VERBS.iter().filter(|v| **v != "olm.open") {
+    let pending=a.client().call("olm","olm.sync",json!({})).await.unwrap();
+    let original_id=pending["requests"][0]["id"].clone();
+    for verb in ["olm.sync","olm.sent","olm.encrypt","olm.decrypt","olm.reset"] {
         let (rc, body, _) = b
             .client()
             .call_with_headers_raw("olm", verb, &BTreeMap::new(), "{}")
@@ -95,7 +97,19 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
             "NOT_OWNER"
         );
     }
-    assert!(b.client().call("olm", "olm.open", args).await.is_ok());
+    for verb in ["olm.status","olm.actions","olm.history"] { assert!(b.client().call("olm",verb,json!({})).await.is_ok()); }
+    assert!(b.client().call("olm", "olm.open", args.clone()).await.is_ok());
+    let (rc,body,_)=a.client().call_with_headers_raw("olm","olm.sent",&BTreeMap::new(),&json!({"id":original_id,"status":200,"body":{"one_time_key_counts":{}}}).to_string()).await.unwrap();
+    assert_eq!(rc,10); assert!(body.contains("NOT_OWNER"));
+    let replay=b.client().call("olm","olm.sync",json!({})).await.unwrap();
+    assert_eq!(replay["requests"][0]["id"],original_id);
+    assert!(b.client().call("olm","olm.sent",json!({"id":"unknown"})).await.is_ok());
+    assert!(a.client().call("olm","olm.open",args.clone()).await.is_ok());
+    assert!(b.client().call("olm","olm.sync",json!({})).await.is_err());
+    assert!(b.client().call("olm","olm.open",args).await.is_ok());
+    let (rc,body,_)=b.client().call_with_headers_raw("olm","olm.open",&BTreeMap::new(),&json!({"user_id":"@capped:example.test","device_id":"OTHER"}).to_string()).await.unwrap();
+    assert_eq!(rc,10); assert!(body.contains("TOO_MANY_MACHINES"));
+    assert!(!olmd::store::account_dir(&root,"@capped:example.test").exists());
     let history = b
         .client()
         .call("olm", "olm.history", json!({}))
@@ -114,7 +128,7 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
         .call_with_headers_raw("olm", "olm.status", &BTreeMap::new(), "{}")
         .await
         .unwrap();
-    assert_eq!(rc, 10);
+    assert_eq!(rc, 0);
     assert!(
         b.client()
             .call(
@@ -125,10 +139,23 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
             .await
             .is_ok()
     );
+    let generation=server.connection_generation();
+    broker.bounce();
+    tokio::time::timeout(std::time::Duration::from_secs(2),async {
+        while server.connection_generation()==generation || !server.is_connected() { tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    }).await.unwrap();
+    assert_ne!(server.native_context().await.unwrap().1,epoch);
+    let reconnected=native(&broker,"").await;
+    let (rc,body,_)=reconnected.client().call_with_headers_raw("olm","olm.sync",&BTreeMap::new(),"{}").await.unwrap();
+    assert_eq!(rc,10);assert!(body.contains("NOT_OWNER"));
+    assert!(reconnected.client().call("olm","olm.open",json!({"user_id":"@fixture:example.test","device_id":"SECOND"})).await.is_ok());
+    reconnected.client().close().await;
     task.abort();
     let _ = task.await;
     a.client().close().await;
     b.client().close().await;
     tcp.close().await;
+    server.close().await;
+    assert!(started.elapsed()<std::time::Duration::from_secs(5));
     }).await;
 }

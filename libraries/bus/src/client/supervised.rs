@@ -543,6 +543,14 @@ impl SupervisedClient {
             .as_ref()
             .is_some_and(|c| c.is_connected() && c.protected_recipient())
     }
+    /// Epoch from native hello, paired atomically with the live generation.
+    /// Queued deliveries from an earlier generation must never use this context.
+    pub async fn native_context(&self) -> Option<(u64,crate::native_session::HexBytes<16>)> {
+        let live = self.inner.read().await;
+        let connection = live.as_ref()?;
+        if !connection.is_connected() || !connection.protected_recipient() { return None; }
+        Some((self.connection_generation(),connection.native_epoch()?))
+    }
 
     /// Take the outward incoming stream (once). It survives reconnects and
     /// only yields `None` on a fatal shutdown.

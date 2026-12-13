@@ -15,7 +15,10 @@ pub struct Config {
     pub passphrase_file: PathBuf,
     #[serde(default = "uid_policy")]
     pub caller: String,
+    #[serde(default = "machine_limit")]
+    pub max_machines: usize,
 }
+fn machine_limit() -> usize { 4 }
 fn uid_policy() -> String {
     "uid".into()
 }
@@ -31,6 +34,14 @@ pub fn state_root() -> Result<PathBuf, &'static str> {
 }
 pub fn account_dir(root: &Path, user: &str) -> PathBuf {
     root.join(blake3::hash(user.as_bytes()).to_hex().as_str())
+}
+pub fn machine_dir(root: &Path, user: &str, device: &str) -> PathBuf {
+    account_dir(root,user).join(blake3::hash(device.as_bytes()).to_hex().as_str())
+}
+pub fn machine_lease(root: &Path, user: &str, device: &str, uid:u32) -> Result<File,&'static str> {
+    let parent = account_dir(root,user);
+    private_directory(&parent,uid)?;
+    lease(&parent,device,uid)
 }
 pub fn private_directory(path: &Path, uid: u32) -> Result<(), &'static str> {
     // Refuse symlinks in every existing ancestor, including the XDG root.

@@ -19,6 +19,7 @@ pub struct Connection {
     inner: NodedClient,
     incoming: Mutex<Option<ConnectionIncoming>>,
     protected_recipient: bool,
+    native_epoch: Option<crate::native_session::HexBytes<16>>,
 }
 
 pub(crate) enum ConnectionIncoming {
@@ -90,6 +91,7 @@ impl Connection {
                 .map_err(unix_client_error)?
             {
                 crate::native_client::UnixConnectOutcome::VerifiedUnix(connection) => {
+                    let native_epoch = Some(connection.session_context().await.map_err(|_| ClientError::Native(anyhow::anyhow!("native hello failed")))?.broker_epoch);
                     let (inner, incoming) = connection.into_supervised_parts();
                     let crate::native_client::unix::VerifiedIncoming::Unbounded(incoming) =
                         incoming
@@ -107,6 +109,7 @@ impl Connection {
                         inner,
                         incoming: Mutex::new(Some(ConnectionIncoming::Unix(incoming))),
                         protected_recipient: true,
+                        native_epoch,
                     });
                 }
                 crate::native_client::UnixConnectOutcome::UnverifiedTcp { client, unix_error } => {
@@ -126,6 +129,7 @@ impl Connection {
                         inner: client,
                         incoming: Mutex::new(incoming),
                         protected_recipient: false,
+                        native_epoch: None,
                     });
                 }
             }
@@ -147,6 +151,7 @@ impl Connection {
             inner,
             incoming: Mutex::new(incoming.map(ConnectionIncoming::Legacy)),
             protected_recipient: false,
+            native_epoch: None,
         })
     }
 
@@ -156,6 +161,7 @@ impl Connection {
     pub fn protected_recipient(&self) -> bool {
         self.protected_recipient
     }
+    pub(crate) fn native_epoch(&self) -> Option<crate::native_session::HexBytes<16>> { self.native_epoch }
     pub fn is_connected(&self) -> bool {
         self.inner.is_connected()
     }

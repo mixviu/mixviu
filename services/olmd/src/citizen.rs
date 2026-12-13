@@ -79,32 +79,27 @@ impl Citizen {
         }
         store::private_directory(&self.root, self.uid)?;
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
-        if self.lease.is_none() {
-            self.lease = Some(store::lease(&self.root, user.as_str(), self.uid)?);
-            self.account = Some(user.to_string());
-        }
-        let directory = store::account_dir(&self.root, user.as_str());
+        let directory = store::machine_dir(&self.root, user.as_str(),device.as_str());
         let marker = directory.join("device.json");
-        if reset && self.machine.is_none() {
-            let previous: Value =
-                serde_json::from_slice(&std::fs::read(&marker).map_err(|_| "RESET_REQUIRED")?)
-                    .map_err(|_| "STORE")?;
-            if previous["device_id"].as_str() == Some(device.as_str()) {
-                return Err("NEW_DEVICE_REQUIRED");
-            }
-        }
         if reset {
+            if directory.exists() { return Err("NEW_DEVICE_REQUIRED"); }
+            let old = self.machine.as_ref().ok_or("RESET_REQUIRED")?;
+            let old_directory = store::machine_dir(&self.root,user.as_str(),old.device_id().as_str());
             self.machine = None;
             self.pending.clear();
             self.settings.clear();
-            let archive = directory.with_extension(format!(
+            let archive = old_directory.with_extension(format!(
                 "reset-{}",
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_err(|_| "STORE")?
                     .as_nanos()
             ));
-            std::fs::rename(&directory, archive).map_err(|_| "STORE")?;
+            std::fs::rename(&old_directory, archive).map_err(|_| "STORE")?;
+        }
+        if self.lease.is_none() || reset {
+            self.lease = Some(store::machine_lease(&self.root,user.as_str(),device.as_str(),self.uid)?);
+            self.account = Some(user.to_string());
         }
         store::private_directory(&directory, self.uid)?;
         let sql = matrix_sdk_sqlite::SqliteCryptoStore::open(&directory, Some(passphrase.as_str()))
@@ -132,9 +127,9 @@ impl Citizen {
         }
         self.boundary.record(
             if reset {
-                "device-reset"
+                "reset"
             } else {
-                "device-opened"
+                "machine-created"
             },
             json!({"device_id":device}),
         );
@@ -337,7 +332,7 @@ impl Citizen {
             Err(code) => (10, json!({"error_code":code})),
         }
     }
-    async fn execute(
+    pub(crate) async fn execute(
         &mut self,
         verb: &str,
         value: Value,
@@ -362,7 +357,8 @@ impl Citizen {
             "olm.encrypt" => self.encrypt(&value).await,
             "olm.sent" => {
                 let id = text(&value, "id")?;
-                let kind = self.pending.get(id).ok_or("UNKNOWN_REQUEST")?.0;
+                let Some((kind,_)) = self.pending.get(id) else { return Ok(json!({})); };
+                let kind = *kind;
                 let status = value["status"]
                     .as_u64()
                     .and_then(|n| u16::try_from(n).ok())
@@ -375,7 +371,7 @@ impl Citizen {
                 json!({"open":self.machine.is_some(),"pending":self.pending.len(),"caller":"uid"}),
             ),
             "olm.actions" => {
-                Ok(json!({"actions":VERBS.iter().map(|v|json!({"id":v})).collect::<Vec<_>>()}))
+                Ok(json!({"actions":VERBS.iter().map(|v|json!({"id":v})).collect::<Vec<_>>(),"execute":false,"execute_exception":"until-phase-2c"}))
             }
             "olm.history" => Ok(self.boundary.history()),
             _ => Err("UNKNOWN_VERB"),
