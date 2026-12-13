@@ -14,7 +14,7 @@ fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
     assert!(view.scroll_state("timeline").is_null());
     let paint = |view: &mut SceneView| {
         for _ in 0..5 {
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -26,6 +26,7 @@ fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
                     view.show(ui);
                 },
             );
+            output.textures_delta.clear();
         }
     };
     paint(&mut view);

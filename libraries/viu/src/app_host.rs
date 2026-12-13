@@ -4097,11 +4097,12 @@ mod native_window_state_tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .focused = Some(focused);
-            let _ = ctx.run_ui(raw, |_| {
+            let mut output = ctx.run_ui(raw, |_| {
                 let state = super::native_window_state(&ctx, &view, Some("timeline"));
                 assert_eq!(state["focused"], focused);
                 assert!(state["scroll"].is_null());
             });
+            output.textures_delta.clear();
         }
     }
 }

@@ -7,7 +7,7 @@ citizen: chat
 root: {widget:"split",children:["left","right"],ratio:"= $model.room_ratio",minimum:0.15,maximum:0.5,on_change:"chat.split"}
 left: {widget:"dock",children:["rooms_title","dm","rooms"],placements:{rooms_title:{edge:"top",size:"content"},dm:{edge:"bottom",size:"content"},rooms:{edge:"fill"}}}
 rooms_title: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
-rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:52,on_click:"chat.pick"}
+rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:"design.tool_bar",on_click:"chat.pick"}
 room_row: {"widget":"row","children":["room_col","unread"],"on_click":"chat.pick","background":"= $item.background","hover":"design.hover","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
 room_col: {"widget":"column","fill":true,"children":["room_name","room_flags"]}
 room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","elide":true,"size":"design.body_size"}
@@ -22,7 +22,7 @@ title: {"widget":"text","text":"= $model.title","bold":true,"color":"design.text
 topic: {"widget":"text","text":"= $model.topic","color":"design.text_dim","wrap":true}
 encrypted: {"widget":"text","text":"= $model.encryption_note","hidden":"= not $model.encrypted","color":"design.text_dim","wrap":true}
 earlier: {"widget":"button","label":"Load earlier","on_click":"chat.earlier","hidden":"= not $model.earlier"}
-timeline: {"widget":"list","fill":true,"viewport":true,"stick_to_bottom":true,"scroll_context":"= $model.room ?? \"\"","scroll_to":"= $model.scroll_to","gap":"design.tool_margin","rows":"= $model.rows","row":"message","row_height":76,"hidden":"= $model.encrypted"}
+timeline: {"widget":"list","fill":true,"viewport":true,"stick_to_bottom":true,"scroll_context":"= $model.room ?? \"\"","scroll_to":"= $model.scroll_to","gap":"design.tool_margin","rows":"= $model.rows","row":"message","row_height":"design.tool_bar","hidden":"= $model.encrypted"}
 message: {"widget":"column","children":["message_head","message_text"],"background":"design.card","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
 message_head: {"widget":"row","children":["sender","time"],"gap":"design.tool_margin"}
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":"design.body_size"}
