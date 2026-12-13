@@ -38,7 +38,10 @@ fn shipped_roles_golden() {
             }
         }
     }
-    println!("SHIPPED_ROLES_GOLDEN={:x}", digest.finalize());
+    // Captured on 13c35b756, before the solver and grey cutoff changes.
+    // Covers all role/ramp/selection bytes, both compilation paths, modes,
+    // contrasts and all offered tint strengths for the six shipped schemes.
+    assert_eq!(format!("{:x}", digest.finalize()), "ad86684380db87f52f5ebd6c6299c4c9e2fe533eb084f16ee1230a15f5f766c0");
 }
 
 #[test]
