@@ -95,6 +95,12 @@ slice does not republish. Consumers must deduplicate by event_id across replay.
 The Chat consumer already keeps a bounded event-ID set.
 
 Encrypted send and react require olm; absence keeps the ENCRYPTED refusal.
+The citizen opens its machine on start and Bus reconnect before crypto sync.
+A NOT_OWNER reply triggers one reopen and one retry. Continued contention
+backs off from 1 to 60 seconds, reports sync_state `olm-contended` and refuses
+encrypted sends meanwhile. Other rc 10 replies are fatal configuration errors:
+status reports `olm-fatal` / `OLM_CONFIGURATION`, and crypto calls stop until
+the citizen restarts with corrected configuration.
 Joined membership is fetched once and updated from sync. New DMs explicitly
 set m.room.encryption when olm is ready; encrypt_new_rooms defaults to true.
 Public room encryption remains an operator decision, never automatic here.
