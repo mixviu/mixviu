@@ -283,7 +283,7 @@ impl Fixture {
     fn assert_focus(&mut self, name: &str) {
         self.pump_for(30);
         let truth = self.bus.call(COMP, "viud.truth", json!({}));
-        assert_eq!(truth["focus"]["window"], self.row(name)["id"], "{truth}");
+        assert_eq!(truth["focus"]["window"], target(&self.row(name)), "{truth}");
         assert_eq!(self.row(name)["activated"], true);
         assert_eq!(
             if name == "a" {

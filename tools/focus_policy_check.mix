@@ -66,9 +66,13 @@ for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"])
   end
 end
 if length($proofs)!=10 then raise("FOCUS_PROOFS","expected all ten proofs in the capture target") end
+$failed=[]
 for $proof in sort($proofs)
-  checked([$exe,$proof,"--ignored","--exact","--test-threads=1"])
+  print($proof)
+  $result=run_argv([$exe,$proof,"--ignored","--exact","--test-threads=1"],{timeout:180,env:$test_env,stdout:"inherit",stderr:"inherit"})
+  if not $result.ok then push($failed,$proof) end
 end
+if length($failed)>0 then raise("FOCUS_PROOFS","failed: "..join($failed,", ")) end
 print("FOCUS_PROOFS=10")
 if contains(args(),"--negative-control") then
   $path="engines/viud/crates/seat/src/pointer/input.rs"
