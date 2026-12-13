@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC measurement only: resolve two transactions against an empty, temporary
+-- local database and the worker's existing Arch sync databases. --print
+-- downloads/installs no packages and never changes the worker's package DB.
+$tmp = trim(run_argv_must(["mktemp","-d"]))
+try
+  mkdir($tmp .. "/db/local",{parents:true})
+  mkdir($tmp .. "/db/sync",{parents:true})
+  for $repo in ["core","extra"] copy("/var/lib/pacman/sync/" .. $repo .. ".db",$tmp .. "/db/sync/" .. $repo .. ".db") end
+  write_file($tmp .. "/pacman.conf","[options]\nArchitecture = x86_64\n[core]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n[extra]\nServer = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n")
+  $baseline = ["base","seatd","mesa","libinput","libxkbcommon","xkeyboard-config","pipewire","wireplumber","openssh","curl","ttf-dejavu"]
+  $baseline = unique(concat($baseline,concat(load_data("etc/release/deps.conf.mix").server,load_data("etc/release/deps.conf.mix").desktop)))
+  $command = ["pacman","--config",$tmp .. "/pacman.conf","--dbpath",$tmp .. "/db","-Sp","--noconfirm","--print-format","%n %v %s"]
+  fn resolve_sizes($command,$targets)
+    $out = {}
+    for $line in lines(trim(run_argv_must(concat($command,$targets),{timeout:30})))
+      $fields = split(trim($line)," ")
+      if len($fields)!=3 or to_number($fields[2])==nil then raise("SIZE","Unexpected pacman row: " .. $line) end
+      $out[$fields[0]] = {version:$fields[1],bytes:to_number($fields[2])}
+    end
+    return $out
+  end
+  $before = resolve_sizes($command,$baseline)
+  $after = resolve_sizes($command,concat($baseline,["gtk3","alsa-lib"]))
+  $added = 0
+  $rows = []
+  for $name in sort(keys($after))
+    if not has_key($before,$name) then
+      $added = $added + $after[$name].bytes
+      push($rows,merge({package:$name},$after[$name]))
+    end
+  end
+  print(json_encode({measured:date_format(time(),"%Y-%m-%d"),baseline:$baseline,added_bytes:$added,added_packages:$rows,sync_sha256:{core:hash_file($tmp .. "/db/sync/core.db","sha256"),extra:hash_file($tmp .. "/db/sync/extra.db","sha256")}}))
+catch $message, $error
+  remove_dir($tmp); raise($error.code,$message)
+end
+remove_dir($tmp)
