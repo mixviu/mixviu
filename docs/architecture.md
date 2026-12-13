@@ -3,7 +3,7 @@
 ## Agent input
 
 viud keeps `seat0` unchanged and offers the independent `agent` Wayland seat
-only to opted-in executables. settingsd owns `agent_seat.default` (false),
+to shell layer surfaces and opted-in app executables. settingsd owns `agent_seat.default` (false),
 `agent_seat.allow` (["viu"]) and `agent_seat.deny` ([]). Deny wins over allow,
 then the global default applies. Names are executable basenames resolved from
 the client's credentials and `/proc/<pid>/exe`, never app IDs or directories.
@@ -11,12 +11,29 @@ If the executable is unknown, `allows(None)` follows the global default.
 Xwayland never receives the seat; in-process testkit clients always do.
 The embedded defaults apply before the first settingsd snapshot.
 
-The decision is fixed on the client's first registry fetch: **applies the next
+App eligibility is fixed on the client's first registry fetch: **applies the next
 time the app starts**. This avoids GTK3's conflicting first/last seat lookups
 breaking Firefox tab and bookmark drags. `comp.windows.list` and the snapshot
 report `agent_seat: true|false` per window. `comp.input.*` targeting a window
 without it refuses `seat_unavailable` with the seat, window and setting to
 change, including output hit tests. There is no fallback to `seat0`.
+Shell surfaces need no executable opt-in: once a client creates a layer role,
+viud advertises the same agent Seat to it. App windows on that connection still
+follow executable policy. Layer-rooted popups and subsurfaces inherit shell access.
+The layer host binds each seat's devices, retaining separate focus, holds,
+modifiers and repeat timers for them.
+
+Both seats use the compositor's binding and hot-corner policy. Each has its own
+pressed keys, repeats, corner dwell detector and corner button ownership over
+the same configuration. Corner events include `seat: "human"|"agent"`.
+Binding actions retain the invoking seat; pinning from a corner focuses the
+panel on that seat. Agent input never substitutes the human seat handle.
+
+Both seats resolve output edges through the same extent policy and teleport
+geometry. Monitor-zone ownership is per seat, so an agent crossing cannot
+change the human pointer's output or next crossing. Camera edge-panning is
+currently disabled for both seats because the engine pins its camera to
+identity; the active edge behaviour is monitor crossing or clamping.
 
 Prefs → Applications → Agent seat offers the global switch and per-executable
 Allowed, Denied or Follow the default choices. Add a basename in the text field;
@@ -63,6 +80,10 @@ only after a measured, diagnosed performance failure.
   behaviours. Scene documents describe composition and bindings; Mix
   behaviours make the decisions. The same widgets serve shell surfaces and
   ordinary application windows, as Wayland clients of viud.
+- **The Bus, the beating heart.** Every boundary is the Bus, so monitored Bus
+  activity is the very beating heart of a live system: watcher, caretaker and
+  doctor agents read it, heal a broken system and improve it with more
+  efficient Bus paths. Self-disclosure (the Bus history) is its first piece.
 
 **How agents reach it.** There is one transport, the Bus (`owner.verb`
 commands, routed by the node daemon). Each application exposes its actions as
@@ -70,7 +91,8 @@ data behind two commands, `<app>.actions` (list) and
 `<app>.execute {id, params}`, with typed parameters. Menus, keybindings, the
 CLI and agents all end in the same `execute`. MCP is an edge adapter for AI
 clients, written in Mix. It exposes a few generic tools, never one tool per
-action, and never bypasses the Bus.
+action, and never bypasses the Bus. The wire rules are the
+[Bus application contract](bus-contract.md).
 
 **Boundaries.** The engines share only the Mix library and the Bus crate. No
 engine links another, and every other boundary is the Bus.
@@ -89,6 +111,20 @@ a different shell can use the same host. The volume specimen at
 `apps/volume-lab` is a lab app, not the shell. See
 [the scene-document reference](scene-documents.md) for the current grammar,
 loader contracts and limits.
+
+Clicks on an engaged hot corner control its panel:
+
+| Click | Action |
+|---|---|
+| Left, with any modifiers (including Shift) | Toggle Pin |
+| Right, with any modifiers (including Shift) | Toggle Dock |
+| Any other button | Nothing |
+
+Shift+left toggles Pin; it no longer docks. There is no corner menu.
+Corners map to panel edges: top-left → left, bottom-left → bottom,
+bottom-right → right, top-right → top. `corner.clicked.v2` is the single
+click authority; `corner.input` and legacy `corner.clicked` do not change
+panel modes.
 
 ## Principles
 
@@ -131,3 +167,8 @@ median timings. Do not infer app parity from a synthetic stage-cost proxy.
 Reuse the published native facilities and wire contracts. Introduce no
 parallel broker/transport. Preserve session/output independence and a working
 reference/rollback while new desktop components are developed.
+# Desktop and server kind
+
+`desk-server` uses one node-owned `noded.service`; its single desktop session
+is a local client with separate runtime and state. Plain `desk` nodes keep
+their session broker. See [the kind and operations contract](desk-server.md).

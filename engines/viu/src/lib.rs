@@ -17,6 +17,11 @@ pub mod view;
 pub use command::SceneCommand;
 pub const DEFAULT_SERVICE: &str = "shell";
 
+mod thumbnails;
 pub(crate) mod tooltip;
 
 pub(crate) mod preferences;
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

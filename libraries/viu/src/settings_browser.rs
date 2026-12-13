@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Data-authored page browser, cards and controls. Policy and writes belong to Mix.
 //! Visual tokens adapted from gold Prefs cosmic.rs at 8779f3328.
 use crate::widgets::Intent;
@@ -235,11 +235,15 @@ pub fn validate(value: &Value) -> Result<(), String> {
                 "pick-list",
                 "append-list",
                 "colour-editor",
+                "scene-fragment",
             ]
             .contains(&text(row, "kind"))
             || array(&row["choices"]).count() > 4096
         {
             return Err("invalid or duplicate browser row".into());
+        }
+        if row["kind"] == "scene-fragment" {
+            crate::scene_fragment::validate(row)?;
         }
     }
     if ids.len() > 512 {
@@ -265,6 +269,20 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
     };
     validate(value)?;
     match action {
+        "fragment" => {
+            let row = rows(value)
+                .find(|r| r["id"] == payload["row"])
+                .ok_or("unknown fragment row")?;
+            if row["kind"] != "scene-fragment"
+                || row["shown"] == false
+                || !row["blocked"].is_null()
+                || !payload["body"].is_object()
+                || !array(&row["commands"]).any(|c| c == &payload["command"])
+            {
+                return Err("fragment event refused".into());
+            }
+            Ok(())
+        }
         "query" if payload.as_str().is_some_and(|q| q.len() <= 65536) => Ok(()),
         "navigate" if array(&value["pages"]).any(|p| p["id"] == payload["page"]) => Ok(()),
         "edit" | "activate" | "remove" => {
@@ -380,204 +398,6 @@ fn search_edited(ctx: &egui::Context, key: egui::Id, accepted: &str, edited: &st
     });
 }
 
-#[cfg(test)]
-mod search_input_tests {
-    use super::*;
-
-    fn light_frames(check: impl Fn(&Look, &egui::FullOutput)) {
-        for scheme in [
-            design::Scheme::Mixos,
-            design::Scheme::Ocean,
-            design::Scheme::Sunset,
-        ] {
-            for live in [false, true] {
-                let ctx = egui::Context::default();
-                // Keep the former refresh key to prove the renderer ignores it.
-                let value = json!({"title":"Settings","pages":[],"sections":[],
-                    "search_hint":"Search preferences","look_refresh_key":[true,"comfortable","round"]});
-                for mode in if live {
-                    vec![design::Mode::Dark, design::Mode::Light]
-                } else {
-                    vec![design::Mode::Light]
-                } {
-                    let snapshot = json!({"state":{"values":{"appearance.scheme":scheme.name(),"appearance.mode":mode.name()}}});
-                    crate::appearance::install_session(
-                        &ctx,
-                        &snapshot,
-                        "prefs",
-                        &toolkit::Theme::embedded(),
-                        &Default::default(),
-                    )
-                    .unwrap();
-                    let theme = crate::appearance::session_theme(&ctx);
-                    let look = Look::of(&theme, &Value::Null);
-                    let mut output = ctx.run_ui(
-                        egui::RawInput {
-                            screen_rect: Some(Rect::from_min_size(
-                                egui::Pos2::ZERO,
-                                vec2(1040.0, 680.0),
-                            )),
-                            ..Default::default()
-                        },
-                        |ui| {
-                            draw(ui, "browser", &value, &mut BTreeMap::new(), &mut Vec::new());
-                        },
-                    );
-                    output.textures_delta.clear();
-                    if mode == design::Mode::Light {
-                        check(&look, &output);
-                    }
-                    output.drop_without_applying_deltas();
-                }
-            }
-        }
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let luminance = |c: Color32| {
-            let c = egui::Rgba::from(c);
-            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
-        };
-        let (a, b) = (luminance(b.blend(a)), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
-    #[test]
-    fn light_body_follows_live_session_and_fresh_start() {
-        light_frames(|look, output| {
-            assert!(!look.dark);
-            assert!(contrast(look.text, look.window) >= 4.5);
-            assert!(contrast(look.text, look.sidebar) >= 4.5);
-            let fills: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|s| match &s.shape {
-                    egui::Shape::Rect(r) if r.rect.width() > 900.0 => Some(r.fill),
-                    _ => None,
-                })
-                .collect();
-            assert!(
-                fills.contains(&look.window),
-                "body retained a previous palette: {fills:?}"
-            );
-        });
-    }
-
-    #[test]
-    fn search_placeholder_contrasts_with_its_painted_background() {
-        light_frames(|_look, output| {
-            let hint = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.job.text == "Search preferences" => Some(t),
-                    _ => None,
-                })
-                .expect("search hint painted");
-            let background = output.shapes.iter().take_while(|s| !matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Search preferences")).filter_map(|s| match &s.shape { egui::Shape::Rect(r) if r.rect.contains(hint.pos) && r.fill.a() == 255 => Some(r.fill), _ => None }).last().expect("painted search background");
-            for section in &hint.galley.job.sections {
-                assert!(
-                    contrast(section.format.color, background) >= 4.5,
-                    "placeholder {:?} on {:?}",
-                    section.format.color,
-                    background
-                );
-            }
-        });
-    }
-
-    #[test]
-    fn search_keeps_caret_through_delayed_and_partial_owner_acknowledgements() {
-        let ctx = egui::Context::default();
-        crate::appearance::install(&ctx);
-        crate::icons::install(&ctx);
-        let mut value =
-            json!({"query":"","search_focus":true,"pages":[],"sections":[],"title":"Settings"});
-        let frame = |value: &Value, input: Vec<egui::Event>| {
-            let mut events = Vec::new();
-            ctx.run_ui(
-                egui::RawInput {
-                    events: input,
-                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 680.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    draw(ui, "browser", value, &mut BTreeMap::new(), &mut events);
-                },
-            )
-            .drop_without_applying_deltas();
-            events
-        };
-        frame(&value, vec![]);
-        frame(&value, vec![egui::Event::Text("den".into())]);
-        frame(&value, vec![]);
-        let second = frame(&value, vec![egui::Event::Text("sity".into())]);
-        assert!(
-            second
-                .iter()
-                .any(|event| event.action == "query" && event.value == "density")
-        );
-        value["query"] = json!("den");
-        frame(&value, vec![]);
-        value["query"] = json!("density");
-        frame(&value, vec![]);
-        let third = frame(&value, vec![egui::Event::Text("!".into())]);
-        assert!(
-            third
-                .iter()
-                .any(|event| event.action == "query" && event.value == "density!")
-        );
-        value["query_epoch"] = json!(1);
-        value["query"] = json!("");
-        frame(&value, vec![]);
-        let reset = frame(&value, vec![egui::Event::Text("new".into())]);
-        assert!(
-            reset
-                .iter()
-                .any(|event| event.action == "query" && event.value == "new")
-        );
-        value["query"] = json!("new");
-        frame(&value, vec![]);
-        for _ in 0..2 {
-            frame(&value, vec![egui::Event::Text("x".into())]);
-            let backspace = [true, false]
-                .into_iter()
-                .map(|pressed| egui::Event::Key {
-                    key: egui::Key::Backspace,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: egui::Modifiers::NONE,
-                })
-                .collect();
-            frame(&value, backspace);
-        }
-        frame(&value, vec![egui::Event::Text("y".into())]);
-        for accepted in ["newx", "new", "newx", "new", "newy"] {
-            value["query"] = json!(accepted);
-            frame(&value, vec![]);
-        }
-        let cycled = frame(&value, vec![egui::Event::Text("!".into())]);
-        assert!(
-            cycled
-                .iter()
-                .any(|event| event.action == "query" && event.value == "newy!")
-        );
-        value["query_epoch"] = json!(2.0);
-        value["query"] = json!("");
-        frame(&value, vec![]);
-        frame(&value, vec![egui::Event::Text("pending".into())]);
-        value["query_epoch"] = json!(3.0);
-        frame(&value, vec![]);
-        let fresh = frame(&value, vec![egui::Event::Text("fresh".into())]);
-        assert!(
-            fresh
-                .iter()
-                .any(|event| event.action == "query" && event.value == "fresh")
-        );
-    }
-}
-
 fn record(geometry: &mut BTreeMap<String, Rect>, id: &str, suffix: &str, response: &Response) {
     geometry.insert(format!("{id}.{suffix}"), response.rect);
     let key = egui::Id::unique((id, "browser-focus"));
@@ -683,18 +503,17 @@ pub(crate) fn draw(
                         emit(events, id, "query", json!(""));
                         ui.memory_mut(|m| m.surrender_focus(r.id));
                     }
-                    if !query.is_empty() {
-                        if ui
+                    if !query.is_empty()
+                        && ui
                             .add(
                                 toolkit::button::IconButton::new(toolkit::Icon::X)
                                     .size(16.0)
                                     .tooltip(text(value, "search_clear")),
                             )
                             .clicked()
-                        {
-                            search_edited(ui.ctx(), query_key, accepted_query, "");
-                            emit(events, id, "query", json!(""));
-                        }
+                    {
+                        search_edited(ui.ctx(), query_key, accepted_query, "");
+                        emit(events, id, "query", json!(""));
                     }
                 });
             });
@@ -1263,10 +1082,10 @@ fn cards(
         if quiet {
             let mut said = BTreeSet::new();
             for row in &visible {
-                if let Some(reason) = row.get("reason").unwrap_or(&row["blocked"]).as_str() {
-                    if said.insert(reason) {
-                        browser_notice(ui, look, reason);
-                    }
+                if let Some(reason) = row.get("reason").unwrap_or(&row["blocked"]).as_str()
+                    && said.insert(reason)
+                {
+                    browser_notice(ui, look, reason);
                 }
             }
         }
@@ -1706,9 +1525,8 @@ fn draw_control(
                     Look::radius(look.r_xs),
                     look.accent,
                 );
-                let selected = row["resolved_dark"]
-                    .as_bool()
-                    .map_or(choice["value"] == row["value"], |resolved| dark == resolved);
+                // The palette can advance before the settings model refresh.
+                let selected = dark == look.dark;
                 if selected {
                     ui.painter().rect_stroke(
                         rect,
@@ -1807,6 +1625,105 @@ fn draw_control(
                     if r.clicked() {
                         emit(events, id, "activate", json!({"row":key}));
                     }
+                }
+            });
+        }
+        "choice" if row["presentation"] == "colour-grid" => {
+            let grid = &row["grid"];
+            let length = |group: &str, name: &str, default: f32| {
+                grid[group][name]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && *n > 0.0 && *n <= 64.0)
+                    .map_or(default, |n| n as f32)
+            };
+            let chip = length("chip", "height", 12.0);
+            let chip_width = length("chip", "width", 12.0);
+            let count = |group: &str, name: &str, default: usize| {
+                grid[group][name]
+                    .as_u64()
+                    .filter(|n| (1..=8).contains(n))
+                    .map_or(default, |n| n as usize)
+            };
+            let columns = count("layout", "columns", 2);
+            let rows = count("column", "rows", 3);
+            let height = length("item", "height", 28.0);
+            let padding = length("item", "padding", 5.0);
+            let radius = length("item", "radius", 6.0);
+            let gap = length("layout", "gap", 6.0);
+            let row_gap = length("column", "gap", 4.0);
+            let font_size = length("name", "size", 12.0);
+            let outline = length("item", "outline_width", 1.0);
+            let theme = crate::appearance::session_theme(ui.ctx());
+            let (raised, accent) =
+                design::desktop_tint::grid_treatment(theme.dictionary(), theme.context());
+            let (raised, accent) = (
+                toolkit::style::colour(raised),
+                toolkit::style::colour(accent),
+            );
+            let choices = array(&row["choices"]).collect::<Vec<_>>();
+            let each = ((ui.available_width() - gap * columns.saturating_sub(1) as f32)
+                / columns as f32)
+                .max(1.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col in 0..columns {
+                    ui.vertical(|ui| {
+                        ui.set_width(each);
+                        ui.spacing_mut().item_spacing.y = row_gap;
+                        for (index, choice) in
+                            choices.iter().enumerate().skip(col * rows).take(rows)
+                        {
+                            let selected = choice["value"] == row["value"];
+                            let (rect, r) =
+                                ui.allocate_exact_size(vec2(each, height), Sense::click());
+                            if selected || r.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    Look::radius(radius),
+                                    if selected { raised } else { look.card_hover },
+                                );
+                            }
+                            if let Some((fill, _)) = scheme_swatch(
+                                text(choice, "value"),
+                                row["resolved_dark"].as_bool().unwrap_or(look.dark),
+                            ) {
+                                let chip_rect = Rect::from_center_size(
+                                    pos2(rect.left() + padding + chip_width / 2.0, rect.center().y),
+                                    vec2(chip_width, chip),
+                                );
+                                ui.painter()
+                                    .rect_filled(chip_rect, Look::radius(radius), fill);
+                            }
+                            ui.painter().text(
+                                pos2(rect.left() + padding + chip_width + gap, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                text(choice, "label"),
+                                egui::FontId::proportional(font_size),
+                                look.text,
+                            );
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    Look::radius(radius),
+                                    Stroke::new(outline, accent),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            r.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::RadioButton,
+                                    ui.is_enabled(),
+                                    selected,
+                                    text(choice, "label"),
+                                )
+                            });
+                            focus_ring(ui, &r, rect, radius, look);
+                            record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
+                            if r.clicked() && !selected {
+                                edit = Some(choice["value"].clone());
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -2239,16 +2156,126 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
             mode,
             ..Default::default()
         });
-        theme.accent().map(|fill| {
+        theme.accent().map(|accent| {
+            let [r, g, b, _] = accent.to_srgba8();
             (
-                rgba(fill),
-                theme.dictionary().colours.pairs.get("accent").map(|p| {
-                    let [r, g, b, a] = p.rendered_foreground.to_srgba8();
+                Color32::from_rgb(r, g, b),
+                theme.dictionary().colours.pairs.get("primary").map(|pair| {
+                    let [r, g, b, a] = pair.rendered_foreground.to_srgba8();
                     Color32::from_rgba_unmultiplied(r, g, b, a)
                 }),
             )
         })
     })
+}
+
+#[cfg(test)]
+mod colour_grid_tests {
+    use super::*;
+
+    #[test]
+    fn colour_chips_use_the_family_seed_as_the_panel_previews_do() {
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("colour-chip-input"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let design::DesignCompileResult::Success(authored) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("authored family")
+                };
+                assert_eq!(
+                    scheme_swatch(scheme.name(), mode == design::Mode::Dark)
+                        .unwrap()
+                        .0
+                        .to_array(),
+                    design::desktop_palette::family_colour(
+                        scheme,
+                        authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                        false,
+                    ).to_srgba8()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn colour_choices_keep_two_columns_of_three_and_route_the_clicked_scheme() {
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                mode,
+                ..Default::default()
+            });
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let look = Look::of(&theme, &Value::Null);
+            let row = json!({"id":"scheme","title":"Colour","kind":"choice","presentation":"colour-grid","value":"mono","blocked":null,
+                "grid":{"chip":{"height":12,"width":12},"item":{"height":28,"padding":5,"radius":6,"outline_width":1},"name":{"size":12},"layout":{"columns":2,"gap":6},"column":{"rows":3,"gap":4}},
+                "choices":[{"value":"ocean","label":"Ocean"},{"value":"crimson","label":"Crimson"},{"value":"stone","label":"Stone"},{"value":"forest","label":"Forest"},{"value":"sunset","label":"Sunset"},{"value":"mono","label":"Mono"}]});
+            let mut geometry = BTreeMap::new();
+            let mut events = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_control(ui, "browser", &row, &look, &mut geometry, &mut events);
+                },
+            );
+            output.textures_delta.clear();
+            let rects: Vec<_> = (0..6)
+                .map(|i| geometry[&format!("browser.row.scheme.choice.{i}")])
+                .collect();
+            for col in 0..2 {
+                for i in col * 3..col * 3 + 3 {
+                    assert_eq!(rects[i].height(), 28.0);
+                    assert_eq!(rects[i].left(), rects[col * 3].left());
+                    if i % 3 > 0 {
+                        assert_eq!(rects[i].top() - rects[i - 1].bottom(), 4.0);
+                    }
+                }
+            }
+            assert_eq!(rects[3].left() - rects[0].right(), 6.0);
+            let point = rects[3].center();
+            let mut edited = None;
+            for pressed in [true, false] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(400.0, 200.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        edited =
+                            draw_control(ui, "browser", &row, &look, &mut geometry, &mut events)
+                                .or(edited.take());
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert_eq!(edited, Some(json!("forest")));
+        }
+    }
 }
 
 fn cosmic_switch(ui: &mut Ui, on: bool, look: &Look, name: &str) -> Response {
@@ -2299,6 +2326,10 @@ fn draw_inline_row(
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
+    if row["kind"] == "scene-fragment" {
+        crate::scene_fragment::draw(ui, id, row, events);
+        return;
+    }
     let key = text(row, "id");
     let mut edit = None;
     let response = ui
@@ -3207,7 +3238,7 @@ fn cosmic_slider(
     let width = if rtl {
         250.0_f32.min(ui.available_width() * 0.5).max(120.0)
     } else {
-        let end_width = end.map_or(0.0, |e| text_width(ui, &e.to_owned(), 14.0) + look.xs);
+        let end_width = end.map_or(0.0, |e| text_width(ui, e, 14.0) + look.xs);
         (ui.available_width() - end_width).max(60.0)
     };
 
@@ -3552,4 +3583,251 @@ fn cosmic_icon_button(
     focus_ring(ui, &response, rect, look.r_xl, look);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     response
+}
+
+#[cfg(test)]
+mod search_input_tests {
+    use super::*;
+
+    fn light_frames(check: impl Fn(&Look, &egui::FullOutput)) {
+        for scheme in [
+            design::Scheme::Mix,
+            design::Scheme::Ocean,
+            design::Scheme::Sunset,
+        ] {
+            for live in [false, true] {
+                let ctx = egui::Context::default();
+                // Keep the former refresh key to prove the renderer ignores it.
+                let value = json!({"title":"Settings","pages":[],"sections":[],
+                    "search_hint":"Search preferences","look_refresh_key":[true,"comfortable","round"]});
+                for mode in if live {
+                    vec![design::Mode::Dark, design::Mode::Light]
+                } else {
+                    vec![design::Mode::Light]
+                } {
+                    let snapshot = json!({"state":{"values":{"appearance.scheme":scheme.name(),"appearance.mode":mode.name()}}});
+                    crate::appearance::install_session(
+                        &ctx,
+                        &snapshot,
+                        "prefs",
+                        &toolkit::Theme::embedded(),
+                        &Default::default(),
+                    )
+                    .unwrap();
+                    let theme = crate::appearance::session_theme(&ctx);
+                    let look = Look::of(&theme, &Value::Null);
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(1040.0, 680.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            draw(ui, "browser", &value, &mut BTreeMap::new(), &mut Vec::new());
+                        },
+                    );
+                    output.textures_delta.clear();
+                    if mode == design::Mode::Light {
+                        check(&look, &output);
+                    }
+                    output.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mode_ring_follows_palette_with_stale_settings() {
+        light_frames(|look, _| {
+            let ctx = egui::Context::default();
+            let row = json!({"id":"mode","kind":"previews","value":"dark","resolved_dark":true,
+                "choices":[{"value":"dark","label":"Dark"},{"value":"light","label":"Light"}]});
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw_control(
+                    ui,
+                    "browser",
+                    &row,
+                    look,
+                    &mut BTreeMap::new(),
+                    &mut Vec::new(),
+                );
+            });
+            output.textures_delta.clear();
+            let rings: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.width == 2.0 && r.stroke.color == look.accent =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(rings.len(), 1);
+            let tiles: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.height() == 100.0 && r.stroke.width == 0.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(tiles.len(), 2);
+            assert_eq!(
+                rings[0], tiles[1],
+                "ring must be on Light despite stale Dark model"
+            );
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        });
+    }
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let (a, b) = (luminance(b.blend(a)), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn light_body_follows_live_session_and_fresh_start() {
+        light_frames(|look, output| {
+            assert!(!look.dark);
+            assert!(contrast(look.text, look.window) >= 4.5);
+            assert!(contrast(look.text, look.sidebar) >= 4.5);
+            let fills: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.width() > 900.0 => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                fills.contains(&look.window),
+                "body retained a previous palette: {fills:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn search_placeholder_contrasts_with_its_painted_background() {
+        light_frames(|_look, output| {
+            let hint = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text == "Search preferences" => Some(t),
+                    _ => None,
+                })
+                .expect("search hint painted");
+            let background = output.shapes.iter().take_while(|s| !matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Search preferences")).filter_map(|s| match &s.shape { egui::Shape::Rect(r) if r.rect.contains(hint.pos) && r.fill.a() == 255 => Some(r.fill), _ => None }).last().expect("painted search background");
+            for section in &hint.galley.job.sections {
+                assert!(
+                    contrast(section.format.color, background) >= 4.5,
+                    "placeholder {:?} on {:?}",
+                    section.format.color,
+                    background
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn search_keeps_caret_through_delayed_and_partial_owner_acknowledgements() {
+        let ctx = egui::Context::default();
+        crate::appearance::install(&ctx);
+        crate::icons::install(&ctx);
+        let mut value =
+            json!({"query":"","search_focus":true,"pages":[],"sections":[],"title":"Settings"});
+        let frame = |value: &Value, input: Vec<egui::Event>| {
+            let mut events = Vec::new();
+            ctx.run_ui(
+                egui::RawInput {
+                    events: input,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1040.0, 680.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw(ui, "browser", value, &mut BTreeMap::new(), &mut events);
+                },
+            )
+            .drop_without_applying_deltas();
+            events
+        };
+        frame(&value, vec![]);
+        frame(&value, vec![egui::Event::Text("den".into())]);
+        frame(&value, vec![]);
+        let second = frame(&value, vec![egui::Event::Text("sity".into())]);
+        assert!(
+            second
+                .iter()
+                .any(|event| event.action == "query" && event.value == "density")
+        );
+        value["query"] = json!("den");
+        frame(&value, vec![]);
+        value["query"] = json!("density");
+        frame(&value, vec![]);
+        let third = frame(&value, vec![egui::Event::Text("!".into())]);
+        assert!(
+            third
+                .iter()
+                .any(|event| event.action == "query" && event.value == "density!")
+        );
+        value["query_epoch"] = json!(1);
+        value["query"] = json!("");
+        frame(&value, vec![]);
+        let reset = frame(&value, vec![egui::Event::Text("new".into())]);
+        assert!(
+            reset
+                .iter()
+                .any(|event| event.action == "query" && event.value == "new")
+        );
+        value["query"] = json!("new");
+        frame(&value, vec![]);
+        for _ in 0..2 {
+            frame(&value, vec![egui::Event::Text("x".into())]);
+            let backspace = [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Backspace,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect();
+            frame(&value, backspace);
+        }
+        frame(&value, vec![egui::Event::Text("y".into())]);
+        for accepted in ["newx", "new", "newx", "new", "newy"] {
+            value["query"] = json!(accepted);
+            frame(&value, vec![]);
+        }
+        let cycled = frame(&value, vec![egui::Event::Text("!".into())]);
+        assert!(
+            cycled
+                .iter()
+                .any(|event| event.action == "query" && event.value == "newy!")
+        );
+        value["query_epoch"] = json!(2.0);
+        value["query"] = json!("");
+        frame(&value, vec![]);
+        frame(&value, vec![egui::Event::Text("pending".into())]);
+        value["query_epoch"] = json!(3.0);
+        frame(&value, vec![]);
+        let fresh = frame(&value, vec![egui::Event::Text("fresh".into())]);
+        assert!(
+            fresh
+                .iter()
+                .any(|event| event.action == "query" && event.value == "fresh")
+        );
+    }
 }

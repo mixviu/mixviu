@@ -111,6 +111,8 @@ pub trait Handler {
     /// OSC 133: mark the cursor row as a semantic prompt row.
     fn set_semantic_prompt(&mut self, _: crate::crosswords::grid::row::SemanticPrompt) {}
 
+    fn set_prompt_zone(&mut self, _active: bool) {}
+
     /// OSC 1337 SetUserVar: record a shell-provided variable.
     fn set_user_var(&mut self, _name: String, _value: String) {}
 
@@ -1170,6 +1172,12 @@ impl<U: Handler> Perform for Performer<'_, U> {
 
             // OSC 133 - semantic prompt zones (shell integration).
             b"133" => {
+                // MIXVIU-PATCH: A/P begin prompt cells; B/C/D end them.
+                match params.get(1).copied() {
+                    Some(b"A" | b"P") => self.handler.set_prompt_zone(true),
+                    Some(b"B" | b"C" | b"D") => self.handler.set_prompt_zone(false),
+                    _ => {},
+                }
                 if let Some(mark) = osc::parse_semantic_prompt(params) {
                     self.handler.set_semantic_prompt(mark);
                 }

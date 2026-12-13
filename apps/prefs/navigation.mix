@@ -1,8 +1,33 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Adapted from pinned preferences::{navigation,nav,pages}; see provenance.md.
 $pages=json_parse(read_file(path_join(dirname(script_path()),"pages.json")))
+$page_aliases=filter($pages,fn($p)=$p.kind=="alias")
+$pages=filter($pages,fn($p)=$p.kind!="alias")
+-- Side records share the Dock controls; only their sizing unit differs.
+for $side in ["left","right"]
+  $p=json_parse(replace(json_encode(filter($pages,fn($p)=$p.id=="dock")[0]),"shell.panels.bottom.","shell.panels."..$side.."."))
+  $p.id=$side.."_panel";$p.title=if $side=="left" then "Left panel" else "Right panel" end
+  $p.icon="panel-"..$side
+  $p.sections=filter($p.sections,fn($sec)=$sec.id!="configuration")
+  for $i=0 to len($p.sections)-1
+    -- Output routing is not implemented for side pages yet.
+    $p.sections[$i].rows=filter($p.sections[$i].rows,fn($r)=$r.key!="shell.panels."..$side..".output")
+    for $j=0 to len($p.sections[$i].rows)-1
+      if $p.sections[$i].rows[$j].id=="enabled" then $p.sections[$i].rows[$j].title=$p.title end
+      $p.sections[$i].rows[$j].title=replace($p.sections[$i].rows[$j].title ?? "","dock","panel")
+      if $p.sections[$i].rows[$j].id=="size" then
+        $key="shell.panels."..$side..".width_pct"
+        $p.sections[$i].rows[$j]={id:"size",key:$key,title:"Width (%)",control:{control:"slider",key:$key,min:5,max:50,step:1,scale:1,show_value:true}}
+      end
+    end
+  end
+  push($pages,$p)
+end
+-- Registry-derived tier page, alongside the generated side-panel pages.
+push($pages,{"backend": nil, "drawers": [], "icon": "flask-conical", "id": "appearance_experimental", "kind": "sections", "parent": "appearance", "sections": [{"id": "experimental", "rows": [], "source": nil, "title": nil}], "title": "Experimental"})
 $catalog=require("catalog.mix")
+$look=require("look.mix")
 $labels={}
 $last=nil
 for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\n")
@@ -13,8 +38,8 @@ for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\
     $labels[$last]=$labels[$last].."\n"..trim($line)
   else $last=nil end
 end
-$sections=[{id:"appearance",category:"appearance",page:"appearance"},{id:"text_and_fonts",category:"appearance",page:"appearance"},{id:"wallpaper",category:"appearance",page:"wallpaper"},{id:"windows",category:"desktop",page:"window_management"},{id:"apps_email",category:"apps",page:"email"},{id:"apps_term",category:"apps",page:"term"},{id:"apps_ced",category:"apps",page:"ced"},{id:"accessibility",category:"system",page:"accessibility"},{id:"software",category:"system",page:"software"}]
-$groups=["mixos-desktop","mixos-server","creative","other"]
+$sections=[{id:"appearance",category:"appearance",page:"appearance"},{id:"text_and_fonts",category:"appearance",page:"appearance"},{id:"wallpaper",category:"appearance",page:"wallpaper"},{id:"windows",category:"desktop",page:"window_management"},{id:"apps_email",category:"apps",page:"email"},{id:"apps_term",category:"apps",page:"term"},{id:"apps_ced",category:"apps",page:"ced"},{id:"software",category:"system",page:"software"}]
+$groups=["mix-desktop","mix-server","creative","other"]
 fn text_for($key)
   return $labels[$key] ?? $key
 end
@@ -31,12 +56,15 @@ fn choice_definition($s,$key)
   return $meta
 end
 fn described_choices($s,$key)
+  if contains(["window.gaps","shell.panels.bottom.gap"],$key) then
+    $values=merge(merge($s.values ?? {},$s.inflight_changes ?? {}),$s.queue_changes ?? {})
+    return $look.gap_choices($values,$key)
+  end
   $meta=choice_definition($s,$key);$out=[]
   for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? ($meta.domain ?? {}).enum ?? ($meta.domain ?? {}).names ?? []
     $id=$meta.label.."-"..replace(to_string($value),"_","-")
     push($out,{value:$value,label_id:$id,label:$labels[$id] ?? to_string($value),description:$labels[$id.."-desc"]})
   end
-  if $key=="appearance.style" and $meta.kind!=nil then $out=concat([{value:nil,label:text_for("look-style-own")}],$out) end
   return $out
 end
 fn initial_ui()
@@ -48,11 +76,14 @@ end
 fn page($id)
   if type($id)!="string" then raise("ARGUMENT","page must be a page name") end
   $name=replace(trim($id),"-","_")
+  $alias=filter($page_aliases,fn($p)=$p.id==$name)[0]
+  if $alias!=nil then $name=$alias.target.page end
   $found=filter($pages,fn($p)=$p.id==$name)
   if len($found)!=1 then raise("ARGUMENT",$id..": no such page") end
   return $found[0]
 end
 fn section($name)
+  if $name=="accessibility" then $name="appearance" end
   $found=filter($sections,fn($x)=$x.id==$name)
   if len($found)!=1 then raise("ARGUMENT","name must be a section name") end
   return $found[0]
@@ -63,7 +94,6 @@ fn row_sections($p)
   return $all
 end
 fn shown($s,$p,$r)
-  if $p.id=="appearance" and $r.id=="hint_colour" then return ($s.values["window.hint_colour"] ?? "accent")!="accent" end
   if $p.id=="wallpaper" then
     if $r.id=="slideshow" then return $s.values["wallpaper.color"]==nil end
     if contains(["interval","shuffle"],$r.id) then return $s.values["wallpaper.slideshow.enabled"] ?? false end
@@ -75,14 +105,16 @@ fn search_view($s,$query)
   if type($query)!="string" then raise("ARGUMENT","query must be a string") end
   $q=lower(trim($query));$hits=[]
   if $q=="" then return {query:$query,hits:$hits} end
-  for $p in $pages
+  if $q=="accessibility" then push($hits,{page:"appearance",section:"advanced",row:"roundness",item:nil,title:text_for("row-appearance-advanced")}) end
+  for $template in $pages
+    $p=if len($s.catalog ?? [])==0 then $template else $look.page($s,$template) end
     $page_hit=contains(lower(translated("page-"..$p.id).."\n"..translated("page-"..$p.id.."-desc")),$q)
     $rows=[]
     for $sec in row_sections($p)
       for $r in $sec.rows
-        $text=translated("row-"..$p.id.."-"..$r.id).."\n"..translated("row-"..$p.id.."-"..$r.id.."-desc")
+        $text=$r.title.."\n"..translated("row-"..$p.id.."-"..$r.id).."\n"..translated("row-"..$p.id.."-"..$r.id.."-desc")
         if $sec.title!=nil then $text=$text.."\n"..$sec.title end
-        if contains(["choice","mode","scheme","accent"],$r.control.control) then
+        if contains(["choice","mode","scheme"],$r.control.control) then
           for $o in $r.control.options ?? []
             $text=$text.."\n"..translated($o.label)
             if $o.description!=nil then $text=$text.."\n"..translated($o.description) end
@@ -101,7 +133,7 @@ fn search_view($s,$query)
 end
 fn group_of($row)
   if $row.category!=nil then return if contains($groups,$row.category) then $row.category else "other" end end
-  return if contains(["mixos-desktop","mixos-server"],$row.app) then $row.app else "other" end
+  return if contains(["mix-desktop","mix-server"],$row.app) then $row.app else "other" end
 end
 fn apps_view($s)
   return {apps:$s.apps,visible:filter($s.apps,fn($r)=$s.ui.section=="software" and group_of($r)==$s.ui.software_group),section:$s.ui.section,group:$s.ui.software_group,selected:$s.ui.selected,notes:$s.notes,notes_error:$s.notes_error,releases:$s.releases,release_status:$s.release_status,release_failed:$s.release_failed}
@@ -118,6 +150,7 @@ fn set_section($s,$args)
   end
   if $s.ui.dialog!=nil or $s.quitting then raise("BUSY",text_for("busy")) end
   $s.ui.section=$sec.id;$s.section=$sec.id;$s.nav.page=$sec.page
+  $s.nav.drawer=if $args.name=="accessibility" then "advanced" else nil end
   if $args.group!=nil and $args.group!=$s.ui.software_group then $s.ui.software_group=$args.group;$s=clear_selection($s) end
   if $s.ui.selected!=nil and not any(apps_view($s).visible,fn($r)=$r.app==$s.ui.selected) then $s=clear_selection($s) end
   return $s

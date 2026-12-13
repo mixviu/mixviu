@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! SPEC 18 WS4 — runtime-provided Ch07 L0+ conformance for
 //! `mix --serve` citizens.
 //!
@@ -18,7 +18,7 @@
 //! `health` / `props_level`) reuses the exact `props` model and
 //! `props::bus::dispatch_props` encoder the indexd reference L1
 //! daemon uses, so a Mix citizen's props surface is byte-consistent
-//! with every other mixos daemon. Finding #3 in the WS plan ("no
+//! with every other mix daemon. Finding #3 in the WS plan ("no
 //! reusable Ch07-L0 helper") holds only for L0: `props` is the
 //! L1 helper; `HELP`/`INFO`/`QUIT` have no shared helper and are
 //! provided here.
@@ -121,15 +121,6 @@ pub struct MixServeRuntime {
 /// is always actively serving; the leaf exists so meta-subscribers can
 /// branch on it once Phase 2 adds drain/paused modes.
 const MODE_SERVING: &str = "serving";
-#[cfg(test)]
-#[test]
-fn manifest_warnings_are_once_per_name_per_generation() {
-    let runtime = MixServeRuntime::new("example");
-    assert!(runtime.manifest_warning_is_new("example.read"));
-    assert!(!runtime.manifest_warning_is_new("example.read"));
-    runtime.identity.committed_reload();
-    assert!(runtime.manifest_warning_is_new("example.read"));
-}
 /// Health classification for `lifecycle.health`. Phase 1 has no health
 /// degradation path (handler faults are isolated by WS6, not surfaced
 /// as daemon-wide health yet), so this is a constant `ok`.
@@ -351,7 +342,7 @@ impl MixServeRuntime {
     }
 
     /// Reconstruct the `props.*` args JSON the way the indexd reference
-    /// does (`mixos-indexd::props::parse_args(header).or_else(body)`):
+    /// does (`mix-indexd::props::parse_args(header).or_else(body)`):
     /// ANY successfully-parsed `args` header JSON wins — not only
     /// objects — and the request body is consulted only when the header
     /// is absent or unparseable. Gating the header on `is_object()`
@@ -546,7 +537,8 @@ impl ServeRuntime for MixServeRuntime {
                                 if error == ::bus::ManifestNameError::Count {
                                     tracing::warn!(
                                         name,
-                                        "omitting command name: over the 512-name limit"
+                                        "omitting command name: over the {}-name limit",
+                                        ::bus::MAX_MANIFEST_NAMES
                                     );
                                 } else {
                                     tracing::warn!(name, "omitting invalid serve command name");
@@ -691,6 +683,80 @@ impl ServeRuntime for MixServeRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hyphenated_service_publishes_props_without_warnings() {
+        // Capture the real client's manifest publication at the broker boundary.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (published_tx, published_rx) = tokio::sync::oneshot::channel();
+        let broker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(socket).unwrap();
+            let mut published_tx = Some(published_tx);
+            while let Ok(frame) = ws.read() {
+                let tungstenite::Message::Text(text) = frame else {
+                    continue;
+                };
+                let request = ::bus::parse(&text).unwrap_or_else(|error| {
+                    panic!("invalid broker request: {error}; frame: {text}")
+                });
+                if request.command_name() == Some("noded.commands.set") {
+                    let names: Vec<String> = serde_json::from_str(&request.body)
+                        .unwrap_or_else(|error| panic!("invalid manifest: {error}; frame: {text}"));
+                    if let Some(tx) = published_tx.take() {
+                        let _ = tx.send(names);
+                    }
+                }
+                let response = ::bus::BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("from", "noded")
+                    .with_header("to", "scene-chat")
+                    .with_header(
+                        "id",
+                        request
+                            .get("id")
+                            .unwrap_or_else(|| panic!("broker request has no id; frame: {text}")),
+                    )
+                    .with_header("rc", "0");
+                if ws
+                    .send(tungstenite::Message::Text(response.to_wire().into()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let client = std::sync::Arc::new(
+            ::bus::native_client::SupervisedClient::connect("scene-chat", &url)
+                .await
+                .unwrap(),
+        );
+        let runtime = MixServeRuntime::new("scene-chat").with_bus(client.clone());
+        runtime.publish_commands(&[]).await;
+        let names = tokio::time::timeout(std::time::Duration::from_secs(5), published_rx)
+            .await
+            .expect("manifest publication deadline")
+            .unwrap();
+        client.close().await;
+        broker.join().unwrap();
+        for op in ["get", "list", "describe"] {
+            assert!(names.contains(&format!("scene-chat.props.{op}")));
+        }
+        assert!(runtime.manifest_warnings.borrow().1.is_empty());
+    }
+
+    #[test]
+    fn manifest_warnings_are_once_per_name_per_generation() {
+        let runtime = MixServeRuntime::new("example");
+        assert!(runtime.manifest_warning_is_new("example.read"));
+        assert!(!runtime.manifest_warning_is_new("example.read"));
+        runtime.identity.committed_reload();
+        assert!(runtime.manifest_warning_is_new("example.read"));
+    }
 
     fn rt() -> MixServeRuntime {
         MixServeRuntime::new("statecache")

@@ -1,6 +1,14 @@
 -- Private apps lifecycle fixture. Never connects to a host compositor.
 $window = nil
 $options = {}
+$expected = []
+on "comp.window.expect"
+  push($expected, $event.args)
+  reply(0, json_encode({status: "pending"}))
+end
+on fake.expected
+  reply(0, json_encode($expected))
+end
 on fake.set
   $window = {id: 1, generation: 1, pid: $event.args.pid, focused: false}
   $options = $event.args

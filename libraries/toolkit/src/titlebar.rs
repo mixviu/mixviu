@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The menu group, title, Action Bar and captions share the design title band
 //! layout with SSD. The mark stays with the menu. Registered SSD apps may
 //! expose their Action Bar through the drive for viud to host.
@@ -10,6 +10,14 @@ use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
+mod window_menu;
+/// Whether the CSD window menu currently owns keyboard input.
+pub fn window_menu_open(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    window_menu::is_open(ctx, viewport)
+}
+pub(crate) fn install(ctx: &egui::Context) {
+    window_menu::install(ctx);
+}
 use design::{CaptionSide, Decorations};
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
@@ -91,7 +99,7 @@ pub fn height(ui: &Ui) -> f32 {
 
 /// What a caption button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Caption {
+pub enum Caption {
     Minimize,
     Maximize,
     Close,
@@ -219,13 +227,53 @@ pub fn show_with<S>(
     strings: &Strings,
     controls: &mut [Control<'_>],
 ) -> Vec<(&'static str, Origin)> {
+    let mut fired = Vec::new();
+    let mut entries = Vec::new();
+    for (index, control) in controls.iter().enumerate() {
+        match control {
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                if let Some(action) = registry.get(command)
+                    && registry.enabled(command, state)
+                {
+                    entries.push((
+                        crate::action::label_text(strings, action.label),
+                        index,
+                        None,
+                    ));
+                }
+            }
+            Control::Combo { label, options, .. } => {
+                for (option, text) in options.iter().enumerate() {
+                    entries.push((format!("{label}: {text}"), index, Some(option)));
+                }
+            }
+        }
+    }
+    if let Some(picked) = window_menu::show(
+        ui,
+        &entries
+            .iter()
+            .map(|entry| entry.0.clone())
+            .collect::<Vec<_>>(),
+    ) && let Some((_, control, option)) = entries.get(picked)
+    {
+        match &mut controls[*control] {
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                fired.push((*command, Origin::Ui))
+            }
+            Control::Combo { selected, .. } => {
+                if let Some(option) = option {
+                    **selected = *option;
+                }
+            }
+        }
+    }
     crate::menu::anchored_keyboard(ui.ctx());
     crate::macros::keyboard(ui.ctx());
     let chrome = Chrome::of(ui.ctx());
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
-    let mut fired = Vec::new();
     let height = if server
         && controls.is_empty()
         && crate::menu::effective(ui.ctx()) == design::MenuStyle::Titlebar
@@ -234,11 +282,13 @@ pub fn show_with<S>(
     } else {
         m.title_bar_height
     };
+    hosting::band(ui.ctx(), if server { 0.0 } else { height });
     let panel = egui::Panel::top("toolkit-titlebar")
         .exact_size(height)
         .show_separator_line(!seamless_of(ui.ctx()))
         .frame(Frame::new().fill(p.chrome));
     panel.show(ui, |ui| {
+        header_scope(ui.ctx(), !server);
         use design::title_band::{Alignment, Group};
 
         let bar = ui.max_rect();
@@ -380,7 +430,7 @@ pub fn show_with<S>(
                     ui.interact(
                         gap,
                         ui.scope_id().with(("titlebar-drag", index)),
-                        Sense::click_and_drag(),
+                        Sense::CLICK | Sense::DRAG,
                     )
                 })
                 .collect()
@@ -399,8 +449,7 @@ pub fn show_with<S>(
             let rect = Rect::from_min_size(at, vec2(m.mark, m.mark))
                 .round_to_pixels(ui.pixels_per_point());
             icons::image_of(ui.ctx(), icon, m.mark, p.icon).paint_at(ui, rect);
-            let response =
-                ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::click());
+            let response = ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::CLICK);
             response.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, true, label("window-system-menu"))
             });
@@ -444,7 +493,9 @@ pub fn show_with<S>(
                     pos2(group(0).left() + i as f32 * caption_width, bar.top()),
                     vec2(caption_width, bar.height()),
                 );
-                caption_button(ui, rect, caption, &chrome);
+                if caption_button(ui, rect, caption, &chrome) {
+                    ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                }
             }
             let slot = group(3);
             window_title(
@@ -466,8 +517,23 @@ pub fn show_with<S>(
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
         }
+        header_scope(ui.ctx(), false);
     });
     fired
+}
+
+fn header_scope(ctx: &egui::Context, active: bool) {
+    let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
+    ctx.data_mut(|d| d.insert_temp(key, active));
+}
+
+pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
+    let key = crate::window_id(ui.ctx().viewport_id(), "header-pointer-only");
+    if ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        sense - Sense::FOCUSABLE
+    } else {
+        sense
+    }
 }
 
 fn request_window_menu(ctx: &egui::Context, position: Option<Pos2>) {
@@ -777,7 +843,10 @@ fn right_group<S>(
                 selected,
             } => registry.get(command).map(|c| {
                 let tooltip = crate::tooltip::for_command(ui.ctx(), c, strings);
-                let button = IconButton::new(*icon).selected(*selected).tooltip(tooltip);
+                let button = IconButton::new(*icon)
+                    .titlebar()
+                    .selected(*selected)
+                    .tooltip(tooltip);
                 let response = cell.add_enabled(registry.enabled(c.id, state), button);
                 if c.id == "help.macros" {
                     ui.ctx().data_mut(|d| {
@@ -859,7 +928,9 @@ pub fn window_title(ui: &Ui, chrome: &Chrome, title: &str, bar: Rect, left: f32,
     painter.galley(at, galley, chrome.palette.text_dim);
 }
 
-fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
+/// Paint and operate one native caption. Minimise/maximise send viewport
+/// commands; a clicked close returns true for the owner's close policy.
+pub fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) -> bool {
     let max = maximized(ui);
     let key = match caption {
         Caption::Minimize => "window-minimize",
@@ -871,7 +942,7 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
     let response = ui.interact(
         rect,
         ui.scope_id().with(("toolkit-caption", key)),
-        Sense::click(),
+        Sense::CLICK,
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     let p = &chrome.palette;
@@ -887,9 +958,10 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
             p.caption_close_text,
         ),
         Caption::Close if hovered => (Some(p.caption_close), p.caption_close_text),
-        _ if pressed => (Some(p.pressed), p.icon),
-        _ if hovered => (Some(p.hover), p.icon),
-        _ => (None, p.icon),
+        // Captions share the menu titles' ink, rather than action-icon ink.
+        _ if pressed => (Some(p.pressed), p.text_dim),
+        _ if hovered => (Some(p.hover), p.text_dim),
+        _ => (None, p.text_dim),
     };
     let painter = ui.painter();
     if let Some(fill) = fill {
@@ -897,7 +969,10 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
     }
     let size = chrome.metrics.caption_glyph;
     let b = Rect::from_center_size(rect.center(), vec2(size, size));
-    let line = Stroke::new(Chrome::of(ui.ctx()).style.hairline_width as f32, glyph);
+    let line = Stroke::new(
+        icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
+        glyph,
+    );
     match caption {
         Caption::Minimize => {
             painter.line_segment([b.left_center(), b.right_center()], line);
@@ -942,9 +1017,178 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
         let command = match caption {
             Caption::Minimize => ViewportCommand::Minimized(true),
             Caption::Maximize => ViewportCommand::Maximized(!max),
-            Caption::Close => ViewportCommand::Close,
+            Caption::Close => return true,
         };
         ui.ctx().send_viewport_cmd(command);
+    }
+    false
+}
+
+#[cfg(test)]
+mod caption_stroke_tests {
+    #[test]
+    fn caption_glyphs_follow_menu_title_ink_in_each_pointer_state() {
+        use egui::{Color32, Event, PointerButton, RawInput, Shape};
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            crate::install(
+                &ctx,
+                &crate::Theme::for_context(design::DesignContext {
+                    mode,
+                    ..Default::default()
+                }),
+            );
+            let chrome = crate::chrome::Chrome::of(&ctx);
+            for caption in [
+                super::Caption::Minimize,
+                super::Caption::Maximize,
+                super::Caption::Close,
+            ] {
+                for state in 0..3 {
+                    let at = if state == 0 {
+                        egui::pos2(150.0, 80.0)
+                    } else {
+                        egui::pos2(30.0, 20.0)
+                    };
+                    let mut output = None;
+                    for frame in 0..2 {
+                        let mut events = vec![Event::PointerMoved(at)];
+                        if frame == 0 {
+                            events.push(Event::PointerButton {
+                                pos: at,
+                                button: PointerButton::Primary,
+                                pressed: state == 2,
+                                modifiers: Default::default(),
+                            });
+                        }
+                        output = Some(ctx.run_ui(
+                            RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(180.0, 100.0),
+                                )),
+                                events,
+                                ..Default::default()
+                            },
+                            |ui| {
+                                super::caption_button(
+                                    ui,
+                                    egui::Rect::from_min_size(
+                                        egui::Pos2::ZERO,
+                                        egui::vec2(60.0, 40.0),
+                                    ),
+                                    caption,
+                                    &chrome,
+                                );
+                            },
+                        ));
+                        output.as_mut().unwrap().textures_delta.clear();
+                    }
+                    let expected = if matches!(caption, super::Caption::Close) && state > 0 {
+                        chrome.palette.caption_close_text
+                    } else {
+                        chrome.palette.text_dim
+                    };
+                    let strokes: Vec<Color32> = output
+                        .unwrap()
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            Shape::LineSegment { stroke, .. } => Some(stroke.color),
+                            Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(!strokes.is_empty());
+                    assert!(
+                        strokes.iter().all(|ink| *ink == expected),
+                        "{mode:?}/{caption:?}/{state}: {strokes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_repaint_caption_pixels_in_every_style() {
+        use egui_kittest::Harness;
+        for style in std::iter::once(None)
+            .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
+        {
+            for maximized in [false, true] {
+                let appearance = settings::model::Appearance {
+                    scheme: "breeze".into(),
+                    style: style.clone(),
+                    ..Default::default()
+                };
+                let initial = crate::session_look::theme(&appearance).unwrap();
+                let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| crate::install(ctx, &initial))
+                    .with_size(egui::vec2(180.0, 40.0))
+                    .with_pixels_per_point(2.5)
+                    .wgpu()
+                    .build_ui_state(
+                        move |ui, appearance| {
+                            let theme = crate::session_look::theme(appearance).unwrap();
+                            if crate::icons::stroke_of(ui.ctx())
+                                != crate::icons::stroke_width(&theme)
+                            {
+                                crate::install(ui.ctx(), &theme);
+                            }
+                            let chrome = crate::chrome::Chrome::of(ui.ctx());
+                            if appearance.icon_stroke.is_none() {
+                                assert_eq!(
+                                    crate::icons::caption_stroke(
+                                        ui.ctx(),
+                                        chrome.style.hairline_width as f32
+                                    ),
+                                    chrome.style.hairline_width as f32
+                                );
+                            }
+                            let captions = [
+                                super::Caption::Minimize,
+                                super::Caption::Maximize,
+                                super::Caption::Close,
+                            ];
+                            for (i, caption) in captions.into_iter().enumerate() {
+                                super::caption_button(
+                                    ui,
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(i as f32 * 60.0, 0.0),
+                                        egui::vec2(60.0, 40.0),
+                                    ),
+                                    caption,
+                                    &chrome,
+                                );
+                            }
+                        },
+                        appearance,
+                    );
+                h.input_mut()
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                h.run();
+                let baseline = h.render().unwrap();
+                h.state_mut().icon_stroke = Some(1.5);
+                h.run();
+                assert_eq!(baseline, h.render().unwrap(), "{style:?}");
+                h.state_mut().icon_stroke = Some(2.5);
+                h.run();
+                let heavy = h.render().unwrap();
+                for i in 0..3 {
+                    assert_ne!(
+                        image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(),
+                        image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(),
+                        "{style:?} caption {i}"
+                    );
+                }
+                h.state_mut().icon_stroke = None;
+                h.run();
+                assert_eq!(baseline, h.render().unwrap());
+            }
+        }
     }
 }
 
@@ -1024,7 +1268,7 @@ pub fn edges(ui: &mut Ui) {
             zone,
             ui.scope_id()
                 .with(("toolkit-resize", format!("{direction:?}"))),
-            Sense::drag(),
+            Sense::DRAG,
         );
         if response
             .on_hover_cursor(cursor)

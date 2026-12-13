@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use serde_json::json;
 
@@ -29,8 +29,8 @@ fn every_stored_key_has_exactly_one_topic_and_every_topic_has_a_key() {
     }
     assert_eq!(
         PREFIXES.iter().collect::<BTreeSet<_>>().len(),
-        23,
-        "twenty-three topics"
+        24,
+        "twenty-four topics"
     );
 }
 

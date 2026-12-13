@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! What a surface's numbers mean (its `wp_color_management_v1` image
 //! description), what the output can show, and the decode uniforms that join
 //! the two. The protocol layer writes descriptions; the composite reads them.

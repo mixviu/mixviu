@@ -103,13 +103,15 @@ fn dec_cursor_save_restore_and_explicit_tab_stops() {
     assert_eq!(&row(&t, 1)[..8], "    ZZ  ");
     let mut parser = rio_vt::performer::handler::Processor::default();
     parser.advance(&mut *t.grid.lock(), b"\x1b[3;1HA\tB");
-    // Rio retains HT in the first untouched skipped cell for text copying.
-    // This is a raw grid witness: preserve that marker as well as the exact
-    // destination column rather than treating it as a printed space.
-    assert_eq!(&row(&t, 2)[..10], "A\t      B ");
+    // Rio retains HT in the first untouched skipped cell for text copying;
+    // the raw grid keeps that marker while rendered cells show it blank.
+    let raw = |col| t.grid.lock().visible_rows()[2][Column(col)].c();
+    assert_eq!(raw(1), '\t');
+    assert_eq!(&row(&t, 2)[..10], "A       B ");
     assert_eq!(t.screen(false).cells[2 * 24 + 8].c, 'B');
     parser.advance(&mut *t.grid.lock(), b"\x1b[3g\x1b[3;4H\x1bH\x1b[3;1H\tX");
-    assert_eq!(&row(&t, 2)[..10], "A\t X    B ");
+    assert_eq!(raw(1), '\t');
+    assert_eq!(&row(&t, 2)[..10], "A  X    B ");
     assert_eq!(t.screen(false).cells[2 * 24 + 3].c, 'X');
 }
 
@@ -140,12 +142,12 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
         (s.cells[2].fg, s.cells[2].bg),
         ([78, 90, 123], [12, 34, 56])
     );
-    // Gold brightens bold foregrounds by 40, even for truecolour, rather
-    // than synthesising a heavier face. Keep that captured-cell contract.
+    // Bold retains application truecolour exactly. Only unset ANSI defaults
+    // use the documented bright-slot mapping.
     assert!(s.cells[3].bold);
     assert_eq!(
         (s.cells[3].fg, s.cells[3].bg),
-        ([52, 74, 96], [78, 90, 123])
+        ([12, 34, 56], [78, 90, 123])
     );
     assert!(!s.cells[4].bold);
     assert_eq!(
@@ -569,7 +571,7 @@ fn real_mix_login_input_resize_exit_and_reap() {
     let mut t = Terminal::start_session_e2e(
         settings,
         &Unbound,
-        &std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "/opt/mix/bin/mix".into()),
+        &crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).to_string_lossy(),
         home.path().to_str().unwrap().into(),
         vec![
             ("HOME".into(), home.path().to_str().unwrap().into()),

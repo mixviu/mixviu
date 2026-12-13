@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The projections from the engine's state (`snapshot`, `read_snapshot`,
 // `project_*`) stay with the engine. The full-tree cache is a std `OnceLock`,
 // so the read commands are synchronous: the transport runs them off the
@@ -177,6 +177,8 @@ pub struct SerialisedReply {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InfoSnapshot {
+    /// Server process identity for matching the client’s Wayland SO_PEERCRED.
+    pub wayland_server_pid: u32,
     pub service: Arc<str>,
     pub version: Arc<str>,
     pub backend: &'static str,
@@ -223,6 +225,8 @@ pub struct SurfaceSnapshot {
     pub width: f32,
     pub height: f32,
     pub band: &'static str,
+    pub keep_above: bool,
+    pub all_workspaces: bool,
     pub sequence: u64,
     pub tree_index: u32,
     pub parent: Option<u64>,
@@ -253,6 +257,8 @@ pub struct SurfaceSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowExtras {
+    pub wayland_surface_id: u32,
+    pub content_clipped: bool,
     pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
@@ -300,6 +306,8 @@ pub struct LayerSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub wayland_surface_id: u32,
+    pub content_clipped: bool,
     pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
@@ -326,6 +334,8 @@ pub struct WindowSnapshot {
     pub minimized: bool,
     pub output: Option<String>,
     pub band: &'static str,
+    pub keep_above: bool,
+    pub all_workspaces: bool,
     pub generation: u64,
     pub window_x: f32,
     pub window_y: f32,
@@ -475,6 +485,8 @@ pub struct HostInputSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SeatSnapshot {
+    pub colour: Option<&'static str>,
+    pub label: Option<&'static str>,
     /// The advertised `wl_seat` name (`surfaces::SeatKind::seat_name`).
     pub name: &'static str,
     pub keyboard_focus: Option<SeatFocusSnapshot>,
@@ -777,6 +789,7 @@ macro_rules! flat_snapshot {
 
 flat_snapshot!(
     InfoSnapshot,
+    wayland_server_pid,
     service,
     version,
     backend,
@@ -856,6 +869,8 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    wayland_surface_id,
+    content_clipped,
     agent_seat,
     opacity,
     z,
@@ -876,6 +891,8 @@ window_snapshot!(
     minimized,
     output,
     band,
+    keep_above,
+    all_workspaces,
     generation,
     window_x,
     window_y,
@@ -1021,6 +1038,8 @@ impl SurfaceSnapshot {
             ["width"] => serialise_selected(&self.width),
             ["height"] => serialise_selected(&self.height),
             ["band"] => serialise_selected(&self.band),
+            ["keep_above"] => serialise_selected(&self.keep_above),
+            ["all_workspaces"] => serialise_selected(&self.all_workspaces),
             ["sequence"] => serialise_selected(&self.sequence),
             ["tree_index"] => serialise_selected(&self.tree_index),
             ["parent"] => serialise_selected(&self.parent),
@@ -1049,9 +1068,10 @@ impl SurfaceSnapshot {
             [] => Some(SnapshotNodeKind::Object),
             [
                 "id" | "role" | "mapped" | "visible" | "x" | "y" | "width" | "height" | "band"
-                | "sequence" | "tree_index" | "parent" | "output" | "title" | "app_id" | "focused"
-                | "activated" | "maximized" | "fullscreen" | "minimized" | "workspace"
-                | "decoration" | "menu_button" | "action_count" | "foreign_id" | "generation",
+                | "keep_above" | "all_workspaces" | "sequence" | "tree_index" | "parent" | "output"
+                | "title" | "app_id" | "focused" | "activated" | "maximized" | "fullscreen"
+                | "minimized" | "workspace" | "decoration" | "menu_button" | "action_count"
+                | "foreign_id" | "generation",
             ] => Some(SnapshotNodeKind::Leaf),
             ["layer"] => Some(if self.layer.is_some() {
                 SnapshotNodeKind::Object
@@ -1092,10 +1112,14 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         focused: surface.focused,
         maximized: surface.maximized,
         fullscreen: surface.fullscreen,
+        wayland_surface_id: surface.window.wayland_surface_id,
+        content_clipped: surface.window.content_clipped,
         fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
         band: surface.band,
+        keep_above: surface.keep_above,
+        all_workspaces: surface.all_workspaces,
         generation: surface.generation,
         window_x: surface.window.window_x,
         window_y: surface.window.window_y,
@@ -1338,6 +1362,11 @@ use PatternSegment::{Literal as L, OutputKey as O, SeatKey as K, SourceKey as C,
 
 pub static DESCRIPTORS: &[DescribeEntry] = &[
     descriptor!(
+        &[L("info"), L("wayland_server_pid")],
+        Number,
+        "viud process id; clients match their Wayland peer credentials before using window clip ownership"
+    ),
+    descriptor!(
         &[L("display"), L("inhibited")],
         Bool,
         "Whether a live visible surface inhibits idle blanking and idle notifications"
@@ -1365,6 +1394,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         [L("input"), L("seats"), K, L("name")],
         String,
         "Advertised wl_seat name"
+    ),
+    volatile!(
+        [L("input"), L("seats"), K, L("colour")],
+        String,
+        "Compositor-assigned cursor colour, or null for the human theme"
+    ),
+    volatile!(
+        [L("input"), L("seats"), K, L("label")],
+        String,
+        "Compositor-owned participant label, or null for the human theme"
     ),
     volatile!(
         [L("input"), L("seats"), K, L("keyboard_focus")],
@@ -1626,6 +1665,26 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Surface height",
         format = "logical_px"
     ),
+    descriptor!(
+        &[L("surfaces"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("surfaces"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("keep_above")],
+        Bool,
+        "User keep-above flag"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("all_workspaces")],
+        Bool,
+        "User all-workspaces flag"
+    ),
     descriptor!(&[L("surfaces"), S, L("band")], String, "Compositor stack band", enum = &["background", "bottom", "normal", "top", "overlay", "lock"]),
     descriptor!(
         &[L("surfaces"), S, L("sequence")],
@@ -1863,6 +1922,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         Number,
         "Window-geometry height, excluding CSD shadow when the client sets geometry (width/height are the buffer extent, shadow included); without explicit geometry, uses committed surface-tree bounds like window_x/window_y, or the root buffer if no geometry is cached",
         format = "logical_px"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("content_clipped")],
+        Bool,
+        "viud owns the floating content corner clip; clients may omit their matching mask"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("wayland_surface_id")],
+        Number,
+        "Client-local wl_surface protocol id, paired with pid; zero for non-Wayland windows"
     ),
     descriptor!(
         &[L("windows"), S, L("visible")],
@@ -2691,6 +2760,7 @@ pub fn dispatch_read_with_limit(
                         "version": snapshot.info.version,
                         "backend": snapshot.info.backend,
                         "engine": snapshot.info.engine,
+                        "capture_window_max": {"width":crate::capture::WINDOW_THUMB_MAX,"height":crate::capture::WINDOW_THUMB_MAX,"interval_ms":crate::capture::WINDOW_THUMB_INTERVAL_MS,"in_flight":crate::capture::WINDOW_THUMB_IN_FLIGHT},
                         "output_count": snapshot.outputs.len(),
                         "surface_count": snapshot.surfaces.len(),
                         "event_seq": snapshot.port.event_seq,

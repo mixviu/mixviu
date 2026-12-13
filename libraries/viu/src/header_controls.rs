@@ -254,78 +254,76 @@ pub fn draw(ui: &mut Ui, id: &str, v: &Value, events: &mut Vec<Intent>) -> egui:
                                 } else {
                                     text_field(ui)
                                 };
-                                if response.has_focus() {
-                                    if let Some(suggestions) = suggestions {
-                                        egui::Area::new(response.id.with("suggestions"))
-                                            .order(egui::Order::Foreground)
-                                            .fixed_pos(response.rect.left_bottom())
-                                            .show(ui.ctx(), |ui| {
-                                                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                                    ui.set_width(response.rect.width());
-                                                    let body =
-                                                        egui::TextStyle::Body.resolve(ui.style());
-                                                    let bold = toolkit::fonts::bound(
-                                                        ui.ctx(),
-                                                        toolkit::fonts::heading(body.size),
-                                                    );
-                                                    for (index, item) in
-                                                        suggestions.iter().enumerate()
+                                if response.has_focus()
+                                    && let Some(suggestions) = suggestions
+                                {
+                                    egui::Area::new(response.id.with("suggestions"))
+                                        .order(egui::Order::Foreground)
+                                        .fixed_pos(response.rect.left_bottom())
+                                        .show(ui.ctx(), |ui| {
+                                            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                                ui.set_width(response.rect.width());
+                                                let body =
+                                                    egui::TextStyle::Body.resolve(ui.style());
+                                                let bold = toolkit::fonts::bound(
+                                                    ui.ctx(),
+                                                    toolkit::fonts::heading(body.size),
+                                                );
+                                                for (index, item) in suggestions.iter().enumerate()
+                                                {
+                                                    let mut job = egui::text::LayoutJob::default();
+                                                    if let Some(name) = item["name"]
+                                                        .as_str()
+                                                        .filter(|s| !s.is_empty())
                                                     {
-                                                        let mut job =
-                                                            egui::text::LayoutJob::default();
-                                                        if let Some(name) = item["name"]
-                                                            .as_str()
-                                                            .filter(|s| !s.is_empty())
-                                                        {
-                                                            append_match(
-                                                                &mut job,
-                                                                name,
-                                                                &bold,
-                                                                ui.visuals().strong_text_color(),
-                                                                ui.visuals()
-                                                                    .selection
-                                                                    .bg_fill
-                                                                    .gamma_multiply(0.5),
-                                                                r["query"].as_str().unwrap_or(""),
-                                                            );
-                                                            job.append(
-                                                                "  ",
-                                                                0.0,
-                                                                egui::TextFormat::simple(
-                                                                    body.clone(),
-                                                                    ui.visuals().weak_text_color(),
-                                                                ),
-                                                            );
-                                                        }
                                                         append_match(
                                                             &mut job,
-                                                            item["email"].as_str().unwrap_or(""),
-                                                            &body,
-                                                            ui.visuals().weak_text_color(),
+                                                            name,
+                                                            &bold,
+                                                            ui.visuals().strong_text_color(),
                                                             ui.visuals()
                                                                 .selection
                                                                 .bg_fill
                                                                 .gamma_multiply(0.5),
                                                             r["query"].as_str().unwrap_or(""),
                                                         );
-                                                        if toolkit::selectable(
-                                                            ui,
-                                                            crate::widgets::whole(&r["cursor"])
-                                                                == Some(index as u64),
-                                                            job,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            emit(
-                                                                &mut field_events,
-                                                                "complete",
-                                                                json!({"field":key,"index":index}),
-                                                            );
-                                                        }
+                                                        job.append(
+                                                            "  ",
+                                                            0.0,
+                                                            egui::TextFormat::simple(
+                                                                body.clone(),
+                                                                ui.visuals().weak_text_color(),
+                                                            ),
+                                                        );
                                                     }
-                                                });
+                                                    append_match(
+                                                        &mut job,
+                                                        item["email"].as_str().unwrap_or(""),
+                                                        &body,
+                                                        ui.visuals().weak_text_color(),
+                                                        ui.visuals()
+                                                            .selection
+                                                            .bg_fill
+                                                            .gamma_multiply(0.5),
+                                                        r["query"].as_str().unwrap_or(""),
+                                                    );
+                                                    if toolkit::selectable(
+                                                        ui,
+                                                        crate::widgets::whole(&r["cursor"])
+                                                            == Some(index as u64),
+                                                        job,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        emit(
+                                                            &mut field_events,
+                                                            "complete",
+                                                            json!({"field":key,"index":index}),
+                                                        );
+                                                    }
+                                                }
                                             });
-                                    }
+                                        });
                                 }
                                 let marker = Id::unique((id, key, "focus"));
                                 if r["focus"] == true

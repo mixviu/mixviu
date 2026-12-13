@@ -159,6 +159,7 @@ impl HistoryRegistry {
             touched: false,
         }
     }
+    #[cfg(test)]
     pub fn try_write(&self) -> Result<Write<'_>, tokio::sync::TryLockError> {
         Ok(Write {
             guard: self.registry.try_write()?,

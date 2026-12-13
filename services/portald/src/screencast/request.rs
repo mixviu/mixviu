@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `org.freedesktop.portal.Request`: one exported object per asynchronous
 //! call. It is exported before its path is returned, answered once with a
 //! destination-addressed `Response`, then removed. `Close` from the owner

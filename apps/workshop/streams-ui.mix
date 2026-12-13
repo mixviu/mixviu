@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The Streams panel: projection and widget intents only. streams.mix owns
+-- the model; streamd owns the decisions.
+$streams=require("streams.mix")
+-- The build field as argv: words split on spaces, with '...' and "..."
+-- keeping spaces inside (Mix has shell_quote but not its inverse).
+fn argv($s)
+  $out=[];$cur="";$q=nil;$has=false
+  for $c in chars($s)
+    if $q!=nil then
+      if $c==$q then $q=nil else $cur=$cur..$c end
+    elif $c=="'" or $c=="\"" then $q=$c;$has=true
+    elif $c==" " or $c=="\t" then
+      if $has or $cur!="" then push($out,$cur) end
+      $cur="";$has=false
+    else $cur=$cur..$c;$has=true end
+  end
+  if $has or $cur!="" then push($out,$cur) end
+  return $out
+end
+fn short($sha) return if type($sha)=="string" then substr($sha,0,10) else "" end end
+fn stamp($t) return if type($t)=="number" then date_format(floor($t),"%H:%M:%S") else "" end end
+fn event_block($e,$i)
+  $id=to_string($e.seq ?? $i);$k=$e.kind ?? "?"
+  $text=if $k=="created" then "Created "..($e.branch ?? "").." at "..short($e.base_sha)
+  elif $k=="agent" then "Agent session "..($e.session ?? "").." started"
+  elif $k=="prompt" then "Prompt sent (turn "..to_string($e.turn ?? "?")..")"
+  elif $k=="turn.done" then "Turn "..to_string($e.turn ?? "?").." ended: "..to_string($e.stop ?? "")
+  elif $k=="agent.ended" then "Agent session ended"
+  elif $k=="build.started" then "Build "..($e.op ?? "").." ("..($e.build_kind ?? "check")..") queued for "..short($e.sha)..(if $e.joined==true then ", joining an identical job" else "" end)
+  elif $k=="build.done" then "Build "..($e.op ?? "")..(if $e.ok==true then " green" elif $e.state=="cancelled" then " cancelled" else " red, rc "..to_string($e.rc) end)
+  elif $k=="closed" then "Closed; branch "..($e.branch ?? "").." kept"
+  else $k end
+  $b={id:$id,kind:"text",text:stamp($e.at).."  "..$text,small:true,error:$k=="build.done" and $e.ok!=true and $e.state!="cancelled"}
+  if $k=="build.done" and type($e.log)=="string" then return [$b,{id:$id..":log",kind:"text",text:"Log: "..$e.log,mono:true,weak:true,small:true}] end
+  return [$b]
+end
+fn project($s)
+  $t=$s.streams;$sel=$t.selected;$r=if $sel!=nil then $streams.row($s,$sel) else nil end
+  $show_new=$s.row_key=="streams:new";$show_stream=$r!=nil and $s.row_key=="stream:"..$sel
+  $f=($t.status ?? {}).facts ?? {};$open=$r!=nil and $r.state=="open"
+  $header=[]
+  if $r!=nil then
+    $b=$r.build
+    $header=[{id:"state",label:"State",value:$streams.badge($r)},{id:"branch",label:"Branch",value:$r.branch,mono:true},{id:"path",label:"Worktree",value:$r.path,mono:true}]
+    if $f.present==true then
+      push($header,{id:"head",label:"Head",value:short($f.head),mono:true})
+      push($header,{id:"work",label:"Working tree",value:to_string($f.dirty).." uncommitted · "..to_string($f.unpushed).." unpushed · "..to_string($f.behind_base).." behind "..$r.base})
+    end
+    push($header,{id:"session",label:"Agent",value:$r.session ?? "none"})
+    if $b!=nil then push($header,{id:"build",label:"Last build",value:($b.op ?? "").." · "..(if $b.ended==nil then "running" else ($b.state ?? "").." rc "..to_string($b.rc) end)}) end
+  end
+  $blocks=[];$i=0
+  for $e in $t.events $blocks=concat($blocks,event_block($e,$i));$i=$i+1 end
+  if len($blocks)==0 then $blocks=[{id:"empty",kind:"text",text:"No events yet.",weak:true}] end
+  $building=$r!=nil and $r.build!=nil and $r.build.ended==nil
+  $can_build=$open and not $building and trim($t.build_command)!=""
+  $can_send=$open and $r.session!=nil and trim($t.draft)!=""
+  return {
+    show_streams:$s.row_key!=nil and ($s.row_key=="streams" or starts_with($s.row_key,"stream:") or starts_with($s.row_key,"streams:")),
+    stream_intro:not $show_new and not $show_stream,stream_new:$show_new,stream_view:$show_stream,stream_open:$open,stream_has_agent:$r!=nil and $r.session!=nil,
+    stream_error:$t.error ?? "",stream_title:if $r!=nil then $r.title else "" end,
+    stream_new_form:{id:"stream-new-title",kind:"field",label:"Stream title",initial:$t.new_title,properties:{placeholder:"What this stream is for (becomes branch ws/<slug>)"}},
+    stream_create:{id:"stream-create",kind:"button",label:"Create",initial:"",properties:{text:"Create worktree",style:"primary",enabled:trim($t.new_title)!=""}},
+    stream_header:{id:"stream-header",kind:"form-grid",label:"Stream",initial:$header},
+    stream_agent:{id:"stream-agent",kind:"button",label:"Start agent",initial:"",properties:{text:"Start agent",style:"secondary",enabled:$open and $r.session==nil}},
+    stream_build_command:{id:"stream-build-command",kind:"field",label:"Build command",initial:$t.build_command,properties:{placeholder:"cargo check -p <crate>",width:260}},
+    stream_build:{id:"stream-build",kind:"button",label:"Build on farm",initial:"",properties:{text:if $building then "Building…" else "Build on farm" end,style:"primary",enabled:$can_build}},
+    stream_close:{id:"stream-close",kind:"button",label:"Close",initial:"",properties:{text:"Close stream",style:"secondary",enabled:$open and not $building}},
+    stream_force_close:{id:"stream-force-close",kind:"button",label:"Close, discarding files",initial:"",properties:{text:"Close, discarding uncommitted and ignored files",style:"secondary",enabled:$open and not $building}},
+    stream_events:{id:"stream-events",kind:"block-list",label:"Timeline",initial:$blocks,properties:{document:$sel ?? "",stick_to_bottom:true}},
+    stream_composer:{id:"stream-composer",kind:"editor",label:"Ask this stream's agent… (Ctrl+Enter sends)",initial:$t.draft,properties:{rows:3,plain:true,enabled:$open and $r.session!=nil,placeholder:"Ask this stream's agent… (Ctrl+Enter sends)",submit_chord:"Ctrl+Enter"}},
+    stream_send:{id:"stream-send",kind:"button",label:"Send",initial:"",properties:{text:"Send",style:"primary",enabled:$can_send}}
+  }
+end
+fn intent($s,$a,$headers)
+  if $a.id=="stream-new-title" then $s.streams.new_title=$a.value;return $s end
+  if $a.id=="stream-build-command" then $s.streams.build_command=$a.value;return $s end
+  if $a.id=="stream-composer" and $a.action!="submit" then $s.streams.draft=$a.value;return $s end
+  if $a.id=="stream-create" then
+    if trim($s.streams.new_title)=="" then return $s end
+    return $streams.act($s,"new",{title:trim($s.streams.new_title)})
+  end
+  $sel=$s.streams.selected
+  if $sel==nil then return $s end
+  if $a.id=="stream-agent" then return $streams.act($s,"agent",{stream:$sel})
+  elif $a.id=="stream-build" then
+    $argv=argv(trim($s.streams.build_command))
+    if len($argv)==0 then return $s end
+    return $streams.act($s,"build",{stream:$sel,command:$argv})
+  elif $a.id=="stream-close" then return $streams.act($s,"close",{stream:$sel})
+  -- Unpushed commits are never discarded: streamd refuses those even forced.
+  elif $a.id=="stream-force-close" then return $streams.act($s,"close",{stream:$sel,force:true})
+  elif $a.id=="stream-send" or ($a.id=="stream-composer" and $a.action=="submit") then
+    $text=trim($s.streams.draft)
+    if $text=="" then return $s end
+    $s.streams.draft=""
+    return $streams.act($s,"prompt",{stream:$sel,content:$text})
+  end
+  return $s
+end

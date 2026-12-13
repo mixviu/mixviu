@@ -4,8 +4,13 @@
 
 - Read commands `host.info`, `net.state`, `hostd.status`, `hostd.receipt` on the
   local socket and the Bus; retained `hostd.info` topic.
-- Control commands `hostd.freeze` and `hostd.thaw` accept any local caller.
-- Write commands accept every same-host Bus or Unix-socket caller, with
+- `hostd.freeze` accepts any local caller. Writes and `hostd.thaw` require
+  uid 0 or group `hostd` on both the socket and verified Unix Bus, read
+  afresh from local passwd/group files. Bus uid/gid come only from the
+  verified principal; absent principals fail closed. The Bus lane is bounded
+  and supervised, with no TCP fallback. Reads and socket mode 0666 stay open.
+- Ambiguous caller account names or uids and duplicate `hostd` groups fail closed.
+- Granted write commands have
   receipts, health-checked rollback and per-caller and host-wide rate limits.
   Mesh-origin writes stay refused.
 - Desk power commands take an explicit `{desk}` argument. Unit control takes

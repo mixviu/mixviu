@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::tests::{raster_with, screen};
 use super::*;
 use crate::terminal::{clusters::ClusterInterner, config::Cursor, model::Terminal};
@@ -175,7 +175,7 @@ pub(super) fn paint_emoji_reference(
                     dst[at + c] = if raster.cursor == Cursor::Block {
                         255 - dst[at + c]
                     } else {
-                        220
+                        screen.cursor_colour[c]
                     };
                 }
             }

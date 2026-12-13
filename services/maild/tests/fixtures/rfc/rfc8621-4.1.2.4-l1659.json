@@ -1,0 +1,24 @@
+[
+  {
+    "addresses": [
+      {
+        "email": "james@example.com",
+        "name": "James Smythe"
+      }
+    ],
+    "name": null
+  },
+  {
+    "addresses": [
+      {
+        "email": "jane@example.com",
+        "name": null
+      },
+      {
+        "email": "john@example.com",
+        "name": "John Smith"
+      }
+    ],
+    "name": "Friends"
+  }
+]

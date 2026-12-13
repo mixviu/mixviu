@@ -16,13 +16,13 @@ pub struct Events {
 impl Events {
     pub fn push(&mut self, topic: String, body: Value, lost: u64) {
         let mut carried = std::mem::take(&mut self.trailing) + lost;
-        if self.queue.len() >= 256 {
-            if let Some(old) = self.queue.pop_front() {
-                if let Some(next) = self.queue.front_mut() {
-                    next.carried += old.carried + 1;
-                } else {
-                    carried += old.carried + 1;
-                }
+        if self.queue.len() >= 256
+            && let Some(old) = self.queue.pop_front()
+        {
+            if let Some(next) = self.queue.front_mut() {
+                next.carried += old.carried + 1;
+            } else {
+                carried += old.carried + 1;
             }
         }
         self.queue.push_back(Item {

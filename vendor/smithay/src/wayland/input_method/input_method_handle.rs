@@ -175,6 +175,13 @@ pub struct InputMethodUserData<D: SeatHandler> {
     pub(crate) dismiss_popup: fn(&mut D, PopupSurface),
 }
 
+impl<D: SeatHandler> InputMethodUserData<D> {
+    /// The keyboard selected when this input method was created.
+    pub fn keyboard(&self) -> &KeyboardHandle<D> {
+        &self.keyboard_handle
+    }
+}
+
 impl<D: SeatHandler> fmt::Debug for InputMethodUserData<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("InputMethodUserData")

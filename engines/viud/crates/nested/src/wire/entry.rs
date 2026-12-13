@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The winit backend entry. (Ex winit wire.rs `wire()` + `start()`.
 //! WAYLAND_DISPLAY is now set by the loader after socket creation.)
 
@@ -245,9 +245,9 @@ pub fn wire(_loop: &mut Loop, _wayland_socket_name: OsString, event_loop: &mut E
 
     // Server-side chrome (decor): the theme, from the shared design tokens
     // and the `chrome_style` preference, read once at startup.
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&_loop.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
 
     {
         let context = context.clone();

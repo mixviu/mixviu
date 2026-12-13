@@ -1,6 +1,6 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Application-authored controls for gold's custom pages. The shared browser
 -- renders these records; settings and service policy stay here in Mix.
 $n=require("navigation.mix")
@@ -57,7 +57,7 @@ fn text_controls($s,$prefix,$title)
   $families=if $prefix=="email.reader" then [nil,"Inter","JetBrains Mono"] else [nil,"JetBrains Mono"] end
   return section($prefix,$title,[
     row($s,$prefix..".font.family","text-family","choice",{choices:choices($families,concat(["text-family-default"],slice($families,1))),description:if $prefix=="ced.editor" then $n.text_for("text-editor-mono") else "" end}),
-    row($s,$prefix..".font.size","text-size","number",{slider:true,places:1,unit:"px",min:6,max:48}),
+    row($s,if $prefix=="ced.editor" then "appearance.mono_size" else $prefix..".font.size" end,if $prefix=="ced.editor" then "terminal-size" else "text-size" end,"number",{slider:true,places:if $prefix=="ced.editor" then 2 else 1 end,unit:"px",min:6,max:48}),
     row($s,$prefix..".padding","text-padding","choice",{choices:choices([1,2,4,8,16],[])}),
     row($s,$prefix..".light","text-light","toggle",{})])
 end
@@ -66,7 +66,7 @@ fn terminal($s)
   $family.value=$family.value ?? ""
   return [section("terminal-actions",nil,[buttons($s,"terminal-actions",["terminal.reset"])]),
     section("term-text","term-text",[$family,
-      row($s,"terminal.font.size","terminal-size","number",{slider:true,places:1,unit:"px"}),
+      row($s,"appearance.mono_size","terminal-size","number",{slider:true,places:2,unit:"px"}),
       row($s,"terminal.font.weight","terminal-weight","choice",{choices:choices([300,400,500],["terminal-weight-light","terminal-weight-regular","terminal-weight-medium"])}),
       row($s,"terminal.padding","terminal-padding","choice",{choices:choices([1,2,4,8,16],[])})]),
     section("term-behaviour","term-behaviour",[
@@ -83,7 +83,7 @@ fn terminal($s)
       row($s,"terminal.env.term","terminal-term","text",{hint:"xterm-256color",commit:true,description:$n.text_for("terminal-term-note")})])]
 end
 fn software($s)
-  $group={id:"software.group",title:"",kind:"choice",standalone:true,inline:true,value:$s.ui.software_group,blocked:nil,shown:true,choices:choices(["mixos-desktop","mixos-server","creative"],["group-desktop","group-server","group-creative"])}
+  $group={id:"software.group",title:"",kind:"choice",standalone:true,inline:true,value:$s.ui.software_group,blocked:nil,shown:true,choices:choices(["mix-desktop","mix-server","creative"],["group-desktop","group-server","group-creative"])}
   for $o in $group.choices
     $meta=filter($s.apps,fn($r)=$n.group_of($r)==$o.value and ($r.category_label ?? "")!="")[0]
     if $meta!=nil then
@@ -169,11 +169,29 @@ fn email_sections($s)
   $mail=[row($s,"email.mail.page_size","email-page-size","number",{slider:true}),row($s,"email.mail.mark_read_on_open","email-mark-read","toggle",{}),row($s,"email.mail.confirm_delete","email-confirm-delete","toggle",{}),row($s,"email.mail.quote_on_reply","email-quote-on-reply","toggle",{}),row($s,"email.mail.reply_position","email-reply-position","choice",{presentation:"radio"})]
   return [section("email-accounts",nil,$rows),section("email-mail","email-mail",$mail),text_controls($s,"email.reader","text-reader"),text_controls($s,"email.composer","text-composer"),section("email-reset",nil,[$reset])]
 end
+$sound=require("sound.mix")
 fn sections($s,$page)
+  if $page=="startup_apps" then return startup($s) end
+  if $page=="sound" then return $sound.sections($s) end
   if $page=="agent_seat" then return agent_seat($s) end
   if $page=="term" then return terminal($s) end
   if $page=="ced" then return [text_controls($s,"ced.editor","text-editor")] end
   if $page=="software" then return software($s) end
   if $page=="email" then return email_sections($s) end
   return nil
+end
+
+fn startup($s)
+  $rows=[]
+  for $id in $s.values["apps_startup.entries"] ?? []
+    $place=$s.values["apps_startup.place."..$id] ?? {}
+    $workspace=if $place.workspace==nil then $n.text_for("startup-default") else to_string($place.workspace) end
+    $placement=$place.placement ?? "floating"
+    push($rows,{id:"startup."..$id,title:$id,kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-workspace")..": "..$workspace.." · "..$n.text_for("startup-placement-"..$placement)})
+  end
+  if len($rows)==0 then push($rows,{id:"startup.empty",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-empty")}) end
+  push($rows,{id:"startup.note",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-readonly")})
+  push($rows, row($s,"apps_startup.restore","startup-restore","toggle",{}))
+  push($rows, buttons($s,"startup-actions",["windows.forget"]))
+  return [section("startup",nil,$rows)]
 end

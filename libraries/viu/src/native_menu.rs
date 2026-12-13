@@ -222,11 +222,15 @@ pub fn draw(ui: &mut egui::Ui, value: &Value, compact: bool, mark: Option<&str>)
             }
         },
     );
-    if let Some(pick) = shown.inner {
-        if let Some(command) = application_id(ui.ctx(), pick.0) {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(key.with("picked"), serde_json::json!({"command":command,"origin":if pick.1 {"palette"}else{"menu"}})));
-        }
+    if let Some(pick) = shown.inner
+        && let Some(command) = application_id(ui.ctx(), pick.0)
+    {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                key.with("picked"),
+                serde_json::json!({"command":command,"origin":if pick.1 {"palette"}else{"menu"}}),
+            )
+        });
     }
     shown.response
 }
@@ -234,6 +238,50 @@ pub fn picked(ctx: &egui::Context) -> Option<Value> {
     let key = model_id(ctx).with("picked");
     ctx.data_mut(|d| d.remove_temp::<Value>(key))
 }
+pub(crate) fn header_mark(ui: &mut egui::Ui, mark: Option<&str>, hosted: bool) {
+    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+    if !hosted && chrome.menu_side == design::MenuSide::Left {
+        ui.add_space(
+            toolkit::chrome::Chrome::of(ui.ctx())
+                .metrics
+                .title_bar_margin,
+        );
+    }
+    if crate::window_frame::client_of(ui.ctx())
+        && let Some(icon) = mark.and_then(crate::icons::Icon::from_name)
+    {
+        let (area, _) = ui.allocate_exact_size(
+            egui::vec2(
+                chrome.metrics.mark + chrome.metrics.mark_gap,
+                ui.available_height(),
+            ),
+            egui::Sense::hover(),
+        );
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(area.left(), area.center().y - chrome.metrics.mark / 2.0),
+            egui::Vec2::splat(chrome.metrics.mark),
+        )
+        .round_to_pixels(ui.pixels_per_point());
+        toolkit::icons::image_of(ui.ctx(), icon, chrome.metrics.mark, chrome.palette.icon)
+            .paint_at(ui, rect);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with("window-menu-mark"),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                toolkit::strings::own("window-system-menu"),
+            )
+        });
+        if response.clicked_by(egui::PointerButton::Primary) {
+            crate::window_frame::request_menu(ui.ctx(), response.interact_pointer_pos());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -320,50 +368,6 @@ mod tests {
                 );
             })
             .drop_without_applying_deltas();
-        }
-    }
-}
-
-pub(crate) fn header_mark(ui: &mut egui::Ui, mark: Option<&str>, hosted: bool) {
-    let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-    if !hosted && chrome.menu_side == design::MenuSide::Left {
-        ui.add_space(
-            toolkit::chrome::Chrome::of(ui.ctx())
-                .metrics
-                .title_bar_margin,
-        );
-    }
-    if crate::window_frame::client_of(ui.ctx()) {
-        if let Some(icon) = mark.and_then(crate::icons::Icon::from_name) {
-            let (area, _) = ui.allocate_exact_size(
-                egui::vec2(
-                    chrome.metrics.mark + chrome.metrics.mark_gap,
-                    ui.available_height(),
-                ),
-                egui::Sense::hover(),
-            );
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(area.left(), area.center().y - chrome.metrics.mark / 2.0),
-                egui::Vec2::splat(chrome.metrics.mark),
-            )
-            .round_to_pixels(ui.pixels_per_point());
-            toolkit::icons::image_of(ui.ctx(), icon, chrome.metrics.mark, chrome.palette.icon)
-                .paint_at(ui, rect);
-            let response = ui.interact(
-                rect,
-                ui.scope_id().with("window-menu-mark"),
-                egui::Sense::click(),
-            );
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::Role::Button,
-                    true,
-                    toolkit::strings::own("window-system-menu"),
-                )
-            });
-            if response.clicked_by(egui::PointerButton::Primary) {
-                crate::window_frame::request_menu(ui.ctx(), response.interact_pointer_pos());
-            }
         }
     }
 }

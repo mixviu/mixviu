@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! The app-launch `Executor` — kernel driver data. Spawns apps (inline or via
 //! the off-thread worker), injects the faithful base environment, and posts

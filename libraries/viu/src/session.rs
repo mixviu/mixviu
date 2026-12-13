@@ -24,44 +24,6 @@ fn appearance_snapshot(mut snapshot: Value, retain: bool) -> Value {
     snapshot
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn authority_loss_preserves_background_appearance_but_restores_window_file_palette() {
-        let file = toolkit::Theme::embedded();
-        let mut snapshot = json!({"state":{"lost":false,"values":{
-            "appearance.mode":"light","appearance.scheme":"mono",
-            "appearance.font_size":18,"appearance.density":"compact"
-        }}});
-        let (accepted, ui) =
-            crate::appearance::session_base(&snapshot, "fixture", &file, &Default::default())
-                .unwrap();
-        snapshot["state"]["accepted_values"] = snapshot["state"]["values"].clone();
-        snapshot["state"]["values"] = json!({});
-        snapshot["state"]["lost"] = json!(true);
-        let window = appearance_snapshot(snapshot.clone(), false);
-        let background = appearance_snapshot(snapshot, true);
-        let (fallback, _) =
-            crate::appearance::session_base(&window, "fixture", &file, &ui).unwrap();
-        let (retained, _) =
-            crate::appearance::session_base(&background, "fixture", &file, &ui).unwrap();
-        let colours = |theme: &toolkit::Theme| {
-            let ctx = egui::Context::default();
-            crate::appearance::install_theme(&ctx, theme).unwrap();
-            (
-                ctx.global_style().visuals.panel_fill,
-                ctx.global_style().visuals.dark_mode,
-            )
-        };
-        assert_ne!(colours(&accepted), colours(&file));
-        assert_eq!(colours(&fallback), colours(&file));
-        assert_eq!(colours(&retained), colours(&accepted));
-        assert_eq!(window["state"]["values"], json!({}));
-        assert_eq!(background["state"]["values"], json!({}));
-    }
-}
 impl Session {
     pub fn with_appearance_retention(mut self, retain: bool) -> Self {
         self.retain_appearance_on_loss = retain;
@@ -191,5 +153,44 @@ impl Session {
     }
     pub fn deadline(&self) -> Option<Instant> {
         self.retry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authority_loss_preserves_background_appearance_but_restores_window_file_palette() {
+        let file = toolkit::Theme::embedded();
+        let mut snapshot = json!({"state":{"lost":false,"values":{
+            "appearance.mode":"light","appearance.scheme":"mono",
+            "appearance.font_size":18,"appearance.density":"compact"
+        }}});
+        let (accepted, ui) =
+            crate::appearance::session_base(&snapshot, "fixture", &file, &Default::default())
+                .unwrap();
+        snapshot["state"]["accepted_values"] = snapshot["state"]["values"].clone();
+        snapshot["state"]["values"] = json!({});
+        snapshot["state"]["lost"] = json!(true);
+        let window = appearance_snapshot(snapshot.clone(), false);
+        let background = appearance_snapshot(snapshot, true);
+        let (fallback, _) =
+            crate::appearance::session_base(&window, "fixture", &file, &ui).unwrap();
+        let (retained, _) =
+            crate::appearance::session_base(&background, "fixture", &file, &ui).unwrap();
+        let colours = |theme: &toolkit::Theme| {
+            let ctx = egui::Context::default();
+            crate::appearance::install_theme(&ctx, theme).unwrap();
+            (
+                ctx.global_style().visuals.panel_fill,
+                ctx.global_style().visuals.dark_mode,
+            )
+        };
+        assert_ne!(colours(&accepted), colours(&file));
+        assert_eq!(colours(&fallback), colours(&file));
+        assert_eq!(colours(&retained), colours(&accepted));
+        assert_eq!(window["state"]["values"], json!({}));
+        assert_eq!(background["state"]["values"], json!({}));
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use serde_json::json;
 
@@ -46,12 +46,13 @@ pub(crate) fn concrete(pattern: &str) -> String {
         .split('.')
         .map(|part| match part {
             "<connector>" => "HDMI-A-1",
-            "<panel>" => "top",
+            "<panel>" | "<horizontal_panel>" => "top",
             "<tablet>" => "pen",
             "<app>" => "term",
             "<action>" => "nav.back",
             "<name>" => "browser",
             "<category>" => "web",
+            "<desktop_id>" => "org.example.Clock.desktop",
             "<token>" => token,
             "<role>" => role,
             literal => literal,
@@ -70,6 +71,7 @@ fn sample_string(grammar: Grammar) -> Value {
         Grammar::Zone => "Australia/Brisbane".into(),
         Grammar::Locale => "en_AU.UTF-8".into(),
         Grammar::DesktopId => "org.example.Files.desktop".into(),
+        Grammar::Page => "scene-example.page".into(),
         Grammar::Applet => "clock".into(),
         Grammar::Source => design::EMBEDDED_DEFAULT_SOURCE.into(),
         Grammar::WallpaperColour => "gradient:#102030,#405060@90".into(),
@@ -78,8 +80,13 @@ fn sample_string(grammar: Grammar) -> Value {
 
 /// A valid value of `kind` that differs from `default`.
 fn sample(kind: &Kind, default: Option<&Value>) -> Value {
-    let differs =
-        |candidates: Vec<Value>| candidates.into_iter().find(|c| Some(c) != default).unwrap();
+    let differs = |candidates: Vec<Value>| {
+        candidates
+            .iter()
+            .find(|c| Some(*c) != default)
+            .cloned()
+            .unwrap_or_else(|| candidates[0].clone())
+    };
     match *kind {
         Kind::Bool => (default != Some(&json!(true))).into(),
         Kind::Int { min, step, .. } => differs(vec![min.into(), (min + step).into()]),
@@ -104,6 +111,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::XkbLayout => json!(["de", ""]),
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
+        Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }
@@ -172,6 +180,9 @@ pub(crate) fn sample_batch(def: &KeyDef) -> Vec<(String, Value)> {
         }
     };
     match path.as_str() {
+        // Explicit zero is authored but has the same geometry as comfortable
+        // Auto. Coverage needs a sample that changes the effective view too.
+        "window.gaps" => batch[0].1 = json!(8),
         "wallpaper.slideshow.enabled" => {
             batch.push(("wallpaper.slideshow.folder".into(), "/srv/walls".into()))
         }
@@ -189,7 +200,14 @@ fn every_stored_registry_path_is_settable_and_resettable() {
         let changes: BTreeMap<String, Value> = batch.iter().cloned().collect();
         let written = apply(&Values::new(), &changes, &[])
             .unwrap_or_else(|e| panic!("{path} = {:?}: {e:?}", changes[&path]));
-        assert!(written.contains_key(&path), "{path}: stored");
+        if matches!(def.kind, Kind::Enum(names) if names.len() == 1) {
+            assert!(
+                !written.contains_key(&path),
+                "{path}: sole default is elided"
+            );
+        } else {
+            assert!(written.contains_key(&path), "{path}: stored");
+        }
         validate(&written).unwrap();
         let companions: Values = written
             .iter()
@@ -233,7 +251,7 @@ fn a_value_equal_to_its_default_is_not_stored() {
     );
     assert_eq!(
         effective(&defaults, "appearance.scheme"),
-        Some(json!("mixos"))
+        Some(json!("mono"))
     );
     assert_eq!(effective(&defaults, "time.zone"), None, "owner-supplied");
 }
@@ -285,7 +303,7 @@ fn live_keys_are_refused_by_set_and_reset() {
 }
 
 /// §2.18 as corrected: `apps_default.<category>` is one pattern, so its row
-/// is 6; agent_seat adds three applied keys. Desktop totals 168 (153 non-live).
+/// is 6; agent_seat adds three applied keys. Desktop totals 171 (156 non-live).
 #[test]
 fn the_counts_match_the_design() {
     let group = |path: &'static str| -> &'static str {
@@ -303,28 +321,29 @@ fn the_counts_match_the_design() {
         entry.1 += usize::from(def.is_live());
     }
     let expected = BTreeMap::from([
-        ("wallpaper", (13, 0)),
-        ("appearance", (27, 0)),
-        ("window", (22, 0)),
-        ("shell", (13, 0)),
-        ("workspaces", (4, 0)),
+        ("accessibility", (16, 0)),
+        ("agent_seat", (3, 0)),
+        ("appearance", (18, 0)),
+        ("apps", (4, 0)),
+        ("apps_default+", (8, 0)),
+        ("ced", (4, 0)),
         ("displays", (7, 0)),
-        ("sound", (9, 7)),
-        ("power", (6, 2)),
+        ("email", (15, 0)),
         ("input", (23, 0)),
         ("keymaps", (2, 0)),
-        ("apps_default+", (6, 0)),
-        ("agent_seat", (3, 0)),
-        ("time+", (9, 0)),
-        ("system", (4, 4)),
-        ("accessibility", (16, 0)),
+        ("menu", (1, 0)),
         ("network+", (2, 2)),
+        ("power", (6, 2)),
+        ("shell", (16, 0)),
+        ("sound", (13, 7)),
         ("state", (2, 0)),
+        ("system", (4, 4)),
         ("terminal", (14, 0)),
-        ("email", (15, 0)),
-        ("ced", (4, 0)),
-        ("apps", (4, 0)),
+        ("time+", (9, 0)),
         ("tune", (2, 0)),
+        ("wallpaper", (13, 0)),
+        ("window", (22, 0)),
+        ("workspaces", (4, 0)),
     ]);
     assert_eq!(counts, expected);
     let desktop: Vec<_> = keys()
@@ -335,10 +354,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 168);
+    assert_eq!(desktop.len(), 169);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 153);
-    assert_eq!(keys().len(), 207);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
+    assert_eq!(keys().len(), 208);
 }
 
 #[test]
@@ -377,12 +396,16 @@ fn every_path_is_unique_and_every_entry_is_well_formed() {
 
 #[test]
 fn names_and_defaults_agree_with_today_s_model_and_design() {
-    // The registry lists the derived scheme first, then the authored ones.
-    assert_eq!(appearance::SCHEMES[0], design::Scheme::Mixos.name());
-    let schemes: Vec<&str> = design::Scheme::AUTHORED.iter().map(|s| s.name()).collect();
-    assert_eq!(&appearance::SCHEMES[1..], schemes.as_slice());
-    let styles: Vec<&str> = design::Style::ALL.iter().map(|s| s.name()).collect();
-    assert_eq!(appearance::STYLES, styles.as_slice());
+    let schemes: Vec<&str> = design::Scheme::REVISION_ONE
+        .iter()
+        .map(|s| s.name())
+        .collect();
+    assert_eq!(appearance::SCHEMES, schemes.as_slice());
+    assert_eq!(design::Scheme::default(), design::Scheme::Mono);
+    assert_eq!(
+        design::DesignContext::revision_one().scheme,
+        design::Scheme::Mono
+    );
     let today = crate::model::Appearance::default();
     // The format-4 model is frozen migration input; framing now follows the registry.
     assert_eq!(
@@ -450,14 +473,11 @@ fn domain_values_are_checked_by_their_modules() {
 #[test]
 fn values_are_normalised() {
     let values = set(&[
-        ("appearance.accent", json!("#A1B2C3")),
         ("window.gaps", json!(8.0)),
         ("wallpaper.color", json!("gradient:#AABBCC,#DDEEFF@45")),
-        ("appearance.frosted.opacity", json!(0.35)),
         ("keymaps.comp.spawn.term", json!({"command": ["term"]})),
     ])
     .unwrap();
-    assert_eq!(values["appearance.accent"], json!("#a1b2c3"));
     assert_eq!(values["window.gaps"], json!(8));
     assert_eq!(
         values["wallpaper.color"],
@@ -474,7 +494,10 @@ fn values_are_normalised() {
     let upper = Values::from([("appearance.accent".into(), json!("#A1B2C3"))]);
     assert!(validate(&upper).is_err());
     let default = Values::from([("window.gaps".into(), json!(0))]);
-    assert!(validate(&default).is_err());
+    assert!(
+        validate(&default).is_ok(),
+        "explicit zero overrides density"
+    );
 }
 
 #[test]
@@ -522,7 +545,7 @@ fn kinds_refuse_what_they_do_not_accept() {
 #[test]
 fn placeholders_are_typed_and_unknown_paths_refused() {
     for path in [
-        "shell.panels.left.enabled",
+        "shell.panels.unknown.enabled",
         "displays.HDMI A.enabled",
         "apps_default.browser",
         "apps.bad app.mode",
@@ -560,7 +583,6 @@ fn batches_are_bounded_all_or_nothing_and_prefix_resettable() {
     assert!(partial.is_err());
     let values = set(&[
         ("appearance.mode", json!("light")),
-        ("appearance.frosted.panel", json!(true)),
         ("window.gaps", json!(8)),
     ])
     .unwrap();
@@ -572,8 +594,7 @@ fn batches_are_bounded_all_or_nothing_and_prefix_resettable() {
     assert!(both.is_err(), "the same key set and reset");
     let page = apply(&values, &BTreeMap::new(), &["appearance.*".into()]).unwrap();
     assert_eq!(page, Values::from([("window.gaps".into(), json!(8))]));
-    let group = apply(&values, &BTreeMap::new(), &["appearance.frosted.*".into()]).unwrap();
-    assert_eq!(group.len(), 2);
+    assert!(apply(&values, &BTreeMap::new(), &["appearance.frosted.*".into()]).is_err());
     assert!(apply(&values, &BTreeMap::new(), &["nowhere.*".into()]).is_err());
 }
 
@@ -588,9 +609,8 @@ fn family_limits_hold() {
 }
 
 #[test]
-fn c1_c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
+fn c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
     for (path, value) in [
-        ("appearance.frosted.panel", json!(true)),
         ("window.focus_delay_ms", json!(500)),
         (
             "wallpaper.outputs.HDMI-A-1.image",
@@ -603,7 +623,7 @@ fn c1_c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
         let described = describe_key(def);
         assert!(described["used_when"].is_string(), "{path}");
     }
-    for id in ["C1", "C2", "C4", "C7"] {
+    for id in ["C2", "C4", "C7"] {
         let c = constraint::CONSTRAINTS.iter().find(|c| c.id == id).unwrap();
         assert!(c.check.is_none(), "{id}");
     }
@@ -866,7 +886,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 27);
+    assert_eq!(paths.len(), 18);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);
@@ -877,21 +897,52 @@ fn describe_lists_every_key_and_filters_by_prefix() {
 }
 
 #[test]
-fn accent_swatches_are_described_with_both_modes() {
-    use design::cosmic_tables::{DARK_PALETTE, LIGHT_PALETTE, SWATCH_NAMES};
-    assert_eq!(appearance::ACCENT_WORDS[0], "auto");
-    assert_eq!(&appearance::ACCENT_WORDS[1..], SWATCH_NAMES.as_slice());
-    let accent = describe_key(lookup("appearance.accent").unwrap().def);
-    let swatches = accent["swatches"].as_array().unwrap();
-    assert_eq!(swatches.len(), 9);
-    for (swatch, name) in swatches.iter().zip(SWATCH_NAMES) {
-        assert_eq!(swatch["name"], name);
-        for (mode, palette) in [("dark", &DARK_PALETTE), ("light", &LIGHT_PALETTE)] {
-            let hex = palette.swatch(name).unwrap().to_hex()[..7].to_ascii_lowercase();
-            assert_eq!(swatch[mode], json!(hex), "{name} {mode}");
-        }
+fn removed_appearance_keys_are_not_writable_and_aliases_normalise() {
+    for key in theming::REMOVED {
+        assert!(lookup(key).is_err(), "{key}");
+        assert!(set(&[(key, json!("old"))]).is_err(), "{key}");
     }
-    assert_eq!(swatches[8]["dark"], "#cabab4");
+    for name in theming::LEGACY_SCHEMES {
+        assert_eq!(
+            check_value("appearance.scheme", &json!(name)).unwrap(),
+            json!("mono")
+        );
+        assert_eq!(
+            check_value("apps.example.scheme", &json!(name)).unwrap(),
+            json!("mono")
+        );
+    }
+}
+
+#[test]
+fn appearance_tiers_are_closed_and_form_has_no_user_choice() {
+    for def in keys().iter().filter(|d| d.path.starts_with("appearance.")) {
+        assert!(
+            matches!(
+                def.tier,
+                Some(
+                    "main" | "advanced" | "accessibility" | "experimental" | "export" | "internal"
+                )
+            ),
+            "{}",
+            def.path
+        );
+    }
+    let form = describe_key(lookup("appearance.form").unwrap().def);
+    assert_eq!(form["variants"], json!(["mixviu"]));
+    assert_eq!(form["tier"], "internal");
+    assert_eq!(
+        describe_key(lookup("appearance.roundness").unwrap().def)["tier"],
+        "advanced"
+    );
+    assert_eq!(
+        describe_key(lookup("appearance.contrast").unwrap().def)["tier"],
+        "accessibility"
+    );
+    assert_eq!(
+        describe_key(lookup("accessibility.text_scale").unwrap().def)["tier"],
+        "main"
+    );
 }
 
 #[test]
@@ -944,4 +995,30 @@ fn app_domains_report_every_error() {
     .unwrap_err();
     let paths: Vec<&str> = errors.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, ["terminal.padding", "ced.editor.font.family"]);
+}
+#[test]
+fn startup_records_preserve_legacy_entries_and_validate_placement() {
+    let path = "apps_startup.place.org.example.Clock.desktop";
+    assert_eq!(lookup(path).unwrap().def.owner, Some("apps-startup"));
+    assert!(
+        set(&[
+            ("apps_startup.entries", json!(["org.example.Clock.desktop"])),
+            (path, json!({"workspace":4,"placement":"maximized"}))
+        ])
+        .is_ok()
+    );
+    for bad in [
+        json!({"workspace":0}),
+        json!({"workspace":17}),
+        json!({"workspace":1.5}),
+        json!({"placement":"full"}),
+        json!({"placement":"tiled"}),
+        json!({"slot":"left"}),
+        json!({"output":""}),
+        json!({"typo":true}),
+        json!("maximized"),
+    ] {
+        assert!(set(&[(path, bad)]).is_err());
+    }
+    assert!(lookup("apps_startup.place.invalid").is_err());
 }

@@ -152,7 +152,7 @@ end
 fn entry($name)
   return {name:$name, installed:true, enabled:false, mounted:false, revision:0,
     source:nil, model:nil, digest:"", attempted:"", behaviour_digest:"", meta_digest:"",
-    generation:0, pid:nil, retiring:nil, status:"disabled", ready:false, crashes:0, started:0, restart_at:nil,
+    generation:0, pid:nil, retiring:nil, status:"disabled", ready:false, converged:false, crashes:0, started:0, restart_at:nil,
     diagnostic:nil, load_diagnostic:nil, diagnostics:[], exit:nil, page:nil, edge:nil, kind:nil, pending:false, legacy_page:false,
     dir:nil, files:nil, digests:{}, shown:{}, check_problems:[]}
 end
@@ -212,7 +212,7 @@ fn initial($root, $templates, $host, $me, $io)
     state_ok:true, state_error:nil,
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
-    recovery_attempted:{}, recovery_diagnostics:{}, faults:[],
+    recovery_attempted:{}, recovery_diagnostics:{}, faults:[], holds:{}, holds_started:false,
     host_live:false, sync_needed:true, services:nil, legacy:"quoin-panel", connection:nil, revision:0, published:"",
     sequence:$sequence, diagnostic:nil, response:{}, rc:0}
   $s.library_seen = library_signature($s)
@@ -354,7 +354,7 @@ fn inventory($s)
     $shown = $e.shown ?? {}
     $fork = ($s.desired.forks ?? {})[$name]
     push($rows, {name:$name, installed:$e.installed, enabled:$e.enabled, mounted:$e.mounted,
-      revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready,
+      revision:$e.revision, generation:$e.generation, behaviour:$e.status, ready:$e.ready, converged:$e.converged == true,
       template:$s.desired.origins[$name], stale:upgrade_notice($s, $name) != nil,
       review_usage:review_usage($s, $name),
       upgrade:upgrade_summary(upgrade_notice($s, $name)), diagnostic:$diagnostic, load_diagnostic:$e.load_diagnostic, diagnostics:$diagnostics, exit:$e.exit,
@@ -395,7 +395,8 @@ fn persist($s)
   -- origin. state_ok is only ever the outcome of read_state (plan rule 12).
   require_state($s)
   $source = data_encode($s.desired, true) .. "\n"
-  write_atomic(state_file($s), $source, {durability:"full", mode:0o600, max_bytes:65536})
+  $writer = $s.io.write_state ?? fn($path,$source,$opts) = write_atomic($path,$source,$opts)
+  $writer(state_file($s), $source, {durability:"full", mode:0o600, max_bytes:65536})
   $s.state_digest = hash_sha256($source)
   return $s
 end
@@ -499,6 +500,7 @@ fn invalidate($s, $name)
   $e.generation = 0
   $e.restart_at = nil
   $e.ready = false
+  $e.converged = false
   $e.pending = false
   if $e.pid != nil then
     $s.io.stop($e.pid, {name:$name, generation:$old})
@@ -524,6 +526,15 @@ fn invalidate($s, $name)
 end
 
 fn start($s, $name)
+  -- A rescan validates every scene before starting any children. Otherwise
+  -- the first child waits on scenes.ready behind all remaining lint/host RPCs
+  -- while the serial loader handler still owns the writer permit.
+  if $s.defer_starts == true then
+    if not contains($s.deferred_starts ?? [], $name) then
+      $s.deferred_starts = push($s.deferred_starts ?? [], $name)
+    end
+    return $s
+  end
   $e = $s.scenes[$name]
   if $e == nil or not $e.enabled or not $e.mounted or $e.pid != nil or $s.retiring[$name] != nil or $e.retiring != nil then return $s end
   if $e.status == "backoff" and $e.restart_at != nil and monotonic() < $e.restart_at then return $s end
@@ -552,6 +563,7 @@ fn start($s, $name)
     write_atomic($s.root .. "/.generation", data_encode({value:$s.sequence}), {durability:"full", mode:0o600, max_bytes:64})
     $e.generation = $s.sequence
     $e.ready = false
+    $e.converged = false
     -- Install the host fence before admitting any messages from the child.
     $r = load_managed($s, $e.source, $e.model, $e.generation)
     $e.revision = $r.revision
@@ -559,6 +571,9 @@ fn start($s, $name)
     $e.status = "starting"
     $e.diagnostic = nil
     $e.started = monotonic()
+    if $s.io.ready_deadline != nil then
+      $s.io.ready_deadline($name, $e.generation, $e.pid, $e.started + 20)
+    end
   end
   $e.restart_at = nil
   $s.scenes[$name] = $e
@@ -924,6 +939,15 @@ fn reconcile_safe($s, $name, $force)
 end
 
 fn rescan($s, $force)
+  $began = monotonic()
+  try
+    return rescan_inner($s, $force)
+  finally
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"rescan", start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+  end
+end
+
+fn rescan_inner($s, $force)
   $s = load_state($s)
   if not $s.state_ok then
     $s.diagnostic = $s.state_error
@@ -941,8 +965,30 @@ fn rescan($s, $force)
     end
   end
   if len($names) > 129 then fail("SCENES_LIMIT", "at most 128 installed scenes", {}) end
-  for each $n in $names
-    $s = reconcile_safe($s, $n, $force)
+  $deferred = $s.defer_starts == true
+  if not $deferred then $s.deferred_starts = [] end
+  $s.defer_starts = true
+  try
+    for each $n in $names
+      $s = reconcile_safe($s, $n, $force)
+    end
+  finally
+    -- On a raised rescan, collected starts are not drained. The next full
+    -- rescan recomputes them from desired state; always restore admission.
+    $s.defer_starts = $deferred
+  end
+  if not $deferred then
+    $starts = $s.deferred_starts
+    $s.deferred_starts = []
+    for each $n in $starts
+      if $s.scenes[$n] != nil then
+        try
+          $s = start($s, $n)
+        catch $message, $error
+          $s.scenes[$n].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+        end
+      end
+    end
   end
   return $s
 end
@@ -1345,6 +1391,19 @@ fn reload_group_once($s, $scope, $name, $validated)
   return $s
 end
 
+-- Twenty seconds allows both bounded five-second readiness RPCs and startup
+-- contention. Stop without invalidating ownership: proc.exited must count the
+-- failure and apply the ordinary 1/2/4/8-second backoff and crash-loop cap.
+-- ready/status alone are optimistic: a timed-out request still executes.
+-- Only a child confirmation after receipt, or its first model, converges.
+fn ready_timeout($s, $name, $generation, $pid)
+  $e = $s.scenes[$name]
+  if $e == nil or $pid == nil or not $e.enabled or $e.generation != $generation or $e.pid != $pid or $e.converged == true or monotonic() < $e.started + 20 then return $s end
+  $s.io.stop($pid, {name:$name, generation:$generation})
+  $s.scenes[$name].diagnostic = {error_code:"SCENES_READY_TIMEOUT", message:"behaviour did not confirm readiness within 20 seconds"}
+  return $s
+end
+
 fn exited($s, $event)
   $name = ($event.tag ?? {}).name
   if not valid_name($name) then return $s end
@@ -1360,6 +1419,7 @@ fn exited($s, $event)
   if $e == nil or $e.generation != $event.tag.generation or $e.pid != $event.pid then return $s end
   $e.pid = nil
   $e.ready = false
+  $e.converged = false
   $e.exit = {exit_code:$event.exit_code, signal:$event.signal}
   if monotonic() - $e.started > 60 then $e.crashes = 0 end
   $e.crashes = $e.crashes + 1
@@ -1431,18 +1491,18 @@ fn rewrite_install($source, $name, $panel)
   return $text .. "---\n" .. $d.body
 end
 
-fn stage($s, $template, $name)
+fn stage($s, $template, $name, $with_cache = false)
   if not valid_name($template) then fail("SCENES_TEMPLATE", "invalid template name", {}) end
   $src = $s.templates .. "/" .. $template
   if not is_dir($src) or stat($src, {follow_symlinks:false}).is_symlink then fail("SCENES_TEMPLATE", "shipped template is unavailable", {template:$template}) end
   -- Only this staging validation sees it (a local copy of the state).
   $s.staging_template = $template
-  return stage_from($s, $src, $name, nil)
+  return stage_from($s, $src, $name, nil, $with_cache)
 end
 
 -- Copy a template or a user installation into a fresh .stage-<uuid>, rewrite
 -- it to $name, and validate it exactly as it will be mounted.
-fn stage_from($s, $src, $name, $panel)
+fn stage_from($s, $src, $name, $panel, $with_cache = false)
   if not is_dir($src) or stat($src, {follow_symlinks:false}).is_symlink then fail("SCENES_FILES", "stage source must be a real directory", {file:$src}) end
   -- Templates are data and optional code, not filesystem aliases.
   for each $path in walk($src, {follow_symlinks:false, include_dirs:true})
@@ -1460,8 +1520,10 @@ fn stage_from($s, $src, $name, $panel)
     if $c.behaviour_digest != "" then $s.io.check($dst .. "/behaviour.mix", {lint:"deny"}) end
   catch $message, $error
     remove_dir($dst)
+    if $with_cache then return {error:{code:$error.code, message:$message, details:$error.details}, library_checked:$s.library_checked ?? {}} end
     raise($error.code, $message, $error.details)
   end
+  if $with_cache then return {dir:$dst, library_checked:$s.library_checked} end
   return $dst
 end
 
@@ -1788,10 +1850,7 @@ fn drive_popups($s)
   try
     return drive_popups_inner($s)
   catch $message, $error
-    -- Commands may have applied before a later refusal. Recover the durable
-    -- record, settle this attempt, and retain it for an explicit user retry.
-    $s.state_digest = ""
-    $s = load_state($s)
+    -- Settle refusals in memory. Legacy restore records remain retryable.
     $diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     if panel_transient($error) then
       $s.panel_retry_needed = true
@@ -1814,7 +1873,7 @@ fn drive_popups($s)
     $s.open = nil
     $s.rc = 10
     $s.response = $diagnostic
-    return persist($s)
+    return $s
   end
 end
 
@@ -1824,7 +1883,6 @@ fn drive_popups_inner($s)
   for each $edge in keys($s.desired.recovery)
     $r = $s.desired.recovery[$edge]
     if $r.phase == "failed" then continue end
-    if $s.open == $r.name then continue end
     $p = $s.panels[$edge]
     if $p == nil then continue end
     $previous = $r.previous ?? $r.page
@@ -1856,33 +1914,36 @@ fn drive_popups_inner($s)
       $s = persist($s)
     end
   end
+  for each $edge in keys($s.holds)
+    $h = $s.holds[$edge]
+    if $h.name != $s.open then
+      $s = hold_command($s, $edge, false, nil)
+      $s.holds = delete($s.holds, $edge)
+    end
+  end
   if $s.open == nil then return $s end
   $e = $s.scenes[$s.open]
   if $e == nil or not $e.enabled or not $e.mounted or not $e.ready then return $s end
-  -- Other popup release is an applied-state prerequisite for the next open.
-  for each $edge in keys($s.desired.recovery)
-    if $s.desired.recovery[$edge].name != $s.open and $s.desired.recovery[$edge].phase != "failed" then return $s end
-  end
   $p = $s.panels[$e.edge]
   if $p == nil or not contains($p.pages, $e.page) then return $s end
-  if $s.desired.recovery[$e.edge] == nil then
-    $s.desired.recovery[$e.edge] = {name:$s.open, page:$e.page, previous:$p.page, mode:$p.mode, phase:"select"}
-    $s = persist($s)
-  end
-  if $p.page != $e.page then
-    $s = panel_command($s, $e.edge, "shell.panel.page.set", {edge:$e.edge, id:$e.page})
+  if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page then
+    $s.holds[$e.edge] = {name:$s.open}
+    $s = hold_command($s, $e.edge, true, $e.page)
     $p = $s.panels[$e.edge]
   end
-  if $p.page == $e.page and $p.mode != "pinned" then
-    $s.desired.recovery[$e.edge].phase = "pinning"
-    $s = persist($s)
-    $s = panel_command($s, $e.edge, "shell.panel.mode", {edge:$e.edge, mode:"pinned"})
-    $p = $s.panels[$e.edge]
-  end
-  if $p.page == $e.page and $p.visible and $p.mode == "pinned" then
-    $s.scenes[$s.open].pending = false
-  end
+  if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
   return $s
+end
+
+fn hold_command($s, $edge, $held, $page)
+  $args = {edge:$edge,owner:$s.me,held:$held}
+  if $page != nil then $args.page = $page end
+  if $s.panel_output != nil then $args.output = $s.panel_output end
+  $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
+  if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
+  if $r.accepted == false or $r.applied == false then fail("SCENES_UPSTREAM", "hold refused", {upstream:$r}) end
+  validate_panel_snapshot($s, $r)
+  return accept_panel_snapshot($s, $r)
 end
 
 fn panel_command($s, $edge, $command, $args)
@@ -1975,7 +2036,7 @@ end
 
 -- Reads are serial: plain loader handlers hold the writer permit across RPC.
 -- Retry transport failure here; schema failures remain explicit diagnostics.
-fn panel_read($s, $command, $args)
+fn panel_read($s, $command, $args, $strict_output = false)
   for $attempt = 1 to 3
     try
       $snapshot = $s.io.rpc($s.host, $command, $args)
@@ -1983,6 +2044,9 @@ fn panel_read($s, $command, $args)
       validate_panel_snapshot($s, $snapshot)
       return $snapshot
     catch $message, $error
+      if $strict_output and ((($error.details ?? {}).upstream ?? {}).error_code == "OUTPUT_NOT_READY" or $error.code == "OUTPUT_NOT_READY") then
+        fail("OUTPUT_NOT_READY", "popup output unavailable", {command:$command, output:$args.output})
+      end
       if $error.code == "SCENES_SNAPSHOT" or $attempt == 3 then raise($error.code, $message, merge($error.details ?? {}, {command:$command})) end
       -- A restart or output loss invalidates an old pin. Re-resolve on retry.
       if (($error.details ?? {}).upstream ?? {}).error_code == "OUTPUT_NOT_READY" or $error.code == "OUTPUT_NOT_READY" then $args = delete($args, "output") end
@@ -1998,6 +2062,7 @@ fn accept_panel_snapshot($s, $snapshot)
     -- The pinned output disappeared. Its recovery must never alter a new seat.
     $s.open = nil
     $s.desired.recovery = {}
+    $s.holds = {}
     for $name in keys($s.scenes) $s.scenes[$name].pending = false end
   end
   if $s.panel_generation != nil and $s.panel_generation != $snapshot.generation then $s.sync_needed = true end
@@ -2008,7 +2073,6 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
-  if $output_changed then $s = persist($s) end
   return $s
 end
 
@@ -2024,7 +2088,14 @@ end
 
 fn panel_transient($error)
   if $error.code == "SCENES_SNAPSHOT" then return false end
-  return $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (type(($error.details ?? {}).rc) == "number" and $error.details.rc < 0)) or contains(["shell.props.get","shell.panel.state"], ($error.details ?? {}).command)
+  return $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (type(($error.details ?? {}).rc) == "number" and $error.details.rc < 0))
+end
+
+fn panel_retry_quiet($s)
+  $s.panel_retry_count = 0
+  $s.panel_retry_exhausted = false
+  if ($s.diagnostic ?? {}).error_code == "SCENES_RECOVERY_EXHAUSTED" then $s.diagnostic = nil end
+  return $s
 end
 
 fn panel_retry_exhaust($s)
@@ -2139,6 +2210,13 @@ fn services($s, $names, $reconnect)
       end
     end
     $s = rescan($s, false)
+    if not $s.holds_started then
+      $s = panel_snapshot($s)
+      for each $edge in keys($s.panels)
+        if $s.panels[$edge].hold_owner == $s.me then $s = hold_command($s, $edge, false, nil) end
+      end
+      $s.holds_started = true
+    end
     for each $edge in keys($s.desired.recovery)
       if $s.desired.recovery[$edge].phase == "failed" then continue end
       $s.desired.recovery[$edge].phase = $s.desired.recovery[$edge].name == $s.open ? "select" : "recover"
@@ -2910,6 +2988,15 @@ fn prune_upgrades($s)
 end
 
 fn upgrade($s, $retry = false)
+  $began = monotonic()
+  try
+    return upgrade_inner($s, $retry)
+  finally
+    eprint("<6>SCENES_SPAN " .. json_encode({phase:"upgrade", retry:$retry, start:$began, end:monotonic(), elapsed_ms:round((monotonic() - $began) * 1000)}))
+  end
+end
+
+fn upgrade_inner($s, $retry)
   $s = prune_upgrades($s)
   -- A queued task may outlive removal of its last scene. Do not read state
   -- or perform a recovery/inventory pass when it has nothing left to upgrade.
@@ -2934,7 +3021,12 @@ fn upgrade($s, $retry = false)
     try
       require_review_capacity($s, $name)
       $origin = $s.desired.origins[$name]
-      $tmp = stage($s, $origin, $name)
+      -- Mix copies state into staging. Carry successful library checks back
+      -- to this pass before staging another scene (including reset_scene).
+      $staged = stage($s, $origin, $name, true)
+      $s.library_checked = $staged.library_checked
+      if $staged.error != nil then raise($staged.error.code, $staged.error.message, $staged.error.details) end
+      $tmp = $staged.dir
       $new = template_record($tmp, $origin)
       remove_dir($tmp)
       $tmp = nil
@@ -3185,7 +3277,7 @@ fn request($s, $command, $args)
       return $s
     elif $command == "reset" then
       return reset_scene($s, $name, $e)
-    elif $command == "ready" or $command == "model" then
+    elif contains(["ready", "confirm", "model"], $command) then
       if not $e.enabled or $e.pid == nil or type($args.generation) != "number" or $e.generation != $args.generation then
         fail("SCENES_STALE_GENERATION", "behaviour generation is no longer current", {name:$name})
       end
@@ -3194,6 +3286,10 @@ fn request($s, $command, $args)
         $s.scenes[$name].ready = true
         $s.scenes[$name].status = "running"
         $s.response = {name:$name, generation:$e.generation, publish_model:true}
+      elif $command == "confirm" then
+        if not $e.ready then fail("SCENES_NOT_READY", "confirm requires a successful ready request", {name:$name}) end
+        $s.scenes[$name].converged = true
+        $s.response = {name:$name, generation:$e.generation, converged:true}
       else
         if not has_key($args, "value") or type($args.value) != "map" then fail("SCENES_MODEL", "value must be the complete model map", {}) end
         if bytes_len(string_to_bytes(json_encode($args.value))) > 262144 then fail("SCENES_LIMIT", "model exceeds limit", {}) end
@@ -3204,6 +3300,7 @@ fn request($s, $command, $args)
           $s.scenes[$name].revision = $r.revision
         end
         $s.scenes[$name].diagnostic = nil
+        $s.scenes[$name].converged = true
       end
       $s = drive_popups($s)
     elif contains(["open", "close", "toggle"], $command) then
@@ -3214,9 +3311,11 @@ fn request($s, $command, $args)
         return $s
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
-      -- Snapshot before saving the page/mode we will later restore.
-      $snapshot = panel_read($s, "shell.props.get", $s.panel_output == nil ? {} : {output:$s.panel_output})
-      $s = accept_panel_snapshot($s, $snapshot)
+      -- Explicit output changes are resolved before claiming a hold.
+      if $args.output != nil and $args.output != $s.panel_output then
+        $snapshot = panel_read($s, "shell.props.get", {output:$args.output}, true)
+        $s = accept_panel_snapshot($s, $snapshot)
+      end
       -- Only an explicit command retries a settled failed popup attempt.
       for each $edge in keys($s.desired.recovery)
         if $s.desired.recovery[$edge].phase == "failed" then $s.desired.recovery[$edge].phase = "recover" end

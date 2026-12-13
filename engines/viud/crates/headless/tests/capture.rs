@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
 #[path = "support/osd.rs"]
@@ -36,6 +38,321 @@ use std::{
 };
 use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
+
+#[test]
+fn window_outlines_follow_recorded_keyboard_focus_in_both_directions() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("outline-focus-authority");
+    let mut process = process::spawn_size("outline-focus-authority", &bus.url, "1280x720");
+    let mut a = Pattern::named(connect(&mut process), "outline-a", false);
+    let mut b = Pattern::named(connect(&mut process), "outline-b", false);
+    a.wait_callback(0);
+    b.wait_callback(0);
+    a.allow_resize();
+    b.allow_resize();
+    bus.ready();
+    let ar = bus.window_for("outline-a", &mut [&mut a, &mut b]);
+    let br = bus.window_for("outline-b", &mut [&mut a, &mut b]);
+    for (row, x) in [(&ar, 100), (&br, 500)] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":x,"y":100,"width":500,"height":400})),
+        );
+    }
+    pump_patterns(&mut [&mut a, &mut b]);
+    let theme = decor::ChromeTheme::load(decor::ChromeStyle::default());
+    let rgb = |c: decor::layout::Srgba| [c.r, c.g, c.b].map(|v| (v * 255.0).round() as u8);
+    let full = rgb(theme.palette.outline_focused);
+    let inactive = rgb(theme.palette.outline_unfocused);
+    assert_eq!(full, rgb(theme.palette.border));
+    assert_ne!(full, inactive);
+    for row in [&ar, &br, &ar] {
+        bus.call("comp.window.focus", target(row));
+        pump_patterns(&mut [&mut a, &mut b]);
+        for other in [&ar, &br] {
+            fullscreen_security::authority_fixture(
+                &process,
+                &mut a,
+                json!({"id":other["id"],"outline_activation":other["id"] != row["id"]}),
+            );
+        }
+        let state = bus.call("comp.windows.list", json!({}));
+        let focused = state["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["focused"] == true)
+            .unwrap();
+        assert_eq!(focused["id"], row["id"]);
+        let (width, _, pixels) = ppm(&bus, &process, "outline-focus", None);
+        for (window, x) in [(&ar, 100usize), (&br, 999usize)] {
+            let expected = if window["id"] == focused["id"] {
+                full
+            } else {
+                inactive
+            };
+            assert_eq!(
+                &pixels[(250 * width + x) * 3..][..3],
+                expected,
+                "recorded focus {} window {}",
+                focused["id"],
+                window["id"]
+            );
+        }
+    }
+}
+
+#[test]
+fn capture_admission_native_and_tcp() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-admission");
+    let mut process = process::spawn(1, None, "capture-admission", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut p);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_admission"], "enforce");
+    assert_eq!(audit["protected_recipient"], true);
+    // comp has no action-id dispatcher. Pin both transports so a future
+    // comp.execute implementation cannot silently bypass Capture admission.
+    for id in [
+        "capture.frame",
+        "record.start",
+        "record.marker",
+        "record.stop",
+    ] {
+        let args = json!({"id":id,"args":{"path":process.root.join("execute-denied.png")}});
+        let native = bus.call_rc("comp.execute", args.clone(), 10);
+        assert_eq!(native["error_code"], "UNKNOWN_COMMAND");
+        let tcp = bus.tcp_request("comp.execute", args);
+        assert_eq!(tcp["rc"], 10);
+        let body: Value = serde_json::from_str(tcp["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+    assert!(!process.root.join("execute-denied.png").exists());
+    for (name, target_args) in [
+        ("output", json!({"output":"headless-0"})),
+        ("window", json!({"window":target(&row)})),
+    ] {
+        let path = process.root.join(format!("{name}.png"));
+        let mut args = target_args;
+        args["path"] = json!(path);
+        bus.call("comp.capture.frame", args);
+        assert!(fs::metadata(path).unwrap().len() > 0);
+    }
+    let path = process.root.join("native.vfl");
+    let start = bus.call(
+        "comp.record.start",
+        json!({"request_id":"native", "path":path,
+        "target":{"output":"headless-0"},"max_seconds":10}),
+    );
+    let session = start["session"].clone();
+    // Every negative command has valid arguments: removing admission must
+    // reach capture/recording, rather than merely fail argument validation.
+    let denied_frame = process.root.join("denied.png");
+    let denied_record = process.root.join("denied.vfl");
+    for (command, args) in [
+        (
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":denied_frame}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+        (
+            "comp.record.start",
+            json!({"request_id":"denied","path":denied_record,
+            "target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+    ] {
+        let reply = bus.tcp_request(command, args);
+        assert_eq!(reply["rc"], 10, "{command}: {reply}");
+        let body: Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"], "caller_unverified", "{command}: {body}");
+    }
+    assert!(!denied_frame.exists());
+    assert!(!denied_record.exists());
+    let reply = bus.tcp_request("comp.info", json!({}));
+    assert_eq!(reply["rc"], 0);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+    assert_eq!(audit["capture_refusals"]["caller_uid"], 0);
+    bus.call(
+        "comp.record.marker",
+        json!({"session":session,"label":"native"}),
+    );
+    bus.call("comp.record.stop", json!({"session":session}));
+    assert!(fs::metadata(path).unwrap().len() > 0);
+    // Inspect tracing through the native debug lane, independent of whether
+    // the worker's normal sink is journald or stderr.
+    bus.call("comp.debug.set", json!({"level":"debug"}));
+    let audit_path = process.root.join("audit-denied.png");
+    let denied = bus.tcp_request("comp.capture.frame", json!({"path":audit_path}));
+    assert_eq!(denied["rc"], 10);
+    assert!(!audit_path.exists());
+    let _lock = p.lock_session();
+    let locked_path = process.root.join("locked.png");
+    let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
+    assert_eq!(refusal["error"], "locked");
+    assert!(!locked_path.exists());
+    let log = bus.call("comp.debug.recent", json!({"limit":1000}));
+    let audit: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["message"] == "capture admission")
+        .collect();
+    assert_eq!(audit.len(), 2, "{log}");
+    for event in &audit {
+        assert_eq!(event["target"], "viud::comp::capture");
+        let fields = event["fields"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for field in ["uid", "pid", "command", "verdict"] {
+            assert!(fields.contains_key(field), "{log}");
+        }
+        assert_eq!(fields["command"], "comp.capture.frame");
+    }
+    assert_eq!(audit[0]["fields"]["verdict"], "caller_unverified");
+    assert_eq!(audit[1]["fields"]["verdict"], "admit");
+    bus.call("comp.debug.set", json!({"on":false}));
+}
+
+#[test]
+fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-tcp-recipient");
+    // No native endpoint is configured in this compositor's placed run root.
+    // Its existing allow_unverified_tcp_fallback policy must remain unchanged.
+    let mut process = process::spawn(1, None, "capture-tcp-recipient", Some(&bus._owner.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["protected_recipient"], false);
+    let path = process.root.join("unprotected.png");
+    let record_path = process.root.join("unprotected.vfl");
+    let session = "00000000-0000-4000-8000-000000000001";
+    for (command, args) in [
+        ("comp.capture.frame", json!({"path":path})),
+        (
+            "comp.record.start",
+            json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+    ] {
+        // These arguments must remain valid independently of admission.
+        assert!(comp_model::request::classify(command, &args, false).is_ok());
+        let refusal = bus.call_rc(command, args, 10);
+        assert_eq!(
+            refusal["error"], "caller_unverified",
+            "{command}: {refusal}"
+        );
+    }
+    assert!(!path.exists());
+    assert!(!record_path.exists());
+    bus.call("comp.info", json!({}));
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+}
+
+#[test]
+fn capture_admission_record_started_while_locked_is_black() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("admission-locked-record");
+    let mut process = process::spawn(1, None, "admission-locked-record", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let _lock = p.lock_session();
+    let path = process.root.join("locked.vfl");
+    let start = bus.call("comp.record.start", json!({"request_id":"locked","path":path,"target":{"output":"headless-0"},"max_seconds":10}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = bus.call("comp.record.status", json!({"session":start["session"]}));
+        if status["frames"].as_u64().unwrap() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "locked recording did not advance: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.record.stop", json!({"session":start["session"]}));
+    let mut frames = 0;
+    vfl_visit(&path, |pixels| {
+        assert!(
+            pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]),
+            "locked recording leaked pixels"
+        );
+        frames += 1;
+    });
+    assert!(frames >= 2);
+}
+
+#[test]
+fn floating_csd_is_clipped_and_maximized_content_is_square() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-corners");
+    let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
+    // No decoration object and an opaque buffer: the client cannot supply
+    // rounded alpha. Only viud's content clip can remove these pixels.
+    let mut client = Pattern::named(connect(&mut process), "headless-pattern", false);
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    let (w, _, pixels) = ppm(&bus, &process, "floating", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
+        pixels[(y * w + x) * 3..][..3].try_into().unwrap()
+    };
+    // #549: the clipped-away corner exposes the new soft shadow over the
+    // [18,20,25] backdrop, not an opaque square client pixel.
+    assert_eq!(at(&pixels, x, y), [15, 17, 21]);
+    assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    client.allow_resize();
+    bus.call("comp.window.maximize", target(&row));
+    pump_patterns(&mut [&mut client]);
+    client.change_buffer();
+    let before = client.state.callbacks;
+    client.commit(true);
+    client.wait_callback(before);
+    let row = bus.window(&mut client);
+    assert_eq!(row["maximized"], true);
+    let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
+    // Avoid the outermost filtered texel, but stay inside the corner band a
+    // rounded clip would remove. Every sample must carry the client colour.
+    for y in 1..4 {
+        for x in 1..4 {
+            assert!(
+                at(&pixels, x, y)
+                    .into_iter()
+                    .zip(rgb(0xffaa3377))
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                "maximised corner ({x},{y}): {:?}",
+                at(&pixels, x, y)
+            );
+        }
+    }
+}
 
 #[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
@@ -205,13 +522,7 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(name)
+    test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"))
 }
 
 struct Bus {
@@ -224,6 +535,33 @@ struct Bus {
     url: String,
 }
 impl Bus {
+    fn tcp_request(&self, command: &str, args: Value) -> Value {
+        // Mix's normal native discovery deliberately prefers Unix even when
+        // MIX_NODED_URL is TCP. Use the existing explicit transport API here;
+        // no admission switch or alternate wire implementation is involved.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = bus::native_client::NodedClient::connect_anonymous(&self._owner.url)
+                    .await
+                    .unwrap();
+                let (rc, body, _) = client
+                    .call_with_headers_raw_within(
+                        "comp-headless",
+                        command,
+                        &Default::default(),
+                        &args.to_string(),
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap();
+                client.close().await;
+                json!({"rc":rc,"body":body})
+            })
+    }
+
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -265,7 +603,7 @@ impl Bus {
         Self {
             _capture: capture,
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }
@@ -312,6 +650,186 @@ impl Bus {
 
 fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
+}
+
+#[test]
+fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("pointer-draw-off");
+    let process = process::spawn_transitions("pointer-draw-off", &bus.url);
+    bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":300,"y":300}),
+    );
+    let capture = |label: &str| {
+        let path = process.root.join(format!("{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}),
+        );
+        fs::read(path).unwrap()
+    };
+    let fresh = capture("fresh");
+    let human_at = b"P6\n1280 720\n255\n".len() + (306 * 1280 + 302) * 3;
+    assert_eq!(
+        &fresh[human_at..human_at + 3],
+        &[255, 255, 255],
+        "positive control: human arrow remains white"
+    );
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["colour"], "#38BDF8");
+    assert_eq!(seats["agent"]["label"], "Agent");
+    let human_pointer = seats["human"]["pointer"].clone();
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("already-off"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(
+        capture("on"),
+        fresh,
+        "positive control: arrow must be drawn"
+    );
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(capture("on-again"), fresh);
+    let first = capture("first-position");
+    bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
+    let second = capture("second-position");
+    assert_ne!(first, second);
+    let header = b"P6\n1280 720\n255\n";
+    for (pixels, x, y) in [(&first, 42, 56), (&second, 142, 156)] {
+        let at = header.len() + (y * 1280 + x) * 3;
+        assert_eq!(
+            &pixels[at..at + 3],
+            &[56, 189, 248],
+            "cursor fill at injected position"
+        );
+    }
+    for pixels in [&first, &second] {
+        for y in 300..324 {
+            let start = header.len() + (y * 1280 + 300) * 3;
+            assert_eq!(
+                &pixels[start..start + 72],
+                &fresh[start..start + 72],
+                "human cursor artwork stays unchanged"
+            );
+        }
+    }
+    thread::sleep(Duration::from_secs(11));
+    assert_eq!(capture("expired"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = bus::native_client::NodedClient::connect_anonymous(&bus.url)
+                .await
+                .unwrap();
+            let mut incoming = client.incoming_async().await.unwrap();
+            let headers = std::collections::BTreeMap::from([(
+                "name".into(),
+                "comp-headless.agent.stopped".into(),
+            )]);
+            client
+                .call_with_headers("noded", "topic.subscribe", &headers, "")
+                .await
+                .unwrap();
+            bus.call(
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","modifiers":["super","ctrl"]}),
+            );
+            let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let body: Value = serde_json::from_str(&event.body).unwrap();
+            assert_eq!(body["seat"], "agent");
+            assert!(body["event_seq"].as_u64().unwrap() > 0);
+            client.close().await;
+        });
+    assert_eq!(capture("stopped"), fresh);
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"], human_pointer);
+    assert!(seats["agent"]["pointer"].is_null());
+}
+
+#[test]
+fn agent_cursor_fractional_scale_and_independent_output() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("agent-cursor-fractional");
+    let process = process::spawn_scaled_preferences_size(
+        "agent-cursor-fractional",
+        &bus.url,
+        "3840x2160",
+        2.5,
+        json!({"_test_two_outputs":true}),
+    );
+    bus.ready();
+    let capture = |output: &str, label: &str, cursor: bool| {
+        let path = process.root.join(format!("{output}-{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":output,"path":path,"format":"ppm","cursor":cursor}),
+        );
+        fs::read(path).unwrap()
+    };
+    let blank0 = capture("headless-0", "blank", true);
+    let blank1 = capture("headless-1", "blank", true);
+    for output in ["headless-1", "headless-0"] {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"output":output,"x":40,"y":50}),
+        );
+        let on = capture(output, "on", true);
+        let blank = if output == "headless-0" {
+            &blank0
+        } else {
+            &blank1
+        };
+        let header = b"P6\n3840 2160\n255\n";
+        assert!(on.starts_with(header));
+        let mut changed = 0;
+        for (i, (a, b)) in blank[header.len()..]
+            .chunks_exact(3)
+            .zip(on[header.len()..].chunks_exact(3))
+            .enumerate()
+        {
+            if a != b {
+                let (x, y) = (i % 3840, i / 3840);
+                assert!(
+                    (100..280).contains(&x) && (125..225).contains(&y),
+                    "scaled artwork at {x},{y}"
+                );
+                changed += 1;
+            }
+        }
+        assert!(changed > 1000, "60px arrow plus scaled label");
+        assert_eq!(capture(output, "cursorless", false), *blank);
+        let other = if output == "headless-0" {
+            "headless-1"
+        } else {
+            "headless-0"
+        };
+        assert_eq!(
+            capture(other, "other", true),
+            if other == "headless-0" {
+                blank0.clone()
+            } else {
+                blank1.clone()
+            }
+        );
+    }
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
@@ -2608,16 +3126,16 @@ fn record_4k() {
             assert!((i16::from(*actual) - i16::from(expected)).abs() < 20);
         }
     }
-    let amber = (500..524)
+    let cyan = (500..524)
         .flat_map(|y| (1000..1024).map(move |x| (x, y)))
         .filter(|(x, y)| {
             let p = at(*x, *y);
-            p[0] > 200 && p[1] > 90 && p[1] < 210 && p[2] < 80
+            p[2] > 200 && p[1] > 90 && p[1] < 210 && p[0] < 80
         })
         .count();
     assert!(
-        amber > 20,
-        "the encoded output must include the pointer ({amber} amber pixels)"
+        cyan > 20,
+        "the encoded output must include the pointer ({cyan} cyan pixels)"
     );
     let frames: Vec<Value> = fs::read_to_string(start["frames_path"].as_str().unwrap())
         .unwrap()
@@ -3180,6 +3698,249 @@ fn pump_patterns(patterns: &mut [&mut Pattern]) {
         thread::sleep(Duration::from_millis(5));
     }
 }
+#[test]
+fn window_thumbnail_bounds_visibility_rate_and_generation() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("window-thumbnails");
+    let mut process = process::spawn_size("window-thumbnails", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "thumbnail-original", false);
+    bus.ready();
+    let row = bus.window_for("thumbnail-original", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, full) = ppm(&bus, &process, "full", Some(window.clone()));
+    let again = ppm(&bus, &process, "full-again", Some(window.clone()));
+    assert_eq!((fw, fh, full.clone()), again, "no-max capture changed");
+    assert_eq!(
+        fs::read(process.root.join("full.ppm")).unwrap(),
+        fs::read(process.root.join("full-again.ppm")).unwrap()
+    );
+    let path = process.root.join("thumb.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm","max":{"width":96,"height":64},"cursor":false});
+    let reply = bus.call("comp.capture.frame", args.clone());
+    assert_eq!(reply["window"], window);
+    assert_eq!(reply["scale"], 1.0);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(w <= 96 && h <= 64, "thumbnail must fit max: {reply}");
+    assert_eq!((w, h), thumbnail_fit(fw, fh, 96, 64));
+    let bytes = fs::read(&path).unwrap();
+    let header = format!("P6\n{w} {h}\n255\n");
+    assert!(bytes.starts_with(header.as_bytes()));
+    let thumb = &bytes[header.len()..];
+    assert_eq!(thumb.len(), w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (2 * x + 1) * fw / (2 * w);
+            let sy = (2 * y + 1) * fh / (2 * h);
+            for c in 0..3 {
+                assert!(
+                    thumb[(y * w + x) * 3 + c].abs_diff(full[(sy * fw + sx) * 3 + c]) <= 1,
+                    "thumbnail pixel at {x},{y},{c}"
+                );
+            }
+        }
+    }
+    // Busy/interval ordering is covered with a held queue permit and a fixed clock.
+    let mut refused = args.clone();
+    refused["path"] = json!(process.root.join("busy.ppm"));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let recovered = bus.call("comp.capture.frame", args.clone());
+    assert!(
+        recovered.get("error").is_none(),
+        "interval recovery: {recovered}"
+    );
+    assert_eq!(recovered["window"], window);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    bus.call("comp.window.minimize", window.clone());
+    let hidden = bus.call("comp.capture.frame", refused.clone());
+    assert_eq!(hidden["window"], window);
+    assert!(process.root.join("busy.ppm").exists());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut move_args = window.clone();
+    move_args["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", move_args);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    assert_eq!(
+        bus.call("comp.capture.frame", refused.clone())["window"],
+        window
+    );
+    let mut shown = window.clone();
+    shown["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", shown);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role("thumbnail-successor");
+    let successor = bus.window_for("thumbnail-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"], "fixture must reuse surface id");
+    assert_ne!(successor["generation"], row["generation"]);
+    assert_eq!(
+        bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
+        "stale_target"
+    );
+    pattern.destroy_window();
+    pump_patterns(&mut [&mut pattern]);
+    let mut closed = refused;
+    closed["window"] = target(&successor);
+    let error = bus.call_rc("comp.capture.frame", closed, 10);
+    assert!(
+        matches!(
+            error["error"].as_str(),
+            Some("unknown_window" | "not_mapped")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn window_thumbnail_on_another_workspace() {
+    hidden_window_thumbnail(false);
+}
+
+#[test]
+fn window_thumbnail_when_minimised() {
+    hidden_window_thumbnail(true);
+}
+
+fn hidden_window_thumbnail(minimised: bool) {
+    if !process::record_available() {
+        return;
+    }
+    let label = if minimised {
+        "minimised-thumbnail"
+    } else {
+        "workspace-thumbnail"
+    };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_size(label, &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let path = process.root.join("hidden.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false});
+    bus.call("comp.capture.frame", args.clone());
+    let expected = fs::read(&path).unwrap();
+    let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    for colour in COLOURS {
+        let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
+        assert!(pixels.chunks_exact(3).any(|p| p == rgb));
+    }
+    if minimised {
+        bus.call("comp.window.minimize", window);
+    } else {
+        bus.call("comp.workspaces.set_count", json!({"count":2}));
+        let mut moved = window;
+        moved["index"] = json!(2);
+        bus.call("comp.window.send_to_workspace", moved);
+    }
+    fs::remove_file(&path).unwrap();
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let reply = bus.call("comp.capture.frame", args);
+    assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
+    let actual = fs::read(path).unwrap();
+    let actual_pixels = actual.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    assert_eq!(actual.len(), expected.len());
+    // #549: losing focus changes the compositor border/shadow, even when the
+    // retained client buffer is unchanged. For this bounded preview these occupy the outer
+    // eight pixels; require exact equality throughout the client interior.
+    let dimensions: Vec<usize> =
+        std::str::from_utf8(expected.splitn(4, |b| *b == b'\n').nth(1).unwrap())
+            .unwrap()
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+    let (width, height) = (dimensions[0], dimensions[1]);
+    assert!(width > 16 && height > 16);
+    for y in 8..height - 8 {
+        for x in 8..width - 8 {
+            let i = (y * width + x) * 3;
+            assert_eq!(
+                &actual_pixels[i..i + 3],
+                &pixels[i..i + 3],
+                "must preserve the last client frame at {x},{y}"
+            );
+        }
+    }
+    pump_patterns(&mut [&mut pattern]);
+    let callbacks = pattern.state.callbacks;
+    pattern.commit(false);
+    pattern.wait_callback(callbacks);
+    // Explicit visual hiding still forbids previews, in either hidden state.
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let refused = bus.call_rc(
+        "comp.capture.frame",
+        json!({"window":target(&row),
+        "path":process.root.join("private.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+        10,
+    );
+    assert_eq!(refused["error"], "not_visible");
+    assert!(!process.root.join("private.ppm").exists());
+}
+
+fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
+    if w <= mw && h <= mh {
+        (w, h)
+    } else if mw as u64 * h as u64 <= mh as u64 * w as u64 {
+        (mw, (h as u64 * mw as u64 / w as u64).max(1) as usize)
+    } else {
+        ((w as u64 * mh as u64 / h as u64).max(1) as usize, mh)
+    }
+}
+
+#[test]
+fn window_thumbnail_fractional_scale() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-thumbnails");
+    // This existing fixture selects output scale 2.5 for fractional-* labels.
+    let mut process =
+        process::spawn_preferences_size("fractional-thumbnails", &bus.url, "1280x960", json!({}));
+    let mut pattern = Pattern::named(connect(&mut process), "fractional-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("fractional-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, _) = ppm(&bus, &process, "fractional-full", Some(window.clone()));
+    let reply = bus.call(
+        "comp.capture.frame",
+        json!({"window":window,
+        "path":process.root.join("fractional-thumb.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+    );
+    assert_eq!(reply["scale"], 2.5);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(
+        w <= 240 && h <= 160,
+        "physical max at fractional scale: {reply}"
+    );
+    assert!(w as f64 / 2.5 <= 96.0 && h as f64 / 2.5 <= 64.0);
+    assert_eq!(
+        (w, h),
+        thumbnail_fit(fw, fh, 240, 160),
+        "logical max must convert to physical pixels"
+    );
+    assert_eq!(reply["window"], window);
+}
+
 fn ppm(
     bus: &Bus,
     process: &process::Process,
@@ -3212,19 +3973,18 @@ struct BlankObserver(std::process::Child);
 
 impl BlankObserver {
     fn start(bus: &Bus) -> Self {
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
-        .args(["--name", "blank-observer"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .spawn()
-        .expect("start blank observer on private broker");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
+                .args(["--name", "blank-observer"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .spawn()
+                .expect("start blank observer on private broker");
         let observer = Self(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3288,20 +4048,22 @@ struct SettingsFixture {
 impl SettingsFixture {
     fn start(bus: &Bus) -> Self {
         let state = bus.root.join("settings-fixture.json");
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/settings-fixture.mix"))
-        .args(["--name", "settingsd"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .env("MIX_TEST_SETTINGS_STATE", &state)
-        .spawn()
-        .expect("start isolated settings fixture");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/support/settings-fixture.mix"),
+                )
+                .args(["--name", "settingsd"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .env("MIX_TEST_SETTINGS_STATE", &state)
+                .spawn()
+                .expect("start isolated settings fixture");
         let fixture = Self { child, state };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3616,6 +4378,9 @@ fn idle_inhibitor_visibility_lifecycle_watch_and_bus_blank() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_z_overlap_and_workspace_move_deliver_to_top_window() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("z-overlap");
     let mut process = process::spawn(1, None, "z-overlap", Some(&bus.url));
     let mut a = Pattern::named(connect(&mut process), "z-a", false);
@@ -3754,6 +4519,9 @@ fn stationary_agent_buttons_refresh_hits_but_keep_grab_and_targeted_focus() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("popup-clip");
     let mut process = process::spawn(1, None, "popup-clip", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "popup-clip", false);
@@ -3801,6 +4569,9 @@ fn review_popup_outside_parent_is_drawn_without_clip_in_both_capture_paths() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_hidden_popup_keyboard_grab_receives_no_more_keys() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("hide-grab");
     let mut process = process::spawn(1, None, "hide-grab", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "hide-grab", false);
@@ -3851,6 +4622,9 @@ fn review_hidden_popup_keyboard_grab_receives_no_more_keys() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_hidden_remap_does_not_focus_and_show_with_geometry_is_atomic() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("hide-remap");
     let mut process = process::spawn(1, None, "hide-remap", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "hide-remap", false);
@@ -3918,6 +4692,9 @@ fn review_hidden_remap_does_not_focus_and_show_with_geometry_is_atomic() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn review_visual_only_place_is_refused_by_session_lock_dispatch() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("locked-place");
     let mut process = process::spawn(1, None, "locked-place", Some(&bus.url));
     let mut p = Pattern::new(connect(&mut process));
@@ -3936,6 +4713,9 @@ fn review_visual_only_place_is_refused_by_session_lock_dispatch() {
 #[test]
 #[ignore = "needs a render node and built viud/noded/Mix"]
 fn moved_window_clip_is_local_to_surface_origin() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("moved-clip");
     let mut process = process::spawn(1, None, "moved-clip", Some(&bus.url));
     let mut p = Pattern::named(connect(&mut process), "moved-clip", false);
@@ -3966,9 +4746,8 @@ fn moved_window_clip_is_local_to_surface_origin() {
     assert_eq!(at(left + 70, top + 30), [18, 20, 25]);
 }
 fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output {
-    let mut command = Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-    );
+    let mut command =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bus.mix"))
         .arg(action)
@@ -4079,7 +4858,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
     let wall_start = monotonic_ns();
     let mut pattern = Pattern::new(stream);
     pattern.wait_callback(0);
-    // Headless has no human sources. Move the fixed built-in 24px amber
+    // Headless has no human sources. Move the fixed built-in 24px cyan
     // agent arrow; no host cursor theme or animation enters the test.
     bus.call(
         "comp.input.pointer.move",
@@ -4125,7 +4904,16 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "negative colour control"
     );
     let mut changed = 0;
-    let mut amber = 0;
+    let mut cyan = 0;
+    let label = decor::text::title_mask(
+        "Agent",
+        &decor::layout::DecoFontFamily::SystemUi,
+        12.0,
+        600,
+        120.0,
+        1.0,
+    )
+    .unwrap();
     for y in 0..720 {
         for x in 0..1280 {
             let a = pixel(&off_pixels, 1280, x, y);
@@ -4133,7 +4921,26 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
             if (160..184).contains(&x) && (160..184).contains(&y) {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
-                amber += usize::from(b == [255, 159, 28]);
+                cyan += usize::from(b == [56, 189, 248]);
+            } else if (184..184 + label.width as usize + 8).contains(&x)
+                && (172..172 + label.height as usize + 8).contains(&y)
+            {
+                let (tx, ty) = (x - 184, y - 172);
+                let coverage = if tx >= 4
+                    && ty >= 4
+                    && tx < label.width as usize + 4
+                    && ty < label.height as usize + 4
+                {
+                    label.at((tx - 4) as u32, (ty - 4) as u32) as u32
+                } else {
+                    0
+                };
+                let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
+                assert_eq!(
+                    b,
+                    [blend(56), blend(189), blend(248)],
+                    "complete label pixel {x},{y}"
+                );
             } else {
                 assert_eq!(a, b, "unexpected difference at {x},{y}");
             }
@@ -4146,7 +4953,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "complete agent arrow must be captured"
     );
     assert_eq!(
-        amber, fill_pixels,
+        cyan, fill_pixels,
         "complete agent arrow fill must be captured"
     );
     // Also exercise the shipped screenshot client against the same pattern.
@@ -4173,7 +4980,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         assert_eq!(&ppm[at..at + 3], &rgb(colour));
     }
     println!(
-        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {amber} amber pixels"
+        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {cyan} cyan pixels"
     );
 
     let before = bus.window(&mut pattern)["presentation"]["presented"]
@@ -4311,6 +5118,9 @@ fn bus_capture_completes_on_idle_output() {
 #[test]
 #[ignore = "needs a GPU render node and built viud and noded binaries"]
 fn placement_visuals_persist_capture_and_suppress_hidden_input() {
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("place-visuals");
     let mut process = process::spawn(1, None, "place-visuals", Some(&bus.url));
     let mut pattern = Pattern::new(connect(&mut process));
@@ -4400,13 +5210,27 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
         thread::sleep(Duration::from_millis(5));
     }
     let buttons = pattern.state.pointer_buttons;
-    let callbacks = pattern.state.callbacks;
     let refused = bus.call_rc(
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
         10,
     );
     assert_eq!(refused["error"], "no_pointer_target");
+    // The trickle timer may have been armed before this observation window.
+    // Fence one actual hidden callback before measuring a fresh request, as
+    // the fractional hidden-window fixtures do. Keep the strict 1 Hz bound.
+    let before_trickle = pattern.state.callbacks;
+    pattern.commit(true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pattern.state.callbacks == before_trickle {
+        pattern.pump();
+        assert!(
+            Instant::now() < deadline,
+            "hidden trickle callback deadline"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let callbacks = pattern.state.callbacks;
     let hidden_commit = Instant::now();
     pattern.commit(true);
     let blank = capture("hidden");
@@ -4431,3 +5255,203 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     assert!(reset["clip"].is_null());
     assert_eq!(at(&capture("reset"), 960, 540), rgb(COLOURS[3]));
 }
+
+#[test]
+fn role_retake_without_capture_control() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("role-retake-control");
+    let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
+    bus.ready();
+    let row = bus.window_for("role-control-original", &mut [&mut pattern]);
+    let window = target(&row);
+    bus.call("comp.window.minimize", window.clone());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut moved = window.clone();
+    moved["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", moved.clone());
+    moved["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", moved);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role_batched("role-control-successor");
+    let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"]);
+    assert_ne!(successor["generation"], row["generation"]);
+}
+
+use owned_bus::test_binaries;
+#[test]
+#[ignore = "needs a render node and built viud/noded/Mix"]
+fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
+    assert!(
+        process::record_available(),
+        "placement regression needs the staged test compositor"
+    );
+    let bus = Bus::start("placement-flags");
+    let mut process = process::spawn(1, None, "placement-flags", Some(&bus.url));
+    let mut a = Pattern::named(connect(&mut process), "placement-above", false);
+    a.wait_callback(0);
+    let mut b = Pattern::named(connect(&mut process), "placement-normal", false);
+    b.wait_callback(0);
+    bus.ready();
+    let ar = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    let br = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
+    a.solid_buffer(0xff123456);
+    b.solid_buffer(0xffabcdef);
+    a.commit(true);
+    b.commit(true);
+    for row in [&ar, &br] {
+        bus.call(
+            "comp.window.place",
+            place_args(row, json!({"x":100,"y":100,"z":0})),
+        );
+    }
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"]}))["keep_above"],
+        true
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let at = |x: usize, y: usize, label: &str| {
+        let (w, _, pixels) = ppm(&bus, &process, label, None);
+        pixels[(y * w + x) * 3..][..3].to_vec()
+    };
+    assert_eq!(at(150, 150, "above-draw"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(a.state.pointer_buttons, ac + 2, "draw and hit-test agree");
+    assert_eq!(b.state.pointer_buttons, bc);
+    let (_popup_surface, popup) = a.popup(false);
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(300, 160, "above-popup"), vec![255, 0, 255]);
+    popup.destroy();
+    let (dialog_surface, dialog_xdg, dialog_top) = a.dialog("placement-dialog", 0xff765432);
+    let dr = bus.window_for("placement-dialog", &mut [&mut a, &mut b]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.raise", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(170, 170, "above-dialog"), vec![0x76, 0x54, 0x32]);
+    dialog_top.destroy();
+    dialog_xdg.destroy();
+    dialog_surface.destroy();
+    b.allow_resize();
+    bus.call("comp.window.fullscreen", target(&br));
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    b.solid_buffer(0xffabcdef);
+    b.commit(true);
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-above"), vec![0xab, 0xcd, 0xef]);
+    let (dialog_surface, dialog_xdg, dialog_top) = b.dialog("fullscreen-dialog", 0xff765432);
+    let dr = bus.window_for("fullscreen-dialog", &mut [&mut a, &mut b]);
+    bus.call(
+        "comp.window.place",
+        place_args(&dr, json!({"x":130,"y":130})),
+    );
+    bus.call("comp.window.focus", target(&dr));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(
+        at(170, 170, "fullscreen-dialog-above"),
+        vec![0x76, 0x54, 0x32]
+    );
+    assert_eq!(
+        at(110, 110, "fullscreen-owner-active"),
+        vec![0xab, 0xcd, 0xef]
+    );
+    dialog_top.destroy();
+    dialog_xdg.destroy();
+    dialog_surface.destroy();
+    // Focus changes already invalidate sync_hidden's revision. The fullscreen
+    // window must fall below ABOVE without leaving fullscreen, for drawing AND
+    // hit testing, then regain tier 75 when focus returns.
+    bus.call("comp.window.focus", target(&ar));
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-normal", &mut [&mut a, &mut b]);
+    assert_eq!(row["fullscreen"], true);
+    assert_eq!(at(150, 150, "fullscreen-unfocused"), vec![0x12, 0x34, 0x56]);
+    let (ac, bc) = (a.state.pointer_buttons, b.state.pointer_buttons);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"x":150,"y":150,"output":"headless-0"}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(
+        a.state.pointer_buttons,
+        ac + 2,
+        "unfocused fullscreen loses the hit tier"
+    );
+    assert_eq!(b.state.pointer_buttons, bc);
+    bus.call("comp.window.focus", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "fullscreen-refocused"), vec![0xab, 0xcd, 0xef]);
+    bus.call("comp.window.unfullscreen", target(&br));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "above-restored"), vec![0x12, 0x34, 0x56]);
+    assert_eq!(
+        bus.call("comp.window.all_workspaces", json!({"id":ar["id"]}))["all_workspaces"],
+        true
+    );
+    let observer = BlankObserver::start(&bus);
+    let event = bus.call("comp.window.placement_menu", json!({"id":ar["id"]}));
+    assert_eq!(event["id"], ar["id"]);
+    assert_eq!(event["keep_above"], true);
+    assert_eq!(event["all_workspaces"], true);
+    assert_eq!(event["anchor"]["output"], "o_headless_0");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = observer.request(&bus, "observer.placements");
+        if let Some(events) = events["body"]
+            .as_array()
+            .filter(|events| !events.is_empty())
+        {
+            assert_eq!(events.len(), 1, "one event per request");
+            let mut published = events[0].clone();
+            assert!(published["event_seq"].as_u64().unwrap() > 0);
+            published.as_object_mut().unwrap().remove("event_seq");
+            assert_eq!(published, event);
+            break;
+        }
+        assert!(Instant::now() < deadline, "placement event missing");
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    pump_patterns(&mut [&mut a, &mut b]);
+    assert_eq!(at(150, 150, "sticky-switch"), vec![0x12, 0x34, 0x56]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], true);
+    assert_eq!(row["visible"], true);
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&ar, json!({"index":1})),
+    );
+    pump_patterns(&mut [&mut a, &mut b]);
+    let row = bus.window_for("placement-above", &mut [&mut a, &mut b]);
+    assert_eq!(row["all_workspaces"], false);
+    assert_eq!(row["visible"], false);
+    assert_eq!(
+        bus.call("comp.window.keep_above", json!({"id":ar["id"],"on":false}))["keep_above"],
+        false
+    );
+}
+
+// Selected by the capture lanes placement_ list, including the negative control.
+#[path = "support/focus_policy.rs"]
+mod focus_policy;

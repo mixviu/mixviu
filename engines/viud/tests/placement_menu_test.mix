@@ -1,0 +1,93 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus, loader and shipped placement behaviour; recording host/comp peers.
+$bins=require("../../../tests/lib/binaries.mix")
+$pb=require("../../../tests/lib/private_bus.mix")
+$repo=realpath(dirname(script_path()).."/../../..")
+$mix=$bins.binary("mix")
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/placement-menu.XXXXXXXX"]))
+$bus=nil
+$children=[]
+$vars={}
+
+fn check($ok,$message)
+  if not $ok then raise("PLACEMENT_MENU_TEST",$message) end
+end
+fn start_peer($name,$path)
+  global $children
+  $child=spawn([$mix,"--serve",$path,"--name",$name],{die_with_parent:true,clear_env:true,env:$vars,stdout:{file:$tmp.."/"..$name..".log"},stderr:"stdout"})
+  push($children,$child)
+  $until=monotonic()+15
+  while not port_exists($name) and monotonic()<$until sleep(0.05) end
+  check(port_exists($name),"missing service "..$name)
+end
+fn call_peer($target,$command,$args={})
+  send $target $command body=json_encode($args) timeout=5
+  check($rc==0,$target.." "..$command..": "..to_string($result))
+  return type($result)=="string" ? json_parse($result) : $result
+end
+fn wait_popup($open)
+  $until=monotonic()+15
+  while monotonic()<$until
+    $list=call_peer("scenes","scenes.list")
+    for $row in $list.scenes
+      if $row.name=="placement" and $row.ready==true and $row.open==$open then return end
+    end
+    sleep(0.05)
+  end
+  check(false,"popup did not become "..to_string($open)..": "..json_encode($list))
+end
+try
+  $bus=$pb.start({dir:$tmp.."/bus",name:"placement-menu-test",noded:$bins.binary("noded")})
+  $vars=merge($pb.client_env($bus),{PATH:env("PATH"),HOME:$tmp.."/home",XDG_CONFIG_HOME:$tmp.."/config",
+    SCENE_HOST:"fakeshell",SCENES_SERVICE:"scenes",SCENES_DIR:$tmp.."/scenes",SCENES_TEMPLATES:$repo.."/share/scenes",
+    SCENES_LIB:$repo.."/share/scenes/lib",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0",FAKE_SHELL_LOG:$tmp.."/host.jsonl"})
+  $host=read_file($repo.."/engines/viud/tests/fixtures/scene-editor/fake_shell.mix")
+  $host=replace($host,'require("../../../scripts/lib/scenes.mix")','require("'..$repo..'/engines/viud/scripts/lib/scenes.mix")')
+  write_file($tmp.."/host.mix",$host)
+  write_file($tmp.."/comp.mix",'$calls=[]
+on fixture.event
+  $rc=publish("comp.window.placement_requested",json_encode($event.args),{command:"window.placement_requested"})
+  reply($rc,{})
+end
+on comp.window.keep_above
+  push($calls,{command:"comp.window.keep_above",args:$event.args})
+  reply(0,{keep_above:true})
+end
+on comp.window.all_workspaces
+  push($calls,{command:"comp.window.all_workspaces",args:$event.args})
+  reply(0,{all_workspaces:true})
+end
+on fixture.calls
+  reply(0,$calls)
+end
+')
+  start_peer("fakeshell",$tmp.."/host.mix")
+  start_peer("comp",$tmp.."/comp.mix")
+  start_peer("scenes",$repo.."/engines/viud/scripts/scenes.mix")
+  -- Registration precedes the loader's top-level subscriptions. A completed
+  -- request proves its event loop is ready before publishing the single event.
+  $_=call_peer("scenes","scenes.list")
+  -- First event must survive installation and behaviour readiness.
+  $_=call_peer("comp","fixture.event",{id:7,keep_above:true,all_workspaces:false,anchor:{x:240,y:100,output:"FAKE-1"}})
+  wait_popup(true)
+  $patches=filter(map(read_lines($tmp.."/host.jsonl"),fn($line)=json_parse($line)),fn($row)=$row.command=="shell.scene.patch" and $row.args.path=="model")
+  check(any($patches,fn($row)=deep_eq($row.args.value,{above:"☑ Keep above",all:"☐ On all workspaces"})),"menu check entries reflect request")
+  $_=call_peer("scene-placement","placement.above")
+  wait_popup(false)
+  -- Warm event goes straight to the scene, with no loader duplicate.
+  $_=call_peer("comp","fixture.event",{id:8,keep_above:false,all_workspaces:true,anchor:{x:20,y:40,output:"FAKE-1"}})
+  wait_popup(true)
+  $_=call_peer("scene-placement","placement.all")
+  wait_popup(false)
+  check(deep_eq(call_peer("comp","fixture.calls"),[{command:"comp.window.keep_above",args:{id:7}},{command:"comp.window.all_workspaces",args:{id:8}}]),"one native toggle per choice")
+  print("PASS cold placement event, warm event, check entries, native verbs and popup close")
+catch $message,$error
+  for $path in glob($tmp.."/*.log") eprint($path.."\n"..read_file($path)) end
+  raise($error.code,$message,$error.details)
+finally
+  for $child in reverse($children)
+    if process_alive($child) then $_=kill($child,15) end
+  end
+  if $bus!=nil then $pb.stop($bus) end
+  remove_dir($tmp)
+end

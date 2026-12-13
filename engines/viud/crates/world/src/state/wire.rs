@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::camera::transform::translate::transform::Transform;
 use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
@@ -119,6 +119,14 @@ impl WireTrait for Orchestrator {
             .find(|o| crate::state::output_key(o) == key)
             .or_else(|| space.state.outputs().next())
             .cloned()
+    }
+
+    fn prepare_initial_placement(&mut self, window: &Window) {
+        let pid = ident::pid(window, &self.loader.display_handle);
+        // Temporarily split compositor state from the world storage borrow.
+        let mut comp = std::mem::take(&mut self.comp);
+        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid);
+        self.comp = comp;
     }
 
     fn session_restore_size(
@@ -409,6 +417,10 @@ impl WireTrait for Orchestrator {
     ) -> Option<Point<f64, Logical>> {
         crate::camera::transform::translate::map::surface_map(&self.host_space().state, surface)
             .map(|m| m.to_world(local))
+    }
+
+    fn apply_agent_pointer(&mut self, storage_point: Point<f64, Logical>) {
+        self.comp.injection.agent_pointer = Some((storage_point.x, storage_point.y));
     }
 
     fn apply_pointer(&mut self, storage_point: Point<f64, Logical>) {

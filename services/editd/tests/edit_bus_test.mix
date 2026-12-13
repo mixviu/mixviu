@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- End-to-end: a private noded + the real editd, driven by one-shot
 -- Mix clients speaking plain `send edit edit.<command> key=value …` with nested
 -- map/list literals (the kv → JSON body shape the edit.v1 DTOs expect), and
@@ -20,9 +21,9 @@ $editd = env("MIX_TEST_EDITD_EXE") ?? ""
 if length($argv) >= 2 and $argv[0] == "--bin" then $editd = $argv[1] end
 if $editd == "" then $editd = $root .. "/target/release-fast/editd" end
 $mix = env("MIX_TEST_MIX_EXE") ?? ""
-if $mix == "" then $mix = (mix_path("prefix") .. "/bin/mix") end
+if $mix == "" then $mix = $test_bins.binary("mix") end
 $noded = env("MIX_TEST_NODED_EXE") ?? ""
-if $noded == "" then $noded = (mix_path("prefix") .. "/bin/noded") end
+if $noded == "" then $noded = $test_bins.binary("noded") end
 for each $bin in [$editd, $mix, $noded]
   if not exists($bin) then raise("TEST_CONFIG", "missing binary " .. $bin) end
 end

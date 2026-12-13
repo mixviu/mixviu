@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Bounded checks of the release bundle's raw units and real argv[0] dispatch.
+$units = require("bundle_units.mix")
+fn check($service, $argv)
+  if len($argv) < 1 or len($argv) > 2 then
+    raise("USAGE", "package_test.mix PATH_TO_BUILT_MIXD [BUNDLED_UNITS_DIR]")
+  end
+  $binary = realpath($argv[0]) ?? raise("MISSING_BINARY", $argv[0])
+  $version = toml_parse(read_file("Cargo.toml")).workspace.package.version
+  $paths = filter(lines(trim(run_argv_must(["git", "ls-files", "services/" .. $service .. "/units/"], {timeout: 1}))), fn($p) = $p != "")
+  if len($paths) == 0 then raise("PACKAGE_UNIT", "no source units for " .. $service) end
+  $case = "/tmp/" .. $service .. "-package-" .. uuid()
+  mkdir($case .. "/bin", {parents: true})
+  try
+    $units.install($case, $paths)
+    $shipped = if len($argv) == 2 then realpath($argv[1]) ?? raise("PACKAGE_UNIT", "missing bundled units directory") else $case .. "/share/mixviu/units" end
+    -- Same symlink naming as the installer; never execute a standalone daemon.
+    $link = $case .. "/bin/" .. $service
+    symlink($binary, $link)
+    $r = run_argv([$link, "--version", "--json"], {timeout: 1})
+    if not $r.ok then raise("PACKAGE_IDENTITY", $service .. " version invocation failed: " .. $r.stderr) end
+    $identity = json_parse($r.stdout)
+    if $identity.component != $service or $identity.version != $version then
+      raise("PACKAGE_IDENTITY", $service .. " expected component/version " .. $service .. "/" .. $version .. ", got " .. json_encode($identity))
+    end
+    $listed = lines(trim(run_argv_must([$binary, "--personalities"], {timeout: 1})))
+    $checked = []
+    for $source in $paths
+      $name = basename($source)
+      if ends_with($name, ".conf") and not starts_with($name, $service .. ".") then $name = $service .. "." .. $name end
+      $dest = $shipped .. "/" .. $name
+      if not is_file($dest) or hash_file($source, "sha256") != hash_file($dest, "sha256") then
+        raise("PACKAGE_UNIT", $name .. " missing or differs from component source")
+      end
+      -- Sockets and sysusers snippets have no ExecStart. Preparation is the
+      -- one named service exception; all daemon services must use argv[0].
+      if not ends_with($source, ".service") then continue end
+      $starts = filter(lines(read_file($dest)), fn($l) = starts_with($l, "ExecStart="))
+      if len($starts) != 1 then raise("PACKAGE_EXECSTART", $name .. " requires exactly one ExecStart") end
+      $command = strip_prefix($starts[0], "ExecStart=")
+      if $service == "maild" and $name == "maild-prepare@.service" then
+        if not starts_with($command, "/usr/bin/install ") then raise("PACKAGE_EXECSTART", $name .. " must invoke /usr/bin/install") end
+        continue
+      end
+      if not re_match($command, '^@\{prefix\}/bin/[a-z][a-z0-9-]* ') then
+        raise("PACKAGE_EXECSTART", $name .. " must invoke a prefix personality by argv[0]")
+      end
+      $personality = basename(split($command, " ")[0])
+      if not any($listed, fn($l) = starts_with($l, $personality .. " ")) then
+        raise("PACKAGE_EXECSTART", $name .. " names unavailable personality " .. $personality)
+      end
+      if contains($checked, $personality) then continue end
+      $exe = $case .. "/bin/" .. $personality
+      if not is_file($exe) then symlink($binary, $exe) end
+      $r = run_argv([$exe, "--version", "--json"], {timeout: 1})
+      if not $r.ok then raise("PACKAGE_EXECSTART", $name .. " personality dispatch failed") end
+      $actual = json_parse($r.stdout)
+      if $actual.component != $personality or $actual.version != $version then
+        raise("PACKAGE_EXECSTART", $name .. " dispatched to wrong component/version")
+      end
+      push($checked, $personality)
+    end
+    print($service .. " package: mixd identity, installed unit bytes and ExecStart dispatch passed")
+  finally
+    remove_dir($case)
+  end
+end

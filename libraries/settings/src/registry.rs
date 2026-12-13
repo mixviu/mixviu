@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The settings key registry (key space v2): one declaration per key.
 //!
 //! Every key is a [`KeyDef`] in one static table per prefix: its kind and
@@ -53,7 +53,8 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 3;
+pub const REGISTRY_VERSION: u32 = 8;
+pub mod theming;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -62,7 +63,7 @@ pub const MAX_BATCH: usize = 64;
 
 /// Historical top-panel values remain readable, but scenes owns the bar.
 pub fn retired_panel_key(path: &str) -> bool {
-    path.starts_with("shell.panels.top.")
+    path.starts_with("shell.panels.top.") && path != "shell.panels.top.pages"
 }
 /// The bound on `tune.*` entries.
 pub const MAX_TUNE: usize = 128;
@@ -168,6 +169,8 @@ pub enum Grammar {
     DesktopId,
     /// A MixViu applet id.
     Applet,
+    /// A scene sub-panel identifier: ASCII letters, digits, dot, dash, underscore.
+    Page,
     /// A strict design source; resolution compiles it.
     Source,
     /// `#rrggbb` or `gradient:#rrggbb,#rrggbb@<deg>`.
@@ -186,6 +189,7 @@ impl Grammar {
             Self::Locale => "locale",
             Self::DesktopId => "desktop_id",
             Self::Applet => "applet_id",
+            Self::Page => "scene_page_id",
             Self::Source => "design_source",
             Self::WallpaperColour => "wallpaper_colour",
         }
@@ -234,6 +238,8 @@ pub enum Kind {
     Chords,
     /// `{command: argv, bindings: chords}`.
     Spawn,
+    /// Optional workspace, placement, tile slot and output for a startup app.
+    StartupPlacement,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
     /// A `tune.*` entry, checked against `design::tunables()`.
@@ -249,6 +255,8 @@ pub enum DefaultValue {
     Bool(bool),
     Int(i64),
     Number(f64),
+    /// The shared text-pane profile owns this default.
+    TextPaneSize,
     Text(&'static str),
     /// A JSON literal (lists).
     Json(&'static str),
@@ -282,8 +290,10 @@ pub struct KeyDef {
     /// The Prefs page; none for state keys.
     pub page: Option<&'static str>,
     pub since: &'static str,
+    /// Visibility in Preferences; agents always see every key.
+    pub tier: Option<&'static str>,
     /// No COSMIC counterpart.
-    pub mixos_only: bool,
+    pub mix_only: bool,
     /// Read only by the Mix exporters over the Bus.
     pub export_only: bool,
     /// When the value takes effect (recorded for Prefs; never refused).
@@ -305,7 +315,8 @@ impl KeyDef {
             domains: &[],
             page: None,
             since: SINCE,
-            mixos_only: false,
+            tier: None,
+            mix_only: false,
             export_only: false,
             used_when: None,
             constraints: &[],
@@ -323,6 +334,12 @@ impl KeyDef {
         Self {
             page: Some(page),
             domains,
+            ..self
+        }
+    }
+    pub const fn tier(self, tier: &'static str) -> Self {
+        Self {
+            tier: Some(tier),
             ..self
         }
     }
@@ -362,9 +379,9 @@ impl KeyDef {
             ..self
         }
     }
-    pub const fn mixos(self) -> Self {
+    pub const fn mix(self) -> Self {
         Self {
-            mixos_only: true,
+            mix_only: true,
             ..self
         }
     }
@@ -404,6 +421,7 @@ fn default_json(default: DefaultValue, captures: &[(&'static str, String)]) -> O
         DefaultValue::Bool(b) => Some(Value::Bool(b)),
         DefaultValue::Int(n) => Some(n.into()),
         DefaultValue::Number(n) => Some(n.into()),
+        DefaultValue::TextPaneSize => Some(design::text_pane::profile().size.into()),
         DefaultValue::Text(s) => Some(s.into()),
         DefaultValue::Json(text) => {
             Some(serde_json::from_str(text).expect("registry JSON default"))
@@ -445,7 +463,7 @@ pub fn keys() -> &'static [KeyDef] {
 }
 
 /// The panel ids.
-pub const PANELS: &[&str] = &["top", "bottom"];
+pub const PANELS: &[&str] = &["top", "bottom", "left", "right"];
 /// The `apps_default.<category>` names.
 pub const CATEGORIES: &[&str] = &[
     "web",
@@ -465,7 +483,8 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "<connector>",
         "a DRM connector: 1-32 ASCII letters, digits or -",
     ),
-    ("<panel>", "top or bottom"),
+    ("<panel>", "top, bottom, left or right"),
+    ("<horizontal_panel>", "top or bottom"),
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
@@ -474,6 +493,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
     ),
     ("<category>", "a default-application category"),
+    ("<desktop_id>", "a desktop file id, including .desktop"),
     ("<token>", "a style token of design::tunables()"),
     ("<role>", "a chrome role of design::tunables()"),
 ];
@@ -516,9 +536,19 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
+        "<horizontal_panel>" => ["top", "bottom"].contains(&value),
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
+        "<desktop_id>" => {
+            value.len() <= 255
+                && kind::check(
+                    &Kind::Str(Grammar::DesktopId, 255),
+                    "desktop_id",
+                    &Value::String(value.into()),
+                )
+                .is_ok()
+        }
         "<token>" => tunable(&format!("style.{value}")).is_some(),
         "<role>" => tunable(&format!("chrome.{value}")).is_some(),
         _ => false,
@@ -581,7 +611,7 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     for (i, part) in parts.iter().enumerate() {
         // `<action>` takes the rest: action ids are dotted. It is always the
         // last part.
-        if *part == "<action>" {
+        if matches!(*part, "<action>" | "<desktop_id>") {
             if segments.len() <= i {
                 return Fit::No;
             }
@@ -671,7 +701,17 @@ pub fn check_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     if m.def.is_live() {
         return Err(live_refusal(m.def, path));
     }
-    kind::check(&m.def.kind, path, value)
+    let value = if path == "appearance.scheme"
+        || (path.starts_with("apps.") && path.ends_with(".scheme"))
+    {
+        value
+            .as_str()
+            .map(|name| Value::from(theming::scheme(name)))
+            .unwrap_or_else(|| value.clone())
+    } else {
+        value.clone()
+    };
+    kind::check(&m.def.kind, path, &value)
 }
 
 /// The value of a key: authored, else the registry default. None for live
@@ -754,7 +794,7 @@ pub fn apply(
             next.remove(path);
             continue;
         }
-        match kind::check(&m.def.kind, path, value) {
+        match check_value(path, value) {
             Ok(value) if is_default(&m, path, &value) => {
                 next.remove(path);
             }

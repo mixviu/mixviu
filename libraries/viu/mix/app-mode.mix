@@ -1,7 +1,7 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- App policy: null follows the live session; only an explicit mode is saved.
--- The namespaced cache belongs to the requiring runtime, never module exports.
+-- Per-app mode is session-only: every launch follows the live desktop session.
+-- Explicit choices live in the running app only; discard old saved pins.
 fn valid($mode)
   return $mode==nil or contains(["light","dark"],$mode)
 end
@@ -15,42 +15,25 @@ fn mode_enabled()
   return ($ctx.native_facilities ?? false) and not ($options.headless ?? false)
 end
 fn load($app)
-  global $viu_app_mode_last
   if not mode_enabled() then return nil end
-  $mode=read_mode(path($app))
-  $viu_app_mode_last={app:$app,mode:$mode}
-  return $mode
+  try
+    remove(path($app))
+  catch $unremovable
+    -- Cleanup is best effort; an old pin never becomes authoritative.
+  end
+  return nil
 end
 fn read_mode($file)
-  try
-    if not is_file($file) then return nil end
-    $value=json_parse(read_file($file))
-    if type($value)!="map" or not has_key($value,"mode") or not valid($value.mode) then return nil end
-    return $value.mode
-  catch $unreadable
-    return nil
-  end
+  return nil
 end
 fn restore($app,$legacy)
-  if not mode_enabled() then return $legacy end
-  if is_file(path($app)) then return load($app) end
-  return $legacy
+  return load($app)
 end
 fn save($app,$mode,$explicit=false)
-  global $viu_app_mode_last
-  if not mode_enabled() then return end
-  try $last=$viu_app_mode_last catch $uninitialised $last={} end
-  if not $explicit and $last.app==$app and $last.mode==$mode then return end
-  write_mode(path($app),$mode,$explicit)
-  $viu_app_mode_last={app:$app,mode:$mode}
+  return nil
 end
 fn write_mode($file,$mode,$explicit=false)
-  if not valid($mode) then raise("APP_MODE","mode must be light, dark or null") end
-  if $mode==nil and not $explicit and not is_file($file) then return end
-  $text=json_encode({mode:$mode}).."\n"
-  if is_file($file) and read_file($file)==$text then return end
-  mkdir(dirname($file))
-  write_atomic($file,$text)
+  return nil
 end
 fn project($model,$app,$choice,$headless=false)
   if not $headless then save($app,$choice.mode) end

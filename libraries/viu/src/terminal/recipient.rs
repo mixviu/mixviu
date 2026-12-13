@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Verified native pane control. Mix owns the layout adapter; this recipient
 //! owns admission, replay and the final PTY write permit.
 use super::metadata::Metadata;
@@ -112,11 +112,10 @@ impl Recipient {
                     |id| replay.operation(&admitted.request.target, id.0),
                 );
             }
-            if let Some(sequence) = admitted.request.request_id {
-                if let Some(reply) = replay.lookup(&admitted.identity, sequence.0, admitted.digest)
-                {
-                    return reply;
-                }
+            if let Some(sequence) = admitted.request.request_id
+                && let Some(reply) = replay.lookup(&admitted.identity, sequence.0, admitted.digest)
+            {
+                return reply;
             }
         }
         if matches!(
@@ -178,6 +177,11 @@ impl Recipient {
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Reply::error("RESOURCE_LIMIT"),
         };
+        if admitted.capability == Capability::Input && pane.launching() {
+            // Refusal precedes replay admission: no stamped authority waits
+            // in a queue for a binding which may resolve graphics-only.
+            return Reply::error("PENDING");
+        }
         if !permit.valid() {
             return Reply::error("FORBIDDEN");
         }

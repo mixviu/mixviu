@@ -81,8 +81,8 @@ on probe
   end
 end
 "#,
-        folder = json!(folder).to_string(),
-        child = json!(folder.join("child")).to_string()
+        folder = json!(folder),
+        child = json!(folder.join("child"))
     );
     let (tx, rx) = mpsc::channel();
     let mut r = Runtime::new(

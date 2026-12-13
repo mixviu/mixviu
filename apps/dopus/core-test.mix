@@ -1,6 +1,20 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Real filesystem checks; the supplied test directory must not exist.
+-- The Viu host supplies this function in embedded runs (builtins take
+-- precedence). Standalone Mix uses this strict UTF-8 fixture adapter only.
+$viu_files=fn($op,$a)
+  if starts_with($a.path ?? "","file://") then raise("TEST_BINDING","fixture expects native UTF-8 paths") end
+  if $op=="names" then
+    $names=ls($a.path)
+    if len($names)>$a.limit then raise("ENUMERATION_BUDGET","fixture enumeration budget exceeded") end
+    return map($names,fn($n)={name:$n,leaf:$n,path:path_join($a.path,$n)})
+  elif $op=="canonical" then return realpath($a.path)
+  elif $op=="read-link" then return read_link($a.path)
+  elif $op=="symlink" then return symlink($a.link,$a.path)
+  end
+  raise("TEST_BINDING","unsupported fixture file operation: "..$op)
+end
 $dp=require("core.mix")
 $ops=require("operations.mix")
 $view=require("presentation.mix")
@@ -30,6 +44,8 @@ dptest_assert($dp.dp_permissions(0o4755)=="rwsr-xr-x (4755)","special permission
 dptest_assert($dp.dp_display("a\nb")=="a�b","display sanitises controls")
 push($checks,"formatters")
 $p=$dp.dp_pane({path:$base.."/left"})
+dptest_assert($p.error==nil,"listing failed: "..to_string($p.error))
+dptest_assert(len($p.entries)==5,"fixture lists one directory, two files and two links")
 dptest_assert(not any($p.entries,fn($r)=$r.name==".hidden"),"hidden files initially absent")
 dptest_assert($p.entries[0].dir,"directories stay first")
 $p=$dp.dp_expand($p,$base.."/left/Folder")

@@ -5,6 +5,7 @@ end
 $s={catalog_all:[{path:"sample.<kind>.value",inactive_captures:{old:{write:"refused",reason:"Inactive capture"}}}],queue_changes:{"appearance.mode":"light","shell.panels.top.opacity":0.5,"shell.panels.top.edge":"top","sample.old.value":1}}
 check($p.inactive($s,"sample.old.value")=="Inactive capture","capture metadata drives admission")
 check($p.inactive($s,"sample.new.value")==nil,"other captures stay active")
+check($p.inactive($s,"shell.panels.top.pages")==nil,"new page-order key stays active")
 $s=$p.prune($s)
 check(deep_eq($s.queue_changes,{"appearance.mode":"light"}) and contains($s.store_error,"opacity"),"preflight drops retired writes with a visible reason and keeps unrelated changes")
 $s.inflight_changes={"shell.panels.top.output":"all","accessibility.text_scale":1.25}

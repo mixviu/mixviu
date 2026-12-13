@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.input.sequence` on the viud host.
 //!
 //! policy's `SequenceRun` is the run model (steps, delays, replies); this
@@ -87,6 +87,12 @@ impl Sequences {
 
     pub(super) fn is_empty(&self) -> bool {
         self.runs.is_empty()
+    }
+
+    /// Includes delayed and yielded runs, and mixed-seat sequences that use
+    /// agent input anywhere in the run.
+    pub(super) fn uses_agent(&self) -> bool {
+        self.runs.values().any(|entry| entry.run.uses_agent())
     }
 
     /// Continue every run a timer or a yield made ready.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The desktop shell's edge model.
 //!
 //! One output has four edges. Each edge carries a panel with a persistent
@@ -38,7 +38,10 @@ pub use panel::{
     PanelMode, PanelSnapshot, PanelStateMachine, PanelTimeError, PanelUpdate, PanelWake,
     RevealTrigger, VERTICAL_RESIZE_RANGE, resize_thickness_range,
 };
-pub use shell::{FOCUS_GRANT_TIMEOUT, PanelPreference, PersistentPanel, ShellError, ShellModel};
+pub use shell::{
+    FOCUS_GRANT_TIMEOUT, PanelLayout, PanelPreference, PersistentPanel, ShellError, ShellModel,
+    panel_layout,
+};
 pub use types::{
     Corner, Edge, GeometryError, LogicalPoint, LogicalSize, LogicalVector, Orientation, OutputKey,
     OutputKeyError, seed_panel_thickness,

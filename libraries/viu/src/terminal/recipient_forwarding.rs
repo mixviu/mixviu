@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Gold's child-shell execution/task relay; no layout or prompt policy here.
 use super::*;
 use crate::terminal::protocol::{Request, mismatch, refusal_code, shell_refusal};

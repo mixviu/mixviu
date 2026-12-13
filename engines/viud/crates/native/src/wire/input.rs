@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Input wiring: the libinput source -> compositor lifecycle + redraw
 //! scheduling. (Ex wire.rs `start()` libinput closure.)
 
@@ -49,6 +49,7 @@ fn handle_pad(state: &mut Loop, event: &TabletPadEvent) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut state.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        world::comp::panels::input::SeatKind::Human,
     );
     // Local scope so the input-crate `EventTrait::device`/`TabletPadEventTrait::time`
     // don't collide with smithay's `Event::device` used by the touch code above.
@@ -208,7 +209,11 @@ pub fn register(
     );
     event_loop
         .insert_source(libinput_source, move |event, _, state| {
-            let _input = world::comp::panels::input::Scope::device(&mut state.inner.comp, &event);
+            let _input = world::comp::panels::input::Scope::device(
+                &mut state.inner.comp,
+                &event,
+                world::comp::panels::input::SeatKind::Human,
+            );
             inventory::observe(&event);
             let lifecycle = matches!(
                 &event,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Prepare the global profile once; each output fits it in its existing model.
 //!
-//! Each enabled `shell.panels.<panel>` (`top`, `bottom`) owns its edge: `dock`
+//! Each enabled `shell.panels.<panel>` record owns its edge: `dock`
 //! reserves it, `overlay` pins it over the windows, and `autohide` (with
 //! either mode) conceals it until summoned. A disabled panel leaves its edge
 //! to Quoin's own model.
@@ -18,6 +18,7 @@ pub(crate) struct Preferences {
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
     pub id: String,
+    pub pages: Vec<String>,
     pub preference: PanelPreference,
 }
 
@@ -28,7 +29,12 @@ fn unsupported(path: &str, message: &str) -> Diagnostic {
 impl Preferences {
     pub fn prepare(panels: &Panels) -> Result<Self, Diagnostic> {
         let mut policy = Self::default();
-        for (id, panel) in [("top", &panels.top), ("bottom", &panels.bottom)] {
+        for (id, panel) in [
+            ("top", &panels.top),
+            ("bottom", &panels.bottom),
+            ("left", &panels.left),
+            ("right", &panels.right),
+        ] {
             if panel.enabled {
                 policy.add(id, panel)?;
             }
@@ -58,21 +64,39 @@ impl Preferences {
             ("overlay", false) => PanelMode::Pinned,
             _ => return Err(unsupported(&path("mode"), "Unknown panel mode")),
         };
-        if !settings::registry::PANEL_THICKNESS_STEPS.contains(&i64::from(panel.thickness)) {
+        if panel.width_pct.is_none()
+            && !settings::registry::PANEL_THICKNESS_STEPS.contains(&i64::from(panel.thickness))
+        {
             return Err(unsupported(
                 &path("thickness"),
                 "Invalid requested thickness",
             ));
         }
-        let preference = PanelPreference::new(mode, panel.thickness as f32)
-            .map_err(|error| unsupported(&path("thickness"), &error.to_string()))?;
+        let preference = if let Some(pct) = panel.width_pct {
+            PanelPreference::percent(mode, pct)
+        } else {
+            PanelPreference::new(mode, panel.thickness as f32)
+        }
+        .map_err(|error| {
+            unsupported(
+                &path(if panel.width_pct.is_some() {
+                    "width_pct"
+                } else {
+                    "thickness"
+                }),
+                &error.to_string(),
+            )
+        })?
+        .with_gap(if id == "top" { 0 } else { panel.gap_px });
         self.records[edge.index()] = Some(Record {
             id: id.into(),
+            pages: panel.pages.clone(),
             preference,
         });
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn values(&self) -> [Option<PanelPreference>; 4] {
         std::array::from_fn(|index| self.records[index].as_ref().map(|record| record.preference))
     }
@@ -97,6 +121,24 @@ pub(crate) fn panels_of(pairs: &[(&str, serde_json::Value)]) -> Panels {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn effective_gap_reaches_native_preferences_and_top_stays_scene_owned() {
+        for (window, expected) in [(0, 8), (4, 4), (12, 12)] {
+            let policy = Preferences::prepare(&panels_of(&[
+                ("shell.panels.bottom.gap", json!(true)),
+                ("window.gaps", json!(window)),
+            ]))
+            .unwrap();
+            assert_eq!(
+                policy.record(Edge::Bottom).unwrap().preference.gap(),
+                expected
+            );
+        }
+        let policy =
+            Preferences::prepare(&panels_of(&[("appearance.density", json!("spacious"))])).unwrap();
+        assert_eq!(policy.record(Edge::Bottom).unwrap().preference.gap(), 8);
+    }
 
     #[test]
     fn both_panels_map_to_their_edges_and_modes() {
@@ -145,6 +187,16 @@ mod tests {
         .unwrap_err();
         assert_eq!(fault.code, "unsupported_presentation");
         assert_eq!(fault.path, "shell.panels.bottom.edge");
+    }
+
+    #[test]
+    fn invalid_side_percentage_reports_width_key() {
+        let fault = Preferences::prepare(&panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+            ("shell.panels.left.width_pct", json!(51)),
+        ]))
+        .unwrap_err();
+        assert_eq!(fault.path, "shell.panels.left.width_pct");
     }
 
     #[test]

@@ -25,8 +25,8 @@ source independently of the maintainer's moving checkout.
 | Gold Ced | `d83f730e3d69b10f7bd1ab0e4cec5cd7bcf299b4705f864393c8cea96e4aa328` |
 | Candidate Viu | `a4cbb133f7de1d4d74509a8ebc6e9c894bcba1f014c6f94c6751e5042ac02952` |
 
-CBC `20261107-063528-808d3be7` passed at the tested source with no worker
-diff. The complete saved log was read and is indexed by that job ID in the
+CI gate passed at the tested source with no worker
+diff. The complete saved log was read and is retained in the
 private `acceptance-receipt.json`.
 Commands were `cargo fmt --check -p viu -p viu-engine -p toolkit`, normal
 Clippy `--locked -p viu --all-targets`, 29 tests across `documents`, `ced_bus`,
@@ -214,7 +214,7 @@ All regions not listed below are exact in the final index. Zero is identical.
 
 Verdict: **PASS** at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0` on `lab/gold-parity`, merging accepted editor `d4e19db5259e448190f3e877a0021f735195635a` with the bulk/Monitor integration. Subsequent commits are documentation receipts only. The exact **release** viu SHA256 is `8c2eb07cbef36eed50ddcaacdb8b4664554fdfed999b0b42878aea2e3abe1735`. Gold Ced and native service hashes match the original acceptance provenance above.
 
-CBC `20261107-080318-8bce8633-a1` returned BUILD_RC=0 with no worker diff: full-tree fmt check, normal Viu all-target Clippy, 36 scoped Viu tests, 23 maildoc tests, all four Monitor Mix contract tests, then four separate locked release-engine builds. All 59 Rust tests passed with no ignores. Existing Clippy/style warnings remain; this is not a warnings-as-errors gate. The complete 2,243-line saved log was read and archived (SHA256 `7941819c6ea040ee7aea40de520c9e08a2f6eafc453d3226c65b9d57b8727e33`). The previous whole-workspace gate belongs to the preceding integration source, not this editor merge.
+CI gate returned BUILD_RC=0 with no worker diff: full-tree fmt check, normal Viu all-target Clippy, 36 scoped Viu tests, 23 maildoc tests, all four Monitor Mix contract tests, then four separate locked release-engine builds. All 59 Rust tests passed with no ignores. Existing Clippy/style warnings remain; this is not a warnings-as-errors gate. The complete 2,243-line saved log was read and archived (SHA256 `7941819c6ea040ee7aea40de520c9e08a2f6eafc453d3226c65b9d57b8727e33`). The previous whole-workspace gate belongs to the preceding integration source, not this editor merge.
 
 Eleven isolated native release-byte suites pass: 61/61 actions across text/mail, the 53-command surface and macros, native input/clipboard/IME and shutdown, deferred dialogs and saves, native recovery buttons, conflict/copy choices, sessions, mail/attachments/uncertain Send, 16/64 MiB files and refusals, and nine paired live Prefs states including authority recovery on the same app PID. The selected Goto check is incorporated in the visual suite; its overlay was also measured separately at zero. Every native result checks the frozen source and release hash, and all owned PIDs/brokers are stopped.
 
@@ -229,7 +229,7 @@ The fresh 35 matched 1000×720 pairs were inspected with whole/region figures: *
 
 The candidate Replace PNG is byte-identical to the prior accepted candidate. Comparing the two gold captures isolates the changed score to 22 pixels of the gold caret blink; both originals and that amplified difference are retained. This introduces no new design deviation. Problems/Output separator and enlarged Prefs Search/status edges remain the same inspected raster differences. C1 is still the sole approved Ced design difference; there are no open items.
 
-Private archive: `gold-parity-20261107/editor-integration/4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`, containing executed harnesses, native receipts, captures, region metrics, inspection, service/script hashes, exact release bytes and CBC log. Four-engine handoff and the Monitor quick recheck are in [desk4-integration.md](desk4-integration.md).
+Private archive: `gold-parity-20261107/editor-integration/4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`, containing executed harnesses, native receipts, captures, region metrics, inspection, service/script hashes, exact release bytes and CI log. Four-engine handoff and the Monitor quick recheck are in [desk4-integration.md](desk4-integration.md).
 
 ## Four-app release integration at 1804bb9
 

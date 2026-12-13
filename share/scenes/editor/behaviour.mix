@@ -322,10 +322,12 @@ subscribe($ctx.host .. ".panel.changed")
 subscribe($NODED .. ".props.changed")
 $state.data.services = registered() ?? []
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
 -- The document's default model is the first thing on screen; the real one
 -- follows as soon as the first rebuild has read the world.
-$first = $r.publish_model($ctx, $e.header_model($DIR))
-if not $first.ok then eprint("scene-editor default model refused: " .. json_encode($first.value)) end
-schedule(true)
+if $state.ready then
+  $first = $r.publish_model($ctx, $e.header_model($DIR))
+  if not $first.ok then eprint("scene-editor default model refused: " .. json_encode($first.value)) end
+  schedule(true)
+end

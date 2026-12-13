@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Which windows get chrome, and how much room it takes.
 //!
 //! The installed theme is per compositor thread, like every other piece of
@@ -19,12 +19,60 @@ use smithay::utils::{Logical, Rectangle, Size};
 use crate::theme::ChromeTheme;
 
 thread_local! {
+    static FOCUS_POLICY: Cell<FocusPolicy> = Cell::new(FocusPolicy { follows: true, delay_ms: 250, titlebar: true });
+    static TITLE_BANDS: RefCell<BTreeMap<String, BTreeMap<String, f64>>> = const { RefCell::new(BTreeMap::new()) };
+    static FOCUS_GENERATION: Cell<u64> = const { Cell::new(0) };
     static THEME: RefCell<Option<Rc<ChromeTheme>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static MENU_SERVICES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
     static MENU_EMIT: RefCell<Option<MenuEmit>> = const { RefCell::new(None) };
     static ACTIONS: RefCell<BTreeMap<String, icons::Bar>> = const { RefCell::new(BTreeMap::new()) };
     static ACTION_EMIT: RefCell<Option<ActionEmit>> = const { RefCell::new(None) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusPolicy {
+    pub follows: bool,
+    pub delay_ms: u32,
+    pub titlebar: bool,
+}
+pub fn focus_policy() -> FocusPolicy {
+    FOCUS_POLICY.get()
+}
+pub fn install_focus_policy(policy: FocusPolicy) {
+    if FOCUS_POLICY.replace(policy) != policy {
+        FOCUS_GENERATION.set(FOCUS_GENERATION.get().wrapping_add(1));
+    }
+}
+pub fn focus_generation() -> u64 {
+    FOCUS_GENERATION.get()
+}
+
+/// Bind only to the declaring service's app-id namespace. Forms cannot name a window.
+pub fn chrome_service(window: &Window) -> Option<String> {
+    let app = app_id(window)?;
+    let service = app.strip_prefix("dev.mix.")?.split('.').next()?;
+    MENU_SERVICES.with_borrow(|live| live.contains(service).then(|| service.to_owned()))
+}
+
+pub fn update_title_bands(service: &str, bands: BTreeMap<String, f64>) {
+    if !MENU_SERVICES.with_borrow(|live| live.contains(service)) {
+        return;
+    }
+    let bands = bands
+        .into_iter()
+        .filter(|(_, h)| h.is_finite() && *h >= 0.0)
+        .collect();
+    TITLE_BANDS.with_borrow_mut(|all| {
+        all.insert(service.to_owned(), bands);
+    });
+}
+
+pub fn title_band(window: &Window) -> Option<f64> {
+    let service = chrome_service(window)?;
+    let app = app_id(window)?;
+    let viewport = menu_viewport(&app).unwrap_or("");
+    TITLE_BANDS.with_borrow(|all| all.get(&service)?.get(viewport).copied())
 }
 
 type MenuEmit = Rc<dyn Fn(&str, Option<&str>, design::MenuSide, f32) -> bool>;
@@ -121,6 +169,7 @@ pub fn menu_services(services: BTreeSet<String>) -> bool {
                 || theme.band.place == design::ActionsPlace::Titlebar
         });
     MENU_SERVICES.with_borrow(|live| {
+        TITLE_BANDS.with_borrow_mut(|bands| bands.retain(|service, _| live.contains(service)));
         ACTIONS.with_borrow_mut(|bars| bars.retain(|service, _| live.contains(service)))
     });
     if repaint {
@@ -139,7 +188,7 @@ fn menu_service_name(service: &str) -> bool {
 }
 
 pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<&'a str> {
-    let service = app_id.strip_prefix("dev.mixos.")?.split('.').next()?;
+    let service = app_id.strip_prefix("dev.mix.")?.split('.').next()?;
     // Composers own their complete client frame. Never lend them the mailbox's
     // service-wide menu or action bar, even during decoration negotiation.
     if service == "email" && menu_viewport(app_id).is_some_and(|v| v.starts_with("compose-")) {
@@ -152,7 +201,7 @@ pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<
 /// segment remains the registered Bus service (e.g. email.compose-2).
 pub fn menu_viewport(app_id: &str) -> Option<&str> {
     app_id
-        .strip_prefix("dev.mixos.")?
+        .strip_prefix("dev.mix.")?
         .split_once('.')
         .map(|(_, viewport)| viewport)
         .filter(|v| !v.is_empty())
@@ -242,9 +291,32 @@ pub fn install(theme: ChromeTheme) {
     GENERATION.set(GENERATION.get().wrapping_add(1));
 }
 
+/// Seed window chrome once, before the session look arrives. Attaching a
+/// different backend must retain the whole theme already accepted offscreen.
+pub fn initialise(style: crate::ChromeStyle) {
+    if installed().is_none() {
+        install(ChromeTheme::load(style));
+    }
+}
+
 /// The installed theme, if any (none: no chrome is drawn).
 pub fn installed() -> Option<Rc<ChromeTheme>> {
     THEME.with_borrow(Clone::clone)
+}
+
+/// The content-clip predicate, shared by drawing and the native client report.
+pub fn content_rounds(radius: f32, enabled: bool, constrained: bool) -> bool {
+    enabled && !constrained && radius > 0.0
+}
+
+pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
+    installed().is_some_and(|theme| {
+        content_rounds(
+            theme.deco.metrics.corner_radius,
+            theme.clip_floating,
+            constrained(window) || fullscreen,
+        )
+    })
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme
@@ -464,6 +536,34 @@ mod tests {
     use crate::layout::{ChromeLayout, ChromeStyle, Mode, Scheme, presets, vec2};
 
     #[test]
+    fn backend_attachment_preserves_the_accepted_theme_and_generation() {
+        initialise(ChromeStyle::Mac);
+        assert!(installed().is_some());
+        for mode in design::Mode::ALL {
+            let theme = theme::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Crimson,
+                mode,
+                ..Default::default()
+            });
+            install(ChromeTheme::from_read(
+                ChromeStyle::Mix,
+                theme.dictionary(),
+                &crate::theme::roles(&theme),
+                crate::layout::DecoFontFamily::Monospace,
+                crate::layout::DecoFontWeight(700),
+                23.0,
+            ));
+            let accepted = installed().unwrap();
+            let accepted_generation = generation();
+            for backend_style in ChromeStyle::ALL {
+                initialise(backend_style);
+                assert!(Rc::ptr_eq(&accepted, &installed().unwrap()));
+                assert_eq!(generation(), accepted_generation);
+            }
+        }
+    }
+
+    #[test]
     fn a_maximised_content_area_leaves_the_chrome_on_the_output() {
         for style in ChromeStyle::ALL {
             let theme = presets::resolve(style, Scheme::Ocean, Mode::Light);
@@ -507,10 +607,10 @@ mod tests {
     }
 
     #[test]
-    fn only_registered_mixos_app_services_get_a_menu() {
+    fn only_registered_mix_app_services_get_a_menu() {
         let services = BTreeSet::from(["ced".into(), "prefs".into()]);
-        assert_eq!(menu_service("dev.mixos.ced", &services), Some("ced"));
-        for id in ["ced", "org.example.ced", "dev.mixos.", "dev.mixos.term"] {
+        assert_eq!(menu_service("dev.mix.ced", &services), Some("ced"));
+        for id in ["ced", "org.example.ced", "dev.mix.", "dev.mix.term"] {
             assert_eq!(menu_service(id, &services), None);
         }
     }
@@ -519,8 +619,8 @@ mod tests {
     fn composers_never_borrow_the_mailbox_menu_or_action_service() {
         let live = BTreeSet::from(["email".into()]);
         for (app, viewport) in [
-            ("dev.mixos.email", None),
-            ("dev.mixos.email.compose-2", Some("compose-2")),
+            ("dev.mix.email", None),
+            ("dev.mix.email.compose-2", Some("compose-2")),
         ] {
             assert_eq!(
                 menu_service(app, &live),
@@ -532,7 +632,7 @@ mod tests {
             );
             assert_eq!(menu_viewport(app), viewport);
         }
-        assert_eq!(menu_service("dev.mixos.missing.compose-2", &live), None);
+        assert_eq!(menu_service("dev.mix.missing.compose-2", &live), None);
     }
 
     #[test]

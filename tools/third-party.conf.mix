@@ -1,0 +1,1315 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Attribution proof: pinned file substring, published authors, or explicit none.
+{
+  "fallback": [
+    {
+      "crate": "rio-graphics",
+      "version": "0.5.27",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Raphael Amorim <rapha850@gmail.com>",
+      "upstream": "https://github.com/raphamorim/rio",
+      "evidence": "Published Cargo.toml authors: [Raphael Amorim <rapha850@gmail.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "rio-unicode",
+      "version": "0.5.27",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright (c) 2022-present Raphael Amorim",
+      "upstream": "https://github.com/raphamorim/rio commit 932c1a7d9e07b4db5924f7a0dd689e823c3a1442",
+      "evidence": "Repository-root LICENSE at the locked git checkout",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "share/licenses/attribution/rio/LICENSE"
+      }
+    },
+    {
+      "crate": "msedit-lsh",
+      "version": "0.0.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright (c) Microsoft Corporation. All rights reserved.",
+      "upstream": "vendor/msedit/LICENSE (revision in provenance)",
+      "evidence": "vendor/msedit/LICENSE; subcrate manifest license MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "vendor/msedit/LICENSE"
+      }
+    },
+    {
+      "crate": "msedit-stdext",
+      "version": "0.0.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright (c) Microsoft Corporation. All rights reserved.",
+      "upstream": "vendor/msedit/LICENSE (revision in provenance)",
+      "evidence": "vendor/msedit/LICENSE; subcrate manifest license MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "vendor/msedit/LICENSE"
+      }
+    },
+    {
+      "crate": "accesskit",
+      "version": "0.25.2",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The AccessKit contributors",
+      "upstream": "https://github.com/AccessKit/accesskit commit f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "evidence": "Published Cargo.toml authors: [The AccessKit contributors]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "accesskit_atspi_common",
+      "version": "0.21.1",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The AccessKit contributors",
+      "upstream": "https://github.com/AccessKit/accesskit commit f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "evidence": "Published Cargo.toml authors: [The AccessKit contributors]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "accesskit_consumer",
+      "version": "0.39.2",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The AccessKit contributors",
+      "upstream": "https://github.com/AccessKit/accesskit commit f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "evidence": "Published Cargo.toml authors: [The AccessKit contributors]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "accesskit_unix",
+      "version": "0.24.1",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The AccessKit contributors",
+      "upstream": "https://github.com/AccessKit/accesskit commit f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "evidence": "Published Cargo.toml authors: [The AccessKit contributors]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "accesskit_winit",
+      "version": "0.34.2",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The AccessKit contributors",
+      "upstream": "https://github.com/AccessKit/accesskit commit f3026222559c7f5f46d8f25cb7404de68eb149f0",
+      "evidence": "Published Cargo.toml authors: [The AccessKit contributors]; license: Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "asn1-rs-impl",
+      "version": "0.2.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Pierre Chifflier <chifflier@wzdftpd.net>",
+      "upstream": "https://github.com/rusticata/asn1-rs.git commit a20e5f7319c896737ad0f2557037817b91ad854f",
+      "evidence": "Published Cargo.toml authors: [Pierre Chifflier <chifflier@wzdftpd.net>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "atomig-macro",
+      "version": "0.4.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Lukas Kalbertodt <lukas.kalbertodt@gmail.com>",
+      "upstream": "https://github.com/LukasKalbertodt/atomig/ commit abd42e50a6a1b0615505189a780fcb5da19d7385",
+      "evidence": "Published Cargo.toml authors: [Lukas Kalbertodt <lukas.kalbertodt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "block2",
+      "version": "0.6.2",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Mads Marquart <mads@marquart.dk>",
+      "upstream": "https://github.com/madsmtm/objc2 commit b4167b582b2f75f9a1be75495c41b765344fd03c",
+      "evidence": "Published Cargo.toml authors: [Mads Marquart <mads@marquart.dk>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "candle-nn",
+      "version": "0.11.1",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/candle-0.11.1/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/candle-0.11.1/LICENSE-APACHE"
+        }
+      ],
+      "copyright": "none stated upstream",
+      "upstream": "https://github.com/huggingface/candle commit 59f8e903ca80a32ea7f8514b39748fc979e69e82",
+      "evidence": "https://github.com/huggingface/candle/tree/59f8e903ca80a32ea7f8514b39748fc979e69e82; root LICENSE-MIT, LICENSE-APACHE; published authors=[]",
+      "reason": "upstream licence files carry no copyright line at 59f8e903ca80a32ea7f8514b39748fc979e69e82; authors field empty",
+      "attribution": {
+        "kind": "none"
+      }
+    },
+    {
+      "crate": "candle-transformers",
+      "version": "0.11.1",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/candle-0.11.1/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/candle-0.11.1/LICENSE-APACHE"
+        }
+      ],
+      "copyright": "none stated upstream",
+      "upstream": "https://github.com/huggingface/candle commit 59f8e903ca80a32ea7f8514b39748fc979e69e82",
+      "evidence": "https://github.com/huggingface/candle/tree/59f8e903ca80a32ea7f8514b39748fc979e69e82; root LICENSE-MIT, LICENSE-APACHE; published authors=[]",
+      "reason": "upstream licence files carry no copyright line at 59f8e903ca80a32ea7f8514b39748fc979e69e82; authors field empty",
+      "attribution": {
+        "kind": "none"
+      }
+    },
+    {
+      "crate": "cookie-factory",
+      "version": "0.3.3",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Geoffroy Couprie <geo.couprie@gmail.com>, Pierre Chifflier <chifflier@wzdftpd.net>",
+      "upstream": "https://github.com/rust-bakery/cookie-factory commit d36b805dbd7dd65f2df947235c5bcc573afe2c76",
+      "evidence": "Published Cargo.toml authors: [Geoffroy Couprie <geo.couprie@gmail.com>, Pierre Chifflier <chifflier@wzdftpd.net>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "dasp_frame",
+      "version": "0.11.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright mitchmindtree <mitchell.nordine@gmail.com>",
+      "upstream": "https://github.com/rustaudio/dasp.git commit 221b81038c528bf3fc364a8ab5cc4b2e52f7dbfc",
+      "evidence": "Published Cargo.toml authors: [mitchmindtree <mitchell.nordine@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "dasp_sample",
+      "version": "0.11.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright mitchmindtree <mitchell.nordine@gmail.com>",
+      "upstream": "https://github.com/rustaudio/sample.git commit 97c3bb9b2363c0b46ac1633858bf1054fd02a980",
+      "evidence": "Published Cargo.toml authors: [mitchmindtree <mitchell.nordine@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "defmt-parser",
+      "version": "1.0.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright The Knurling-rs developers",
+      "upstream": "https://github.com/knurling-rs/defmt commit 4a8cdb44891ed57b8ff5a023b6bec7137c48708f",
+      "evidence": "Published Cargo.toml authors: [The Knurling-rs developers]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "dispatch2",
+      "version": "0.3.1",
+      "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "texts": [
+        {
+          "id": "Zlib",
+          "path": "share/licenses/spdx/Zlib.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone>",
+      "upstream": "https://github.com/madsmtm/objc2 commit 8852b424193ca41602281b3d7540d7c8ed51e49a",
+      "evidence": "Published Cargo.toml authors: [Mads Marquart <mads@marquart.dk>, Mary <mary@mary.zone>]; license: Zlib OR Apache-2.0 OR MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "drm-fourcc",
+      "version": "2.2.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Daniel Franklin <daniel@danielzfranklin.org>",
+      "upstream": "https://github.com/danielzfranklin/drm-fourcc-rs commit 7b9f80060ffd4b35cd236437e65a17fb517d163c",
+      "evidence": "Published Cargo.toml authors: [Daniel Franklin <daniel@danielzfranklin.org>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "ecolor",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>",
+      "upstream": "https://github.com/emilk/egui commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Andreas Reich <reichandreas@gmx.de>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "egui-winit",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui/tree/main/crates/egui-winit commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "egui",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "egui_extras",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Dominik Rössler <dominik@freshx.de>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, René Rössler <rene@freshx.de>",
+      "upstream": "https://github.com/emilk/egui commit 9d317be94fc96df23bd5d9316f357efa2d3631d8",
+      "evidence": "Published Cargo.toml authors: [Dominik Rössler <dominik@freshx.de>, Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, René Rössler <rene@freshx.de>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "egui_glow",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui/tree/main/crates/egui_glow commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "egui_plot",
+      "version": "0.38.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Jan Haller <bromeon@gmail.com>, Sven Niederberger <s-niederberger@outlook.com>",
+      "upstream": "https://github.com/emilk/egui_plot commit a00773ed9361b98109faa15575f150c7466cac93",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>, Jan Haller <bromeon@gmail.com>, Sven Niederberger <s-niederberger@outlook.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "emath",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui/tree/main/crates/emath commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "epaint",
+      "version": "0.37.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui/tree/main/crates/epaint commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "epaint_default_fonts",
+      "version": "0.37.0",
+      "spdx": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "OFL-1.1",
+          "path": "share/licenses/spdx/OFL-1.1.txt"
+        },
+        {
+          "id": "Ubuntu-font-1.0",
+          "path": "share/licenses/ubuntu/LICENCE.txt"
+        }
+      ],
+      "copyright": "Copyright Emil Ernerfeldt <emil.ernerfeldt@gmail.com>",
+      "upstream": "https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts commit 7c0b40402271e8d40cda69f87cf3c2617c2e4382",
+      "evidence": "Published Cargo.toml authors: [Emil Ernerfeldt <emil.ernerfeldt@gmail.com>]; license: (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "fluent-langneg",
+      "version": "0.13.1",
+      "spdx": "Apache-2.0 OR MIT",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Zibi Braniecki <gandalf@mozilla.com>",
+      "upstream": "https://github.com/projectfluent/fluent-langneg-rs commit 7fdc590466ea63ca2367ac10fb1b881fe561f1a8",
+      "evidence": "Published Cargo.toml authors: [Zibi Braniecki <gandalf@mozilla.com>]; license: Apache-2.0 OR MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "gbm-sys",
+      "version": "0.4.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Drakulix (Victor Brekenfeld)",
+      "upstream": "https://github.com/Drakulix/gbm.rs/tree/master/gbm-sys commit 2b4047f8e5ab4d050d4ed88f5ee2515069478fac",
+      "evidence": "Published Cargo.toml authors: [Drakulix (Victor Brekenfeld)]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "gl_generator",
+      "version": "0.14.0",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Brendan Zabarauskas <bjzaba@yahoo.com.au>, Corey Richardson, Arseny Kapoulkine",
+      "upstream": "https://github.com/brendanzab/gl-rs/ commit ea503e8d5fb6d73c6030e6191ce738cd3bf3433e",
+      "evidence": "Published Cargo.toml authors: [Brendan Zabarauskas <bjzaba@yahoo.com.au>, Corey Richardson, Arseny Kapoulkine]; license: Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "harfrust",
+      "version": "0.5.2",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright (c) HarfBuzz developers\nCopyright (c) 2020 Yevhenii Reizner",
+      "upstream": "https://github.com/harfbuzz/harfrust commit efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca",
+      "evidence": "https://github.com/harfbuzz/harfrust/blob/efdae3142ab76a2f1524d72cff9e3dfdc5afd7ca/LICENSE",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "share/licenses/attribution/harfrust/LICENSE"
+      }
+    },
+    {
+      "crate": "hifijson",
+      "version": "0.5.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Michael Färber <michael.faerber@gedenkt.at>",
+      "upstream": "https://github.com/01mf02/hifijson commit fcd2b9ae489d962fb245063649e497bebb571cc2",
+      "evidence": "Published Cargo.toml authors: [Michael Färber <michael.faerber@gedenkt.at>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "hound",
+      "version": "3.5.1",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Ruud van Asseldonk <dev@veniogames.com>",
+      "upstream": "https://github.com/ruuda/hound commit 2cddb275183a6146c0dff2c758ff936d00147af1",
+      "evidence": "Published Cargo.toml authors: [Ruud van Asseldonk <dev@veniogames.com>]; license: Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "intl_pluralrules",
+      "version": "7.0.2",
+      "spdx": "Apache-2.0 OR MIT",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>",
+      "upstream": "https://github.com/zbraniecki/pluralrules commit d0715d5b7cca72e228d6e6c4de154bd30dfdd06a",
+      "evidence": "Published Cargo.toml authors: [Kekoa Riggin <kekoariggin@gmail.com>, Zibi Braniecki <zbraniecki@mozilla.com>]; license: Apache-2.0 OR MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "jaq-core",
+      "version": "3.1.2",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Michael Färber <michael.faerber@gedenkt.at>",
+      "upstream": "https://github.com/01mf02/jaq commit f7fea9219d8d5364c91c6a0278765eaa0e6fa95e",
+      "evidence": "Published Cargo.toml authors: [Michael Färber <michael.faerber@gedenkt.at>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "jaq-json",
+      "version": "2.0.3",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Michael Färber <michael.faerber@gedenkt.at>",
+      "upstream": "https://github.com/01mf02/jaq commit 4229c5fad8470773f961fbb106e0634da8bf744d",
+      "evidence": "Published Cargo.toml authors: [Michael Färber <michael.faerber@gedenkt.at>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "jaq-std",
+      "version": "3.0.4",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Michael Färber <michael.faerber@gedenkt.at>",
+      "upstream": "https://github.com/01mf02/jaq commit f7fea9219d8d5364c91c6a0278765eaa0e6fa95e",
+      "evidence": "Published Cargo.toml authors: [Michael Färber <michael.faerber@gedenkt.at>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "khronos_api",
+      "version": "3.1.0",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Brendan Zabarauskas <bjzaba@yahoo.com.au>, Corey Richardson, Arseny Kapoulkine, Pierre Krieger <pierre.krieger1708@gmail.com>",
+      "upstream": "https://github.com/brendanzab/gl-rs/ commit f150967b1c44ae888e6676f93f639ebc82771bdc",
+      "evidence": "Published Cargo.toml authors: [Brendan Zabarauskas <bjzaba@yahoo.com.au>, Corey Richardson, Arseny Kapoulkine, Pierre Krieger <pierre.krieger1708@gmail.com>]; license: Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "libseat-sys",
+      "version": "0.2.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Poly <marynczak.bartlomiej@gmail.com>",
+      "upstream": "https://github.com/PolyMeilex/libseat-rs commit cfc67eeb449b5a034a192a2fa8d23ca44d59832d",
+      "evidence": "Published Cargo.toml authors: [Poly <marynczak.bartlomiej@gmail.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "libseat",
+      "version": "0.2.4",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Poly <marynczak.bartlomiej@gmail.com>",
+      "upstream": "https://github.com/PolyMeilex/libseat-rs commit 00a7f14ae1cac8e475ec90bfdfb05884f53e1d0c",
+      "evidence": "Published Cargo.toml authors: [Poly <marynczak.bartlomiej@gmail.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "nom-language",
+      "version": "0.1.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright contact@geoffroycouprie.com",
+      "upstream": "https://github.com/rust-bakery/nom commit 2cec1b3e4c9ccac62c902d60c00de6d1549ccbe1",
+      "evidence": "Published Cargo.toml authors: [contact@geoffroycouprie.com]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "objc2-core-foundation",
+      "version": "0.3.2",
+      "spdx": "Zlib OR Apache-2.0 OR MIT",
+      "texts": [
+        {
+          "id": "Zlib",
+          "path": "share/licenses/spdx/Zlib.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Mads Marquart <mads@marquart.dk>",
+      "upstream": "https://github.com/madsmtm/objc2 commit 7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "evidence": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/Cargo.toml workspace.package.authors",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "workspace-authors",
+        "path": "share/licenses/attribution/objc2/Cargo.toml"
+      }
+    },
+    {
+      "crate": "objc2-encode",
+      "version": "4.1.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Mads Marquart <mads@marquart.dk>",
+      "upstream": "https://github.com/madsmtm/objc2 commit 8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "evidence": "Published Cargo.toml authors: [Mads Marquart <mads@marquart.dk>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "objc2",
+      "version": "0.6.5",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Mads Marquart <mads@marquart.dk>",
+      "upstream": "https://github.com/madsmtm/objc2 commit d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+      "evidence": "Published Cargo.toml authors: [Mads Marquart <mads@marquart.dk>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "pixman-sys",
+      "version": "0.1.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Christian Meissl <meissl.christian@gmail.com>",
+      "upstream": "https://github.com/cmeissl/pixman-rs commit ce00d51354470a0130e25b318d2cbabc19323a4e",
+      "evidence": "Published Cargo.toml authors: [Christian Meissl <meissl.christian@gmail.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "pixman",
+      "version": "0.2.1",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Christian Meissl <meissl.christian@gmail.com>",
+      "upstream": "https://github.com/cmeissl/pixman-rs commit 92f4f9c716d031d9c9c015ebe5fba49a771c5252",
+      "evidence": "Published Cargo.toml authors: [Christian Meissl <meissl.christian@gmail.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "profiling-procmacros",
+      "version": "1.0.18",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Philip Degarmo <aclysma@gmail.com>",
+      "upstream": "https://github.com/aclysma/profiling commit 8271551172eb6fa4cba47369aedd93790c623df9",
+      "evidence": "Published Cargo.toml authors: [Philip Degarmo <aclysma@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "profiling",
+      "version": "1.0.18",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Philip Degarmo <aclysma@gmail.com>",
+      "upstream": "https://github.com/aclysma/profiling commit 8271551172eb6fa4cba47369aedd93790c623df9",
+      "evidence": "Published Cargo.toml authors: [Philip Degarmo <aclysma@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "pulp-wasm-simd-flag",
+      "version": "0.1.1",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright sarah quiñones <sarah@veganb.tw>",
+      "upstream": "https://github.com/sarah-quinones/pulp/ commit 5eb07fd7b68edf0a5e19f71737d315f72a510295",
+      "evidence": "Published Cargo.toml authors: [sarah quiñones <sarah@veganb.tw>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "simd_helpers",
+      "version": "0.1.0",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Luca Barbato <lu_zero@gentoo.org>",
+      "upstream": "https://github.com/lu-zero/simd_helpers commit ca1a2f84aa386d758e98f8a609d990263932fb85",
+      "evidence": "Published Cargo.toml authors: [Luca Barbato <lu_zero@gentoo.org>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "spirv",
+      "version": "0.4.0+sdk-1.4.341.0",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Lei Zhang <antiagainst@gmail.com>",
+      "upstream": "https://github.com/gfx-rs/rspirv commit 8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4",
+      "evidence": "Published Cargo.toml authors: [Lei Zhang <antiagainst@gmail.com>]; license: Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "sqlite-vec",
+      "version": "0.1.9",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright (c) 2024 Alex Garcia",
+      "upstream": "https://github.com/asg017/sqlite-vec tag v0.1.9",
+      "evidence": "https://github.com/asg017/sqlite-vec/blob/v0.1.9/LICENSE-MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "share/licenses/attribution/sqlite-vec/LICENSE-MIT"
+      }
+    },
+    {
+      "crate": "taffy",
+      "version": "0.15.1",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "copyright": "Copyright Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>",
+      "upstream": "https://github.com/DioxusLabs/taffy commit 0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a",
+      "evidence": "Published Cargo.toml authors: [Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>]; license: MIT",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "yaml-rust2",
+      "version": "0.12.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Yuheng Chen <yuhengchen@sensetime.com>, Ethiraric <ethiraric@gmail.com>, David Aguilar <davvid@gmail.com>",
+      "upstream": "https://github.com/Ethiraric/yaml-rust2 commit 0ed0fc708289100f31dffa936c75a444225fed11",
+      "evidence": "Published Cargo.toml authors: [Yuheng Chen <yuhengchen@sensetime.com>, Ethiraric <ethiraric@gmail.com>, David Aguilar <davvid@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "yasna",
+      "version": "0.5.2",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        }
+      ],
+      "copyright": "Copyright Masaki Hara <ackie.h.gmai@gmail.com>",
+      "upstream": "https://github.com/qnighy/yasna.rs commit b7e65f9a4c317494cce2d18ea02b3d6eaaea7985",
+      "evidence": "Published Cargo.toml authors: [Masaki Hara <ackie.h.gmai@gmail.com>]; license: MIT OR Apache-2.0",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    },
+    {
+      "crate": "zune-core",
+      "version": "0.4.12",
+      "spdx": "MIT OR Apache-2.0 OR Zlib",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "Zlib",
+          "path": "share/licenses/spdx/Zlib.txt"
+        }
+      ],
+      "copyright": "Copyright (c) zune-image developers",
+      "upstream": "https://github.com/etemesi254/zune-image commit f8fbb123d5ed04441e8324a555bfcda0cb1bd28f",
+      "evidence": "https://github.com/etemesi254/zune-image/blob/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE.md",
+      "reason": "crate publishes no licence file; texts canonical; attribution from upstream",
+      "attribution": {
+        "kind": "file",
+        "path": "share/licenses/attribution/zune-core/LICENSE.md"
+      }
+    },
+    {
+      "crate": "zune-jpeg",
+      "version": "0.4.21",
+      "spdx": "MIT OR Apache-2.0 OR Zlib",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/spdx/Apache-2.0.txt"
+        },
+        {
+          "id": "Zlib",
+          "path": "share/licenses/spdx/Zlib.txt"
+        }
+      ],
+      "copyright": "Copyright caleb <etemesicaleb@gmail.com>",
+      "upstream": "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg commit fa2c767a01d7d9373911d0bf63e0588553d67e0e",
+      "evidence": "Published Cargo.toml authors: [caleb <etemesicaleb@gmail.com>]; license: MIT OR Apache-2.0 OR Zlib",
+      "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
+      "attribution": {
+        "kind": "authors"
+      }
+    }
+  ],
+  "bundled": {
+    "libsqlite3-sys": {
+      "files": [
+        "sqlite3/sqlite3.h"
+      ]
+    },
+    "ring": {
+      "files": [
+        "LICENSE-BoringSSL",
+        "LICENSE-other-bits",
+        "third_party/fiat/LICENSE",
+        "src/polyfill/once_cell/LICENSE-MIT",
+        "src/polyfill/once_cell/LICENSE-APACHE"
+      ]
+    },
+    "libmimalloc-sys": {
+      "files": [
+        "c_src/mimalloc/v2/LICENSE",
+        "c_src/mimalloc/v3/LICENSE"
+      ]
+    },
+    "sqlite-vec": {
+      "fallback": true,
+      "files": [
+        "sqlite3.h"
+      ]
+    },
+    "onig_sys": {
+      "files": [
+        "oniguruma/COPYING"
+      ]
+    },
+    "simdutf": {
+      "files": [
+        "cpp/simdutf.h"
+      ],
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/simdutf-7.7.1/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/simdutf-7.7.1/LICENSE-APACHE"
+        }
+      ],
+      "upstream": "https://github.com/simdutf/simdutf/tree/v7.7.1 (version in cpp/simdutf.h)"
+    },
+    "libspa": {
+      "files": [
+        "LICENSE"
+      ]
+    },
+    "libspa-sys": {
+      "files": [
+        "LICENSE"
+      ]
+    },
+    "rav1e": {
+      "files": [
+        "LICENSE"
+      ]
+    },
+    "rav1d": {
+      "files": [
+        "COPYING"
+      ]
+    },
+    "wayland-backend": {
+      "files": [
+        "LICENSE.txt"
+      ]
+    }
+  },
+  "supplemental": {
+    "epaint_default_fonts": [
+      "fonts/OFL.txt",
+      "fonts/UFL.txt",
+      "fonts/Hack-Regular.txt",
+      "fonts/emoji-icon-font-mit-license.txt",
+      "fonts/egui-icons.txt"
+    ]
+  },
+  "extra": [
+    "provenance/opus-codecs.LICENSE",
+    "vendor/msedit/LICENSE",
+    "vendor/msedit/buffer/LICENSE"
+  ]
+}

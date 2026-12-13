@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- stream: streamd's pure rules (no I/O). The Bus surface and git live in
+-- streamd.mix.
+
+$TITLE_MAX = 120
+$SLUG_MAX = 40
+$KINDS = ["check", "fmt", "gate"]
+
+fn _usage($message)
+  raise("USAGE", $message)
+end
+
+-- Conf (strict data):
+--   repos: {mixviu: {path: "/home/user/Projects/mixviu", worktree_root:
+--     "/home/user/Projects", prefix: "mixviu-ws-", base: "origin/main",
+--     remote: "origin", buildd_repo: "mixviu"}},
+--   agent_service: "agent", agent: "claude" (builds always go to buildd)
+fn check_conf($conf)
+  if type($conf) != "map" or type($conf.repos) != "map" or len(keys($conf.repos)) == 0 then _usage("conf needs a repos map") end
+  $out = {repos: {}, agent_service: $conf.agent_service ?? "agent", agent: $conf.agent ?? "claude"}
+  for each $k in ["agent_service", "agent"]
+    if type($out[$k]) != "string" or $out[$k] == "" then _usage($k .. " must be a non-empty string") end
+  end
+  for each $name in keys($conf.repos)
+    if not re_match($name, "^[a-z][a-z0-9_-]{0,31}$") then _usage("repo name " .. $name .. " must match [a-z][a-z0-9_-]{0,31}") end
+    $r = $conf.repos[$name]
+    if type($r) != "map" then _usage("repo " .. $name .. " must be a map") end
+    for each $k in ["path", "worktree_root"]
+      if type($r[$k]) != "string" or not starts_with($r[$k], "/") then _usage("repo " .. $name .. " " .. $k .. " must be an absolute path") end
+    end
+    $prefix = $r.prefix ?? ($name .. "-ws-")
+    if not re_match($prefix, "^[a-z0-9][a-z0-9._-]{0,40}$") then _usage("repo " .. $name .. " prefix must be a plain name fragment") end
+    $out.repos[$name] = {path: $r.path, worktree_root: $r.worktree_root, prefix: $prefix,
+      base: $r.base ?? "origin/main", remote: $r.remote ?? "origin", buildd_repo: $r.buildd_repo ?? $name}
+  end
+  return $out
+end
+
+fn slug($title)
+  $s = lower(re_replace(trim($title), "[^A-Za-z0-9]+", "-"))
+  $s = strip_suffix(strip_prefix($s, "-"), "-")
+  return strip_suffix(slice($s, 0, $SLUG_MAX), "-")
+end
+
+fn valid_stream_id($id)
+  return type($id) == "string" and re_match($id, "^s-[a-f0-9]{10}$")
+end
+
+fn mint_id()
+  return "s-" .. slice(replace(uuid(), "-", ""), 0, 10)
+end
+
+-- stream.new {repo?, title, base?}: the repo defaults to the only one.
+fn check_new($conf, $args)
+  if type($args) != "map" then _usage("body must be a map") end
+  $names = keys($conf.repos)
+  $repo = $args.repo ?? (if len($names) == 1 then $names[0] else nil end)
+  if type($repo) != "string" then _usage("repo is required (one of " .. join(sort($names), ", ") .. ")") end
+  if $conf.repos[$repo] == nil then raise("UNKNOWN_REPO", "no repo " .. $repo .. " is configured") end
+  if type($args.title) != "string" or trim($args.title) == "" then _usage("title is required") end
+  if len(trim($args.title)) > $TITLE_MAX then _usage("title is over " .. to_string($TITLE_MAX) .. " characters") end
+  $s = slug($args.title)
+  if $s == "" then _usage("title has no letters or digits") end
+  $r = $conf.repos[$repo]
+  $base = $args.base ?? $r.base
+  -- Every path segment starts with a letter, digit or underscore: a ref that
+  -- reaches git argv can never be read as an option (origin/--prune-tags).
+  if type($base) != "string" or not re_match($base, "^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$") or len($base) > 200 or contains($base, "..") then _usage("base must be a plain ref") end
+  return {repo: $repo, title: trim($args.title), slug: $s, base: $base, branch: "ws/" .. $s,
+    path: path_join($r.worktree_root, $r.prefix .. $s)}
+end
+
+-- stream.build {stream, command: [argv], kind?}
+fn check_build($args)
+  if type($args.command) != "list" or len($args.command) == 0 then _usage("command is the argv list, e.g. [\"cargo\", \"check\", \"-p\", \"buildinfo\"]") end
+  for each $a in $args.command
+    if type($a) != "string" or $a == "" then _usage("command items must be non-empty strings") end
+  end
+  $kind = $args.kind ?? "check"
+  if not contains($KINDS, $kind) then _usage("kind must be one of " .. join($KINDS, ", ")) end
+  return {command: $args.command, kind: $kind}
+end
+
+-- Facts from plain git outputs. $status_out is `git status --porcelain
+-- --ignored`: "!! " lines are ignored files, which git worktree remove
+-- deletes too, so they count for close (not for build).
+fn facts($head, $status_out, $unpushed_out, $behind_out)
+  $st = filter(lines($status_out), fn($l) = $l != "")
+  return {present: true, head: trim($head),
+    dirty: len(filter($st, fn($l) = not starts_with($l, "!! "))),
+    ignored: len(filter($st, fn($l) = starts_with($l, "!! "))),
+    unpushed: len(filter(lines($unpushed_out), fn($l) = $l != "")),
+    behind_base: if trim($behind_out) == "" then nil else to_number(trim($behind_out)) end}
+end
+
+-- A build's place in a stream's life, from its terminal op state.
+fn build_ok($state, $rc)
+  return $state == "done" and $rc == 0
+end

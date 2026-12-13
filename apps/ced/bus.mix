@@ -73,9 +73,12 @@ fn check_calls($s)
         $i=tab_index($s,{tab:$w.tab});$old=$s.active;$s.active=$i;$s=$ced_core.operation($s,"close",{});$s.active=min($old,max(0,len($s.tabs)-1));$s.waits[$token].kind="close"
       elif $o.ok then $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil})
       else $s=finish_call($s,$token,10,{error_code:$o.error.error_code,message:$o.error.message,reason:$o.error.reason}) end
-    elif $w.kind=="close" and $i<0 then $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil})
+    elif $w.kind=="close" and $i<0 then
+      if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
+      else $s=finish_call($s,$token,0,{id:$w.action,ok:true,result:nil}) end
     elif $w.kind=="quit" and not any(concat($s.queue,values($s.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then
-      $s=finish_call($s,$token,0,if $w.action!=nil then {id:$w.action,ok:true,result:nil} else {quitting:true} end,true)
+      if $s.session_dirty then $s=finish_call($s,$token,10,{error_code:"UNAVAILABLE",message:$s.session_error ?? "Session has not been saved",reason:"session_save"})
+      else $s=finish_call($s,$token,0,if $w.action!=nil then {id:$w.action,ok:true,result:nil} else {quitting:true} end,true) end
     end
   end
   return $s
@@ -104,6 +107,9 @@ fn bus_command($s,$e)
     else
       for $path in $a.paths
         $s=$ced_core.operation($s,"open",{path:$path})
+        -- An open that lands during the startup session restore (e.g. files
+        -- named on the command line) keeps focus when the restore completes.
+        if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$ced_core.open_location($path).path end
         $known=filter($s.tabs,fn($t)=$t.path==$path)
         push($docs,$s.last_open)
       end
@@ -136,7 +142,9 @@ fn bus_command($s,$e)
   elif $command=="ced.execute" then
     if type($a.id)!="string" or ($a.params!=nil and type($a.params)!="map") then return refused($s,"INVALID_ARGUMENT","id and object params required","bad_args") end
     $params=$a.params ?? {}
-    if any(keys($params),fn($k)=not contains(["tab","buffer","args"],$k)) then return refused($s,"INVALID_ARGUMENT","Unknown params key","unknown_param") end
+    for $key in keys($params)
+      if not contains(["tab","buffer","args"],$key) then return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args; put action arguments in params.args","unknown_param") end
+    end
     if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action") end
     $index=tab_index($s,$params)
     if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return refused($s,"NOT_FOUND","No matching tab") end

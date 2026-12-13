@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settings.describe`, generated from the registry: one entry per key with
 //! its kind and range, default, class, owner, domains, page, label and
 //! version. Prefs builds its controls from it; agents read it as the
@@ -93,6 +93,13 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
             );
         }
         Kind::Spawn => put("kind", "spawn".into()),
+        Kind::StartupPlacement => {
+            put("kind", "startup_placement".into());
+            put(
+                "fields",
+                json!({"workspace":{"min":1,"max":16},"placement":["floating","maximized","tiled"],"slot":["left","right","top","bottom","top_left","top_right","bottom_left","bottom_right"],"output":{"max_bytes":256}}),
+            );
+        }
         Kind::AppDomain => put("kind", "domain".into()),
         Kind::Tunable => {
             put("kind", "tunable".into());
@@ -103,23 +110,6 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
             put("type", what.into());
         }
     }
-}
-
-/// The nine accent swatches with each mode's colour (ruling 8), in the
-/// Appearance page's order: `[{name, dark, light}]`, `#rrggbb`.
-pub fn swatches() -> Value {
-    use design::cosmic_tables::{DARK_PALETTE, LIGHT_PALETTE, SWATCH_NAMES};
-    let hex = |palette: &design::cosmic_tables::BasePalette, name: &str| {
-        palette
-            .swatch(name)
-            .map(|c| c.to_hex()[..7].to_ascii_lowercase())
-    };
-    SWATCH_NAMES
-        .iter()
-        .map(|name| {
-            json!({"name": name, "dark": hex(&DARK_PALETTE, name), "light": hex(&LIGHT_PALETTE, name)})
-        })
-        .collect()
 }
 
 /// One key's entry.
@@ -172,8 +162,8 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("read".into(), def.read.into());
         out.insert("write".into(), def.write.into());
     }
-    if def.path == "appearance.accent" {
-        out.insert("swatches".into(), swatches());
+    if let Some(tier) = def.tier {
+        out.insert("tier".into(), tier.into());
     }
     if !def.domains.is_empty() {
         let names: Vec<&str> = def.domains.iter().map(|d| d.name()).collect();
@@ -184,13 +174,13 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("label".into(), label_id(def.path).into());
     }
     out.insert("since".into(), def.since.into());
-    if def.mixos_only {
-        out.insert("mixos_only".into(), true.into());
+    if def.mix_only {
+        out.insert("mix_only".into(), true.into());
     }
     if def.export_only {
         out.insert("export_only".into(), true.into());
     }
-    if def.path.starts_with("shell.panels.<panel>.") {
+    if def.path.starts_with("shell.panels.<") && def.path != "shell.panels.<panel>.pages" {
         out.insert("inactive_captures".into(), json!({"top": {
             "write": "refused", "owner": "scenes",
             "reason": "Legacy top panel keys do not control the live panel. Writes and targeted resets are refused. Use scenes.list, scenes.enable, scenes.disable and scenes.move for name panel."

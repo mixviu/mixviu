@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `zwp_tablet_tool_v2` tip down/up — the stroke boundary. The role is latched at
 //! tip-down from the active tool:
 //!   * **Hand** (canvas grab or touch pane) → `Pan`: the tip-drag glide-pans the world.
@@ -95,6 +95,7 @@ pub fn tip<I: InputBackend>(event: &I::TabletToolTipEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     let tool = event.tool();
     let time = event.time_msec();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {
@@ -70,6 +70,13 @@ pub const COLOURS: [u32; 4] = [0xffd02030, 0xff20d040, 0xff3040d0, 0xffe0d020];
 #[derive(Default)]
 pub struct State {
     pub scale_probe: bool,
+    seats: Vec<(WlSeat, String)>,
+    pub dnd_offer: Option<wayland_client::protocol::wl_data_offer::WlDataOffer>,
+    pub dnd_enters: Vec<String>,
+    pub dnd_drops: usize,
+    pub dnd_cancelled: usize,
+    pub dnd_finished: usize,
+    pub dnd_performed: usize,
     commit_id: u64,
     buffer_info: (i32, i32, u32),
     pub scale120: u32,
@@ -78,6 +85,7 @@ pub struct State {
     fractional_received: bool,
     globals: Vec<(u32, String, u32)>,
     configured: bool,
+    configured_surface: Option<XdgSurface>,
     pointers: Vec<WlPointer>,
     pub size: (i32, i32),
     pub callbacks: u64,
@@ -89,6 +97,8 @@ pub struct State {
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_focus: Option<WlSurface>,
+    pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
@@ -145,12 +155,94 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn drag_device(
+        &mut self,
+        name: &str,
+    ) -> wayland_client::protocol::wl_data_device::WlDataDevice {
+        use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let seat = &self
+            .state
+            .seats
+            .iter()
+            .find(|(_, n)| n == name)
+            .expect("seat advertised")
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let device = manager.get_data_device(seat, &qh, name.to_owned());
+        self.conn.flush().unwrap();
+        device
+    }
+
+    pub fn start_drag(
+        &mut self,
+        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) -> WlSurface {
+        use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
+        let source = manager.create_data_source(&qh, ());
+        source.offer("text/plain;charset=utf-8".into());
+        source.set_actions(DndAction::Copy);
+        let serial = self.state.last_press.as_ref().expect("implicit press").0;
+        let icon = self.compositor.create_surface(&qh, ());
+        let pixels = buffer(&self.shm, &qh, 32, 32, |_, _| 0xffed12ab);
+        device.start_drag(Some(&source), &self.surface, Some(&icon), serial);
+        icon.attach(Some(&pixels), 0, 0);
+        icon.damage_buffer(0, 0, 32, 32);
+        icon.commit();
+        self.conn.flush().unwrap();
+        icon
+    }
+
+    pub fn receive_drag(&mut self) -> std::io::PipeReader {
+        use std::os::fd::{AsFd, AsRawFd};
+        let (read, write) = std::io::pipe().unwrap();
+        unsafe {
+            let flags = libc::fcntl(read.as_raw_fd(), libc::F_GETFL);
+            assert_ne!(
+                libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                -1
+            );
+        }
+        self.state
+            .dnd_offer
+            .as_ref()
+            .unwrap()
+            .receive("text/plain;charset=utf-8".into(), write.as_fd());
+        self.conn.flush().unwrap();
+        read
+    }
+
+    pub fn finish_drag(&mut self) {
+        self.state.dnd_offer.as_ref().unwrap().finish();
+        self.conn.flush().unwrap();
+    }
+
     pub fn minimize(&mut self) {
         self._top.set_minimized();
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
     pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        self.confine_region(1280, 680)
+    }
+
+    pub fn confine_region(&mut self, width: i32, height: i32) -> ZwpConfinedPointerV1 {
         let name = self
             .state
             .globals
@@ -161,7 +253,7 @@ impl Pattern {
         let qh = self.queue.handle();
         let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
         let region = self.compositor.create_region(&qh, ());
-        region.add(0, 0, 1280, 680);
+        region.add(0, 0, width, height);
         let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
         let confined = manager.confine_pointer(
             &self.surface,
@@ -678,11 +770,36 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    #[allow(dead_code)] // Shared client; only the placement capture uses dialogs.
+    pub fn dialog(&mut self, name: &str, colour: u32) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id(name.into());
+        top.set_parent(Some(&self._top));
+        top.set_min_size(200, 160);
+        top.set_max_size(200, 160);
+        surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.state.configured_surface.as_ref() != Some(&xdg) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "dialog configure timed out");
+        }
+        let buffer = buffer(&self.shm, &qh, 200, 160, |_, _| colour);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 160);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, xdg, top)
+    }
+
     pub fn remap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
@@ -692,19 +809,39 @@ impl Pattern {
     }
 
     pub fn retake_role(&mut self, name: &str) {
+        self.retake_role_inner(name, true);
+    }
+
+    pub fn retake_role_batched(&mut self, name: &str) {
+        self.retake_role_inner(name, false);
+    }
+
+    fn retake_role_inner(&mut self, name: &str, sync_destroy: bool) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self._top.destroy();
         self.xdg.destroy();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if sync_destroy {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let qh = self.queue.handle();
         self.xdg = self.shell.get_xdg_surface(&self.surface, &qh, ());
         self._top = self.xdg.get_toplevel(&qh, ());
         self._top.set_app_id(name.into());
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
-        while !self.state.configured {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut roundtrips = 0;
+        // A configure already in flight for the retired role may still arrive.
+        // Only the successor's configure authorises its first buffer.
+        while self.state.configured_surface.as_ref() != Some(&self.xdg) {
             self.queue.roundtrip(&mut self.state).unwrap();
+            roundtrips += 1;
+            assert!(
+                Instant::now() < deadline,
+                "retake_role received {roundtrips} roundtrip replies without a configure"
+            );
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
@@ -745,6 +882,13 @@ impl Pattern {
         self._top.set_max_size(0, 0);
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
     }
 
     pub fn fullscreen(&mut self, on: bool) {
@@ -919,6 +1063,7 @@ impl Dispatch<XdgSurface, ()> for State {
             state.log_scale(ScaleEvent::Ack(serial));
             mapping_trace!("PATTERN ack_configure serial={serial}");
             state.configured = true;
+            state.configured_surface = Some(surface.clone());
         }
     }
 }
@@ -977,6 +1122,9 @@ impl Dispatch<WlSeat, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
+        if let wl_seat::Event::Name { name } = &event {
+            state.seats.push((seat.clone(), name.clone()));
+        }
         if let wl_seat::Event::Capabilities {
             capabilities: WEnum::Value(caps),
         } = event
@@ -1065,7 +1213,59 @@ delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device::WlDataDevice);
+impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, String> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        event: wayland_client::protocol::wl_data_device::Event,
+        seat: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
+        match event {
+            Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
+                offer.accept(serial, Some("text/plain;charset=utf-8".into()));
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+                state.dnd_offer = Some(offer);
+                state.dnd_enters.push(seat.clone());
+            }
+            Event::Drop => state.dnd_drops += 1,
+            _ => {}
+        }
+    }
+    wayland_client::event_created_child!(State, wayland_client::protocol::wl_data_device::WlDataDevice, [
+        wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE => (wayland_client::protocol::wl_data_offer::WlDataOffer, ()),
+    ]);
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_offer::WlDataOffer);
+impl Dispatch<wayland_client::protocol::wl_data_source::WlDataSource, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        event: wayland_client::protocol::wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use std::io::Write;
+        use wayland_client::protocol::wl_data_source::Event;
+        match event {
+            Event::Send { fd, .. } => std::fs::File::from(fd)
+                .write_all(b"agent drag payload")
+                .unwrap(),
+            Event::Cancelled => state.dnd_cancelled += 1,
+            Event::DndFinished => state.dnd_finished += 1,
+            Event::DndDropPerformed => state.dnd_performed += 1,
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(State: ignore wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1);
 impl
     Dispatch<
@@ -1237,7 +1437,11 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keys += 1;
                 state.key_codes.push(key);
             }
-            wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_enters += 1;
+                state.keyboard_focus = Some(surface);
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
         }
     }
@@ -1251,8 +1455,10 @@ impl Dispatch<XdgPopup, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, xdg_popup::Event::Configure { .. }) {
-            state.popup_configured = true;
+        match event {
+            xdg_popup::Event::Configure { .. } => state.popup_configured = true,
+            xdg_popup::Event::PopupDone => state.popup_done += 1,
+            _ => {}
         }
     }
 }

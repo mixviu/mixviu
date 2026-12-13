@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Offline proof for every exception; checked-in evidence hashes are verified by caller.
+$paths = require("third_party_files.mix")
+fn check($e, $p, $root, $sources)
+  $key = $e.crate .. "-" .. $e.version
+  $a = $e.attribution ?? {}
+  $ok = false
+  if $a.kind == "authors" then
+    $ok = len($p.authors ?? []) > 0 and $e.copyright == "Copyright " .. join($p.authors, ", ")
+  elif $a.kind == "file" or $a.kind == "workspace-authors" then
+    $path = $a.path ?? ""
+    if $sources[$path] == nil and $path != "vendor/msedit/LICENSE" then raise("ATTRIBUTION_SOURCE",$key .. ": " .. $path) end
+    $text = read_file($paths.contained($root .. "/" .. $paths.safe($path),$root,$key))
+    if $a.kind == "file" then
+      $ok = all(lines($e.copyright),fn($line) = trim($line) != "" and contains($text,$line))
+    else
+      $authors = toml_parse($text).workspace.package.authors
+      $ok = len($authors) > 0 and $e.copyright == "Copyright " .. join($authors,", ")
+    end
+  elif $a.kind == "none" then
+    $ok = $e.copyright == "none stated upstream" and len($p.authors ?? []) == 0 and all($e.texts,fn($t) = not starts_with($t.path,"share/licenses/spdx/"))
+  end
+  if not $ok then raise("ATTRIBUTION_MISMATCH",$key .. ": " .. $e.copyright) end
+  print("ATTRIBUTION_OK " .. $key .. " " .. $a.kind .. " " .. ($a.path ?? "manifest"))
+end

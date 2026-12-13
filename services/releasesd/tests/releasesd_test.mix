@@ -1,5 +1,6 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- releasesd_test: the releases.* commands over a real Bus, offline. A private
 -- noded broker (tests/lib/private_bus.mix), a static stand-in for the GitHub
 -- API (http_serve over release JSON and fixture tarballs) and releasesd
@@ -11,7 +12,7 @@
 $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
 $citizen = realpath($here .. "/../scripts/releasesd.mix")
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix", "bin/noded"))
+$noded = $test_bins.binary("noded")
 $a = args()
 if len($a) == 2 and $a[0] == "--noded" then $noded = $a[1] end
 $tmp = env("TMPDIR", "/tmp") .. "/releasesd-test." .. uuid()
@@ -120,7 +121,7 @@ try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "releasesd-test", noded: $noded})
   write_file($tmp .. "/releases.mx", "{schema: 1, apps: [{name: \"demo\", repo: \"example/demo\"}, {name: \"bad\", repo: \"example/bad\"}, {name: \"big\", repo: \"example/big\"}]}\n")
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_RELEASESD_ROOT: $tmp .. "/root",
-    MIX_RELEASESD_STATE: $tmp .. "/state", MIX_RELEASESD_CATALOGUE: $tmp .. "/releases.mx",
+    MIX_RELEASESD_STATE: $tmp .. "/state", MIX_RELEASESD_CATALOGUE: $tmp .. "/releases.mx", MIX_RELEASESD_SYSTEM: $tmp .. "/no-system",
     MIX_RELEASESD_API: $base, GITHUB_TOKEN: "test-token"})
   push($pids, spawn([(realpath("/proc/self/exe")), "--serve", $citizen, "--name", "releases"],
     {detach: true, env: $env, stdout: {file: $tmp .. "/releasesd.log"}, stderr: "stdout"}))
@@ -180,7 +181,7 @@ try
   fn cli_env($tag)
     return {HOME: $tmp .. "/home", MIX_RELEASESD_ROOT: $tmp .. "/root", MIX_RELEASESD_STATE: $tmp .. "/state-" .. $tag,
       MIX_RELEASESD_SHARE: $tmp .. "/share-" .. $tag, MIX_RELEASESD_BIN: $tmp .. "/bin-" .. $tag,
-      MIX_RELEASESD_CATALOGUE: $tmp .. "/releases.mx", MIX_RELEASESD_API: $base, PATH: env("PATH")}
+      MIX_RELEASESD_CATALOGUE: $tmp .. "/releases.mx", MIX_RELEASESD_SYSTEM: $tmp .. "/no-system", MIX_RELEASESD_API: $base, PATH: env("PATH")}
   end
   $racer = spawn([(realpath("/proc/self/exe")), $cli, "install", "demo", "v2.0"], {detach: true, clear_env: true, env: cli_env("a"), stdout: {file: $tmp .. "/race-a.log"}, stderr: "stdout"})
   $other = run_argv([(realpath("/proc/self/exe")), $cli, "install", "demo", "v1.0"], {clear_env: true, env: cli_env("b"), timeout: 300, stderr: "stdout"})

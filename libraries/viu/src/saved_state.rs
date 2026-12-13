@@ -16,15 +16,17 @@ pub struct Saved {
 }
 impl Saved {
     pub fn load(app: &str, version: u32, headless: bool) -> Self {
+        let mut store = toolkit::saved::Store::load(
+            if headless {
+                None
+            } else {
+                config::AppDirs::resolve(app).map(|d| d.state())
+            },
+            version,
+        );
+        store.window.theme.mode = None;
         Self {
-            store: toolkit::saved::Store::load(
-                if headless {
-                    None
-                } else {
-                    config::AppDirs::resolve(app).map(|d| d.state())
-                },
-                version,
-            ),
+            store,
             announced: false,
             accepted: false,
             native: None,
@@ -133,6 +135,8 @@ impl Saved {
             .or_else(|| model["appearance"].as_object())
         {
             let mut choice = Value::Object(appearance.clone());
+            // A per-app light/dark choice lasts only for this running app.
+            choice["mode"] = Value::Null;
             if !choice["caption_side"].is_null() && choice["captions"].is_null() {
                 choice["captions"] = choice["caption_side"].clone();
             }
@@ -198,6 +202,18 @@ async fn native_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mode_is_never_captured_in_saved_window_theme() {
+        let mut saved = Saved::load("mode-test", 1, true);
+        for model in [
+            json!({"theme_choice":{"mode":"dark","scheme":"studio"}}),
+            json!({"appearance":{"mode":"light","scheme":"studio"}}),
+        ] {
+            saved.apply(&model);
+            assert!(saved.store.window.theme.mode.is_none());
+            assert_eq!(saved.store.window.theme.scheme.as_deref(), Some("studio"));
+        }
+    }
     #[test]
     fn authored_captions_survive_both_choice_spellings() {
         let mut saved = Saved::load("mode-test", 1, true);

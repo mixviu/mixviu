@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The document core's behaviour: parse, lint, resolve, diff, describe.
 
 #![allow(clippy::useless_conversion)]
@@ -126,6 +126,22 @@ fn window_chrome_port_defaults_true_and_accepts_false() {
         .ports
         .insert("chrome".into(), json!("false"));
     assert!(lint(&document).iter().any(|d| d.code == "port-type"));
+}
+
+#[test]
+fn list_row_fit_is_an_optional_boolean() {
+    for value in ["true", "false", "42", "\"true\""] {
+        let document = doc(&format!(
+            "root: {{widget: \"list\", rows: [], row: \"t\", row_height: 24, row_fit: {value}, scroll: false}}\nt: {{widget: \"text\", text: \"x\"}}"
+        ));
+        if matches!(value, "true" | "false") {
+            assert!(resolve(&document).is_ok());
+        } else {
+            assert!(codes(&document).iter().any(|c| c == "port-type"));
+        }
+    }
+    let tree = resolve(&doc("root: {widget: \"list\", rows: [], row: \"t\", row_height: 24}\nt: {widget: \"text\", text: \"x\"}")).unwrap();
+    assert!(!tree.nodes["root"].ports.contains_key("row_fit"));
 }
 
 fn codes(document: &SceneDocument) -> Vec<String> {
@@ -431,6 +447,7 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
     lint(&SceneDocument {
         name: "test".into(),
         citizen: "c".into(),
+        key_focus: KeyFocus::Host,
         window: None,
         subscribe: None,
         targets: None,
@@ -439,6 +456,25 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
         source: String::new(),
         preparation: PreparationCache::default(),
     })
+}
+
+#[test]
+fn key_focus_contract() {
+    let base = "---\nscene: 1\nname: focus\ncitizen: focus\nHEADER---\n```mix\nroot: {widget: \"text\", text: \"Focus\"}\n```\n";
+    for (header, expected) in [
+        ("", KeyFocus::Host),
+        ("key_focus: \"host\"\n", KeyFocus::Host),
+        ("key_focus: \"app\"\n", KeyFocus::App),
+    ] {
+        let doc = parse(&base.replace("HEADER", header)).unwrap();
+        assert_eq!(doc.key_focus, expected);
+        assert_eq!(resolve(&doc).unwrap().key_focus, expected);
+        assert_eq!(parse(&to_source(&doc)).unwrap().key_focus, expected);
+    }
+    for value in ["\"other\"", "true", "null", "5"] {
+        let errors = parse(&base.replace("HEADER", &format!("key_focus: {value}\n"))).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "enum-value" && e.line == 1));
+    }
 }
 
 #[test]
@@ -758,6 +794,13 @@ fn literal_leading_equals_escape() {
     .unwrap();
     assert_eq!(r.nodes["root"].ports["text"], json!("= x"));
     assert_eq!(r.nodes["a"].ports["text"], json!("=x"));
+    let bare = doc("root: {widget: \"text\", text: \"=\"}");
+    assert!(lint(&bare).is_empty());
+    assert_eq!(
+        resolve(&bare).unwrap().nodes["root"].ports["text"],
+        json!("=")
+    );
+    assert!(bindings::compile(&bare).unwrap().bindings.is_empty());
 }
 
 #[test]

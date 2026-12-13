@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Awaits against real agentd and ACP pipes on an owned private Bus only.
 $pb = require("../../../tests/lib/private_bus.mix")
@@ -141,7 +142,7 @@ end
 $bus = nil
 mkdir($tmp .. "/ws", {parents: true})
 try
-  $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-await", noded: env("MIX_TEST_NODED_EXE", mix_path("prefix", "bin/noded"))})
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-await", noded: $test_bins.binary("noded")})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home"})
   $fake_env = {FAKE_ACP_REFUSE_FILE: $tmp .. "/refuse", FAKE_ACP_CRASH_FILE: $tmp .. "/crash", FAKE_ACP_REOPEN_DELAY: "0.2", FAKE_ACP_HOLD_FILE: $tmp .. "/hold", FAKE_ACP_ERROR_FILE: $tmp .. "/outcome-error"}
   $conf = {max_live: 1, agents: {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bindings: ports whose value is `= expression`, compiled once per
 //! document, evaluated against the model at load and on each model patch,
 //! and against each row inside a list template.
@@ -149,12 +149,10 @@ pub struct ReEval {
 }
 
 /// The expression of a `= expression` port value, or `None` for a literal.
-/// `=` alone is an empty expression; `== x` is the escaped literal `= x`.
+/// `=` alone is a literal; `== x` is the escaped literal `= x`.
 pub(crate) fn binding_source(value: &JsonValue) -> Option<String> {
     let s = value.as_str()?;
-    if s == "=" {
-        Some(String::new())
-    } else if s.starts_with("== ") {
+    if s.starts_with("== ") {
         None
     } else if s
         .strip_prefix('=')
@@ -577,6 +575,8 @@ pub(crate) fn coerce_port(
         (port.ty, value),
         ("string", JsonValue::String(_))
             | ("number", JsonValue::Number(_))
+            | ("length", JsonValue::Number(_) | JsonValue::String(_))
+            | ("number|string", JsonValue::Number(_) | JsonValue::String(_))
             | ("bool", JsonValue::Bool(_))
             | ("list", JsonValue::Array(_))
             | ("object", JsonValue::Object(_))

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The command table and dispatch. Every command reads; none changes the host
 //! (docs/docs/decisions/2026-10-16-monitord-and-monitor.md).
 use crate::engine::Engine;

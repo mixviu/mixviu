@@ -40,6 +40,7 @@ pub struct Services {
     pub platform: Option<crate::platform::Platform>,
     pub ui_state: Option<crate::ui_state::UiState>,
     pub calls: Option<crate::calls::Calls>,
+    pub http_streams: Option<crate::http_stream::Streams>,
     pub timers: Option<crate::timers::Timers>,
     pub documents: Option<crate::documents::Documents>,
     pub rasters: Option<crate::raster::Rasters>,
@@ -285,6 +286,7 @@ impl Runtime {
                         eval.register("viu_markdown_detect",crate::native_primitives::markdown_detect());
                         eval.register("viu_markdown_html",crate::native_primitives::markdown_html());
                         eval.register("viu_palette",crate::native_primitives::palette());
+                        eval.register("viu_icons",crate::native_primitives::icon_names());
                         eval.register("viu_instants",crate::native_primitives::instants());
                         #[cfg(feature = "test-support")]
                         if services.test_cpu_probe {
@@ -304,6 +306,7 @@ impl Runtime {
                         eval.register("viu_image",crate::native_primitives::image_file());
                         eval.register("viu_preview",crate::media_preview::binding());
                         eval.register("viu_http",crate::http::binding());
+                        if let Some(streams)=&services.http_streams { let (open,close)=streams.bindings(generation); eval.register("viu_http_stream",open); eval.register("viu_http_stream_close",close); }
                         let raster=services.annotations.clone().binding();
                         let text=services.documents.clone().map(|d|d.binding()).unwrap_or_else(||mix::sync_ext(|_|Err(failure("text document facility unavailable"))));
                         eval.register("viu_document",Rc::new(move|args| if args.len()==2 {raster(args)}else{text(args)}));
@@ -350,7 +353,7 @@ impl Runtime {
                             Some((active, eval, local, ..)) if *active == generation => {
                                 local.is_request.set(is_request);
                                 let caller=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
-                                *local.active.borrow_mut()=is_request.then(||(sequence,caller));
+                                *local.active.borrow_mut()=is_request.then_some((sequence,caller));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let event = IncomingEvent { generation, command, headers, body };
@@ -367,9 +370,8 @@ impl Runtime {
                         (generation, sequence, outcome)
                     }
                     Request::Forget(generation,sequence) => {
-                        if let Some((active,_,local,..))=&current {
-                            if *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
-                        }
+                        if let Some((active,_,local,..))=&current
+                            && *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
                         continue;
                     }
                 };
@@ -385,9 +387,8 @@ impl Runtime {
                 if result.is_err() { model = None; model_patch=None; reply=None; }
                 #[cfg(feature = "test-support")]
                 let publications=current.as_ref().map(|(_,_,local,..)|local.publications.borrow_mut().drain(..).collect()).unwrap_or_default();
-                if (sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)) {
-                    if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
-                }
+                if ((sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)))
+                    && let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
                 let (mut deferred,mut answers)=current.as_ref().map(|(_,_,local,..)| {
                     *local.active.borrow_mut()=None;
                     (local.deferred.replace(false),std::mem::take(&mut *local.answers.borrow_mut()))

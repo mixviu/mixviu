@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `zwp_tablet_tool_v2` stylus (barrel) buttons.
 //!
 //! Resolution order: an explicit user binding (Settings → Pen) wins; else, in
@@ -36,6 +36,7 @@ pub fn button<I: InputBackend>(event: &I::TabletToolButtonEvent, _loop: &mut Loo
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     let tool = event.tool();
     let raw = event.button();
