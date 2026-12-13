@@ -222,7 +222,9 @@ pub fn apply_focus_on(
             if let Some(surface) = protocols::window::ident::surface(window) {
                 protocols::window::ident::allow_fullscreen_cover(&surface, true);
             }
-            let band = if let Some(press_position) = press_position.filter(|_| seat == surfaces::SeatKind::Human) {
+            let band = if let Some(press_position) =
+                press_position.filter(|_| seat == surfaces::SeatKind::Human)
+            {
                 match hit {
                     SurfaceHit::Window {
                         surface, position, ..
@@ -354,19 +356,30 @@ fn in_title_band(
     mut point: smithay::utils::Point<f64, smithay::utils::Logical>,
 ) -> bool {
     use smithay::wayland::compositor::{SubsurfaceCachedState, get_parent, with_states};
-    let Some(root) = ident::surface(window) else { return false };
+    let Some(root) = ident::surface(window) else {
+        return false;
+    };
     let mut current = surface.clone();
     for _ in 0..64 {
         if current == root {
             let geometry = window.geometry();
             let x = point.x - f64::from(geometry.loc.x);
             let y = point.y - f64::from(geometry.loc.y);
-            return x >= 0.0 && x < f64::from(geometry.size.w) && y >= 0.0
+            return x >= 0.0
+                && x < f64::from(geometry.size.w)
+                && y >= 0.0
                 && decor::window::title_band(window).is_some_and(|height| y < height);
         }
-        let Some(parent) = get_parent(&current) else { return false };
+        let Some(parent) = get_parent(&current) else {
+            return false;
+        };
         point += with_states(&current, |states| {
-            states.cached_state.get::<SubsurfaceCachedState>().current().location.to_f64()
+            states
+                .cached_state
+                .get::<SubsurfaceCachedState>()
+                .current()
+                .location
+                .to_f64()
         });
         current = parent;
     }

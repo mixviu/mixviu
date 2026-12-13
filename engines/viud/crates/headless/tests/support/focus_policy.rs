@@ -33,17 +33,30 @@ fn as_session_user(name: &str) -> bool {
     let groups = if groups.is_empty() {
         "--clear-groups".into()
     } else {
-        format!("--groups={}", groups.into_iter().collect::<Vec<_>>().join(","))
+        format!(
+            "--groups={}",
+            groups.into_iter().collect::<Vec<_>>().join(",")
+        )
     };
     let status = std::process::Command::new("setpriv")
         .args(["--reuid=65534", "--regid=65534", &groups])
         .arg(std::env::current_exe().unwrap())
-        .args([&format!("focus_policy::{name}"), "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+        .args([
+            &format!("focus_policy::{name}"),
+            "--ignored",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("TMPDIR", root.path())
         .env("HOME", root.path())
         .env("XDG_RUNTIME_DIR", root.path())
-        .status().unwrap();
-    assert!(status.success(), "session-user focus proof failed: {name}: {status}");
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "session-user focus proof failed: {name}: {status}"
+    );
     true
 }
 fn binding() -> Value {
@@ -71,11 +84,17 @@ impl Fixture {
         );
         let bus = Bus::start(label);
         let root = tempfile::tempdir().unwrap();
-        drop(settingsd::store::Store::create(
-            root.path(),
-            settings::Binding { instance: "headless-test".into(), profile: "default".into() },
-            std::collections::BTreeMap::from([("agent_seat.default".into(), json!(true))]),
-        ).unwrap());
+        drop(
+            settingsd::store::Store::create(
+                root.path(),
+                settings::Binding {
+                    instance: "headless-test".into(),
+                    profile: "default".into(),
+                },
+                std::collections::BTreeMap::from([("agent_seat.default".into(), json!(true))]),
+            )
+            .unwrap(),
+        );
         let url = bus.url.clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let settings = thread::spawn(move || {
@@ -111,6 +130,13 @@ impl Fixture {
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
         let process = process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap);
         bus.ready(COMP);
+        // The existing offscreen native-seat fixture supplies the Human devices.
+        // Ordinary --headless intentionally has no Human input sources.
+        let control = process.control.as_ref().unwrap();
+        control.send(b"A").unwrap();
+        let mut ack = [0];
+        control.recv(&mut ack).unwrap();
+        assert_eq!(ack, *b"A");
         let stream = || UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
         let a = Pattern::sized(stream(), "dev.mix.focus_a", (300, 220), false);
         let b = Pattern::sized(stream(), "dev.mix.focus_b", (300, 220), false);
@@ -131,28 +157,51 @@ impl Fixture {
         f
     }
     fn write(bus: &Bus, follows: bool, delay: u32, raise: &str) {
-        Self::set(bus, json!({"window.focus_follows_cursor":follows,"window.focus_delay_ms":delay,"window.raise_on_click":raise}));
+        Self::set(
+            bus,
+            json!({"window.focus_follows_cursor":follows,"window.focus_delay_ms":delay,"window.raise_on_click":raise}),
+        );
     }
     fn set(bus: &Bus, changes: Value) {
         let current = bus.call("settingsd", "settings.get", json!({"binding":binding()}));
-        bus.call("settingsd","settings.apply",json!({
-            "binding":binding(),"expected_incarnation":current["incarnation"],
-            "expected_revision":current["revision"],"operation_id":format!("focus-{}",uuid()),
-            "changes":changes
-        }));
+        bus.call(
+            "settingsd",
+            "settings.apply",
+            json!({
+                "binding":binding(),"expected_incarnation":current["incarnation"],
+                "expected_revision":current["revision"],"operation_id":format!("focus-{}",uuid()),
+                "changes":changes
+            }),
+        );
     }
     fn bind_key(&mut self, name: &str) {
-        let mut args = target(&self.row(name)); args["raise"] = json!(true);
+        let mut args = target(&self.row(name));
+        args["raise"] = json!(true);
         std::fs::write(self.bus.root().join("focus-keymap.v1"), json!({"version":1,"physical":[{"stroke":{"code":63},"action":"comp.window.focus","args":args}]}).to_string()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let bindings = self.bus.call(COMP,"comp.props.get",json!({"path":"bindings"}));
-            if bindings["user"].as_array().is_some_and(|rows| rows.iter().any(|r| r["args"]==args)) { break; }
-            assert!(Instant::now()<deadline,"key binding did not load: {bindings}"); self.pump_for(10);
+            let bindings = self
+                .bus
+                .call(COMP, "comp.props.get", json!({"path":"bindings"}));
+            if bindings["user"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|r| r["args"] == args))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "key binding did not load: {bindings}"
+            );
+            self.pump_for(10);
         }
     }
     fn keyboard_switch(&self) {
-        self.bus.call(COMP,"comp.input.key",json!({"seat":"human","key":"F5","action":"tap"}));
+        self.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":"F5","action":"tap"}),
+        );
     }
     fn wait_policy(&mut self, follows: bool, delay: u32, raise: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -277,7 +326,9 @@ impl Drop for Fixture {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_01_old_policy_is_explicitly_inert() {
-    if as_session_user("placement_focus_01_old_policy_is_explicitly_inert") { return; }
+    if as_session_user("placement_focus_01_old_policy_is_explicitly_inert") {
+        return;
+    }
     let mut f = Fixture::new("focus-inert", false, 30, "anywhere");
     f.motion("human", "b", 50, 80);
     f.pump_for(100);
@@ -291,7 +342,9 @@ fn placement_focus_01_old_policy_is_explicitly_inert() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_02_hover_activates_delivers_keys_and_never_raises() {
-    if as_session_user("placement_focus_02_hover_activates_delivers_keys_and_never_raises") { return; }
+    if as_session_user("placement_focus_02_hover_activates_delivers_keys_and_never_raises") {
+        return;
+    }
     let mut f = Fixture::new("focus-commit", true, 30, "titlebar");
     let order = f.order();
     f.motion("human", "b", 50, 80);
@@ -312,7 +365,9 @@ fn placement_focus_02_hover_activates_delivers_keys_and_never_raises() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_03_delay_crossing_and_zero_delay() {
-    if as_session_user("placement_focus_03_delay_crossing_and_zero_delay") { return; }
+    if as_session_user("placement_focus_03_delay_crossing_and_zero_delay") {
+        return;
+    }
     let mut f = Fixture::new("focus-delay", true, 250, "titlebar");
     f.motion("human", "a", 50, 80);
     f.pump_for(300);
@@ -334,7 +389,9 @@ fn placement_focus_03_delay_crossing_and_zero_delay() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
-    if as_session_user("placement_focus_04_stationary_pointer_cannot_steal_keyboard") { return; }
+    if as_session_user("placement_focus_04_stationary_pointer_cannot_steal_keyboard") {
+        return;
+    }
     let mut f = Fixture::new("focus-stationary", true, 30, "titlebar");
     f.motion("human", "b", 50, 80);
     f.pump_for(100);
@@ -389,7 +446,9 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_05_background_never_clears_keyboard() {
-    if as_session_user("placement_focus_05_background_never_clears_keyboard") { return; }
+    if as_session_user("placement_focus_05_background_never_clears_keyboard") {
+        return;
+    }
     let mut f = Fixture::new("focus_background", true, 30, "titlebar");
     f.bus.call(
         COMP,
@@ -400,13 +459,21 @@ fn placement_focus_05_background_never_clears_keyboard() {
     f.assert_focus("a");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if f.bus.request("osd","osd.list",json!({}))["rc"] == 0 { break; }
-        assert!(Instant::now()<deadline,"OSD did not register"); f.pump_for(20);
+        if f.bus.request("osd", "osd.list", json!({}))["rc"] == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "OSD did not register");
+        f.pump_for(20);
     }
     f.bus.call("osd","osd.show",json!({"id":"focus-proof","scene":{"kind":"caption","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}));
     f.pump_for(100);
-    f.bus.call(COMP,"comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":1100,"y":640}));
-    f.pump_for(100); f.assert_focus("a");
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":1100,"y":640}),
+    );
+    f.pump_for(100);
+    f.assert_focus("a");
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
     for namespace in ["viu-panel-bottom", "focus-topbar"] {
         let (surface, role) = f.a.layer(namespace, Layer::Top, 0xff222222);
@@ -427,7 +494,11 @@ fn placement_focus_05_background_never_clears_keyboard() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit() {
-    if as_session_user("placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit") { return; }
+    if as_session_user(
+        "placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit",
+    ) {
+        return;
+    }
     let mut f = Fixture::new("focus-grab", true, 30, "titlebar");
     f.motion("human", "a", 50, 80);
     f.button("human", "press");
@@ -544,7 +615,9 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
-    if as_session_user("placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it") { return; }
+    if as_session_user("placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it") {
+        return;
+    }
     let mut f = Fixture::new("focus-precedence", true, 150, "titlebar");
     f.focus("b", true);
     f.motion("human", "a", 50, 80);
@@ -559,7 +632,9 @@ fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_08_agent_motion_changes_neither_keyboard() {
-    if as_session_user("placement_focus_08_agent_motion_changes_neither_keyboard") { return; }
+    if as_session_user("placement_focus_08_agent_motion_changes_neither_keyboard") {
+        return;
+    }
     let mut f = Fixture::new("focus_agent", true, 30, "titlebar");
     f.pump_for(550); // Human delivery yield expires independently of hover policy.
     let before = f
@@ -571,13 +646,18 @@ fn placement_focus_08_agent_motion_changes_neither_keyboard() {
     let after = f
         .bus
         .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
-    assert_eq!(before["agent"]["keyboard_focus"], after["agent"]["keyboard_focus"]);
+    assert_eq!(
+        before["agent"]["keyboard_focus"],
+        after["agent"]["keyboard_focus"]
+    );
 }
 
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_09_content_press_and_typing_do_not_raise() {
-    if as_session_user("placement_focus_09_content_press_and_typing_do_not_raise") { return; }
+    if as_session_user("placement_focus_09_content_press_and_typing_do_not_raise") {
+        return;
+    }
     let mut f = Fixture::new("focus-titlebar", false, 30, "titlebar");
     let order = f.order();
     f.motion("human", "b", 50, 80);
@@ -602,8 +682,11 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     assert_eq!(f.order(), order);
     // Accepted move raises at grab start, not at the first motion. A stale serial cannot.
     f.motion("human", "a", 50, 80);
-    f.button("human", "press"); f.pump_for(20);
-    f.b.request_foreign_move(&f.a); f.pump_for(50); assert_eq!(f.order(), order);
+    f.button("human", "press");
+    f.pump_for(20);
+    f.b.request_foreign_move(&f.a);
+    f.pump_for(50);
+    assert_eq!(f.order(), order);
     f.button("human", "release");
     f.motion("human", "b", 50, 80);
     f.button("human", "press");
@@ -617,26 +700,35 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.button("human", "release");
     f.focus("a", true);
     let order = f.order();
-    f.motion("human", "b", 50, 80); f.button("human", "press"); f.pump_for(20);
+    f.motion("human", "b", 50, 80);
+    f.button("human", "press");
+    f.pump_for(20);
     f.b.allow_resize();
-    f.b.request_resize(1); f.pump_for(50); assert_eq!(f.order(), order);
-    f.b.request_resize(0); f.pump_for(50); assert_ne!(f.order(), order);
-    f.button("human", "release"); f.focus("a", true);
+    f.b.request_resize(1);
+    f.pump_for(50);
+    assert_eq!(f.order(), order);
+    f.b.request_resize(0);
+    f.pump_for(50);
+    assert_ne!(f.order(), order);
+    f.button("human", "release");
+    f.focus("a", true);
 
-    let _app = TitlebarApp(std::process::Command::new(bus::binary("mix"))
-        .arg("--serve")
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/support/focus_titlebar.mix"),
-        )
-        .args(["--name", "focus_a"])
-        .env("MIX_NODED_URL", &f.bus.url)
-        .env("MIX_RUN", f.bus.root().join("run"))
-        .env("MIX_ETC", f.bus.root().join("etc"))
-        .env("MIX_VAR", f.bus.root().join("var"))
-        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-        .spawn()
-        .unwrap());
+    let _app = TitlebarApp(
+        std::process::Command::new(bus::binary("mix"))
+            .arg("--serve")
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/support/focus_titlebar.mix"),
+            )
+            .args(["--name", "focus_a"])
+            .env("MIX_NODED_URL", &f.bus.url)
+            .env("MIX_RUN", f.bus.root().join("run"))
+            .env("MIX_ETC", f.bus.root().join("etc"))
+            .env("MIX_VAR", f.bus.root().join("var"))
+            .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
+            .spawn()
+            .unwrap(),
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let reply = f.bus.request("focus_a", "fixture.state", json!({}));
@@ -681,27 +773,57 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     assert_eq!(f.order(), order);
 
     // Keyboard-driven window choice raises through the same native user-key path.
-    f.bind_key("b"); f.focus("a", true); let order = f.order();
-    f.keyboard_switch(); f.assert_focus("b"); assert_ne!(f.order(), order);
+    f.bind_key("b");
+    f.focus("a", true);
+    let order = f.order();
+    f.keyboard_switch();
+    f.assert_focus("b");
+    assert_ne!(f.order(), order);
 
     Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
     f.pump_for(100);
-    let previous = [f.row("a")["sequence"].as_u64().unwrap(), f.row("b")["sequence"].as_u64().unwrap()];
-    let mut c = Pattern::sized(UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),"dev.mix.focus_c",(300,220),true);
-    c.pump(); f.pump_for(100);
-    assert!(f.row("c")["sequence"].as_u64().unwrap() > *previous.iter().max().unwrap(), "new window must map on top");
-    f.place("c", 850, 100); f.focus("b", true); let order = f.order();
-    f.motion("human", "c", 50, -10); f.click("human"); c.pump(); f.pump_for(50);
+    let previous = [
+        f.row("a")["sequence"].as_u64().unwrap(),
+        f.row("b")["sequence"].as_u64().unwrap(),
+    ];
+    let mut c = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focus_c",
+        (300, 220),
+        true,
+    );
+    c.pump();
+    f.pump_for(100);
+    assert!(
+        f.row("c")["sequence"].as_u64().unwrap() > *previous.iter().max().unwrap(),
+        "new window must map on top"
+    );
+    f.place("c", 850, 100);
+    f.focus("b", true);
+    let order = f.order();
+    f.motion("human", "c", 50, -10);
+    f.click("human");
+    c.pump();
+    f.pump_for(50);
     assert_ne!(f.order(), order, "SSD chrome press must raise");
-    c.fullscreen(true); c.pump(); f.pump_for(100);
-    f.motion("human", "a", 50, 80); f.click("human"); f.pump_for(50);
-    assert!(f.row("c")["sequence"].as_u64().unwrap() > f.row("a")["sequence"].as_u64().unwrap(), "fullscreen stays above its peers");
+    c.fullscreen(true);
+    c.pump();
+    f.pump_for(100);
+    f.motion("human", "a", 50, 80);
+    f.click("human");
+    f.pump_for(50);
+    assert!(
+        f.row("c")["sequence"].as_u64().unwrap() > f.row("a")["sequence"].as_u64().unwrap(),
+        "fullscreen stays above its peers"
+    );
 }
 
 #[test]
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_10_anywhere_content_click_raises() {
-    if as_session_user("placement_focus_10_anywhere_content_click_raises") { return; }
+    if as_session_user("placement_focus_10_anywhere_content_click_raises") {
+        return;
+    }
     let mut f = Fixture::new("focus_anywhere", false, 30, "anywhere");
     let order = f.order();
     f.motion("human", "b", 50, 80);

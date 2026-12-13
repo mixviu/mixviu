@@ -881,7 +881,11 @@ impl Pattern {
     }
     pub fn request_resize(&mut self, offset: u32) {
         let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
-        self._top.resize(&seat, serial.wrapping_add(offset), wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight);
+        self._top.resize(
+            &seat,
+            serial.wrapping_add(offset),
+            wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight,
+        );
         self.conn.flush().unwrap();
     }
 

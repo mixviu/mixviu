@@ -35,9 +35,12 @@ impl Default for Published {
 pub fn band(ctx: &Context, height: f32) {
     let height = height * ctx.zoom_factor();
     let viewport = ctx.viewport_id();
-    let name = ctx.data(|d| d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name")))
+    let name = ctx
+        .data(|d| d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name")))
         .or_else(|| (viewport == egui::ViewportId::ROOT).then(String::new));
-    let Some(name) = name else { return; };
+    let Some(name) = name else {
+        return;
+    };
     if !height.is_finite() || height < 0.0 {
         return;
     }
@@ -192,7 +195,12 @@ mod tests {
         crate::install(&ctx, &crate::Theme::embedded());
         crate::drive::install(&ctx, "email");
         crate::drive::set_service(&ctx, Some("email"));
-        crate::drive::register_viewport(&ctx, egui::ViewportId::ROOT, "compose-2", egui::ViewportId::ROOT);
+        crate::drive::register_viewport(
+            &ctx,
+            egui::ViewportId::ROOT,
+            "compose-2",
+            egui::ViewportId::ROOT,
+        );
         band(&ctx, 38.0);
         assert_eq!(form(&ctx)["bands"]["compose-2"], 38.0);
         assert!(form(&ctx)["bands"].get("").is_none());

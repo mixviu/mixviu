@@ -661,12 +661,18 @@ pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &
     })
 }
 
-pub fn spawn_focus_policy(label: &str, bus: &str, root: &std::path::Path, keymap: &std::path::Path) -> Process {
+pub fn spawn_focus_policy(
+    label: &str,
+    bus: &str,
+    root: &std::path::Path,
+    keymap: &std::path::Path,
+) -> Process {
     spawn_options(Options {
         label,
         bus: Some(bus),
         native_root: Some(root),
         keymap: Some(keymap),
+        seat: Some("transitions"),
         osd: label == "focus_background",
         ..Options::default()
     })

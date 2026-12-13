@@ -106,7 +106,10 @@ mod focus_tests {
         for follows in [false, true] {
             for raise in ["anywhere", "titlebar"] {
                 let values = std::collections::BTreeMap::from([
-                    ("window.focus_follows_cursor".into(), serde_json::json!(follows)),
+                    (
+                        "window.focus_follows_cursor".into(),
+                        serde_json::json!(follows),
+                    ),
                     ("window.raise_on_click".into(), serde_json::json!(raise)),
                 ]);
                 let view = Window::of(&values);

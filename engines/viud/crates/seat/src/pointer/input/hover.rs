@@ -44,12 +44,24 @@ mod tests {
 }
 
 fn pointer_grabbed(lp: &Loop) -> bool {
-    lp.state.seat.seat.get_pointer().is_none_or(|p| p.is_grabbed())
+    lp.state
+        .seat
+        .seat
+        .get_pointer()
+        .is_none_or(|p| p.is_grabbed())
         || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
-        || matches!(lp.inner.canvas().grab, world::canvas::input::state::CanvasGrab::Active(_))
+        || matches!(
+            lp.inner.canvas().grab,
+            world::canvas::input::state::CanvasGrab::Active(_)
+        )
         || lp.inner.output_views().separator_drag.is_some()
         || lp.inner.output_views().floating_drag.is_some()
-        || lp.inner.surface().registry.as_ref().is_some_and(|r| r.pointer_grab().is_some())
+        || lp
+            .inner
+            .surface()
+            .registry
+            .as_ref()
+            .is_some_and(|r| r.pointer_grab().is_some())
 }
 
 fn guarded(lp: &Loop) -> bool {
