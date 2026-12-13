@@ -68,11 +68,10 @@ impl Theme {
 }
 impl editor::palette::Theme for Theme {
     fn surface_pair(&self) -> (egui::Color32, egui::Color32) {
-        let (_, background, foreground) =
-            design::surface::shared(&self.dictionary().colours, self.mode());
+        let roles = crate::style::roles(self);
         (
-            crate::style::colour(background),
-            crate::style::colour(foreground),
+            crate::style::colour(roles.colour("surface").unwrap()),
+            crate::style::colour(roles.colour("ink").unwrap()),
         )
     }
     fn editor_colour(&self, role: &str) -> egui::Color32 {

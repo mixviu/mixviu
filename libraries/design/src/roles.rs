@@ -452,12 +452,69 @@ impl Roles {
         } else {
             selected.fill
         };
+        // The house selection keeps today's accent-tinted ink wherever it
+        // clears the drawn fill. Repair towards the existing solved accent
+        // ink, taking the first quantised 1/100 gamma step that passes.
+        let selected_ink = if projected {
+            let today = chrome_colour("accent_text")?;
+            let anchor = selected.ink.colour;
+            let floor = if high { 7.0 } else { 4.5 };
+            fixed(
+                (0..=100)
+                    .map(|step| gamma(today, anchor, step as f32 / 100.0))
+                    .find(|colour| ratio(*colour, selected_fill.colour) >= floor)
+                    .unwrap_or(anchor),
+            )
+        } else {
+            selected.ink
+        };
+        // Consumer roles retain the house look. Repair icon ink here, once,
+        // using the same ten gamma steps the old paint adapters used.
+        let icon = if projected {
+            let today = chrome_colour("icon")?;
+            fixed(
+                (0..=10)
+                    .map(|step| gamma(today, original_ink, step as f32 / 10.0))
+                    .find(|c| ratio(*c, surface) >= if high { 7.0 } else { 4.5 })
+                    .unwrap_or(original_ink),
+            )
+        } else {
+            ink
+        };
+        let highlight = if projected {
+            fixed(chrome_colour("menu_highlight")?)
+        } else {
+            fixed(over)
+        };
+        let highlight_ink = if projected {
+            fixed(chrome_colour("menu_highlight_text")?)
+        } else {
+            ink
+        };
+        let highlight_ink =
+            if ratio(highlight_ink.colour, highlight.colour) >= if high { 7.0 } else { 4.5 } {
+                highlight_ink
+            } else {
+                terminal(mode)
+            };
+        let control = fixed(if projected {
+            chrome_colour("field")?
+        } else {
+            d.colours
+                .pairs
+                .get("secondary")
+                .map_or(surface, |p| p.rendered_surface)
+        });
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
             ("ink.muted", muted),
             ("hover.ink.muted", hover_muted),
             ("ink.faint", faint),
+            ("icon", icon),
+            ("highlight", highlight),
+            ("highlight.ink", highlight_ink),
+            ("control", control),
             ("hover", fixed(over)),
             ("pressed", fixed(pressed)),
             ("raised", fixed(raised)),
@@ -478,7 +535,7 @@ impl Roles {
             ("focus", primary),
             ("selected", selected_fill),
             ("selected.hover", selected.hover),
-            ("selected.ink", selected.ink),
+            ("selected.ink", selected_ink),
             ("selected.border", selected.border),
             ("selected.hover.border", selected.hover_border),
             (
@@ -499,6 +556,17 @@ impl Roles {
         ];
         let mut status_fallbacks = Vec::new();
         for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
+            // The projected desktop keeps the toolkit's shipped status ink.
+            // Its contract is text on the shared surface, not the panel's
+            // independent multi-surface hue walk.
+            if projected && name != "success" {
+                let colour = chrome_colour(name)?;
+                if ratio(colour, surface) < 4.5 {
+                    return Err("retained desktop status ink fails its surface floor");
+                }
+                values.insert(name, fixed(colour));
+                continue;
+            }
             let floor = if high { 7.0 } else { 4.5 };
             let solved = (0..=1000)
                 .map(|step| fixed(text_hue_at(hue, mode == Mode::Dark, step).to_linear()))
@@ -523,7 +591,14 @@ impl Roles {
             ("shadow", "chrome.shade.shadow"),
             ("scrim", "chrome.shade.scrim"),
         ] {
-            values.insert(name, fixed(d.colours.primitives[key]));
+            values.insert(
+                name,
+                fixed(if projected {
+                    chrome_colour(name)?
+                } else {
+                    d.colours.primitives[key]
+                }),
+            );
         }
         Ok(Self {
             scale,
@@ -550,6 +625,7 @@ impl Roles {
             "accent-soft" => "accent.soft",
             "selected-hover" => "selected.hover",
             "selected-foreground" => "selected.ink",
+            "highlight-foreground" => "highlight.ink",
             "selected-border" => "selected.border",
             "selected-hover-border" => "selected.hover.border",
             "hover-border" => "hover.border",

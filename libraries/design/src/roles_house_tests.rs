@@ -137,6 +137,80 @@ const MUTED_CLAMPS: &[(Scheme, Mode, &str, &str)] = &[
 ];
 
 #[test]
+fn s7_selected_ink_recalibration_preserves_drawn_floor() {
+    let doc = crate::parse_design_source(
+        SourceIdentity::new("s7-selected-floor"),
+        crate::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    let mut failures = Vec::new();
+    for scheme in Scheme::REVISION_ONE {
+        for mode in Mode::ALL {
+            for contrast in [Contrast::Normal, Contrast::High] {
+                let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(
+                    &doc,
+                    DesignContext {
+                        scheme,
+                        mode,
+                        contrast,
+                        style: Some(Style::Adwaita),
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("compile {scheme:?}/{mode:?}/{contrast:?}")
+                };
+                let d = compiled.candidate.dictionary();
+                let accent = crate::resolved_accent_of(d).unwrap().to_linear();
+                let roles = Roles::resolve_with_override(
+                    d,
+                    mode,
+                    contrast,
+                    crate::scale::DEFAULT_STRENGTH,
+                    accent,
+                    Some(accent),
+                )
+                .unwrap();
+                // Compile the retained derivation separately for each contrast;
+                // normal-mode snapshots are not high-contrast before oracles.
+                let today = d.chrome.as_ref().unwrap().get("accent_text").unwrap();
+                let anchor = roles.selection.ink.colour;
+                let fill = roles.colour("selected").unwrap();
+                let ink = roles.colour("selected.ink").unwrap();
+                let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                let actual = ratio(ink, fill);
+                let first = (0..=100)
+                    .map(|step| gamma(today, anchor, step as f32 / 100.0))
+                    .find(|c| ratio(*c, fill) >= floor)
+                    .unwrap_or(anchor);
+                assert_eq!(ink.to_srgba8(), first.to_srgba8());
+                if ratio(today, fill) >= floor {
+                    assert_eq!(ink.to_srgba8(), today.to_srgba8());
+                } else {
+                    assert!(actual <= ratio(anchor, fill) + 0.005);
+                }
+                println!(
+                    "S7_SELECTED_INK_FLOOR {scheme:?}/{mode:?}/{contrast:?} today={:?} ink={:?} anchor={:?} drawn_selected={:?} ratio={actual:.9}",
+                    today.to_srgba8(),
+                    ink.to_srgba8(),
+                    anchor.to_srgba8(),
+                    fill.to_srgba8()
+                );
+                let anchor_exception = contrast == Contrast::High
+                    && mode == Mode::Dark
+                    && matches!(scheme, Scheme::Stone | Scheme::Mono);
+                if anchor_exception {
+                    assert_eq!(ink.to_srgba8(), anchor.to_srgba8());
+                    assert!(ratio(anchor, fill) < floor);
+                } else if actual < floor {
+                    failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} selected.ink={:?} drawn_selected={:?}: {actual:.9} < {floor}", ink.to_srgba8(), fill.to_srgba8()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
     let doc = crate::parse_design_source(
         SourceIdentity::new("s7-house-equality"),
@@ -182,6 +256,32 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                 ),
                 ("text; surface.foreground", "ink", ink),
             ];
+            for (name, light, dark) in [
+                ("danger", "#890418ff", "#ffa09aff"),
+                ("warning", "#792c00ff", "#ffa37dff"),
+                ("shadow", "#00000014", "#00000052"),
+                ("scrim", "#0000006e", "#0000006e"),
+            ] {
+                let expected = if mode == Mode::Light { light } else { dark };
+                samples.push((
+                    name,
+                    name,
+                    crate::SrgbColour::from_hex(expected).unwrap().to_linear(),
+                ));
+            }
+            // Fourth ruling: preserve the six passing contexts and pin the
+            // first passing gamma step in the six repaired contexts.
+            let selected_ink = [
+                "#00657b", "#4ec4e4", "#960c62", "#ffb8d9", "#6a4f39", "#cdbaab", "#1a6a34",
+                "#81c290", "#000000", "#f29982", "#222222", "#cecece",
+            ][scheme_index * 2 + mode_index];
+            samples.push((
+                "selection text (fourth ruling)",
+                "selected.ink",
+                crate::SrgbColour::from_hex(selected_ink)
+                    .unwrap()
+                    .to_linear(),
+            ));
             for (index, (legacy, role)) in [
                 ("text_dim", "ink.muted"),
                 ("text_faint", "ink.faint"),
@@ -300,6 +400,8 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                             if contrast == Contrast::High { 7.0 } else { 4.5 },
                         ),
                         ("ink.faint", ratios[2], 4.5),
+                        ("danger", ratio(c("danger"), c("surface")), 4.5),
+                        ("warning", ratio(c("warning"), c("surface")), 4.5),
                         (
                             "border.strong",
                             ratio(c("border.strong"), c("surface")),
