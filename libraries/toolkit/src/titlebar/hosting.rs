@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Published {
+    bands: std::collections::BTreeMap<String, f32>,
     bar: icons::Bar,
     fingerprint: Option<u64>,
     at: Option<Instant>,
@@ -18,6 +19,7 @@ impl Default for Published {
             .unwrap_or_default()
             .as_micros() as u64;
         Self {
+            bands: Default::default(),
             bar: icons::Bar {
                 revision,
                 items: Vec::new(),
@@ -26,6 +28,23 @@ impl Default for Published {
             at: None,
             dirty: false,
         }
+    }
+}
+
+/// The complete title band measured by its owning renderer, in logical pixels.
+pub fn band(ctx: &Context, height: f32) {
+    let viewport = ctx.viewport_id();
+    let name = if viewport == egui::ViewportId::ROOT { String::new() } else {
+        let Some(name) = ctx.data(|d| d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name"))) else { return };
+        name
+    };
+    if !height.is_finite() || height < 0.0 { return; }
+    let shared = published(ctx);
+    let mut published = shared.lock().unwrap();
+    if published.bands.get(&name) != Some(&height) {
+        published.bands.insert(name, height);
+        published.dirty = true;
+        ctx.request_repaint();
     }
 }
 
@@ -101,10 +120,7 @@ pub(crate) fn registered(ctx: &Context) {
 }
 
 pub(crate) fn take_changed(ctx: &Context) -> Option<(String, serde_json::Value)> {
-    if !hosted(ctx) {
-        return None;
-    }
-    let service = crate::drive::menu_service(ctx)?;
+    let service = crate::drive::titlebar_service(ctx)?;
     let shared = published(ctx);
     let mut published = shared.lock().unwrap();
     if !std::mem::take(&mut published.dirty) {
@@ -137,7 +153,8 @@ pub fn form(ctx: &Context) -> serde_json::Value {
         "caption_side": chrome.captions.alignment(own).name(),
         "requested": {"title_align": chrome.band.title.name(), "caption_side": chrome.captions.name()},
         "hosted": hosted,
-        "service": crate::drive::menu_service(ctx),
+        "service": crate::drive::titlebar_service(ctx),
+        "bands": published.bands,
         "bar": if hosted { published.bar.clone() } else { icons::Bar::default() },
     })
 }

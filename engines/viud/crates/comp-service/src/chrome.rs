@@ -80,6 +80,7 @@ pub struct Update {
     theme: Option<decor::appearance::Look>,
     agent_seat: Option<comp_model::agent_seat::Policy>,
     screen_off: Option<Option<u64>>,
+    focus_policy: Option<decor::window::FocusPolicy>,
     services: BTreeSet<String>,
     bars: BTreeMap<String, Value>,
 }
@@ -99,6 +100,9 @@ impl Update {
             return false;
         }
         let mut changed = self.theme.is_some();
+        if let Some(policy) = self.focus_policy {
+            decor::window::install_focus_policy(policy);
+        }
         if let Some(policy) = self.agent_seat {
             changed |= comp_model::agent_seat::install(policy);
         }
@@ -107,6 +111,12 @@ impl Update {
         }
         changed |= decor::window::menu_services(self.services);
         for (service, form) in self.bars {
+            let bands = if form["service"].as_str() == Some(&service) {
+                serde_json::from_value(form["bands"].clone()).unwrap_or_default()
+            } else {
+                Default::default()
+            };
+            decor::window::update_title_bands(&service, bands);
             let bar = if form["hosted"] == true && form["service"].as_str() == Some(&service) {
                 serde_json::from_value(form["bar"].clone()).unwrap_or_default()
             } else {
@@ -170,6 +180,7 @@ pub(crate) async fn run(
         let mut theme = None;
         let mut agent_seat = None;
         let mut screen_off = None;
+        let mut focus_policy = None;
         let pending = consumer.pending().cloned();
         if let Some(update) = &pending {
             screen_off = Some(
@@ -180,6 +191,12 @@ pub(crate) async fn run(
                     .and_then(Value::as_u64),
             );
             use settings::view::View;
+            let window = settings::view::Window::of(&update.snapshot().values);
+            focus_policy = Some(decor::window::FocusPolicy {
+                follows: window.focus_follows_cursor,
+                delay_ms: window.focus_delay_ms,
+                titlebar: window.raise_on_click == "titlebar",
+            });
             let policy = settings::view::AgentSeat::of(&update.snapshot().values);
             agent_seat = Some(comp_model::agent_seat::Policy {
                 default: policy.default,
@@ -301,6 +318,7 @@ pub(crate) async fn run(
                     theme,
                     agent_seat,
                     screen_off,
+                    focus_policy,
                     services: services.clone(),
                     bars,
                 })
@@ -784,6 +802,7 @@ mod tests {
                 theme: None,
                 agent_seat: None,
                 screen_off: None,
+                focus_policy: None,
                 services: BTreeSet::from(["unexpected".into()]),
                 bars: BTreeMap::new()
             }
