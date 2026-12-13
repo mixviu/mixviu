@@ -243,6 +243,7 @@ impl VerifiedConnection {
                 commands,
                 refusals,
                 gap,
+                ..
             } => {
                 if gap.swap(false, std::sync::atomic::Ordering::AcqRel) {
                     return Some(VerifiedCommand::gap());
@@ -268,6 +269,7 @@ pub(crate) enum VerifiedIncoming {
         commands: mpsc::Receiver<VerifiedCommand>,
         refusals: mpsc::Receiver<VerifiedCommand>,
         gap: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        lost: std::sync::Arc<std::sync::atomic::AtomicU64>,
     },
 }
 

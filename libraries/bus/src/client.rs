@@ -19,12 +19,14 @@
 //! the node configuration's Unix socket, then the local runtime Unix socket.
 
 mod connection;
+mod contextual;
 mod error;
 mod locate;
 mod supervised;
 
 pub use crate::native_client::IncomingCommand;
 pub use connection::Connection;
+pub use contextual::{BoundedDeliveryEvent, BoundedDeliveryReceiver};
 pub use error::{ClientError, RegistrationRejected, RegistrationRejectionKind, SupervisedError};
 pub use locate::{
     DEFAULT_NODED_URL, node_config_path, noded_url, noded_url_with_config, url_from_node_config,

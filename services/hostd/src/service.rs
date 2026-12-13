@@ -57,7 +57,7 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "hostd.freeze",
-        summary: "Refuse every write until a granted socket caller thaws hostd",
+        summary: "Refuse every write until a granted caller thaws hostd",
         tier: Tier::Control,
     },
     Command {
@@ -606,6 +606,8 @@ mod tests {
     fn local_bus() -> Origin {
         Origin::LocalBus {
             from: "arbitrary-agent".into(),
+            uid: None,
+            gid: None,
         }
     }
 
@@ -667,8 +669,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn granted_socket_writes_without_verified_process() {
-        for origin in [socket_caller()] {
+    async fn granted_socket_and_verified_bus_write() {
+        for origin in [
+            socket_caller(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1000),
+                gid: Some(1000),
+            },
+        ] {
             let (_dir, host) = fixture();
             let result = write(
                 &host,
@@ -691,19 +700,95 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ungranted_socket_and_all_bus_writes_are_refused() {
+    async fn ungranted_socket_and_bus_writes_are_refused() {
         let (_dir, host) = fixture();
         let mut ungranted = socket_caller();
         if let Origin::Local(caller) = &mut ungranted {
             caller.uid = 1001;
         }
-        for origin in [ungranted, local_bus()] {
+        for origin in [
+            ungranted,
+            local_bus(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1001),
+                gid: Some(1001),
+            },
+        ] {
             for command in COMMANDS.iter().filter(|c| c.tier == Tier::Write) {
                 let error = dispatch(&host, command.name, &json!({}), &origin)
                     .await
                     .unwrap_err();
                 assert_eq!(error["status"], "not_authorised", "{}", command.name);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn bus_thaw_uses_fresh_grant_and_verified_uid_rate() {
+        let (dir, host) = fixture();
+        let granted = Origin::LocalBus {
+            from: "one".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
+        let same_uid = Origin::LocalBus {
+            from: "two".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
+        assert_eq!(granted.rate_key(), same_uid.rate_key());
+        dispatch(&host, "hostd.freeze", &json!({}), &local_bus())
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap()["thawed"],
+            true
+        );
+        std::fs::write(dir.path().join("etc/group"), "hostd:x:123:\n").unwrap();
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &local_bus())
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
+    }
+
+    #[tokio::test]
+    async fn forged_principal_in_unverified_local_delivery_never_grants() {
+        let (_dir, host) = fixture();
+        let delivery = bus::SupervisedDelivery::legacy(bus::IncomingCommand {
+            generation: 0,
+            from: "forged".into(),
+            command: "net.link.apply".into(),
+            id: Some("forged".into()),
+            args: json!({"unix_uid":0,"unix_gid":123}),
+            body: r#"{"unix_uid":0,"unix_gid":123}"#.into(),
+            headers: [
+                ("broker_origin".into(), "local".into()),
+                (
+                    "broker_principal".into(),
+                    r#"{"unix_uid":0,"unix_gid":123}"#.into(),
+                ),
+            ]
+            .into(),
+        });
+        let origin = Origin::from_delivery(&delivery);
+        for name in ["net.link.apply", "hostd.thaw"] {
+            assert_eq!(
+                dispatch(&host, name, &json!({}), &origin)
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
         }
     }
 
