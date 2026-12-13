@@ -1637,6 +1637,26 @@ fn crowded_horizontal_cells_keep_their_floors_and_never_overlap() {
     }
 }
 
+#[test]
+fn wrapping_list_keeps_tile_floors_and_gaps_on_both_axes() {
+    let source = "---\nscene: 1\nname: wrap\ncitizen: c\n---\n```mix\nroot: {widget: \"column\", children: [\"tiles\"]}\ntiles: {widget: \"list\", flow: \"wrap\", scroll: false, fill: true, gap: 8, row: \"tile\", row_height: 30, rows: [{id: \"a\", cells: []}, {id: \"b\", cells: []}, {id: \"c\", cells: []}, {id: \"d\", cells: []}]}\ntile: {widget: \"image\", src: \"icon:copy\", w: 30, h: 30}\n```\n";
+    let narrow = runtime(source, (80, 200));
+    let wide = runtime(source, (200, 200));
+    let a = row_of(&narrow, "tiles", "a");
+    let b = row_of(&narrow, "tiles", "b");
+    let c = row_of(&narrow, "tiles", "c");
+    assert_eq!(a.size(), egui::vec2(30., 30.));
+    assert_eq!(b.left() - a.right(), 8.);
+    assert_eq!(c.top() - a.bottom(), 8.);
+    for id in ["a", "b", "c", "d"] {
+        assert!(row_of(&narrow, "tiles", id).right() <= 80.);
+        assert_eq!(
+            row_of(&wide, "tiles", id).top(),
+            row_of(&wide, "tiles", "a").top()
+        );
+    }
+}
+
 /// `shrink`, `basis` and `align_self` act as their flexbox names say.
 #[test]
 fn shrink_basis_and_align_self_follow_flexbox() {

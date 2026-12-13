@@ -374,7 +374,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .iter_mut()
             .find(|p| p.name == "flow")
             .unwrap()
-            .enum_values = &["vertical", "horizontal"];
+            .enum_values = &["vertical", "horizontal", "wrap"];
         ports
             .iter_mut()
             .find(|p| p.name == "align")
