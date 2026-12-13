@@ -74,15 +74,24 @@ impl Citizen {
                 return Ok(json!({"user_id":user,"device_id":device}));
             }
         }
-        if self.account.as_deref().is_some_and(|a| a != user.as_str()) { return Err("RESET_REQUIRED"); }
+        if self.account.as_deref().is_some_and(|a| a != user.as_str()) {
+            return Err("RESET_REQUIRED");
+        }
         store::private_directory(&self.root, self.uid)?;
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
-        if self.lease.is_none() { self.lease = Some(store::lease(&self.root,user.as_str(),self.uid)?); self.account = Some(user.to_string()); }
+        if self.lease.is_none() {
+            self.lease = Some(store::lease(&self.root, user.as_str(), self.uid)?);
+            self.account = Some(user.to_string());
+        }
         let directory = store::account_dir(&self.root, user.as_str());
         let marker = directory.join("device.json");
         if reset && self.machine.is_none() {
-            let previous: Value = serde_json::from_slice(&std::fs::read(&marker).map_err(|_| "RESET_REQUIRED")?).map_err(|_| "STORE")?;
-            if previous["device_id"].as_str() == Some(device.as_str()) { return Err("NEW_DEVICE_REQUIRED"); }
+            let previous: Value =
+                serde_json::from_slice(&std::fs::read(&marker).map_err(|_| "RESET_REQUIRED")?)
+                    .map_err(|_| "STORE")?;
+            if previous["device_id"].as_str() == Some(device.as_str()) {
+                return Err("NEW_DEVICE_REQUIRED");
+            }
         }
         if reset {
             self.machine = None;
@@ -109,8 +118,17 @@ impl Citizen {
         self.machine = Some(machine);
         {
             use std::{io::Write, os::unix::fs::OpenOptionsExt};
-            let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&marker).map_err(|_| "STORE")?;
-            file.write_all(json!({"device_id":device}).to_string().as_bytes()).and_then(|_|file.sync_all()).map_err(|_|"STORE")?;
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(&marker)
+                .map_err(|_| "STORE")?;
+            file.write_all(json!({"device_id":device}).to_string().as_bytes())
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "STORE")?;
         }
         self.boundary.record(
             if reset {
@@ -126,7 +144,11 @@ impl Citizen {
         // SDK upload requests can receive a fresh ID on each drain. Retain one
         // outstanding batch until acknowledged, including after HTTP errors.
         if !self.pending.is_empty() {
-            return Ok(self.pending.values().map(|(_, value)| value.clone()).collect());
+            return Ok(self
+                .pending
+                .values()
+                .map(|(_, value)| value.clone())
+                .collect());
         }
         for request in self
             .machine()?
@@ -328,7 +350,11 @@ impl Citizen {
                 self.boundary.claim(principal.ok_or("FORBIDDEN")?);
                 Ok(result)
             }
-            "olm.reset" => { let result=self.open(&value,true).await?; self.boundary.claim(principal.ok_or("FORBIDDEN")?); Ok(result) },
+            "olm.reset" => {
+                let result = self.open(&value, true).await?;
+                self.boundary.claim(principal.ok_or("FORBIDDEN")?);
+                Ok(result)
+            }
             "olm.sync" => self.sync(&value).await,
             "olm.decrypt" => Ok(
                 json!({"events":self.decrypt(value["events"].as_array().ok_or("ARGUMENT")?).await?}),

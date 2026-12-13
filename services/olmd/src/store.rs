@@ -86,11 +86,23 @@ pub fn secret(config: &Config, store: &Path, uid: u32) -> Result<Zeroizing<Strin
 }
 
 pub fn lease(root: &Path, user: &str, uid: u32) -> Result<File, &'static str> {
-    let path = account_dir(root,user).with_extension("lock");
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path).map_err(|_|"STORE")?;
-    let meta = file.metadata().map_err(|_|"STORE")?;
-    if meta.uid() != uid || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 { return Err("STORE"); }
+    let path = account_dir(root, user).with_extension("lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| "STORE")?;
+    let meta = file.metadata().map_err(|_| "STORE")?;
+    if meta.uid() != uid || meta.mode() & 0o777 != 0o600 || meta.nlink() != 1 {
+        return Err("STORE");
+    }
     use std::os::fd::AsRawFd;
-    if unsafe { libc::flock(file.as_raw_fd(),libc::LOCK_EX | libc::LOCK_NB) } != 0 { return Err("STORE_BUSY"); }
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("STORE_BUSY");
+    }
     Ok(file)
 }

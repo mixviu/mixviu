@@ -16,7 +16,14 @@ pub fn main() -> anyhow::Result<()> {
     )?;
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 4 && args[1] == "--provision" {
-        return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(crate::provision::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]))).map_err(anyhow::Error::msg);
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(crate::provision::run(
+                std::path::Path::new(&args[2]),
+                std::path::Path::new(&args[3]),
+            ))
+            .map_err(anyhow::Error::msg);
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -59,7 +66,7 @@ async fn serve() -> anyhow::Result<()> {
     loop {
         let delivery = tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
-            delivery = connection.recv_shared() => match delivery { Some(d) => d, None => break },
+                delivery = connection.recv_shared() => match delivery { Some(d) => d, None => anyhow::bail!("BROKER_DISCONNECTED") },
         };
         if delivery.delivery() == Delivery::Gap {
             anyhow::bail!("BROKER_GAP");
