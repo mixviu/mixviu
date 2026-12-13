@@ -134,7 +134,7 @@ pub fn schema() -> PropertySchema {
             ty: FieldType::String,
             default: Some(PropValue::String("config".into())),
             secret: false,
-            help: "Provenance hint: \"config\" for TOML-supplied paths; \"mixos-ca\" reserved for Phase 3"
+            help: "Provenance hint: \"config\" for TOML-supplied paths; \"mix-ca\" reserved for Phase 3"
                 .into(),
             since: None,
             until: None,

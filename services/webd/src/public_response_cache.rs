@@ -12,7 +12,7 @@
 //!
 //! An anonymous Mix-rendered page is NOT automatically safe to cache. The
 //! render pipeline injects a per-visitor `$CSRF` token and, on first contact,
-//! sets a `mixos_csrf` cookie; a route that embeds either is personalised and
+//! sets a `mix_csrf` cookie; a route that embeds either is personalised and
 //! must never be shared. Caching is therefore gated on an explicit
 //! `public_cache` capability that declares a route's anonymous SSR is a pure
 //! function of `(host, path, query)` — no cookie, `$CSRF`, `Authorization`,

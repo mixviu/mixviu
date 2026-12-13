@@ -23,7 +23,7 @@
 -- label/title/subtitle through esc() once); author literals (size, button/icon variant)
 -- run through an ALLOWLIST; the modal id is VALIDATED (md_id_ok, die on bad) because it
 -- flows into a DOM id + data-modal-open + getElementById and MUST match on both sides.
--- NO mix-0.20 syntax (?? / ?:) — webd embeds its own mixos-lib-mix.
+-- NO mix-0.20 syntax (?? / ?:) — webd embeds its own mix-lib-mix.
 
 -- ───────────────────────────── helpers ─────────────────────────────
 

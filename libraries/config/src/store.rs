@@ -13,7 +13,7 @@
 //! (`_doc/planned/2026-05-31-c11-toml-fallback-removal.md`); the
 //! conf.mix migration (C1–C11) is complete.
 //!
-//! Convention documented in `_plan/mixos-config-rebuild.md` §12 Step 2
+//! Convention documented in `_plan/mix-config-rebuild.md` §12 Step 2
 //! and `_doc/planned/2026-05-29-conf-mix-config-migration.md`.
 
 use std::path::{Path, PathBuf};

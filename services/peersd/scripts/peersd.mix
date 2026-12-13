@@ -10,14 +10,14 @@
 --   mix --serve <prefix>/lib/peersd/peersd.mix --name peers
 --
 -- Today one peersd serves a group of nodes: the others name it as their hub
--- in ~/.config/mixos/peers.conf.mix and reach it as peers.<hub>.bus (see
+-- in ~/.config/mix/peers.conf.mix and reach it as peers.<hub>.bus (see
 -- peers_cli.mix). Sessions are claimed and kept by the agent's hooks
--- (claude_code_hook.mix: session start, prompts, stop, end); mixos-mcp is a
+-- (claude_code_hook.mix: session start, prompts, stop, end); mix-mcp is a
 -- Bus client only and never registers, so it cannot carry liveness. A
 -- session that ended without saying so shows its age instead (no polling,
 -- no timer).
 --
--- State: $PEERS_STATE, else $XDG_STATE_HOME/mixos/peers/<host>/peers.db,
+-- State: $PEERS_STATE, else $XDG_STATE_HOME/mix/peers/<host>/peers.db,
 -- per host because desks may share a home with their host.
 --
 -- Commands (bodies are JSON):
@@ -40,7 +40,7 @@
 -- (`from` locally, broker_service@broker_peer over the mesh) is recorded
 -- beside it.
 
-$STATE = env("PEERS_STATE", env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mixos/peers/" .. hostname())
+$STATE = env("PEERS_STATE", env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/peers/" .. hostname())
 mkdir($STATE, {parents: true})
 chmod($STATE, 0o700)
 $DB = sqlopen($STATE .. "/peers.db", "rwc")

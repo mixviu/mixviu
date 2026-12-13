@@ -647,12 +647,12 @@ mod tests {
     #[test]
     fn the_derived_scheme_is_not_writable_in_format_4() {
         let mut profile = Desktop::default();
-        profile.appearance.scheme = "mixos".into();
+        profile.appearance.scheme = "mix".into();
         let mut app = Desktop::default();
         app.apps.insert(
             "term".into(),
             crate::AppOverride {
-                scheme: Some("mixos".into()),
+                scheme: Some("mix".into()),
                 ..Default::default()
             },
         );

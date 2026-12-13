@@ -400,7 +400,7 @@ fn scroll_610_changes_only_the_house_adwaita_scroll_tokens() {
                 let tokens = dictionary.style.as_mut().unwrap();
                 if style == Some(design::Style::Adwaita)
                     || (style.is_none()
-                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mixos))
+                        && matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mix))
                 {
                     use design::family::style::ScrollBars;
                     assert_eq!(tokens.scroll_bars, ScrollBars::Solid);
@@ -456,7 +456,10 @@ fn shipped_default_bytes_match_the_quiet_scroll_pins() {
 
 #[test]
 fn s8a_changes_only_the_shipped_source_identity() {
-    let mut snapshot = snapshot_with_source(EMBEDDED_DEFAULT_SOURCE);
+    // Canonical selector names leave this historical source identity pinned.
+    let mut snapshot = snapshot_with_source(include_str!(
+        "fixtures/2026-12-13-before-s8-deletion.theme.conf.mix"
+    ));
     assert_eq!(
         (
             snapshot.source_digest.clone(),

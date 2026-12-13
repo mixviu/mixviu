@@ -28,12 +28,12 @@ pub(crate) const BUS_SERVICE: &str = "dnsd";
 /// maild/webd posture).
 pub fn report_spec10_identity() {
     tracing::info!(
-        mixos.spec = 10,
-        mixos.spec.version = SPEC10_VERSION,
-        mixos.daemon = DAEMON_NAME,
-        mixos.uid = DAEMON_UID,
-        mixos.gid = DAEMON_GID,
-        mixos.bus_service = BUS_SERVICE,
+        mix.spec = 10,
+        mix.spec.version = SPEC10_VERSION,
+        mix.daemon = DAEMON_NAME,
+        mix.uid = DAEMON_UID,
+        mix.gid = DAEMON_GID,
+        mix.bus_service = BUS_SERVICE,
         "SPEC-10 daemon identity (citizen build): enforced by sysusers + systemd User= + registry-generic spec10 postcheck; this line is the legibility surface"
     );
 

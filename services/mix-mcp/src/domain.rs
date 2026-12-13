@@ -85,8 +85,8 @@ mod tests {
         let home = PathBuf::from("/home/user");
 
         assert_eq!(
-            path_to_domain(&PathBuf::from("/home/user/.mixos"), &home),
-            "mixos"
+            path_to_domain(&PathBuf::from("/home/user/.mix"), &home),
+            "mix"
         );
         assert_eq!(
             path_to_domain(&PathBuf::from("/home/user/.example"), &home),

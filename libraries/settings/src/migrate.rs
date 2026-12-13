@@ -256,7 +256,7 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
 
 /// The style a scheme draws in when the profile names none: the design's
 /// `style.schemes` binding (checked against it in the tests). Format 4 cannot
-/// name `mixos`, so it has no arm here.
+/// name `mix`, so it has no arm here.
 fn scheme_style(scheme: &str) -> Option<&'static str> {
     Some(match scheme {
         "ocean" | "crimson" | "stone" | "forest" | "sunset" | "mono" => "plain",

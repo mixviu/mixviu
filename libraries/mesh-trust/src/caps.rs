@@ -138,7 +138,7 @@ pub struct Grant {
 
 /// Read-only trust-store surface used by [`resolve_cross_mesh_caps`].
 ///
-/// The mixos-feature combinator (P0-C4+) implements this against
+/// The mix-feature combinator (P0-C4+) implements this against
 /// the live `TrustGrantsCache`. Tests implement it against
 /// hand-rolled fixture data.
 pub trait TrustStore {

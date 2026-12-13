@@ -16,11 +16,11 @@
 -- $BODY (strings) and $HEADERS (map). Capability profile for a `db`
 -- route: Pure + FsRead + Db (no raw fs-write / network / process / shell).
 --
--- `html_escape` and `parse_form` are builtins (mixos-lib-mix ≥ 0.15.2):
+-- `html_escape` and `parse_form` are builtins (mix-lib-mix ≥ 0.15.2):
 -- ALWAYS `html_escape` request/DB values before placing them in HTML;
 -- `parse_form($BODY)` / `parse_query($QUERY)` give you a map.
 
--- Shared page chrome via a sibling lib (mixos-lib-mix ≥ 0.15.3 resolves
+-- Shared page chrome via a sibling lib (mix-lib-mix ≥ 0.15.3 resolves
 -- `include` relative to this handler, under www_dir). Defines `page()`.
 include "layout.mix"
 

@@ -19,7 +19,7 @@
 //! function the daemon's existing `cmd.command.strip_prefix(...)`
 //! dispatch loop calls directly. `PropsRouter` is exclusively the
 //! SPEC-12 `<svc>.props.*` router (see
-//! `mixos-lib-props-store/src/bus/mutation.rs`); routing a non-props command
+//! `mix-lib-props-store/src/bus/mutation.rs`); routing a non-props command
 //! through it would have crossed an architectural boundary. The
 //! free-function shape is the smallest blast radius and matches the
 //! `maild::bus::{dkim,rules,bayesian,tls}::dispatch` precedent
@@ -72,7 +72,7 @@ pub const SNAPSHOT_MAX_RESPONSE_BYTES: usize = 1_048_576;
 const RC_OK: u8 = 0;
 /// rc=10 caller-error sentinel; matches `NodedClient::call`'s
 /// `rc >= 10 → Err` convention used by every other `maild.*` dispatch
-/// helper in the tree (see `mixos-maild/src/bus/mod.rs:64`).
+/// helper in the tree (see `mix-maild/src/bus/mod.rs:64`).
 const RC_ERR: u8 = 10;
 
 /// Serve every caller, retaining filter validation and the response byte bound.

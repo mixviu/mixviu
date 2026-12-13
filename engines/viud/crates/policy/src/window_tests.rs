@@ -227,7 +227,7 @@ fn two_windows() -> (Registry<u32>, (u64, u64), (u64, u64)) {
         registry.set_workspace(id, 1).unwrap();
         registry.set_title(id, Some(title.into())).unwrap();
         registry
-            .set_app_id(id, Some(format!("dev.mixos.{title}").into()))
+            .set_app_id(id, Some(format!("dev.mix.{title}").into()))
             .unwrap();
         (id.0, generation)
     };
@@ -661,7 +661,7 @@ fn minimise_and_restore_report_changed_and_the_record() {
         body(reply),
         (
             0,
-            json!({"id": id, "generation": generation, "title": "Alpha", "app_id": "dev.mixos.Alpha", "minimized": true, "changed": true})
+            json!({"id": id, "generation": generation, "title": "Alpha", "app_id": "dev.mix.Alpha", "minimized": true, "changed": true})
         )
     );
     let (reply, effects) = set_minimized(&mut registry, id, generation, true).unwrap();
@@ -1314,17 +1314,17 @@ fn wait_spec(window: WindowMatch, until: WaitUntil) -> WaitSpec {
 fn pid_wait_distinguishes_two_instances_of_one_app() {
     let (mut registry, (alpha, _), (beta, _)) = two_windows();
     registry
-        .set_app_id(SurfaceId(alpha), Some("dev.mixos.same".into()))
+        .set_app_id(SurfaceId(alpha), Some("dev.mix.same".into()))
         .unwrap();
     registry
-        .set_app_id(SurfaceId(beta), Some("dev.mixos.same".into()))
+        .set_app_id(SurfaceId(beta), Some("dev.mix.same".into()))
         .unwrap();
     registry.set_pid(SurfaceId(alpha), Some(100)).unwrap();
     registry.set_pid(SurfaceId(beta), Some(200)).unwrap();
     for (pid, expected) in [(100, alpha), (200, beta)] {
         let spec = wait_spec(
             WindowMatch {
-                app_id: Some("dev.mixos.same".into()),
+                app_id: Some("dev.mix.same".into()),
                 pid: Some(pid),
                 ..Default::default()
             },
@@ -1367,7 +1367,7 @@ fn waits_resolve_on_their_condition_respect_the_lock_and_refuse_unissued_ids() {
         wait_outcome(registry, spec, lock, 1, all)
     };
     let by_app = WindowMatch {
-        app_id: Some("dev.mixos.Beta".into()),
+        app_id: Some("dev.mix.Beta".into()),
         ..WindowMatch::default()
     };
     assert_eq!(

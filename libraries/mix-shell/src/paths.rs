@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Mix-local mixos path resolver. Inlined so mix has no dependency
-//! on the cos-side `mixos-lib-config` crate; behaviour-parity with
+//! Mix-local mix path resolver. Inlined so mix has no dependency
+//! on the cos-side `mix-lib-config` crate; behaviour-parity with
 //! that crate's `mix_root()` / `mix_path()` / `current_uid()`.
 //! The rules match so a `mix` invocation and any cos daemon running on
 //! the same node land on the same paths.
@@ -17,7 +17,7 @@
 //!
 //! | Kind | Env override | Root known        | Root unknown (legacy FHS/XDG)        |
 //! |------|--------------|-------------------|--------------------------------------|
-//! | Src  | MIX_SRC   | `$MIX_ROOT/src`     | `~/Projects/mixos/src`              |
+//! | Src  | MIX_SRC   | `$MIX_ROOT/src`     | `~/Projects/mix/src`              |
 //! | Bin  | MIX_BIN   | `$MIX_ROOT/bin`     | `~/.local/bin/` · `/usr/local/bin/`  |
 //! | Share | MIX_SHARE | `<prefix>/share` | `<prefix>/share` (both)         |
 //!
@@ -74,7 +74,7 @@ pub fn current_uid() -> u32 {
 
 /// Default root when nothing names one: the documented clone location.
 pub fn default_root(home: &Path) -> PathBuf {
-    home.join("Projects/mixos")
+    home.join("Projects/mix")
 }
 
 /// A directory is a MixViu root iff it carries the two files every
@@ -83,7 +83,7 @@ fn is_root(dir: &Path) -> bool {
     dir.join("AGENTS.md").is_file() && dir.join("Cargo.toml").is_file()
 }
 
-/// Root resolution shared with `mixos-lib-config`: `$MIX_ROOT`, else the
+/// Root resolution shared with `mix-lib-config`: `$MIX_ROOT`, else the
 /// nearest of the running binary's first six ancestors that [`is_root`].
 pub fn locate_root(env_root: Option<PathBuf>, exe: Option<&Path>) -> Option<PathBuf> {
     if let Some(root) = env_root {
@@ -142,7 +142,7 @@ mod tests {
     #[test]
     fn self_location_finds_the_checkout_above_bin_and_above_target() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("MixOS");
+        let root = tmp.path().join("Mix");
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::create_dir_all(root.join("src/target/release")).unwrap();

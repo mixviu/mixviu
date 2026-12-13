@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The MixOS Settings portal: `org.freedesktop.portal.Desktop` on the session
+//! The Mix Settings portal: `org.freedesktop.portal.Desktop` on the session
 //! bus, serving the `org.freedesktop.appearance` namespace from settingsd and,
 //! `org.freedesktop.portal.FileChooser` from files and, with `--screencast`,
 //! `org.freedesktop.portal.ScreenCast` from viud.

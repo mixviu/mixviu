@@ -1147,7 +1147,7 @@ fn on_mix(operation: impl FnOnce()) {
         std::sync::Arc::new(design::decorations::Resolver::new(
             || design::decorations::SessionFacts {
                 wayland: true,
-                desktops: "MixOS".into(),
+                desktops: "Mix".into(),
                 decoration_global: Some(true),
             },
             || None,

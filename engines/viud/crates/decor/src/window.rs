@@ -139,7 +139,7 @@ fn menu_service_name(service: &str) -> bool {
 }
 
 pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<&'a str> {
-    let service = app_id.strip_prefix("dev.mixos.")?.split('.').next()?;
+    let service = app_id.strip_prefix("dev.mix.")?.split('.').next()?;
     // Composers own their complete client frame. Never lend them the mailbox's
     // service-wide menu or action bar, even during decoration negotiation.
     if service == "email" && menu_viewport(app_id).is_some_and(|v| v.starts_with("compose-")) {
@@ -152,7 +152,7 @@ pub fn menu_service<'a>(app_id: &'a str, services: &BTreeSet<String>) -> Option<
 /// segment remains the registered Bus service (e.g. email.compose-2).
 pub fn menu_viewport(app_id: &str) -> Option<&str> {
     app_id
-        .strip_prefix("dev.mixos.")?
+        .strip_prefix("dev.mix.")?
         .split_once('.')
         .map(|(_, viewport)| viewport)
         .filter(|v| !v.is_empty())
@@ -522,10 +522,10 @@ mod tests {
     }
 
     #[test]
-    fn only_registered_mixos_app_services_get_a_menu() {
+    fn only_registered_mix_app_services_get_a_menu() {
         let services = BTreeSet::from(["ced".into(), "prefs".into()]);
-        assert_eq!(menu_service("dev.mixos.ced", &services), Some("ced"));
-        for id in ["ced", "org.example.ced", "dev.mixos.", "dev.mixos.term"] {
+        assert_eq!(menu_service("dev.mix.ced", &services), Some("ced"));
+        for id in ["ced", "org.example.ced", "dev.mix.", "dev.mix.term"] {
             assert_eq!(menu_service(id, &services), None);
         }
     }
@@ -534,8 +534,8 @@ mod tests {
     fn composers_never_borrow_the_mailbox_menu_or_action_service() {
         let live = BTreeSet::from(["email".into()]);
         for (app, viewport) in [
-            ("dev.mixos.email", None),
-            ("dev.mixos.email.compose-2", Some("compose-2")),
+            ("dev.mix.email", None),
+            ("dev.mix.email.compose-2", Some("compose-2")),
         ] {
             assert_eq!(
                 menu_service(app, &live),
@@ -547,7 +547,7 @@ mod tests {
             );
             assert_eq!(menu_viewport(app), viewport);
         }
-        assert_eq!(menu_service("dev.mixos.missing.compose-2", &live), None);
+        assert_eq!(menu_service("dev.mix.missing.compose-2", &live), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! Third-party code vendored into mixos-edit-core. See `msedit/README.md`
+//! Third-party code vendored into mix-edit-core. See `msedit/README.md`
 //! for provenance and the patch log.
 
 // Upstream allows these; scoped here so the crate's own code keeps the full lint set.

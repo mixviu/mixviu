@@ -276,7 +276,7 @@ fn shapes_that_break_the_mix_parse_early_stay_shell_command_lists() {
     }
 }
 
-/// A tight-hyphenated head (`mixos-comp --nested`) is a shell discriminator
+/// A tight-hyphenated head (`mix-comp --nested`) is a shell discriminator
 /// that fires BEFORE any Mix parse, so this line once ran its tail under `-c`
 /// while the identical line in a sourced file was rejected. That asymmetry was
 /// a bug, not a contract: the parser can type the assignment-chain error here,
@@ -345,11 +345,11 @@ fn bare_path_head_that_is_also_valid_mix_rejects_an_assignment_chain() {
 
 /// The guard above must not cost the shell its head discriminators. A
 /// tight-hyphenated head with no assignment still routes to the shell (it
-/// would otherwise parse as the subtraction `"mixos" - "comp"`), and a bare
+/// would otherwise parse as the subtraction `"mix" - "comp"`), and a bare
 /// PATH head still chains under shell rules.
 ///
 /// The head must be a name that CANNOT exist on PATH. This test used to say
-/// `mixos-comp`, which stopped being hypothetical the day mixos-comp was
+/// `mix-comp`, which stopped being hypothetical the day mix-comp was
 /// installed to mix:prefix/bin: `cargo test --workspace` then launched the
 /// real nested compositor on the developer's desktop, sat there for two
 /// minutes, and failed with a wgpu `DeviceLost` instead of the expected 127.
@@ -357,7 +357,7 @@ fn bare_path_head_that_is_also_valid_mix_rejects_an_assignment_chain() {
 /// nothing can resolve proves that strictly better than a real binary would.
 #[test]
 fn tight_hyphenated_head_without_an_assignment_stays_shell() {
-    let head = "mixos-comp-not-a-real-binary-8f3a1c";
+    let head = "mix-comp-not-a-real-binary-8f3a1c";
     let (code, _stdout, stderr) = run(&format!("{head} --nested"));
     assert_eq!(
         code,

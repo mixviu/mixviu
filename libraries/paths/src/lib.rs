@@ -726,7 +726,7 @@ mod tests {
     }
 
     #[test]
-    fn a_user_with_xdg_variables_gets_mixos_under_them() {
+    fn a_user_with_xdg_variables_gets_mix_under_them() {
         let env = Environment {
             xdg_config_home: Some(PathBuf::from("/home/user/cfg")),
             xdg_data_home: Some(PathBuf::from("/home/user/data")),

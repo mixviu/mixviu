@@ -652,7 +652,7 @@ struct LogSearchParams {
 struct ContextSearchParams {
     /// Natural language description of what you need context for
     query: String,
-    /// Project domain filter (e.g. "mixos", "example"). Empty = auto-detect from PWD.
+    /// Project domain filter (e.g. "mix", "example"). Empty = auto-detect from PWD.
     /// Set to "all" to search across all domains.
     #[serde(default)]
     domain: Option<String>,

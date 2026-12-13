@@ -1649,7 +1649,7 @@ fn refused_reply_carries_code_and_detail() {
 fn window_wait_accepts_a_pid_filter() {
     let parsed = parse_window_command(
         "comp.window.wait",
-        &json!({"match":{"app_id":"dev.mixos.example","pid":123},"until":"mapped"}),
+        &json!({"match":{"app_id":"dev.mix.example","pid":123},"until":"mapped"}),
     )
     .unwrap();
     let WindowCommand::Long(LongOp::Wait(spec)) = parsed else {

@@ -243,7 +243,7 @@ pub struct Preference {
     /// handlers; applies to decorations negotiated after the change.
     #[serde(default = "default_decorations_ssd")]
     pub decorations_ssd: bool,
-    /// The chrome style: `"mac"`, `"win11"` or `"mixos"` (decor's
+    /// The chrome style: `"mac"`, `"win11"` or `"mix"` (decor's
     /// presets: the SHAPE; every colour comes from the design tokens). An
     /// unknown name falls back to `"mac"`, the default. Read at startup.
     #[serde(default = "default_chrome_style")]

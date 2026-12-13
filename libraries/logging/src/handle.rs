@@ -5,7 +5,7 @@
 //! `LogHandle` owns the `tracing_appender::WorkerGuard`s, the live
 //! filter reload handle, and any other per-init state. **Dropping it
 //! flushes pending file writes.** Binaries hold it for process lifetime
-//! — same contract as today's `mixos-lib-daemon::init_tracing` return
+//! — same contract as today's `mix-lib-daemon::init_tracing` return
 //! value.
 
 use thiserror::Error;

@@ -357,7 +357,7 @@ fn build_delegated_body(
     inputs: &DelegationInputs,
     args: &Value,
 ) -> Result<serde_json::Value, String> {
-    // mix_to_json is fallible since mixos-lib-mix 0.21.0: a non-finite
+    // mix_to_json is fallible since mix-lib-mix 0.21.0: a non-finite
     // number in the args has no JSON representation and errors loudly
     // (previously a silent 0). Propagate — the caller surfaces it as a
     // catchable bus_call error.

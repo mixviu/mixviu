@@ -51,9 +51,9 @@ fn hover_popup($node,$call)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
 $LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Term"},
-  files: {app: "dev.mixos.dopus", icon: "dev.mixos.dopus-symbolic", label: "Files"},
-  shot: {app: "dev.mixos.screenshot", icon: "dev.mixos.screenshot-symbolic", label: "Screenshot"},
-  settings: {app: "dev.mixos.prefs", icon: "dev.mixos.prefs-symbolic", label: "Settings"}}
+  files: {app: "dev.mix.dopus", icon: "dev.mix.dopus-symbolic", label: "Files"},
+  shot: {app: "dev.mix.screenshot", icon: "dev.mix.screenshot-symbolic", label: "Screenshot"},
+  settings: {app: "dev.mix.prefs", icon: "dev.mix.prefs-symbolic", label: "Settings"}}
 -- Desk power actions. Each names a hostd command and passes this desk's name:
 -- restart and stop this machine only, never the host. Writes go only through
 -- hostd.
@@ -187,8 +187,8 @@ fn build_model()
   end
   $m.notes = button("Notes", "notifications-symbolic", "Notifications")
   $m.network = button("Network", "network-wired-activated-symbolic", "Network")
-  $m.restart = power_model("restart", "Restart", "dev.mixos.restart-symbolic")
-  $m.poweroff = power_model("poweroff", "Shutdown","dev.mixos.shutdown-symbolic")
+  $m.restart = power_model("restart", "Restart", "dev.mix.restart-symbolic")
+  $m.poweroff = power_model("poweroff", "Shutdown","dev.mix.shutdown-symbolic")
   return $m
 end
 

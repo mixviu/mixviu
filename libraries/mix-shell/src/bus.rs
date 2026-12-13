@@ -177,7 +177,7 @@ fn mesh_unavailable(detail: &str) -> mix::error::MixError {
     }
 }
 
-/// Bus handler that routes commands to mixos ports.
+/// Bus handler that routes commands to mix ports.
 ///
 /// Routing strategy: try local Unix socket first for simple names (no dots).
 /// If socket doesn't exist, or target contains dots / `.bus` addresses,
@@ -1193,7 +1193,7 @@ impl BusHandler for MixBusHandler {
     // **WS3 wires serve mode's `MixBusHandler` to the supervised client
     // so `subscribe()` from init-body or handler-body mutates that one
     // shared registry** (the §3.3 replay guarantee proven at the
-    // mixos-lib-client layer in WS2's tests). Until then this transient
+    // mix-lib-client layer in WS2's tests). Until then this transient
     // path is correct precisely because it has no registry to keep
     // honest. The `name` header carries the topic (the broker's
     // `topic.subscribe` requires it; empty body forces header routing).
@@ -1298,7 +1298,7 @@ impl BusHandler for MixBusHandler {
     // servicing. The evaluator captured the correlation parts off the
     // in-flight event and passes them here; this is the transport
     // adapter. `respond_parts` is the byte-identical part-wise core of
-    // `mixos-lib-client::NodedClient::respond`, used so this neutral
+    // `mix-lib-client::NodedClient::respond`, used so this neutral
     // boundary need not fabricate an `IncomingCommand` (a future
     // `respond` reading more fields would silently misbehave against a
     // fake — the partial-truth shape this crate's review loop exists to

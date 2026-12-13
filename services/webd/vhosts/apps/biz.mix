@@ -504,7 +504,7 @@ function biz_init()
   -- the provision/reconcile worker endpoints (X-Provision-Secret). Kept distinct from
   -- tick_secret so the broadly-distributed tick credential is never handed to the
   -- provisiond identity — its blast radius is one namespace of endpoints, and it can
-  -- be rotated without touching the tick timer. Delivered to mixos-provisiond as a
+  -- be rotated without touching the tick timer. Delivered to mix-provisiond as a
   -- root-owned 0440 file / systemd credential, never via billing-DB read.
   biz_set_default("provisiond_secret", biz_token())
   biz_set_default("mail_mode", "off")

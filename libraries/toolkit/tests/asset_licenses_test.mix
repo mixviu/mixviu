@@ -49,16 +49,16 @@ try
   -- legal-notice distribution, without claiming to build or run an app.
   $bins = $tmp .. "/bin"
   mkdir($bins)
-  for $name in ["mix","mixos-mcp","noded","editd","settingsd","portald","viud","ced","dopus","prefs","workshop","monitor","screenshot","indexd"]
+  for $name in ["mix","mix-mcp","noded","editd","settingsd","portald","viud","ced","dopus","prefs","workshop","monitor","screenshot","indexd"]
     write_file($bins .. "/" .. $name,"fixture: " .. $name .. "\n")
   end
   $out = $tmp .. "/release"
   $r = run_argv([(mix_path("prefix") .. "/bin/mix"),$repo .. "/tools/package.mix","--release","99.0.0","--arch","x86_64","--bin-dir",$bins,"--out",$out],{timeout:60})
   check($r.ok,"native release packaging succeeds")
-  $server_archive = $out .. "/mixos-server-99.0.0-linux-x86_64.tar.gz"
-  check(run_argv_must(["tar","-xOf",$server_archive,"mixos-server-99.0.0-linux-x86_64/bin/mixos-mcp"]) == "fixture: mixos-mcp\n","server archive carries mixos-mcp")
-  $archive = $out .. "/mixos-desktop-99.0.0-linux-x86_64.tar.gz"
-  $prefix = "mixos-desktop-99.0.0-linux-x86_64/share/licenses/toolkit/"
+  $server_archive = $out .. "/mix-server-99.0.0-linux-x86_64.tar.gz"
+  check(run_argv_must(["tar","-xOf",$server_archive,"mix-server-99.0.0-linux-x86_64/bin/mix-mcp"]) == "fixture: mix-mcp\n","server archive carries mix-mcp")
+  $archive = $out .. "/mix-desktop-99.0.0-linux-x86_64.tar.gz"
+  $prefix = "mix-desktop-99.0.0-linux-x86_64/share/licenses/toolkit/"
   for $file in $manifest.files
     $text = run_argv_must(["tar","-xOf",$archive,$prefix .. $file.name])
     check($text == read_file($assets .. "/" .. $file.source),"desktop archive carries complete " .. $file.name)

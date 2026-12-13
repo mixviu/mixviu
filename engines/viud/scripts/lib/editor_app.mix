@@ -203,8 +203,8 @@ fn open($s, $args)
     end
   else
     $view = $args.view ?? ($args.scene != nil ? "installed" : "gallery")
-    $uri = "mixos-scene-editor:" .. $view .. "/" .. ($args.scene ?? "")
-    $receipt = $s.io.rpc($apps, "apps.launch", {id:"dev.mixos.scene-editor", uris:[$uri]})
+    $uri = "mix-scene-editor:" .. $view .. "/" .. ($args.scene ?? "")
+    $receipt = $s.io.rpc($apps, "apps.launch", {id:"dev.mix.scene-editor", uris:[$uri]})
     $s.response = {name:"editor", source:"application", service:$service, pending:true, launch:$receipt}
     if $args.first_run == true then $s.editor_first_run_pending = true end
   end

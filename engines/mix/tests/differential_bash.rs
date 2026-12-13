@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! P3 of the mix tokenizer fuzz/property corpus
-//! (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos hub): a DIFFERENTIAL
+//! (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mix hub): a DIFFERENTIAL
 //! test against bash. On the bash≡mix safe subset (no expansion, no Mix-only
 //! divergences), Mix's shell-dispatch word-splitting and quote handling must
 //! match bash exactly. Both shells run the same line through a `/usr/bin/printf

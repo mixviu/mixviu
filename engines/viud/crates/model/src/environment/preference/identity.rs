@@ -42,8 +42,8 @@ pub fn matches(saved: &str, requested: &str) -> bool {
 }
 
 fn headless_legacy(saved: &str, requested: &str) -> bool {
-    saved == "MixOS Headless Unknown"
-        && stable(requested) == "MixOS Headless headless-0"
+    saved == "Mix Headless Unknown"
+        && stable(requested) == "Mix Headless headless-0"
         && connector(requested) == Some("headless-0")
 }
 

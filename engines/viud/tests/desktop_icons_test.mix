@@ -14,7 +14,7 @@ $mix = realpath("/proc/self/exe")
 $bundle = $repo .. "/share/icons"
 -- The installer refuses a symlink anywhere on its root path, so the scratch
 -- directory is named by its real path.
-$tmp = realpath("/tmp") .. "/mixos-icons-test-" .. uuid()
+$tmp = realpath("/tmp") .. "/mix-icons-test-" .. uuid()
 mkdir($tmp)
 $share = $tmp .. "/share"
 $data = $tmp .. "/data"
@@ -100,11 +100,11 @@ end
 fn hit_of($name, $size)
   -- The real lookup against the bundle's theme, with a fresh cache each call.
   $ctx = {icon_dirs: [$share .. "/icons"], pixmaps: $tmp .. "/pixmaps", cache: {}}
-  return $apps.resolve_icon($ctx, $name, $size, 1, "mixos").hit
+  return $apps.resolve_icon($ctx, $name, $size, 1, "mix").hit
 end
 
 fn out_path($context, $name)
-  return $share .. "/icons/mixos/scalable/" .. $context .. "/" .. $name .. ".svg"
+  return $share .. "/icons/mix/scalable/" .. $context .. "/" .. $name .. ".svg"
 end
 
 fn owned_paths($theme, $m)
@@ -165,11 +165,11 @@ try
   check(not exists($share, {follow_symlinks: false}), "--check created the root")
 
   -- Pre-existing brand artwork, a third-party icon and a deliberate user theme.
-  put($share .. "/icons/hicolor/48x48/apps/dev.mixos.png", "brand png fixture")
-  put($share .. "/icons/mixos/scalable/apps/dev.mixos.legacy.svg", "<svg>legacy brand</svg>\n")
+  put($share .. "/icons/hicolor/48x48/apps/dev.mix.png", "brand png fixture")
+  put($share .. "/icons/mix/scalable/apps/dev.mix.legacy.svg", "<svg>legacy brand</svg>\n")
   put($share .. "/icons/hicolor/scalable/apps/org.example.Third.svg", "<svg>third party</svg>\n")
   put($share .. "/icons/user-theme/index.theme", "[Icon Theme]\nName=User\nDirectories=\n")
-  $kept = snapshot([$share .. "/icons/hicolor/48x48/apps/dev.mixos.png", $share .. "/icons/mixos/scalable/apps/dev.mixos.legacy.svg", $share .. "/icons/hicolor/scalable/apps/org.example.Third.svg", $share .. "/icons/user-theme/index.theme"])
+  $kept = snapshot([$share .. "/icons/hicolor/48x48/apps/dev.mix.png", $share .. "/icons/mix/scalable/apps/dev.mix.legacy.svg", $share .. "/icons/hicolor/scalable/apps/org.example.Third.svg", $share .. "/icons/user-theme/index.theme"])
 
   -- 2. Install, then check every output against the bundle.
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $share], nil), "install")
@@ -182,9 +182,9 @@ try
     $made = $made + 1
   end
   check($made == len($aliases), "not every alias was written")
-  check(read_file($share .. "/icons/mixos/LICENSE-lucide.txt") == read_file($bundle .. "/LICENSE-lucide.txt"), "the licence was not installed beside the icons")
+  check(read_file($share .. "/icons/mix/LICENSE-lucide.txt") == read_file($bundle .. "/LICENSE-lucide.txt"), "the licence was not installed beside the icons")
   check(contains(read_file($bundle .. "/LICENSE-lucide.txt"), "ISC License"), "the bundled licence is not the Lucide licence")
-  $index_path = $share .. "/icons/mixos/index.theme"
+  $index_path = $share .. "/icons/mix/index.theme"
   check(read_file($index_path) == read_file($bundle .. "/index.theme"), "index.theme bytes differ from the bundle")
   $ini = ini_parse(read_file($index_path))
   check(deep_eq(split($ini["Icon Theme"].Directories, ","), ["scalable/apps", "scalable/status", "scalable/actions", "symbolic/apps"]), "native directories must come before the legacy symbolic/apps")
@@ -195,7 +195,7 @@ try
     push($captions, $icon.name)
     check($icon.file == "scalable/actions/" .. $icon.name .. ".svg", "caption is outside the indexed directory")
     check(is_file($bundle .. "/" .. $icon.file), "caption source is missing: " .. $icon.name)
-    check(read_file($share .. "/icons/mixos/" .. $icon.file) == read_file($bundle .. "/" .. $icon.file), "caption bytes changed: " .. $icon.name)
+    check(read_file($share .. "/icons/mix/" .. $icon.file) == read_file($bundle .. "/" .. $icon.file), "caption bytes changed: " .. $icon.name)
     for each $size in $SIZES
       $hit = hit_of($icon.name, $size)
       check($hit != nil, "lookup misses caption " .. $icon.name)
@@ -221,14 +221,14 @@ try
       for each $size in $SIZES
         $hit = hit_of($name .. "-symbolic", $size)
         check($hit != nil, "no shipped icon for the panel status " .. $name .. " at " .. to_string($size))
-        check(contains($hit.path, "/icons/mixos/"), $name .. " resolved outside the bundle theme: " .. $hit.path)
+        check(contains($hit.path, "/icons/mix/"), $name .. " resolved outside the bundle theme: " .. $hit.path)
       end
     end
   end
 
   -- The live MixViu app aliases.
   for each $app in ["term", "ced", "dopus", "cap", "screenshot", "scene-editor", "workshop", "prefs", "media", "backdrop"]
-    $name = "dev.mixos." .. $app .. "-symbolic"
+    $name = "dev.mix." .. $app .. "-symbolic"
     check(contains($aliases, $name), "the live app " .. $app .. " has no alias in the manifest")
     check(hit_of($name, 32) != nil, "the live app " .. $app .. " icon does not resolve")
   end
@@ -238,16 +238,16 @@ try
   write_file($probe, "$a = require(" .. json_encode($repo .. "/engines/viud/scripts/lib/apps.mix") .. ")\nprint($a.default_theme())\n")
   $home_plain = $tmp .. "/home-plain"
   mkdir($home_plain)
-  check(trim(run_argv_must([$mix, $probe], {env: {HOME: $home_plain}})) == "mixos", "the bundle theme is not the default without a desktop preference")
+  check(trim(run_argv_must([$mix, $probe], {env: {HOME: $home_plain}})) == "mix", "the bundle theme is not the default without a desktop preference")
   $home_user = $tmp .. "/home-user"
   put($home_user .. "/.config/kdeglobals", "[Icons]\nTheme=user-theme\n")
   check(trim(run_argv_must([$mix, $probe], {env: {HOME: $home_user}})) == "user-theme", "a deliberate user theme must win over the bundle")
 
   -- 5. The real brand installer beside it: its canonical M mark, and nothing else changes.
   must_pass(run_mix([$mix, $repo .. "/share/brand/install.mix", "--root", $share], nil), "the brand installer")
-  $mark = $share .. "/icons/mixos/symbolic/apps/dev.mixos-symbolic.svg"
-  check(read_file($mark) == read_file($repo .. "/share/brand/logos/mixos-black-transparent.svg"), "the brand mark is not the canonical M")
-  $mark_hit = hit_of("dev.mixos-symbolic", 28)
+  $mark = $share .. "/icons/mix/symbolic/apps/dev.mix-symbolic.svg"
+  check(read_file($mark) == read_file($repo .. "/share/brand/logos/mix-black-transparent.svg"), "the brand mark is not the canonical M")
+  $mark_hit = hit_of("dev.mix-symbolic", 28)
   check($mark_hit != nil, "the brand mark does not resolve through the bundle theme")
   check($mark_hit.path == $mark, "the brand mark resolved to " .. $mark_hit.path)
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "--verify after the brand installer")
@@ -262,7 +262,7 @@ try
   end
 
   -- 6. Drift in an installed output is detected, and a plain install repairs it.
-  $drifted = out_path("apps", "dev.mixos.term-symbolic")
+  $drifted = out_path("apps", "dev.mix.term-symbolic")
   mutate_file($drifted, read_file($drifted) .. " ")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "ICON_DRIFT", "--verify of a drifted output")
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $share], nil), "repair install")
@@ -319,7 +319,7 @@ try
 
   $fx = fixture("context")
   $bad_ctx = load_data($fx .. "/manifest.conf.mix")
-  $bad_ctx.icons = [{name: "dev.mixos.term-symbolic", context: "panel", source: "terminal"}]
+  $bad_ctx.icons = [{name: "dev.mix.term-symbolic", context: "panel", source: "terminal"}]
   save_manifest($fx, $bad_ctx)
   refuse($fx, "context", "ICON_ALIAS")
 
@@ -337,7 +337,7 @@ try
 
   $fx = fixture("non-symbolic")
   $bad_sym = load_data($fx .. "/manifest.conf.mix")
-  $bad_sym.icons = [{name: "dev.mixos.term", context: "apps", source: "terminal"}]
+  $bad_sym.icons = [{name: "dev.mix.term", context: "apps", source: "terminal"}]
   save_manifest($fx, $bad_sym)
   refuse($fx, "non-symbolic", "ICON_ALIAS")
 
@@ -349,7 +349,7 @@ try
 
   $fx = fixture("icons-map")
   $map_icons = load_data($fx .. "/manifest.conf.mix")
-  $map_icons.icons = {name: "dev.mixos.term-symbolic"}
+  $map_icons.icons = {name: "dev.mix.term-symbolic"}
   save_manifest($fx, $map_icons)
   refuse($fx, "icons-map", "ICON_MANIFEST")
 
@@ -398,7 +398,7 @@ try
 
   $linked = $tmp .. "/linked"
   mkdir($linked .. "/icons")
-  symlink($outside, $linked .. "/icons/mixos")
+  symlink($outside, $linked .. "/icons/mix")
   $linked_before = walk($linked, {include_dirs: true, follow_symlinks: false})
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--root", $linked], nil), "ICON_ROOT", "install through a symlinked theme directory")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $linked], nil), "ICON_ROOT", "verify through a symlinked theme directory")
@@ -427,11 +427,11 @@ try
   $root_file = $tmp .. "/linked-file"
   $victim = $tmp .. "/victim.svg"
   put($victim, "VICTIM")
-  mkdir($root_file .. "/icons/mixos/scalable/apps")
-  symlink($victim, $root_file .. "/icons/mixos/scalable/apps/dev.mixos.term-symbolic.svg")
+  mkdir($root_file .. "/icons/mix/scalable/apps")
+  symlink($victim, $root_file .. "/icons/mix/scalable/apps/dev.mix.term-symbolic.svg")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--root", $root_file], nil), "ICON_ROOT", "install over a symlinked output")
   check(read_file($victim) == "VICTIM", "the install wrote through an output symlink")
-  check(not exists($root_file .. "/icons/mixos/index.theme", {follow_symlinks: false}), "a refused install still published index.theme")
+  check(not exists($root_file .. "/icons/mix/index.theme", {follow_symlinks: false}), "a refused install still published index.theme")
 
   -- 9. A real partial failure, with nothing injected. The bundle is installed, then
   -- its first app alias is changed so its prior bytes are distinct, and its second
@@ -440,10 +440,10 @@ try
   -- and then the rename of the first status SVG is refused with EACCES. The
   -- rollback has to undo the apps it already replaced and remove the one it created.
   $rb = $tmp .. "/rollback-share"
-  $rb_theme = $rb .. "/icons/mixos"
+  $rb_theme = $rb .. "/icons/mix"
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $rb], nil), "install for the rollback test")
-  $term = $rb_theme .. "/scalable/apps/dev.mixos.term-symbolic.svg"
-  $ced = $rb_theme .. "/scalable/apps/dev.mixos.ced-symbolic.svg"
+  $term = $rb_theme .. "/scalable/apps/dev.mix.term-symbolic.svg"
+  $ced = $rb_theme .. "/scalable/apps/dev.mix.ced-symbolic.svg"
   $status_dir = $rb_theme .. "/scalable/status"
   $third = $rb_theme .. "/scalable/apps/third-party.svg"
   $status_user = $status_dir .. "/user-own.svg"

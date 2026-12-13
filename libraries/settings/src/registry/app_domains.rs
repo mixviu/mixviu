@@ -16,7 +16,7 @@ use serde_json::Value;
 const fn leaf(path: &'static str, page: &'static str) -> K {
     K::new(path, Kind::AppDomain, D::Domain)
         .on(page, &[Text, Layout, Paint])
-        .mixos()
+        .mix()
 }
 const fn term(path: &'static str) -> K {
     leaf(path, "applications/term")
@@ -27,7 +27,7 @@ const fn mail(path: &'static str) -> K {
 const fn look(path: &'static str, kind: Kind) -> K {
     K::new(path, kind, D::Null)
         .on("applications/look", &[Paint, Text, Layout])
-        .mixos()
+        .mix()
 }
 
 pub(super) const KEYS: &[K] = &[
@@ -83,14 +83,14 @@ pub(super) const KEYS: &[K] = &[
         D::Owner("the design's token"),
     )
     .page("desktop/appearance/experimental/advanced")
-    .mixos(),
+    .mix(),
     K::new(
         "tune.chrome.<role>",
         Kind::Tunable,
         D::Owner("the design's role"),
     )
     .on("desktop/appearance/experimental/advanced", &[Paint])
-    .mixos(),
+    .mix(),
 ];
 
 /// The three records, built from their stored leaves.

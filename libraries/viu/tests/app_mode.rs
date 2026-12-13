@@ -94,7 +94,7 @@ fn app_modes_follow_live_session_override_restart_and_return_to_session() {
             assert!(restarted["theme_choice"]["mode"].is_null());
             assert!(!file.exists(), "{app} must not save a choice");
             for session in ["light", "dark", "light"] {
-                let snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":session,"appearance.scheme":"mixos"}}});
+                let snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":session,"appearance.scheme":"mix"}}});
                 viu::appearance::install_session_choice(
                     &ctx,
                     &snapshot,
@@ -425,7 +425,7 @@ fn app_mode_child() {
                         if mode == "session" { session } else { mode },
                         "{app}"
                     );
-                    let effective = json!({"scheme":"mixos","mode":if mode=="session" {session} else {mode},"style":"own"});
+                    let effective = json!({"scheme":"mix","mode":if mode=="session" {session} else {mode},"style":"own"});
                     for (command, body) in [
                         ("viu.session.changed", snapshot.clone()),
                         ("viu.session", snapshot),

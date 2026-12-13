@@ -8,7 +8,7 @@
 //!   checkpoint advances by at most [`SliceBudget`] per frame — `spans`
 //!   returns `None` for a line not yet reached (drawn plain).
 //! - Mix (`mix`, `scene`, `mix-data`; feature `mix`): whole-buffer relex off
-//!   the UI thread through `mixos_lib_mix::lexer::highlight`, requested
+//!   the UI thread through `mix_lib_mix::lexer::highlight`, requested
 //!   150 ms after the last delta (the caller debounces and runs the worker);
 //!   buffers over [`MIX_MAX_BYTES`] stay plain.
 //! - Results carry a [`ResultTag`]. A result for another epoch, buffer,
@@ -42,7 +42,7 @@ use syntax::runtime::Language;
 
 /// The Mix lexer's token class (what [`run_mix`] yields and
 /// [`Highlight::mix_result`] takes), re-exported so frontends can carry relex
-/// results without depending on `mixos-lib-mix` themselves.
+/// results without depending on `mix-lib-mix` themselves.
 #[cfg(feature = "mix")]
 pub use mix::lexer::TokenClass;
 

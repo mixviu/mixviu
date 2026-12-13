@@ -38,7 +38,7 @@ pub(super) const KEYS: &[K] = &[
         OneOf(&[300, 600, 900, 1800, 3600, 7200]),
         D::Int(600),
     ),
-    k("wallpaper.slideshow.shuffle", Bool, D::Bool(false)).mixos(),
+    k("wallpaper.slideshow.shuffle", Bool, D::Bool(false)).mix(),
     k("wallpaper.folders.current", FOLDER, D::Null).domains(&[]),
     k(
         "wallpaper.folders.recent",

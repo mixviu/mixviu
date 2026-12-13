@@ -218,7 +218,7 @@ fn parse_options(mut arguments: impl Iterator<Item = String>) -> Result<Options,
         seats: false,
         idle_timeout_ms: None,
         title: NAME.into(),
-        app_id: "dev.mixos.InputProbe".into(),
+        app_id: "dev.mix.InputProbe".into(),
         width: 320,
         height: 240,
         duration: Duration::from_secs(30),
@@ -1081,7 +1081,7 @@ mod tests {
         assert!(!options.seats);
         assert_eq!(options.idle_timeout_ms, None);
         assert_eq!(options.duration, Duration::from_secs(30));
-        assert_eq!(options.app_id, "dev.mixos.InputProbe");
+        assert_eq!(options.app_id, "dev.mix.InputProbe");
     }
 
     #[test]

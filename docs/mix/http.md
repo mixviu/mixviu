@@ -233,7 +233,7 @@ feature itself enables BLAKE3; `crypto` is not required for these transfers.
 The HTTP client builtins — a small, blocking HTTP/1.1 client built on
 [`ureq`](https://docs.rs/ureq). Three calls cover the whole surface:
 `http_get`, `http_post`, and the any-command `http_request`. They are
-**feature-gated** (the `http` cargo feature) in `mixos-lib-mix`; the shipped
+**feature-gated** (the `http` cargo feature) in `mix-lib-mix`; the shipped
 `mix` binary turns the feature on, so they are always present in the CLI. In
 the builtin catalogue they list under the `system` category
 (`mix builtins system`); one-line help for any name: `mix what http_get`.

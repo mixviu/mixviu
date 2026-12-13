@@ -6,7 +6,7 @@
 //! * `mac`: traffic-light and surface values drawn procedurally after the
 //!   macOS look; no upstream assets.
 //! * `win11`: Windows 11 caption metrics and the signature close-hover red.
-//! * `mixos`: the native look. Everything neutral derives from the mode,
+//! * `mix`: the native look. Everything neutral derives from the mode,
 //!   everything alive from the scheme accent, in the same Oklch hues the
 //!   design system uses, so chrome and widgets agree.
 //!
@@ -240,7 +240,7 @@ pub fn win11(mode: Mode) -> DecoTheme {
 /// schemes desktop-wide re-tints every titlebar in lockstep with the widgets.
 /// Circular buttons on the right, glyphs always visible, and an accent border
 /// that doubles as the focus indicator.
-pub fn mixos(scheme: Scheme, mode: Mode) -> DecoTheme {
+pub fn mix(scheme: Scheme, mode: Mode) -> DecoTheme {
     let dark = mode == Mode::Dark;
 
     // Per-scheme accents: scheme = hue; lightness and chroma tuned per mode,
@@ -296,21 +296,21 @@ pub fn mixos(scheme: Scheme, mode: Mode) -> DecoTheme {
     };
 
     DecoTheme {
-        style: ChromeStyle::Mixos,
+        style: ChromeStyle::Mix,
         scheme,
         mode,
         metrics: DecoMetrics {
             titlebar_height: 30.0,
-            border_thickness: design::frame::border_width(ChromeStyle::Mixos),
+            border_thickness: design::frame::border_width(ChromeStyle::Mix),
             resize_band: 8.0,
-            corner_radius: design::frame::corner_radius(ChromeStyle::Mixos, None),
+            corner_radius: design::frame::corner_radius(ChromeStyle::Mix, None),
             title_size_px: pt_to_px(DEFAULT_TITLE_SIZE_PT),
             title_font_family: default_title_font_family(),
             title_font_weight: DEFAULT_TITLE_FONT_WEIGHT,
             title_align: TitleAlign::Center,
             title_pad: 10.0,
             title_padding_y: 2.0,
-            shadow: ShadowSpec::for_style(ChromeStyle::Mixos),
+            shadow: ShadowSpec::for_style(ChromeStyle::Mix),
         },
         colors: DecoColors {
             titlebar_focused: if dark {
@@ -501,7 +501,7 @@ mod tests {
             "38px is deliberate, not Windows 11's 46px; see the win11() doc comment"
         );
         assert_eq!(
-            mixos(Scheme::Ocean, Mode::Light).buttons.shape,
+            mix(Scheme::Ocean, Mode::Light).buttons.shape,
             ButtonShape::Circle { diameter: 18.0 },
             "16px reads as slightly too small"
         );
@@ -517,7 +517,7 @@ mod tests {
         for (name, theme) in [
             ("mac", mac(Mode::Light)),
             ("win11", win11(Mode::Light)),
-            ("mixos", mixos(Scheme::Ocean, Mode::Light)),
+            ("mix", mix(Scheme::Ocean, Mode::Light)),
         ] {
             let idle_is_invisible = theme
                 .buttons
@@ -573,11 +573,11 @@ mod tests {
     }
 
     #[test]
-    fn mixos_focus_border_tracks_scheme() {
-        let ocean = mixos(Scheme::Ocean, Mode::Dark).colors.border_focused;
-        let crimson = mixos(Scheme::Crimson, Mode::Dark).colors.border_focused;
+    fn mix_focus_border_tracks_scheme() {
+        let ocean = mix(Scheme::Ocean, Mode::Dark).colors.border_focused;
+        let crimson = mix(Scheme::Crimson, Mode::Dark).colors.border_focused;
         assert_ne!(ocean, crimson, "schemes must produce distinct accents");
-        let mono = mixos(Scheme::Mono, Mode::Dark).colors.border_focused;
+        let mono = mix(Scheme::Mono, Mode::Dark).colors.border_focused;
         assert!(
             (mono.r - mono.g).abs() < 1e-3 && (mono.g - mono.b).abs() < 1e-3,
             "mono stays grey"

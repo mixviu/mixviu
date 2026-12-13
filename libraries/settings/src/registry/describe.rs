@@ -174,8 +174,8 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("label".into(), label_id(def.path).into());
     }
     out.insert("since".into(), def.since.into());
-    if def.mixos_only {
-        out.insert("mixos_only".into(), true.into());
+    if def.mix_only {
+        out.insert("mix_only".into(), true.into());
     }
     if def.export_only {
         out.insert("export_only".into(), true.into());

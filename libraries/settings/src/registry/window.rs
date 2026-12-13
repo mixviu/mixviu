@@ -73,35 +73,35 @@ pub(super) const KEYS: &[K] = &[
         D::Text("csd"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.caption_side",
         Known(design::CaptionSide::NAMES),
         D::Text("auto"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.style",
         Known(design::WindowStyle::NAMES),
         D::Text("mac"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.menu_style",
         Known(design::MenuStyle::NAMES),
         D::Text("bar"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.menu_side",
         Known(design::MenuSide::NAMES),
         D::Text("left"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     // Evaluation key: remove with the losing narrow menu forms after selection.
     k(
         "menu.narrow_form",
@@ -109,26 +109,26 @@ pub(super) const KEYS: &[K] = &[
         D::Text("drill_in"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.actions_place",
         Known(design::ActionsPlace::NAMES),
         D::Text("row"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.actions_align",
         Known(design::ActionsAlign::NAMES),
         D::Text("right"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
     k(
         "window.title_align",
         Known(design::TitleAlign::NAMES),
         D::Text("auto"),
         CHROME,
     )
-    .mixos(),
+    .mix(),
 ];

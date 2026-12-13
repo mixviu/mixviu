@@ -26,16 +26,16 @@
 //! crate outside lib-config can hold and pass the proof but cannot
 //! synthesise one — is unchanged by the reference take.
 //!
-//! The gate function is `pub(crate)` to `mixos-lib-config`; the
+//! The gate function is `pub(crate)` to `mix-lib-config`; the
 //! inner constructor (`AcmeTosAcceptance::build`) is bare-private to
 //! the `acme_policy_internal` module. Combined that means:
 //!
-//! * `mixos-lib-config::resolver` (when it lands in Commit 3) is the
+//! * `mix-lib-config::resolver` (when it lands in Commit 3) is the
 //!   only crate-internal caller able to invoke the gate.
-//! * Every other crate in the workspace (`mixos-lib-daemon`,
-//!   `mixos-webd`, anything downstream) can *hold*, *move*, and
+//! * Every other crate in the workspace (`mix-lib-daemon`,
+//!   `mix-webd`, anything downstream) can *hold*, *move*, and
 //!   *pass* an `AcmeTosAcceptance`, but cannot construct one.
-//! * Adding a new function in `mixos-lib-config` that mints an
+//! * Adding a new function in `mix-lib-config` that mints an
 //!   `AcmeTosAcceptance` requires a review-visible diff against
 //!   `acme_policy_internal` — there is no silent-bypass available
 //!   from outside the policy module.
@@ -44,7 +44,7 @@
 //! § *Why instant-acme, version pin, dep posture* walks the
 //! alternative shapes (standalone policy crate + sealed witness)
 //! considered and rejected in favour of this in-crate variant. The
-//! workspace dep graph has `mixos-lib-daemon → mixos-lib-config`
+//! workspace dep graph has `mix-lib-daemon → mix-lib-config`
 //! (not the reverse), so the in-crate home is the natural fit — no
 //! circular dep, no fallback required.
 
@@ -60,7 +60,7 @@ pub(crate) mod acme_policy_internal {
     /// retries don't lose the one-shot mint.
     ///
     /// Constructor is bare-private — not even sibling modules
-    /// in `mixos-lib-config` can call it. The single legitimate
+    /// in `mix-lib-config` can call it. The single legitimate
     /// mint path is [`enforce_tos_gate_for_prod_node`] in this
     /// same module.
     pub struct AcmeTosAcceptance {
@@ -138,7 +138,7 @@ pub(crate) mod acme_policy_internal {
     /// The single legitimate mint path for [`AcmeTosAcceptance`].
     ///
     /// `pub(crate)` — visible to the resolver in
-    /// `mixos-lib-config` (Commit 3 wires it), invisible to every
+    /// `mix-lib-config` (Commit 3 wires it), invisible to every
     /// other crate. Combined with the bare-private `build` above
     /// this is the structural shape we want: external callers can
     /// hold the proof, only the resolver can produce it.
@@ -177,7 +177,7 @@ pub(crate) mod acme_policy_internal {
         // to accept anything. The stored URL is the canonical
         // post-trim string, so visible URL edits (host, path,
         // scheme) trip the subsequent-boot mismatch detector
-        // in `mixos-lib-daemon::acme`, while whitespace-only
+        // in `mix-lib-daemon::acme`, while whitespace-only
         // edits do not — intentional, see the `url()`
         // doc-comment for the rationale.
         let raw = config_value
@@ -298,7 +298,7 @@ pub use acme_policy_internal::{AcmeTosAcceptance, AcmeTosGateError};
 
 // The gate function itself is deliberately *not* re-exported.
 // It stays `pub(crate)` inside `acme_policy_internal`, reachable
-// only from within `mixos-lib-config` (called by
+// only from within `mix-lib-config` (called by
 // `resolve_webd_acme` below — the one in-crate caller). External
 // crates have access to the *proof type* and the *error type* via
 // the re-exports above, never to the mint function.
@@ -369,7 +369,7 @@ pub enum AcmeResolveError {
     AcmeAndManualTlsTogether { index: usize, fqdn: String },
 
     /// A vhost row asked for DNS-01. Phase 2 only ships HTTP-01;
-    /// DNS-01 needs mixos-dnsd's update surface and is reserved
+    /// DNS-01 needs mix-dnsd's update surface and is reserved
     /// for Phase 4 — see `_doc/planned/webd-vhosts-phase2.md`.
     #[error(
         "[[webd.vhost]] #{index} ({fqdn}): \

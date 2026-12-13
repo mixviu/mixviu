@@ -41,7 +41,7 @@ check(ok("indexd.delete", {ids:[$old,$new]}).deleted == 2, "delete")
 $observed = []
 for $row in [
   {text:"alpha",domain:"cosmix",observer:"cmm_cargo_clippy"},
-  {text:"beta",domain:"mixos",observer:"cmm_cargo_clippy"},
+  {text:"beta",domain:"mix",observer:"cmm_cargo_clippy"},
   {text:"changed",domain:"cosmix",observer:"other_observer"},
   {text:"retained",domain:"cosmix",observer:"cmm_cargo_clippy"}
 ]

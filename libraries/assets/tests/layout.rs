@@ -141,7 +141,7 @@ const WEB_CSS: &str = "/* Relative URLs keep this stylesheet bound to its immuta
 @font-face { font-family: \"MixViu Sans\"; src: url(\"web/InterVariable.woff2\") format(\"woff2\"); font-style: normal; font-weight: 100 900; font-display: swap; }\n\
 @font-face { font-family: \"MixViu Display\"; src: url(\"fonts/Quicksand.ttf\") format(\"truetype\"); font-style: normal; font-weight: 300 700; font-display: swap; }\n\
 @font-face { font-family: \"MixViu Emoji\"; src: url(\"web/NotoColorEmoji-COLRv1.ttf\") format(\"truetype\"); font-display: swap; }\n\
-.mixos-symbol { font-family: \"MixViu Symbols Rounded\"; font-weight: 400; font-style: normal; font-size: 24px; line-height: 1; display: inline-block; white-space: nowrap; font-feature-settings: \"liga\"; font-variation-settings: \"FILL\" 0, \"wght\" 400, \"GRAD\" 0, \"opsz\" 24; }\n";
+.mix-symbol { font-family: \"MixViu Symbols Rounded\"; font-weight: 400; font-style: normal; font-size: 24px; line-height: 1; display: inline-block; white-space: nowrap; font-feature-settings: \"liga\"; font-variation-settings: \"FILL\" 0, \"wght\" 400, \"GRAD\" 0, \"opsz\" 24; }\n";
 
 /// Publish the core-3 layout under `share/assets` with stand-in bytes and
 /// the manifest written as the installer writes it (JSON syntax, which is

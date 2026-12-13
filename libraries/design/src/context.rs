@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 /// The six current MixViu colour families default to `mono`. Historical
 /// chrome variants remain for saved sources and fixtures until S8b; settings
-/// migrate their names to `mono`. The internal `mixos` derivation and its
+/// migrate their names to `mono`. The internal `mix` derivation and its
 /// scheme-driven tint plumbing remain in use ([`crate::desktop_tint`]).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Scheme {
@@ -18,7 +18,7 @@ pub enum Scheme {
     Classic,
     Breeze,
     Adwaita,
-    Mixos,
+    Mix,
 }
 
 impl Scheme {
@@ -34,10 +34,10 @@ impl Scheme {
         Self::Classic,
         Self::Breeze,
         Self::Adwaita,
-        Self::Mixos,
+        Self::Mix,
     ];
 
-    /// The schemes authored as 31 roles, every scheme but `mixos`.
+    /// The schemes authored as 31 roles, every scheme but `mix`.
     pub const AUTHORED: [Self; 11] = [
         Self::Ocean,
         Self::Crimson,
@@ -54,7 +54,7 @@ impl Scheme {
 
     /// The scheme is authored as seeds, so the tints have a slot in it.
     pub const fn is_derived(self) -> bool {
-        matches!(self, Self::Mixos)
+        matches!(self, Self::Mix)
     }
 
     /// The six hue schemes of design revision one. Tests that pin revision
@@ -73,7 +73,7 @@ impl Scheme {
     pub const fn is_chrome_scheme(self) -> bool {
         matches!(
             self,
-            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mixos
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mix
         )
     }
 
@@ -90,11 +90,12 @@ impl Scheme {
             Self::Classic => "classic",
             Self::Breeze => "breeze",
             Self::Adwaita => "adwaita",
-            Self::Mixos => "mixos",
+            Self::Mix => "mix",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name == "mixos" { "mix" } else { name };
         Self::ALL.into_iter().find(|scheme| scheme.name() == name)
     }
 }
@@ -187,7 +188,7 @@ impl Swatch {
 /// resolved per mode, or one opaque colour for both modes.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AccentChoice {
-    /// The scheme's authored accent; for `mixos`, the palette's blue.
+    /// The scheme's authored accent; for `mix`, the palette's blue.
     #[default]
     Auto,
     Swatch(Swatch),
@@ -475,7 +476,7 @@ macro_rules! window_styles {
             #[default]
             Mac => ("mac", "look-window-style-mac", mac_preset, Center),
             Win11 => ("win11", "look-window-style-win11", win11_preset, Left),
-            Mixos => ("mixos", "look-window-style-mixos", mixos, Center),
+            Mix => ("mix", "look-window-style-mix", mix, Center),
         }
     };
 }
@@ -633,6 +634,7 @@ impl MenuStyle {
 
 impl WindowStyle {
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name == "mixos" { "mix" } else { name };
         Self::ALL.into_iter().find(|style| style.name() == name)
     }
 
@@ -707,6 +709,8 @@ mod window_style_tests {
 
     #[test]
     fn registry_names_labels_and_fallback() {
+        assert_eq!(WindowStyle::from_name("mixos"), Some(WindowStyle::Mix));
+        assert_eq!(super::Scheme::from_name("mixos"), Some(super::Scheme::Mix));
         for style in WindowStyle::ALL {
             assert!(WindowStyle::valid_name(style.name()));
             assert_eq!(WindowStyle::from_name(style.name()), Some(style));

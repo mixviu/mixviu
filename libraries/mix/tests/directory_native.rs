@@ -17,7 +17,7 @@ impl Scratch {
     fn new(tag: &str) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let path = std::env::temp_dir().join(format!(
-            "mixos-dir-api-{tag}-{}-{}",
+            "mix-dir-api-{tag}-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));

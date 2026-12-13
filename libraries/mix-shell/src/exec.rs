@@ -981,7 +981,7 @@ fn lex_redirect_after_gt(prefix: &str, chars: &mut std::iter::Peekable<std::str:
 // never see a value, an expanded value CANNOT introduce an operator, redirect,
 // assignment, fd prefix, word split, or brace expansion — the injection
 // invariant the old `current_dynamic` flag enforced by hand is now structural.
-// See _doc/planned/mix-shell-tokenizer-two-phase.md in the mixos hub.
+// See _doc/planned/mix-shell-tokenizer-two-phase.md in the mix hub.
 // ===========================================================================
 
 /// Where a segment's text came from. Only `Raw` literal text is eligible to form
@@ -2465,7 +2465,7 @@ mod redirect_tests {
     }
 
     // P0 property-based coverage (mix tokenizer fuzz corpus — see
-    // _doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos hub): tokenizer
+    // _doc/planned/mix-tokenizer-fuzz-corpus.md in the mix hub): tokenizer
     // robustness (no panic) + the injection-safety invariant (an expanded
     // `$VAR` value can never become syntax), generalized from the hand cases.
     use proptest::prelude::*;
@@ -2654,7 +2654,7 @@ mod redirect_tests {
 
     // ===================================================================
     // P2 phase-targeted tests (mix shell tokenizer two-phase —
-    // _doc/planned/mix-shell-tokenizer-two-phase.md in the mixos hub). With the
+    // _doc/planned/mix-shell-tokenizer-two-phase.md in the mix hub). With the
     // legacy oracle deleted, these pin the two passes directly: `lex_literal`
     // structure from LITERAL text (no resolver), `expand` over hand-built token
     // streams (resolution / empty-drop / glob-skip), plus the two structural
@@ -3518,7 +3518,7 @@ mod redirect_tests {
 
 // P0 characterization of the CURRENT shell tokenizer — the baseline for the
 // two-phase (lex → expand) rewrite (_doc/planned/mix-shell-tokenizer-two-phase.md
-// in the mixos hub). These snapshot today's EXACT PipeSegment output across the
+// in the mix hub). These snapshot today's EXACT PipeSegment output across the
 // rawness / quoting / expansion / tilde / assignment / redirect matrix and must
 // pass against the CURRENT implementation; the rewrite must keep them UNCHANGED.
 // Behaviour here is ground truth, quirks included (an escaped `\*` still globs
