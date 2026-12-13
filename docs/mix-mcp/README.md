@@ -119,6 +119,84 @@ without aliases. Use `app_actions` and `app_execute` for registry commands,
 and `app_describe` to discover an application's state commands. These retired
 tool names must not be reused.
 
+### Worked example: an agent drives Calc
+
+This transcript was captured on a running desk session. The client was a
+plain stdio MCP client, not a model, so each line below is exactly what an
+agent sends and gets back. The bridge ran as the session user against the
+session's Bus:
+
+```sh
+MIX_BUS_SOCKET=<runtime>/session/4/noded/bus.sock \
+MIX_BROKER_ACCOUNT=user \
+<prefix>/bin/mix-mcp
+```
+
+A desk session's noded runs as the session user, not as the system `noded`
+account. Without `MIX_BROKER_ACCOUNT` set to that user, the first Bus tool
+fails with `Unix endpoint or ancestor ownership/mode is not protected`.
+
+After the usual `initialize` and `notifications/initialized`, the agent
+finds what is running, starts Calc, learns its commands and uses one. Each
+request is a `tools/call`; only `params` is shown, and replies are cut to
+their `structuredContent`.
+
+1. List the session's services: `{"name": "bus_list_services", "arguments": {}}`.
+   The reply lists every registered citizen (`apps`, `clipd`, `comp`,
+   `edit`, `files`, ...) with its binary, version and git SHA.
+
+2. Start Calc through the `apps` citizen. `apps.list` gives the ids;
+   Calc's is `mixviu.calc`.
+
+   ```json
+   {"name": "bus_call", "arguments": {"to": "apps", "command": "apps.launch",
+     "args": "{\"id\": \"mixviu.calc\"}"}}
+   ```
+
+   ```json
+   {"rc": 0, "result": {"argv": ["<prefix>/bin/calc"], "handle": "682286b0218a-1",
+     "id": "mixviu.calc", "pid": 25507, "started_utc": "2026-12-13T10:21:17Z"}}
+   ```
+
+   The handle belongs to this MCP session. Only the same session can pass it
+   to `apps.stop`; a fresh bridge process gets `not_found` (rc 14).
+
+3. Ask Calc what it can do: `{"name": "app_actions", "arguments": {"service": "calc"}}`.
+   Each row carries a JSON Schema for its parameters, so the agent needs no
+   other documentation. Two of the ten rows:
+
+   ```json
+   {"class": "intent", "enabled": true, "id": "calc.expression",
+    "label": "Calculate an expression (left to right)",
+    "schema": {"additionalProperties": false, "type": "object", "required": ["expression"],
+               "properties": {"expression": {"type": "string", "minLength": 1, "maxLength": 256}}}}
+   {"class": "query", "enabled": true, "id": "calc.read", "label": "Read the display",
+    "schema": {"additionalProperties": false, "type": "object"}}
+   ```
+
+   `class` separates commands that change state (`intent`) from reads
+   (`query`). `menu` and `shortcut`, when present, are the same rows the
+   window's menu bar shows.
+
+4. Run a command:
+
+   ```json
+   {"name": "app_execute", "arguments": {"service": "calc", "id": "calc.expression",
+     "params": {"expression": "12*7+16"}}}
+   ```
+
+   ```json
+   {"command": "calc.execute", "result": {"display": "100", "error": false}, "service": "calc"}
+   ```
+
+   The window on the glass shows `100`, as if the keys had been pressed.
+   `{"service": "calc", "id": "calc.read"}` returns the same display later
+   without changing anything.
+
+Calc does not answer `app.describe`; `app_describe` returns the citizen's
+`UNKNOWN_COMMAND` error, which lists every command it handles. Apps that
+expose state commands (Files, for example) answer it.
+
 ### Knowledge tools
 
 `context_search` returns documents, journals, specs, plans, notes, memory,
