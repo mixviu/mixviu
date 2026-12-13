@@ -165,12 +165,18 @@ pub struct Gesture {
 struct WheelLatch {
     last: Option<f64>,
     owns: bool,
+    active: bool,
 }
 
 impl WheelLatch {
-    fn feed(&mut self, time: f64, eligible: bool) -> bool {
-        if self.last.is_none_or(|last| time - last > 0.3) {
+    fn feed(&mut self, time: f64, phase: egui::TouchPhase, eligible: bool) -> bool {
+        if phase == egui::TouchPhase::Start || (!self.active && self.last.is_none_or(|last| time - last > 0.3)) {
             self.owns = eligible;
+        }
+        match phase {
+            egui::TouchPhase::Start => self.active = true,
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => self.active = false,
+            egui::TouchPhase::Move => {}
         }
         self.last = Some(time);
         self.owns
@@ -360,8 +366,8 @@ impl Widget for Slider<'_> {
                         &Chrome::of(ui.ctx()).style,
                     );
                 }
-                Event::MouseWheel { delta, .. } if delta.y != 0.0 => {
-                    if !latch.feed(time, hovered && focused && wheel.is_some()) || !focused {
+                Event::MouseWheel { delta, phase, .. } => {
+                    if !latch.feed(time, *phase, hovered && focused && wheel.is_some()) || !focused || delta.y == 0.0 {
                         continue;
                     }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
@@ -665,6 +671,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
                 time: Some(time),
                 events: [vec![Event::PointerMoved(pointer)], if wheel { vec![Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown, phase: egui::TouchPhase::Move,
                     unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -12.0), modifiers: egui::Modifiers::NONE,
                 }] } else { vec![] }].concat(),
                 ..Default::default()
@@ -676,7 +683,7 @@ mod tests {
                     if focus { response.request_focus(); }
                     ui.add_space(800.0);
                 });
-                offset = shown.state.offset.y;
+                offset = shown.state.clamped_offset().y;
             }).drop_without_applying_deltas();
             (value, rect, offset)
         };
@@ -693,10 +700,12 @@ mod tests {
         assert_eq!(value, 48.0, "the wheel stays with the slider outside its bounds");
         assert_eq!(offset_before, offset_after);
         let mut latch = WheelLatch::default();
-        assert!(!latch.feed(1.0, false));
-        assert!(!latch.feed(1.1, true), "focus acquired mid-scroll cannot steal it");
-        assert!(latch.feed(1.5, true));
-        assert!(latch.feed(1.6, false), "the owner survives moving away");
+        assert!(!latch.feed(1.0, egui::TouchPhase::Move, false));
+        assert!(!latch.feed(1.1, egui::TouchPhase::Move, true), "focus acquired mid-scroll cannot steal it");
+        assert!(latch.feed(1.5, egui::TouchPhase::Start, true));
+        assert!(latch.feed(2.6, egui::TouchPhase::Move, false), "device phases survive a pause");
+        assert!(latch.feed(2.7, egui::TouchPhase::End, false));
+        assert!(!latch.feed(3.1, egui::TouchPhase::Move, false));
     }
 
     #[test]
