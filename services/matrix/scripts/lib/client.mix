@@ -149,6 +149,7 @@ fn batch($s, $b, $user, $announce)
       if $e.type == "m.room.encryption" or $e.type == "m.room.encrypted" then $meta.encrypted = true end
       if $e.type == "m.room.name" and type(($e.content ?? {}).name) == "string" then $meta.name = $e.content.name end
       if $e.type == "m.room.topic" and type(($e.content ?? {}).topic) == "string" then $meta.topic = $e.content.topic end
+      if $e.type == "m.room.canonical_alias" and type(($e.content ?? {}).alias) == "string" then $meta.canonical_alias = $e.content.alias end
     end
     for $e in ($r.timeline ?? {}).events ?? []
       if type($e.origin_server_ts) == "number" then $meta.last_ts = max($meta.last_ts ?? 0, $e.origin_server_ts) end
@@ -220,7 +221,7 @@ fn perform($c, $s, $id, $p)
     for $r in sort(keys($s.rooms))
       $meta = $s.rooms[$r]
       $row = {room: $r, name: $meta.name, membership: $meta.membership, encrypted: $meta.encrypted == true}
-      for $key in ["unread", "last_ts", "topic"]
+      for $key in ["unread", "last_ts", "topic", "canonical_alias"]
         if has_key($meta, $key) then $row[$key] = $meta[$key] end
       end
       push($rows, $row)

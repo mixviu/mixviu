@@ -6,20 +6,23 @@ citizen: chat
 ```mix
 root: {widget:"split",children:["left","right"],ratio:"= $model.room_ratio",minimum:0.15,maximum:0.5,on_change:"chat.split"}
 left: {widget:"dock",children:["rooms_title","dm","rooms"],placements:{rooms_title:{edge:"top",size:"content"},dm:{edge:"bottom",size:"content"},rooms:{edge:"fill"}}}
-rooms_title: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
+rooms_title: {widget:"column",children:["rooms_label"],padding:"design.tool_margin"}
+rooms_label: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
 rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:"design.tool_bar",on_click:"chat.pick"}
-room_row: {"widget":"row","children":["room_col","unread"],"on_click":"chat.pick","background":"= $item.background","hover":"design.hover","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
-room_col: {"widget":"column","fill":true,"children":["room_name","room_flags"]}
-room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","elide":true,"size":"design.body_size"}
-room_flags: {"widget":"text","text":"= $item.cells[1]","color":"= $item.color","elide":true,"size":"design.body_size"}
-unread: {"widget":"text","text":"= $item.cells[2]","bold":true,"color":"= $item.color"}
+room_row: {"widget":"column","fill":true,"children":["room_sides"],"on_click":"chat.pick","background":"= $item.background","hover":"design.hover","padding":"design.tool_margin","radius":"design.tool_margin"}
+room_sides: {widget:"sides",children:["room_col","unread"]}
+room_col: {"widget":"column","fill":true,"children":["room_name","room_subtitle","room_flags"],"gap":"design.tool_margin"}
+room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":"= $item.has_unread","elide":true,"size":"design.body_size"}
+room_subtitle: {widget:"text",text:"= $item.subtitle",color:"= $item.muted",hidden:"= $item.subtitle == ''",elide:true,size:"design.body_size"}
+room_flags: {"widget":"text","text":"= $item.cells[1]","hidden":"= $item.cells[1] == ''","color":"= $item.muted","elide":true,"size":"design.body_size"}
+unread: {"widget":"text","text":"= $item.badge","hidden":"= not $item.has_unread","bold":true,"color":"= $item.color","size":"design.body_size"}
 dm: {"widget":"field","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
 right: {widget:"dock",children:["header","compose","messages"],placements:{header:{edge:"top",size:"content"},compose:{edge:"bottom",size:"content"},messages:{edge:"fill"}}}
-header: {widget:"column",native_spacing:true,children:["title","topic","empty","encrypted","note","earlier"]}
+header: {widget:"column",native_spacing:true,padding:"design.tool_margin",children:["title","topic","empty","encrypted","note","earlier"]}
 empty: {widget:"text",text:"= $model.empty",color:"design.text_dim",wrap:true,hidden:"= $model.empty == \"\""}
 messages: {widget:"column",fill:true,children:["timeline"]}
 title: {"widget":"text","text":"= $model.title","bold":true,"color":"design.text"}
-topic: {"widget":"text","text":"= $model.topic","color":"design.text_dim","wrap":true}
+topic: {"widget":"text","text":"= $model.topic","hidden":"= $model.topic == ''","color":"design.text_dim","wrap":true}
 encrypted: {"widget":"text","text":"= $model.encryption_note","hidden":"= not $model.encrypted","color":"design.text_dim","wrap":true}
 earlier: {"widget":"button","label":"Load earlier","on_click":"chat.earlier","hidden":"= not $model.earlier"}
 timeline: {"widget":"list","fill":true,"viewport":true,"stick_to_bottom":true,"scroll_to":"= $model.scroll_to","gap":"design.tool_margin","rows":"= $model.rows","row":"message","row_height":"design.tool_bar","hidden":"= $model.encrypted"}

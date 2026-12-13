@@ -3,6 +3,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The reviewed reducer, with Matrix RPC suspension points continued by native Jobs.
 $r=require("wire.mix");$view=require("frame.mix");$ctx=viu_context()
+$room_view=require("rooms.mix")
 $job_path=path_join(dirname(script_path()),"job.mix")
 $state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,selection:0,
   configured:false,user:nil,rooms:[],room:nil,rows:[],before:nil,encrypted:false,
@@ -10,20 +11,12 @@ $state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,se
   refreshing:false,refresh_again:false,refresh_waiters:[],reading:false,last_read:nil,
   last_result:{},jobs:{},waiting:[],running:0,serial:0,publications:0,shown:{}}
 fn model()
-  $rooms = []
-  for $room in sort_by($state.rooms, fn($v) = ($v.membership == "invite" ? "0" : "1") .. lower($v.name ?? $v.room))
-    $invited = $room.membership == "invite"
-    push($rooms, {id: $room.room, cells: [$room.name ?? $room.room,
-      ($invited ? "Invitation · Join" : "") .. ($room.encrypted == true ? " · Encrypted" : ""),
-      ($room.unread ?? 0) > 0 ? to_string($room.unread) : ""],
-      background: $room.room == $state.room ? "panel.selected" : "panel.raised",
-      color: $room.room == $state.room ? "panel.selected-foreground" : "panel.foreground"})
-  end
+  $rooms = $room_view.project($state.rooms,$state.room)
   $rows = []
   for $row in $state.rows
     push($rows, {id: $row.event_id, cells: [$row.sender_name ?? $row.sender,
       date_format($row.ts / 1000, "%H:%M"), $row.text],
-      color: $row.own ? "panel.accent" : "panel.foreground"})
+      color: $row.own ? "design.accent_text" : "design.text"})
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
   return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? (len($state.rooms) == 0 ? "No rooms yet. Start a direct message or join an invitation" : "Select a room") : "") : "Matrix is not configured on this desk",

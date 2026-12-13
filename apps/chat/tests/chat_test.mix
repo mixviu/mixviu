@@ -122,6 +122,7 @@ try
   $entry = replace($entry, "viu_context()", "{generation: 1}")
   $entry = replace($entry, 'require("wire.mix")', 'require("' .. $root .. '/apps/chat/wire.mix")')
   $entry = replace($entry, 'require("frame.mix")', 'require("' .. $root .. '/apps/chat/frame.mix")')
+  $entry = replace($entry, 'require("rooms.mix")', 'require("' .. $root .. '/apps/chat/rooms.mix")')
   $entry = replace($entry, '"viu-local"', '"chat-fixture"')
   $entry = replace($entry, '$job_path=path_join(dirname(script_path()),"job.mix")', '$job_path="' .. $root .. '/apps/chat/job.mix"')
   $entry=$entry..'
@@ -239,6 +240,8 @@ end
     sleep(0.005)
   end
   check("scripted initial sync complete", $synced)
+  $_=call("matrix","fixture.batch",{next_batch:"alias",rooms:{join:{"!room:example.org":{state:{events:[{type:"m.room.canonical_alias",content:{alias:"#community:example.org"}}]}}}}})
+  check("room metadata projects its synced canonical alias",any(call("matrix","matrix.rooms").value.rooms,fn($v)=$v.room=="!room:example.org" and $v.canonical_alias=="#community:example.org"))
   -- A served TCP caller must remain mesh even on loopback. The same fixture
   -- on Unix forwards successfully through the real Chat behaviour below.
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-tcp"],
@@ -262,11 +265,12 @@ end
   check("room v12 id without a server part is accepted", call("chat", "chat.open", {room:"!Bav2yRqD-qv_X8O0xhsgCQmz1Ep8V7g_yQbeQB-I"}).rc == 10 and chat_model().note == "Room is not available yet")
   $m = chat_model()
   check("room model has pending selection, invitations first, unread and encrypted marker", $m.room == "!room:example.org" and len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
+  check("room selection and unread badge reach the app model",any($m.rooms,fn($v)=$v.id==$m.room and $v.selected and $v.badge=="3" and $v.has_unread))
   $_ = call("chat-fixture", "fixture.open", {open: true})
   $picked = call("chat", "chat.pick", {item: {id: "!room:example.org"}})
   check("Unix-connected Chat loads local-only timeline", $picked.rc == 0)
   $m = chat_model()
-  check("timeline model is oldest first with own role", $m.empty == "" and len($m.rows) == 2 and $m.rows[0].id == "$older-own" and $m.rows[0].color == "panel.accent" and $m.rows[1].color == "panel.foreground" and $m.topic == "Community topic")
+  check("timeline model is oldest first with own role", $m.empty == "" and len($m.rows) == 2 and $m.rows[0].id == "$older-own" and $m.rows[0].color == "design.accent_text" and $m.rows[1].color == "design.text" and $m.topic == "Community topic")
   $_ = call("chat", "viu.tick")
   check("selection sends newest read receipt", any(requests(), fn($v) = contains($v.path, "/receipt/m.read/" .. url_encode("$historic"))))
   -- The reviewed wedge: older page held, invite supersedes it, then join fails.

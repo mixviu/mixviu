@@ -23,6 +23,6 @@ fn apply($model, $s)
   $model.window_close = $s.closed
   $model.room_ratio = $s.ratio ?? 0.28
   $model.scroll_to = {id: $s.scroll_target, serial: $s.scroll_serial}
-  return $frame.apply($model, {icon: "mail", title: "Chat", native_title: "Chat",
+  return $frame.apply($model, {icon: "message-square", title: "Chat", native_title: "Chat",
     menus: [], toolbar: [], status: nil})
 end

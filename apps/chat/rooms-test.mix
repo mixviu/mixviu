@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$rooms=require("rooms.mix")
+fn expect($ok,$message)
+  if not $ok then raise("CHAT_ROOMS_TEST",$message) end
+end
+$data=[{room:"!alpha:example.org",name:"Development",canonical_alias:"#dev:example.org",topic:"Topic A",unread:3,membership:"join"},
+  {room:"!beta:example.org",name:"Development",topic:"Topic B",unread:0,membership:"join"},
+  {room:"!unique:example.org",name:"Agents",topic:"Unique topic",unread:1,membership:"join"}]
+$rows=$rooms.project($data,"!alpha:example.org")
+$selected=filter($rows,fn($r)=$r.id=="!alpha:example.org")[0]
+expect($selected.selected and $selected.background=="design.row_selected" and $selected.color=="design.accent_text","selected row uses app selection roles")
+expect(len(filter($rows,fn($r)=$r.selected))==1,"only the selected room is selected")
+expect($selected.badge=="3" and $selected.has_unread,"unread badge text is projected")
+expect($selected.subtitle=="#dev:example.org","duplicate name prefers canonical alias")
+$second=filter($rows,fn($r)=$r.id=="!beta:example.org")[0]
+expect(not $second.selected and $second.background=="design.card","selection is independent of other rows")
+expect($second.badge=="" and not $second.has_unread,"zero unread hides its badge")
+expect($second.subtitle=="Topic B" and $second.muted=="design.text_dim","duplicate name falls back to muted topic")
+expect($rows[0].subtitle=="","unique name has no disambiguation line")
+$fallback=$rooms.project([{room:"!abcdefghijklmnopq-first:example.org",name:"Same"},{room:"!zyxwvutsrqponmlkj-second:example.org",name:"Same"}],nil)
+expect($fallback[0].subtitle!=$fallback[1].subtitle and len($fallback[0].subtitle)<=24,"missing metadata falls back to short room IDs")
+expect($rooms.project([{room:"!only",name:"Only"}],nil)[0].cells[1]=="","plain joined room leaves no separator or empty flag line")
+print("Chat room presentation: selection, badge, alias/topic/ID disambiguation and unique names pass")
