@@ -3,9 +3,9 @@
 //! Scoped HTTP response reads. Dropping the future drops the response/socket;
 //! asynchronous reads and Class C buffered exchanges alike. Ordinary buffered workers own
 //! Rust records only and retain the ureq timeout (30 seconds by default), even
-//! if the waiting invocation is cancelled. Explicit timeout: 0 disables that
-//! deadline, preserving the serial call's contract; cancellation cannot stop
-//! an already-running blocking worker.
+//! if the waiting invocation is cancelled. Serve shutdown cancels the wait;
+//! its final runtime teardown does not join those detached blocking workers.
+//! Explicit timeout: 0 still disables the ordinary request deadline.
 use super::*;
 use crate::evaluator::Evaluator;
 use std::future::Future;
@@ -72,7 +72,8 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
     // twice (or otherwise alter the established path's observable behaviour).
     let idle = conditional_cap_engaged(name, &args, "idle_timeout");
     let class_c = eval.in_class_c_handler();
-    if !idle && !class_c {
+    let shutdown = eval.serve_http_shutdown();
+    if !idle && !class_c && shutdown.is_none() {
         return Ok(call_builtin(name, args)?.unwrap_or(Value::Nil));
     }
     let (method, url, body, headers, opts) = match name {
@@ -134,10 +135,17 @@ async fn buffered(eval: &mut Evaluator, name: &str, args: Vec<Value>) -> MixResu
             headers,
             opts,
         };
-        let outcome = eval
-            .await_with_class_c_yield(tokio::task::spawn_blocking(move || request.execute()))
-            .await?
-            .map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}")))?;
+        let started = Instant::now();
+        let url = request.url.clone();
+        let explicit = request.opts.max_redirects.is_some();
+        let worker = tokio::task::spawn_blocking(move || request.execute());
+        let outcome = eval.await_with_class_c_yield(async move {
+            tokio::select! {
+                biased;
+                () = serve_stopped(shutdown) => Ok(http_buffered::Outcome::interrupted(url, explicit, started)),
+                result = worker => result.map_err(|e| MixError::structured("HTTP_WORKER", format!("HTTP worker failed: {e}"))),
+            }
+        }).await??;
         return Ok(outcome.into_value());
     }
     perform(eval, &method, &url, body.as_ref(), &headers, opts, None).await
@@ -188,6 +196,13 @@ async fn interrupted(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     }
 }
 
+async fn serve_stopped(shutdown: Option<tokio::sync::watch::Receiver<bool>>) {
+    match shutdown {
+        Some(mut shutdown) => { let _ = shutdown.wait_for(|stopped| *stopped).await; }
+        None => std::future::pending::<()>().await,
+    }
+}
+
 // Only cancel network futures. Dropping a callback future midway through its
 // evaluator frame would skip the normal scope/depth restoration. Callbacks
 // unwind through the evaluator's own interrupt checkpoints instead.
@@ -195,6 +210,7 @@ async fn io_wait<T>(
     operation: impl Future<Output = T>,
     flag: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     deadline: Option<Instant>,
+    shutdown: Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<T, (&'static str, &'static str)> {
     if let Some(reason) = stop_reason(flag, deadline) {
         return Err(reason);
@@ -208,6 +224,7 @@ async fn io_wait<T>(
     };
     tokio::select! {
         biased;
+        () = serve_stopped(shutdown) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted by serve shutdown")),
         () = interrupted(flag.clone()) => Err(("HTTP_INTERRUPTED", "HTTP request interrupted")),
         () = expired => Err(("HTTP_TIMEOUT", "HTTP whole-call timeout expired")),
         output = operation => Ok(output),
@@ -261,6 +278,7 @@ async fn perform(
     let mut attempted = url.to_string();
     let mut pending = Vec::new();
     let flag = eval.interrupt_flag();
+    let shutdown = eval.serve_http_shutdown();
     let result = async {
         if !is_http_token(method) {
             failure(&mut map, "HTTP_PROTOCOL", "invalid HTTP method");
@@ -362,7 +380,7 @@ async fn perform(
                 };
             }
             let response = match eval
-                .await_with_class_c_yield(io_wait(request.send(), &flag, deadline))
+                .await_with_class_c_yield(io_wait(request.send(), &flag, deadline, shutdown.clone()))
                 .await?
             {
                 Ok(Ok(response)) => response,
@@ -491,7 +509,7 @@ async fn perform(
         }
         loop {
             let chunk = match eval
-                .await_with_class_c_yield(io_wait(response.chunk(), &flag, deadline))
+                .await_with_class_c_yield(io_wait(response.chunk(), &flag, deadline, shutdown.clone()))
                 .await?
             {
                 Ok(Ok(chunk)) => chunk,

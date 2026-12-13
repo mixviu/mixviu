@@ -1,5 +1,18 @@
 # http — HTTP client builtins
 
+## Citizen shutdown
+
+During `mix --serve` shutdown, outstanding `http_get`, `http_post`,
+`http_request` and `http_stream` waits are cancelled, including a server
+holding response headers or its body open. Buffered waits return status 0
+and `HTTP_INTERRUPTED` to handlers that are draining. Serial HTTP keeps its
+dispatch exclusion while allowing the process to observe SIGTERM.
+
+Buffered HTTP retains its existing wire and timeout behaviour. A blocking
+worker may finish only when the process exits; it holds Rust request records,
+not evaluator state. The terminating serve runtime does not wait for that
+worker's remote timeout. Reloads retain their existing drain policy.
+
 ## Redirect limits and failed hops
 
 `http_get`, `http_post`, `http_request` and `http_post_multipart` accept

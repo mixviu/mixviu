@@ -48,8 +48,8 @@ impl Server {
                 let path = request.split_whitespace().nth(1).unwrap();
                 let body = if path.ends_with("/account/whoami") {
                     json!({"user_id":"@agent:example.org"})
-                } else if path.starts_with("/_matrix/client/v3/sync?") {
-                    if path.contains("since=") {
+                } else if path.starts_with("/_matrix/client/v3/sync?") || path == "/held" {
+                    if path.contains("since=") || path == "/held" {
                         tx.send(path.to_owned()).unwrap();
                         connections.push(socket);
                         continue;
@@ -62,6 +62,52 @@ impl Server {
         });
         Self { origin, held, stop, thread: Some(thread) }
     }
+}
+
+#[test]
+fn every_serve_http_wait_stops_on_sigterm() {
+    let started = Instant::now();
+    let dir = tempfile::tempdir().unwrap();
+    let broker = test_broker::Broker::start();
+    let server = Server::start();
+    let node = dir.path().join("node.conf.mix");
+    std::fs::write(&node,format!("noded: {{unix_socket: {:?}}}\n",broker.endpoint)).unwrap();
+    let url = format!("{}/held",server.origin);
+    for (kind, call) in [
+        ("get", format!("http_get({url:?}, {{timeout:40}})")),
+        ("post", format!("http_post({url:?}, \"payload\", {{timeout:40}})")),
+        ("request", format!("http_request(\"GET\", {url:?}, {{timeout:40}})")),
+        ("idle", format!("http_get({url:?}, {{timeout:40,idle_timeout:30}})")),
+        ("stream", format!("http_stream(\"GET\", {url:?}, fn($line)=true)")),
+    ] {
+        for asynchronous in [false,true] {
+            let script = dir.path().join("http.mix");
+            let source = format!("$fetch=fn()={call}\n{}\n",if asynchronous {
+                "on bus.connected async\n $response=$fetch()\nend"
+            } else { "$response=$fetch()" });
+            std::fs::write(&script,source).unwrap();
+            let log = dir.path().join("http.log");
+            let mut citizen = Citizen(Command::new(env!("CARGO_BIN_EXE_mix"))
+                .args(["--no-prelude","--serve"]).arg(&script).args(["--name","http-stop"])
+                .env("MIX_NODE_CONFIG",&node).env("MIX_ETC",dir.path()).env("MIX_STATS","off")
+                .env_remove("MIX_NODED_URL").env_remove("MIX_BUS_SOCKET").env_remove("MIX_SESSION_FD")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).unwrap())
+                .spawn().unwrap());
+            server.held.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|error| {
+                panic!("{kind} async={asynchronous} did not enter HTTP: {error}; {}",std::fs::read_to_string(&log).unwrap());
+            });
+            let stopped = Instant::now();
+            assert_eq!(unsafe { libc::kill(citizen.0.id() as i32,libc::SIGTERM) },0);
+            let status = loop {
+                if let Some(status) = citizen.0.try_wait().unwrap() { break status; }
+                assert!(stopped.elapsed()<Duration::from_secs(2),"{kind} async={asynchronous} did not stop");
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            assert!(status.success(),"{kind} async={asynchronous}: {status}; {}",std::fs::read_to_string(&log).unwrap());
+            println!("{kind} async={asynchronous}: clean stop in {:?}",stopped.elapsed());
+        }
+    }
+    assert!(started.elapsed()<Duration::from_secs(5),"standalone service-test budget");
 }
 impl Drop for Server {
     fn drop(&mut self) {
