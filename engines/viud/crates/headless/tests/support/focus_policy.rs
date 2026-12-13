@@ -1011,10 +1011,11 @@ fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
     f.a.fullscreen(true);
     f.a.commit_configured_size();
     f.pump_for(50);
+    f.motion("human", "c", 50, 80);
     assert_stacks(&f, &[a.clone(), c.clone(), b.clone()]);
     let _d = map(&mut f, "d");
     let d = f.row("d")["id"].clone();
     f.motion("human", "d", 50, 80);
-    f.assert_focus("a");
     assert_stacks(&f, &[a, d, c, b]);
+    f.assert_focus("a");
 }
