@@ -21,6 +21,7 @@ use crate::theme::ChromeTheme;
 thread_local! {
     static FOCUS_POLICY: Cell<FocusPolicy> = Cell::new(FocusPolicy { follows: true, delay_ms: 250, titlebar: true });
     static TITLE_BANDS: RefCell<BTreeMap<String, BTreeMap<String, f64>>> = const { RefCell::new(BTreeMap::new()) };
+    static FOCUS_GENERATION: Cell<u64> = const { Cell::new(0) };
     static THEME: RefCell<Option<Rc<ChromeTheme>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static MENU_SERVICES: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
@@ -36,7 +37,12 @@ pub struct FocusPolicy {
     pub titlebar: bool,
 }
 pub fn focus_policy() -> FocusPolicy { FOCUS_POLICY.get() }
-pub fn install_focus_policy(policy: FocusPolicy) { FOCUS_POLICY.set(policy); }
+pub fn install_focus_policy(policy: FocusPolicy) {
+    if FOCUS_POLICY.replace(policy) != policy {
+        FOCUS_GENERATION.set(FOCUS_GENERATION.get().wrapping_add(1));
+    }
+}
+pub fn focus_generation() -> u64 { FOCUS_GENERATION.get() }
 
 /// Bind only to the declaring service's app-id namespace. Forms cannot name a window.
 pub fn chrome_service(window: &Window) -> Option<String> {

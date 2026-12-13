@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Focus policy proofs through the protected, same-uid native Bus and real clients.
+#[path = "bus.rs"]
+mod bus;
+use bus::Bus;
+use super::{pattern::Pattern, process};
+use serde_json::{Value, json};
+use std::{os::unix::net::UnixStream, thread, time::{Duration, Instant}};
+
+const COMP: &str = "comp-headless";
+fn binding() -> Value { json!({"instance":"headless-test","profile":"default"}) }
+fn target(row: &Value) -> Value { json!({"id":row["id"],"generation":row["generation"]}) }
+
+struct Fixture {
+    process: process::Process,
+    a: Pattern,
+    b: Pattern,
+    bus: Bus,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    settings: Option<thread::JoinHandle<()>>,
+}
+impl Fixture {
+    fn new(label: &str, follows: bool, delay: u32, raise: &str) -> Self {
+        // Z1 admits the session user, never root or a mesh-origin caller.
+        assert_ne!(unsafe { libc::geteuid() }, 0, "run as the builder's session user");
+        let bus = Bus::start(label);
+        let root = tempfile::tempdir().unwrap();
+        let url = bus.url.clone();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let settings = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(settingsd::service::serve_at_until(
+                root.path().into(),
+                settings::Binding { instance:"headless-test".into(), profile:"default".into() },
+                url,
+                async { let _ = stopped.await; },
+            )).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let read = bus.request("settingsd", "settings.get", json!({"binding":binding()}));
+            if read["rc"] == 0 { break; }
+            assert!(Instant::now() < deadline, "settingsd did not start: {read}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        Self::write(&bus, follows, delay, raise);
+        let process = process::spawn_native_size(label, &bus.url, bus.root(), "1280x720");
+        bus.ready(COMP);
+        let stream = || UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
+        let a = Pattern::sized(stream(), "dev.mix.focus-a", (300,220), false);
+        let b = Pattern::sized(stream(), "dev.mix.focus-b", (300,220), false);
+        let mut f = Self { process, a, b, bus, stop:Some(stop), settings:Some(settings) };
+        f.wait_policy(follows, delay, raise);
+        f.pump_for(50);
+        f.place("a", 100,100);
+        f.place("b", 500,100);
+        f.focus("a", true);
+        f
+    }
+    fn write(bus: &Bus, follows: bool, delay: u32, raise: &str) {
+        let current = bus.call("settingsd","settings.get",json!({"binding":binding()}));
+        bus.call("settingsd","settings.apply",json!({
+            "binding":binding(),"expected_incarnation":current["incarnation"],
+            "expected_revision":current["revision"],"operation_id":format!("focus-{}",uuid()),
+            "changes":{"window.focus_follows_cursor":follows,"window.focus_delay_ms":delay,"window.raise_on_click":raise}
+        }));
+    }
+    fn wait_policy(&mut self, follows: bool, delay: u32, raise: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let truth = self.bus.call(COMP,"viud.truth",json!({}));
+            if truth["focus_policy"] == json!({"follows":follows,"delay_ms":delay,"raise_on_click":raise}) { break; }
+            assert!(Instant::now() < deadline, "policy did not arrive: {truth}");
+            self.pump_for(10);
+        }
+    }
+    fn pump_for(&mut self, millis: u64) {
+        let end = Instant::now()+Duration::from_millis(millis);
+        loop {
+            self.a.pump(); self.b.pump();
+            self.process.assert_running();
+            if Instant::now() >= end { break; }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn rows(&self) -> Value { self.bus.call(COMP,"comp.windows.list",json!({}))["windows"].clone() }
+    fn row(&self, name: &str) -> Value {
+        self.rows().as_array().unwrap().iter().find(|r| r["app_id"]==format!("dev.mix.focus-{name}")).unwrap().clone()
+    }
+    fn focus(&self, name: &str, raise: bool) {
+        let mut args=target(&self.row(name)); args["raise"]=json!(raise);
+        self.bus.call(COMP,"comp.window.focus",args);
+    }
+    fn place(&self, name: &str, x: i32, y: i32) {
+        let mut args=target(&self.row(name)); args["x"]=json!(x); args["y"]=json!(y);
+        self.bus.call(COMP,"comp.window.place",args);
+    }
+    fn motion(&self, seat: &str, name: &str, x: i32, y: i32) {
+        self.bus.call(COMP,"comp.input.pointer.move",json!({"seat":seat,"window":target(&self.row(name)),"x":x,"y":y}));
+    }
+    fn button(&self, seat: &str, action: &str) {
+        self.bus.call(COMP,"comp.input.pointer.button",json!({"seat":seat,"button":"left","action":action}));
+    }
+    fn click(&self, seat: &str) { self.button(seat,"press"); self.button(seat,"release"); }
+    fn order(&self) -> Value {
+        // Compare only the observed stacking field, not focus or activation.
+        Value::Array(self.rows().as_array().unwrap().iter().map(|r| json!([r["id"],r["sequence"]])).collect())
+    }
+    fn assert_focus(&mut self, name: &str) {
+        self.pump_for(30);
+        let truth=self.bus.call(COMP,"viud.truth",json!({}));
+        assert_eq!(truth["focus"]["window"],self.row(name)["id"],"{truth}");
+        assert_eq!(self.row(name)["activated"], true);
+        assert_eq!(if name=="a" { &self.a.state.keyboard_focus } else { &self.b.state.keyboard_focus },
+            &Some(if name=="a" {self.a.surface.clone()} else {self.b.surface.clone()}));
+    }
+}
+fn uuid() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() }
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if let Some(stop)=self.stop.take() { let _=stop.send(()); }
+        if let Some(settings)=self.settings.take() { settings.join().unwrap(); }
+    }
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_01_old_policy_is_explicitly_inert() {
+    let mut f=Fixture::new("focus-inert",false,30,"anywhere");
+    f.motion("human","b",50,80); f.pump_for(100); f.assert_focus("a");
+    let order=f.order(); f.click("human"); f.assert_focus("b"); assert_ne!(f.order(),order);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_02_hover_activates_delivers_keys_and_never_raises() {
+    let mut f=Fixture::new("focus-commit",true,30,"titlebar");
+    let order=f.order(); f.motion("human","b",50,80); f.pump_for(100); f.assert_focus("b");
+    assert_eq!(f.order(),order);
+    f.bus.call(COMP,"comp.input.key",json!({"seat":"human","key":"a","action":"tap"}));
+    f.pump_for(30); assert!(f.b.state.keys>0); assert_eq!(f.a.state.keys,0);
+    assert_eq!(f.order(),order);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_03_delay_crossing_and_zero_delay() {
+    let mut f=Fixture::new("focus-delay",true,250,"titlebar");
+    f.motion("human","a",50,80); f.pump_for(300);
+    let enters=(f.a.state.keyboard_enters,f.b.state.keyboard_enters);
+    f.motion("human","b",50,80); f.motion("human","a",51,80); f.pump_for(300);
+    f.assert_focus("a"); assert_eq!((f.a.state.keyboard_enters,f.b.state.keyboard_enters),enters);
+    Fixture::write(&f.bus,true,0,"titlebar"); f.wait_policy(true,0,"titlebar");
+    f.motion("human","b",50,80); f.assert_focus("b");
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
+    let mut f=Fixture::new("focus-stationary",true,30,"titlebar");
+    f.motion("human","b",50,80); f.pump_for(100); f.focus("a",true);
+    let order=f.order();
+    f.place("a",500,100); f.pump_for(100); f.assert_focus("a");
+    f.place("a",100,100); f.pump_for(100); f.assert_focus("a");
+    let pointer=f.bus.call(COMP,"comp.props.get",json!({"path":"input.seats"}));
+    assert_eq!(pointer["human"]["pointer_focus"]["id"],f.row("b")["id"]);
+    let mut c=Pattern::sized(UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),"dev.mix.focus-c",(300,220),false);
+    c.pump(); f.pump_for(50); f.assert_focus("a");
+    f.place("c",500,100); c.allow_resize(); f.pump_for(50); f.assert_focus("a");
+    let mut resize=target(&f.row("c")); resize["x"]=json!(500); resize["y"]=json!(100);
+    resize["width"]=json!(350); resize["height"]=json!(240);
+    f.bus.call(COMP,"comp.window.place",resize); f.pump_for(100); f.assert_focus("a");
+    let mut raise=target(&f.row("c"));
+    f.bus.call(COMP,"comp.window.raise",raise.take()); f.pump_for(100); f.assert_focus("a");
+    drop(c); f.pump_for(100); f.assert_focus("a");
+    // Negative control is a real Human crossing: the same standing hit then commits.
+    f.motion("human","a",50,80); f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+    assert_eq!(f.order(),order);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_05_background_never_clears_keyboard() {
+    let mut f=Fixture::new("focus-background",true,30,"titlebar");
+    f.bus.call(COMP,"comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":1100,"y":600}));
+    f.pump_for(100); f.assert_focus("a");
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    for namespace in ["viu-panel-bottom","focus-osd","focus-topbar"] {
+        let (surface,role)=f.a.layer(namespace,Layer::Top,0xff222222);
+        f.bus.call(COMP,"comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":900,"y":700}));
+        f.pump_for(100); f.assert_focus("a");
+        role.destroy(); surface.destroy(); f.a.pump(); f.pump_for(30);
+    }
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit() {
+    let mut f=Fixture::new("focus-grab",true,30,"titlebar");
+    f.motion("human","a",50,80); f.button("human","press");
+    f.motion("human","b",50,80); f.pump_for(100); f.assert_focus("a");
+    f.button("human","release"); f.pump_for(100); f.assert_focus("a");
+    f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+
+    f.motion("human","a",50,80); f.button("human","press"); f.pump_for(30);
+    let (surface,popup)=f.a.popup(true);
+    f.motion("human","b",50,80); f.pump_for(100);
+    assert!(f.b.state.keyboard_focus.is_none());
+    popup.destroy(); surface.destroy(); f.a.pump(); f.button("human","release");
+    f.pump_for(100); assert!(f.b.state.keyboard_focus.is_none());
+    f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+
+    let source=f.a.drag_device("seat0"); let _target=f.b.drag_device("seat0");
+    f.motion("human","a",50,80); f.button("human","press"); f.pump_for(30);
+    let icon=f.a.start_drag(&source); f.pump_for(30);
+    f.motion("human","b",50,80); f.pump_for(100); f.assert_focus("a");
+    f.button("human","release"); icon.destroy(); f.a.pump(); f.pump_for(100); f.assert_focus("a");
+    f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+
+    f.motion("human","a",50,80); f.pump_for(100); f.assert_focus("a");
+    let constraint=f.a.confine(); f.pump_for(30);
+    f.bus.call(COMP,"comp.input.pointer.move",json!({"seat":"human","dx":500,"dy":0}));
+    f.pump_for(100); f.assert_focus("a");
+    constraint.destroy(); f.a.pump(); f.pump_for(100); f.assert_focus("a");
+    f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+
+    use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer,zwlr_layer_surface_v1::KeyboardInteractivity};
+    let (surface,role)=f.a.layer("focus-exclusive",Layer::Overlay,0xff222222);
+    role.set_keyboard_interactivity(KeyboardInteractivity::Exclusive); surface.commit(); f.a.pump(); f.pump_for(30);
+    let before=f.bus.call(COMP,"viud.truth",json!({}))["focus"].clone();
+    f.motion("human","b",50,80); f.pump_for(100);
+    assert_eq!(f.bus.call(COMP,"viud.truth",json!({}))["focus"],before);
+    role.destroy(); surface.destroy(); f.a.pump(); f.pump_for(100);
+    let after=f.bus.call(COMP,"viud.truth",json!({}))["focus"].clone();
+    f.pump_for(100); assert_eq!(f.bus.call(COMP,"viud.truth",json!({}))["focus"],after);
+    f.motion("human","a",51,80); f.motion("human","b",51,80); f.pump_for(100); f.assert_focus("b");
+
+    let lock=f.a.lock_session();
+    let before=f.bus.call(COMP,"viud.truth",json!({}))["focus"].clone();
+    let _=f.bus.request(COMP,"comp.input.pointer.move",json!({"seat":"human","window":target(&f.row("a")),"x":50,"y":80}));
+    f.pump_for(100); assert_eq!(f.bus.call(COMP,"viud.truth",json!({}))["focus"],before);
+    lock.unlock_and_destroy(); f.a.pump(); f.pump_for(100);
+    let after=f.bus.call(COMP,"viud.truth",json!({}))["focus"].clone();
+    f.pump_for(100); assert_eq!(f.bus.call(COMP,"viud.truth",json!({}))["focus"],after);
+    f.motion("human","a",51,80); f.pump_for(100); f.assert_focus("a");
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
+    let mut f=Fixture::new("focus-precedence",true,150,"titlebar");
+    f.motion("human","b",50,80); f.focus("a",true); f.pump_for(200);
+    f.motion("human","b",51,80); f.pump_for(200); f.assert_focus("a");
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_08_agent_motion_changes_neither_keyboard() {
+    let mut f=Fixture::new("focus-agent",true,30,"titlebar");
+    f.pump_for(550); // Human delivery yield expires independently of hover policy.
+    let before=f.bus.call(COMP,"comp.props.get",json!({"path":"input.seats"}));
+    f.motion("agent","b",50,80); f.pump_for(100); f.assert_focus("a");
+    let after=f.bus.call(COMP,"comp.props.get",json!({"path":"input.seats"}));
+    assert_eq!(before["agent"]["keyboard"],after["agent"]["keyboard"]);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_09_content_press_and_typing_do_not_raise() {
+    let mut f=Fixture::new("focus-titlebar",false,30,"titlebar");
+    let order=f.order(); f.motion("human","b",50,80); f.click("human"); f.assert_focus("b");
+    assert!(f.b.state.pointer_buttons>0); assert_eq!(f.order(),order);
+    f.bus.call(COMP,"comp.input.key",json!({"seat":"human","key":"a","action":"tap"}));
+    assert_eq!(f.order(),order);
+    f.pump_for(550); f.motion("agent","b",50,10); f.click("agent"); assert_eq!(f.order(),order);
+
+    // No declaration: plain Human top-row press is still content.
+    f.motion("human","b",50,10); f.click("human"); assert_eq!(f.order(),order);
+    // Accepted move raises at grab start, not at the first motion. A stale serial cannot.
+    f.button("human","press"); f.pump_for(20);
+    f.b.request_move(1); f.pump_for(50); assert_eq!(f.order(),order);
+    f.b.request_move(0); f.pump_for(50); assert_ne!(f.order(),order);
+    f.button("human","release"); f.focus("a",true);
+
+    let mut app=std::process::Command::new(bus::binary("mix"))
+        .arg("--serve").arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/focus_titlebar.mix"))
+        .args(["--name","focus-a"]).env("MIX_NODED_URL",&f.bus.url)
+        .env("MIX_RUN",f.bus.root().join("run")).env("MIX_ETC",f.bus.root().join("etc"))
+        .env("MIX_VAR",f.bus.root().join("var")).env("MIX_NODE_CONFIG",f.bus.root().join("etc/node.conf.mix"))
+        .spawn().unwrap();
+    let deadline=Instant::now()+Duration::from_secs(10);
+    loop {
+        let reply=f.bus.request("focus-a","fixture.state",json!({}));
+        if reply["rc"]==0 && reply["body"]["reads"].as_u64().unwrap_or(0)>0 { break; }
+        assert!(Instant::now()<deadline,"titlebar form was not read: {reply}"); f.pump_for(20);
+    }
+    f.pump_for(50); f.focus("b",true); let order=f.order();
+    // Human press in declared full-width band raises, including the caption end.
+    f.motion("human","a",280,31); f.click("human"); f.pump_for(20); assert_ne!(f.order(),order);
+    f.focus("b",true); let order=f.order();
+    f.motion("human","a",280,33); f.click("human"); assert_eq!(f.order(),order);
+    f.pump_for(550); f.motion("agent","a",280,31); f.click("agent"); assert_eq!(f.order(),order);
+
+    // The declaring registration is focus-a; claiming focus-b cannot attach its band.
+    f.bus.call("focus-a","fixture.band",json!({"service":"focus-b","bands":{"":200}}));
+    f.pump_for(150); f.focus("a",true); let order=f.order();
+    f.motion("human","b",50,10); f.click("human"); assert_eq!(f.order(),order);
+    let _=app.kill(); let _=app.wait();
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn placement_focus_10_anywhere_content_click_raises() {
+    let mut f=Fixture::new("focus-anywhere",false,30,"anywhere");
+    let order=f.order(); f.motion("human","b",50,80); f.click("human"); f.assert_focus("b");
+    assert_ne!(f.order(),order);
+}

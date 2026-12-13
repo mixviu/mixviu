@@ -264,6 +264,11 @@ pub fn truth(lp: &Loop) -> Value {
             "keyboard": comp.focused().map(|id| id.0),
             "window": focus_window,
         },
+        "focus_policy": {
+            "follows": decor::window::focus_policy().follows,
+            "delay_ms": decor::window::focus_policy().delay_ms,
+            "raise_on_click": if decor::window::focus_policy().titlebar { "titlebar" } else { "anywhere" },
+        },
         "corners": corners(lp),
         "input": {
             "agent_pointer": comp.injection.agent_pointer.map(|(x, y)| [x, y]),

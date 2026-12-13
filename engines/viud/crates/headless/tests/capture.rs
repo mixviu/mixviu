@@ -5441,3 +5441,7 @@ fn placement_above_fullscreen_popup_workspace_and_toggle_contract() {
         false
     );
 }
+
+// Selected by the capture lanes placement_ list, including the negative control.
+#[path = "support/focus_policy.rs"]
+mod focus_policy;

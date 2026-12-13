@@ -867,6 +867,13 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
+    }
+
     pub fn fullscreen(&mut self, on: bool) {
         if on {
             self._top.set_fullscreen(None);

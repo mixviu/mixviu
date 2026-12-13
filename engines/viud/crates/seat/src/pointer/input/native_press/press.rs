@@ -97,7 +97,14 @@ pub fn input_received<I: InputBackend>(
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
     if !grabbed {
-        apply_focus_on(_loop, surfaces::SeatKind::Human, &hit, keyboard, serial, true);
+        apply_focus_on(
+            _loop,
+            surfaces::SeatKind::Human,
+            &hit,
+            keyboard,
+            serial,
+            true,
+        );
     }
 
     pointer.button(
@@ -150,7 +157,14 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
-    apply_focus_on(_loop, surfaces::SeatKind::Human, hit, keyboard, serial, false);
+    apply_focus_on(
+        _loop,
+        surfaces::SeatKind::Human,
+        hit,
+        keyboard,
+        serial,
+        false,
+    );
 }
 
 pub fn apply_focus_on(
@@ -209,22 +223,39 @@ pub fn apply_focus_on(
             }
             let band = if pointer_press && seat == surfaces::SeatKind::Human {
                 match hit {
-                    SurfaceHit::Window { surface, position, .. }
-                        if ident::surface(window).as_ref() == Some(surface) => {
-                        let point = _loop.state.seat.seat.get_pointer().unwrap().current_location() - *position;
+                    SurfaceHit::Window {
+                        surface, position, ..
+                    } if ident::surface(window).as_ref() == Some(surface) => {
+                        let point = _loop
+                            .state
+                            .seat
+                            .seat
+                            .get_pointer()
+                            .unwrap()
+                            .current_location()
+                            - *position;
                         let geometry = window.geometry();
                         let x = point.x - f64::from(geometry.loc.x);
                         let y = point.y - f64::from(geometry.loc.y);
-                        x >= 0.0 && x < f64::from(geometry.size.w) && y >= 0.0
+                        x >= 0.0
+                            && x < f64::from(geometry.size.w)
+                            && y >= 0.0
                             && decor::window::title_band(window).is_some_and(|height| y < height)
                     }
                     _ => false,
                 }
-            } else { false };
+            } else {
+                false
+            };
             if !decor::window::focus_policy().titlebar
-                || matches!(hit, SurfaceHit::WindowChrome { .. }) || band
+                || matches!(hit, SurfaceHit::WindowChrome { .. })
+                || band
             {
-                _loop.inner.space_state_mut().state.raise_element(window, true);
+                _loop
+                    .inner
+                    .space_state_mut()
+                    .state
+                    .raise_element(window, true);
                 if let Some(uuid) = window.uuid() {
                     _loop.inner.raise_drawable(uuid);
                 }

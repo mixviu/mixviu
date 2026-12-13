@@ -603,7 +603,10 @@ pub fn register_viewport(
     logging::trace!(?owner, name, ?viewport, "owned viewport registered");
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique(("drive-viewport", owner, name)), viewport);
-        d.insert_temp(crate::window_id(viewport, "toolkit.drive.viewport-name"), name.to_owned());
+        d.insert_temp(
+            crate::window_id(viewport, "toolkit.drive.viewport-name"),
+            name.to_owned(),
+        );
         d.insert_temp(
             crate::window_id(viewport, "toolkit.drive.local-chrome"),
             true,

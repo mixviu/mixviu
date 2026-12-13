@@ -61,23 +61,24 @@ pub fn motion(lp: &mut Loop) {
         return;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(policy.delay_ms.into());
+    let generation = decor::window::focus_generation();
     lp.state.hover.pending = Some(deadline);
     if policy.delay_ms == 0 {
-        fire(lp, deadline);
+        fire(lp, deadline, generation);
     } else if lp.loop_handle.insert_source(Timer::from_deadline(deadline), move |_, _, lp: &mut Loop| {
-        fire(lp, deadline);
+        fire(lp, deadline, generation);
         TimeoutAction::Drop
     }).is_err() {
         lp.state.hover.cancel();
     }
 }
 
-fn fire(lp: &mut Loop, deadline: std::time::Instant) {
+fn fire(lp: &mut Loop, deadline: std::time::Instant, generation: u64) {
     if lp.state.hover.pending != Some(deadline) {
         return;
     }
     lp.state.hover.cancel();
-    if !decor::window::focus_policy().follows || guarded(lp) {
+    if generation != decor::window::focus_generation() || !decor::window::focus_policy().follows || guarded(lp) {
         return;
     }
     let Some(window) = target(lp) else { return };
