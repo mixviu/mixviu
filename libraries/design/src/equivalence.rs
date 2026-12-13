@@ -499,6 +499,7 @@ mod tests {
 
     fn modifier(axis: ModifierAxis, value: &str, colour: OklchSource) -> ModifierBlockSource {
         ModifierBlockSource {
+            palette_generated: false,
             when: [(axis, value.to_owned())].into_iter().collect(),
             primitives: PrimitiveSource {
                 colors: [("status.success".to_owned(), colour)]

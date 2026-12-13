@@ -57,6 +57,7 @@ pub mod geometry;
 mod mapping;
 mod mapping_model;
 pub mod palette;
+pub mod palette_recipe;
 mod projection;
 mod recipe;
 mod recipe_compiler;

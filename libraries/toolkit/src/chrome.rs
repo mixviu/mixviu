@@ -720,7 +720,7 @@ mod tests {
                     .iter()
                     .map(|name| (format!("palette.{name}"), p.get(name).unwrap().to_array()))
                     .collect();
-                compare_house_colours(scheme, mode, &baseline, &palette);
+                compare_house_colours("viu", scheme, mode, &baseline, &palette);
             }
         }
     }
@@ -767,7 +767,14 @@ mod tests {
                         roles.colour("highlight.ink")
                     );
                     let baseline = house_colours("viu", scheme, mode);
-                    let today = design::roles::from_bytes(baseline["palette.menu_highlight_text"]);
+                    let fitted: serde_json::Value =
+                        serde_json::from_str(include_str!("day2_house_changes.json")).unwrap();
+                    let key = format!("viu/{}/{}", scheme.name(), mode.name());
+                    let bytes = fitted[&key]["palette.menu_highlight_text"]
+                        .get(1)
+                        .map(|value| serde_json::from_value::<[u8; 4]>(value.clone()).unwrap())
+                        .unwrap_or(baseline["palette.menu_highlight_text"]);
+                    let today = design::roles::from_bytes(bytes);
                     if design::roles::ratio(today, c("highlight")) < floor {
                         highlight_fallbacks.push(format!("{scheme:?}/{mode:?}/{contrast:?}"));
                         let terminal = if mode == Mode::Dark {

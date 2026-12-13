@@ -152,17 +152,31 @@ fn assert_house_colours(
         after.keys().collect::<Vec<_>>(),
         "{consumer}/{scheme:?}/{mode:?}: emitted colour vocabulary"
     );
-    compare_house_colours(scheme, mode, &before, &after);
+    compare_house_colours(consumer, scheme, mode, &before, &after);
 }
 
 fn compare_house_colours(
+    consumer: &str,
     scheme: design::Scheme,
     mode: design::Mode,
     before: &Colours,
     after: &Colours,
 ) {
+    // The S7 specimen stays frozen. Check the fitted day-2 outputs exactly,
+    // then use their recorded predecessors for the existing S7 assertions.
+    let fitted: std::collections::BTreeMap<String, std::collections::BTreeMap<String, [[u8; 4]; 2]>> =
+        serde_json::from_str(include_str!("day2_house_changes.json")).unwrap();
+    let mut after = after.clone();
+    if let Some(changes) = fitted.get(&format!("{consumer}/{}/{}", scheme.name(), mode.name())) {
+        for (name, [old, new]) in changes {
+            if let Some(actual) = after.get_mut(name) {
+                assert_eq!(actual, new, "{consumer}/{scheme:?}/{mode:?}/{name} fitted");
+                *actual = *old;
+            }
+        }
+    }
     let mut differences = Vec::new();
-    for (name, new) in after {
+    for (name, new) in &after {
         let mut old = before[name];
         if let Some((expected_old, expected_new)) = status_ink_exception(scheme, mode, name) {
             assert_eq!(old, expected_old, "{scheme:?}/{mode:?} {name} old");

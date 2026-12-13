@@ -87,6 +87,9 @@ pub enum ModifierAxis {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DesignV1Source {
+    /// Compact palette authoring; expanded into ordinary primitives on load.
+    #[serde(default)]
+    pub palette: Option<crate::palette_recipe::PaletteSource>,
     #[serde(default)]
     pub kind: SourceKind,
     #[serde(default)]
@@ -170,6 +173,9 @@ pub enum V0CrosswalkExpressionSource {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ModifierBlockSource {
+    /// Generated palette defaults apply before every authored modifier.
+    #[serde(skip)]
+    pub(crate) palette_generated: bool,
     #[serde(deserialize_with = "deserialize_modifier_when")]
     pub when: BTreeMap<ModifierAxis, String>,
     #[serde(default)]
@@ -919,6 +925,13 @@ pub fn parse_design_source(
             *name = "mix".into();
         }
     }
+    crate::palette_recipe::expand(&mut v1).map_err(|message| {
+        DesignSourceError::new(
+            &identity,
+            DesignSourceErrorCode::InvalidVersionedSource,
+            message,
+        )
+    })?;
     let legacy = strict::from_value(&value).map_err(|error| {
         DesignSourceError::new(
             &identity,
