@@ -41,7 +41,10 @@ fn app_list_uses_its_viewport_and_targets_loaded_rows() {
     view.apply_model(json!({"rows":rows,"target":{"id":"0","serial":2}}))
         .unwrap();
     paint(&mut view);
-    assert!(view.scroll_layouts.last().unwrap().3 < 1., "append must preserve the older-event jump");
+    assert!(
+        view.scroll_layouts.last().unwrap().3 < 1.,
+        "append must preserve the older-event jump"
+    );
     view.apply_model(json!({"rows":rows,"target":{"id":"20","serial":3}}))
         .unwrap();
     paint(&mut view);
@@ -50,7 +53,10 @@ fn app_list_uses_its_viewport_and_targets_loaded_rows() {
     view.apply_model(json!({"rows":rows,"target":{"id":"20","serial":3}}))
         .unwrap();
     paint(&mut view);
-    assert!(view.scroll_layouts.last().unwrap().3 > bottom + 90., "append must follow while at bottom");
+    assert!(
+        view.scroll_layouts.last().unwrap().3 > bottom + 90.,
+        "append must follow while at bottom"
+    );
 }
 
 #[test]
@@ -58,8 +64,10 @@ fn plain_short_list_keeps_content_height() {
     let source = "---\nscene: 1\nname: short-list\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"items\",\"sibling\"],gap:0},items:{widget:\"list\",row:\"item\",row_height:100,rows:[{id:\"one\",cells:[]}]},item:{widget:\"column\",height:100,children:[]},sibling:{widget:\"column\",height:20,children:[]}}\n```\n";
     let mut view = SceneView::new(source).unwrap();
     layout(&mut view);
-    let scroll = view.scroll_layouts.last().unwrap();
-    assert!((scroll.1.height() - 100.).abs() < 1., "{scroll:?}");
+    // ScrollAreaOutput.inner_rect is the pre-shrink viewport in egui 0.37.
+    // Scene geometry records the actual allocated response after shrinking.
+    let list = view.geometry["items"];
+    assert!((list.height() - 100.).abs() < 1., "{list:?}");
     assert!(view.geometry["sibling"].top() < 110.);
 }
 
