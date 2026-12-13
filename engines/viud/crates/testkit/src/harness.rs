@@ -899,6 +899,31 @@ fn isolate_config() {
 mod delivery_tests {
     use super::*;
     #[test]
+    fn agent_delivery_records_neither_credit_nor_revocation() {
+        use surfaces::{SeatKind, SurfaceRole};
+        use world::comp::panels::{self, input::{Kind, Scope}};
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let surface = h.wire.inner.space.state.elements().next().unwrap().wl_surface().unwrap().into_owned();
+        let mut comp = CompState::default();
+        let (id, _) = comp.registry.take_role(SurfaceHandle::wl(&surface), SurfaceRole::Layer, None).unwrap();
+        comp.registry.set_mapped(id, true).unwrap();
+        {
+            let _human = Scope::begin(&mut comp, Kind::Deliberate, SeatKind::Human);
+            panels::note_input(&mut comp, &surface, panels::input::serial());
+        }
+        let before = format!("{:?}", comp.panels);
+        for kind in [Kind::Motion, Kind::Deliberate, Kind::Operator, Kind::Revoke] {
+            let _agent = Scope::begin(&mut comp, kind, SeatKind::Agent);
+            let serial = panels::input::serial();
+            panels::note_input(&mut comp, &surface, serial);
+            panels::note_delivery(&mut comp, &surface, serial);
+            panels::note_routed_input(&mut comp, serial);
+            panels::note_protocol_input(&mut comp, serial);
+            assert_eq!(format!("{:?}", comp.panels), before, "Agent delivery touched Human authority");
+        }
+    }
+    #[test]
     fn agent_hook_leaves_human_panels_and_barrier_identical() {
         let mut h = Harness::new();
         let _window = h.mapped_toplevel(64, 48);

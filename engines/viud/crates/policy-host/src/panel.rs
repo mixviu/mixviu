@@ -143,6 +143,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     }
     if request.holder.as_deref() == Some("popup")
         && request.acquire == Some(true)
+        && request.seat.as_deref() != Some("agent")
         && let Some(popup) = id
     {
         record_popup_focus(lp, popup);
@@ -528,7 +529,9 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         return ControlReply::refused("unknown_panel_surface", json!({}));
     };
     if request.acquire == Some(false) {
-        lp.inner.comp.panels.focus_owed.remove(&key);
+        if lp.inner.comp.panels.focus_owed.get(&key).is_some_and(|claim| claim.2 == surfaces::SeatKind::Human) {
+            lp.inner.comp.panels.focus_owed.remove(&key);
+        }
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
         if keyboard_guarded(lp) {
             lp.inner.comp.panels.released_returns.insert(id);

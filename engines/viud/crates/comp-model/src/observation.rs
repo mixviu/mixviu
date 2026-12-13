@@ -165,7 +165,7 @@ impl PanelRequest {
                 request
                     .seat
                     .as_deref()
-                    .is_none_or(|seat| matches!(seat, "human" | "agent")),
+                    .is_none_or(|seat| seat == "human" || (!request.keyboard && seat == "agent")),
             ),
             ("output", bounded(&request.output)),
             ("surface", bounded(&request.surface)),
