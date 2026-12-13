@@ -82,7 +82,7 @@ impl Recipe {
         let text_floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
         let plans: &[TintPlan<'_>] = &[
             ("ink", true, &[("surface", 7.0), ("control", text_floor)]),
-            ("ink.muted", true, &[("surface", text_floor)]),
+            ("ink.muted", true, &[("surface", text_floor), ("highlight", 4.5)]),
             ("ink.faint", true, &[("surface", 4.5)]),
             ("hover.ink.muted", true, &[("hover", 4.5)]),
             ("icon", true, &[("surface", text_floor), ("hover", 3.0)]),

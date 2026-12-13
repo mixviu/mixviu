@@ -824,6 +824,9 @@ impl Roles {
                 }),
             );
         }
+        // Tint starts from the readable canonical roles, then the same pair
+        // contract checks its result. A tint must not repair an unrelated fill.
+        repair_pairs(&mut values, contrast)?;
         let tint_held = match d.role_tint {
             Some(recipe) => recipe.apply(&mut values, contrast)?,
             None => Default::default(),
