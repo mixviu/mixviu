@@ -811,10 +811,11 @@ mod tests {
         }
         println!("S7_HIGHLIGHT_FALLBACKS {highlight_fallbacks:?}");
         println!("S7_HIGHLIGHT_FLOOR_EXCEPTIONS {highlight_floor_exceptions:?}");
-        assert_eq!(highlight_floor_exceptions.len(), 6);
+        assert!(highlight_floor_exceptions.is_empty(), "{highlight_floor_exceptions:?}");
         assert!(control_failures.is_empty(), "{control_failures:?}");
         println!("S7_CONTROL_FLOOR_EXCEPTIONS {control_failures:?}");
         println!("S7_MUTED_HIGHLIGHT_TODO {muted_highlight_failures:?}");
+        assert!(muted_highlight_failures.is_empty(), "{muted_highlight_failures:?}");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
