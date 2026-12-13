@@ -86,6 +86,13 @@ check(contains(join($c.scope_for(["ffmpeg"],"4","2-5")," "),"nice -n 10 taskset 
 check(not contains($c.scope_for(["ffmpeg"],"unrestricted","0-1"),"taskset"))
 check($c.options(["--budget","unrestricted","--keep"]).keep)
 check($c.options([]).budget=="4")
+check($c.options(["--media","/m"]).media=="/m")
+check($c.media_dir({media:"/m"},"pipeline")=="/m/pipeline")
+$refused=false
+try $c.media_dir({},"pipeline") catch $error $refused=true end
+check($refused)
+check($c.options([]).media==nil)
+check($c.needs_media("episode") and $c.needs_media("opus") and $c.needs_media("loudness") and $c.needs_media("encode") and not $c.needs_media("av1enc") and not $c.needs_media("av1dec"))
 check($c.absolute_path("./out","/tmp/work")=="/tmp/work/out")
 for $cwd in ["/tmp/has'quote","/tmp/has:colon","/tmp/has space"]
   $refused=false

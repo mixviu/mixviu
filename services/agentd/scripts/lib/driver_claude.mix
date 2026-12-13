@@ -91,6 +91,22 @@ fn egress($st, $f)
     return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == "session/load" then
     return {state: $st, lines: [], inject: [_error($id, -32601, "the claude driver resumes; it does not load")]}
+  elif $m == "session/set_config_option" then
+    if not contains(["model", "effort"], $p.configId) then
+      return {state: $st, lines: [], inject: [_error($id, -32602, "unknown claude configId " .. to_string($p.configId))]}
+    end
+    if type($p.value) != "string" or trim($p.value) == "" then
+      return {state: $st, lines: [], inject: [_error($id, -32602, "claude " .. $p.configId .. " value must be a non-empty string")]}
+    end
+    -- Claude's stream-JSON control protocol supports live model changes and
+    -- flag settings (effortLevel). Wait for the native acknowledgement;
+    -- older CLIs refuse explicitly instead of reporting a false success.
+    $request = if $p.configId == "model" then {subtype: "set_model", model: $p.value}
+      else {subtype: "apply_flag_settings", settings: {effortLevel: $p.value}} end
+    $a = _ask($st, $request, $id, {configOptions: []})
+    $a.state.waiting["agentd-" .. to_string($a.state.ctl)].option = $p.configId
+    $a.state.waiting["agentd-" .. to_string($a.state.ctl)].value = $p.value
+    return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == "session/prompt" then
     $st.prompt = $id
     $st.cancelling = false
@@ -216,15 +232,19 @@ fn ingress($st, $line)
     if $w == nil then return $none end
     $st.waiting = delete($st.waiting, $rid)
     -- mcp_set_servers reports per-server failures inside a success; a
-    -- session whose servers (the mixos Bus bridge first) did not start is
+    -- session whose servers (the mix Bus bridge first) did not start is
     -- not a session.
     $failed = if $w.subtype == "mcp_set_servers" and type($m.response.response) == "map" and type($m.response.response.errors) == "map" then $m.response.response.errors else {} end
     if $m.response.subtype == "success" and len(keys($failed)) > 0 then
       $why = join(map(sort(keys($failed)), fn($k) = $k .. ": " .. to_string($failed[$k])), "; ")
       return {state: $st, lines: [], msgs: [_error($w.acp, -32603, slice("MCP servers failed to start: " .. $why, 0, 2000))]}
     end
-    if $m.response.subtype == "success" then return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]} end
-    return {state: $st, lines: [], msgs: [_error($w.acp, -32603, to_string($m.response.error ?? "claude refused the request"))]}
+    if $m.response.subtype == "success" then
+      if $w.option != nil then $st[$w.option] = $w.value end
+      return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]}
+    end
+    return {state: $st, lines: [], msgs: [_error($w.acp, -32603,
+      (if $w.option != nil then "claude " .. $w.option .. ": " else "" end) .. to_string($m.response.error ?? "claude refused the request"))]}
   end
   -- system, rate_limit_event, stream_event: not session events
   return $none

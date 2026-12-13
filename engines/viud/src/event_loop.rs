@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::Dispatch;
 use smithay::reexports::calloop::EventLoop;
 use smithay::reexports::wayland_server::Display;

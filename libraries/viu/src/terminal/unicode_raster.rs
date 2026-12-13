@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shaping and colour glyphs, deliberately separate from the ASCII mask loop.
 use std::{
     collections::HashMap,
@@ -874,7 +874,7 @@ mod tests {
             eprintln!("SKIP SF coverage probe: fontdb cannot find SF Mono");
             return;
         }
-        // An activated MixOS asset set puts its own sans/serif first in the
+        // An activated Mix asset set puts its own sans/serif first in the
         // coverage chain; this probe is about the system fallbacks alone.
         if ["sans", "serif"].iter().any(|role| {
             matches!(

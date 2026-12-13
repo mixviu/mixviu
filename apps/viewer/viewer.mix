@@ -2,7 +2,9 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$client=require("client.mix")
+-- Installed as bin/viewer, away from client.mix: use the app bundle's copy.
+$here=dirname(script_path() ?? "")
+$client=require(if exists(path_join($here,"client.mix")) then path_join($here,"client.mix") else "/opt/mix/share/mixviu/apps/viewer/client.mix" end)
 if contains(args(),"--help") then print("viewer [--fullscreen] FILE|FOLDER — uses the running Dopus files provider");exit(0) end
 $request=$client.request(args(),cwd())
 send "files" "files.view" body=$request timeout=10

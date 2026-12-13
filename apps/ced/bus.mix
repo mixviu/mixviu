@@ -107,6 +107,9 @@ fn bus_command($s,$e)
     else
       for $path in $a.paths
         $s=$ced_core.operation($s,"open",{path:$path})
+        -- An open that lands during the startup session restore (e.g. files
+        -- named on the command line) keeps focus when the restore completes.
+        if not $s.session_loaded or len(keys($s.restore))>0 then $s.launch_focus=$ced_core.open_location($path).path end
         $known=filter($s.tabs,fn($t)=$t.path==$path)
         push($docs,$s.last_open)
       end

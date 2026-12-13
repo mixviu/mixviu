@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The generated `settings.describe` against its golden: one key per line.
 //! A change to a key's kind, default, class, page or label shows here as a
 //! one-line diff. To accept a change, replace the golden with the text this

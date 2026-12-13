@@ -67,6 +67,7 @@ struct Host {
     platform_results: std::collections::VecDeque<Value>,
     calls: crate::calls::Calls,
     close_replies: BTreeMap<String, Value>,
+    http_streams: crate::http_stream::Streams,
     timers: crate::timers::Timers,
     timer_results: std::collections::VecDeque<Value>,
     documents: crate::documents::Documents,
@@ -1069,6 +1070,10 @@ impl Host {
                 .runtime
                 .notify("viu.call.cancelled".into(), json!({"token":token}));
         }
+        self.http_streams
+            .deliver(self.runtime.generation(), |body| {
+                self.runtime.notify("viu.http.stream".into(), body).is_ok()
+            });
         let (due, deadline) = self.timers.poll();
         self.timer_results.extend(due);
         if let Some(at) = deadline {
@@ -2556,12 +2561,24 @@ fn create_with_theme(
                     text_replies: bundle.manifest.text_replies,
                     unknown_reply: bundle.manifest.unknown_reply.clone(),
                 },
+                // No running instance took the files (see the activation
+                // above), so this new one opens them once it is registered.
+                startup_calls: match (
+                    &bundle.manifest.open,
+                    bundle.launch_plan["paths"].as_array(),
+                ) {
+                    (Some(open), Some(paths)) if !paths.is_empty() => {
+                        vec![json!({"command": open, "body": {"paths": paths}})]
+                    }
+                    _ => Vec::new(),
+                },
             },
         )
     };
     let documents = crate::documents::Documents::default();
     let rasters = crate::raster::Rasters::default();
     let terminals = crate::terminal::sessions::Sessions::with_native(wake.clone());
+    let http_streams = crate::http_stream::Streams::new(wake.clone());
     let timers = crate::timers::Timers::default();
     let calls = crate::calls::Calls::default();
     let ui_state = crate::ui_state::UiState::default();
@@ -2592,6 +2609,7 @@ fn create_with_theme(
         ui_state: Some(ui_state.clone()),
         macros: Some(macros.clone()),
         calls: Some(calls.clone()),
+        http_streams: Some(http_streams.clone()),
         timers: Some(timers.clone()),
         documents: Some(documents.clone()),
         rasters: Some(rasters.clone()),
@@ -2601,7 +2619,10 @@ fn create_with_theme(
     let mut jobs = crate::jobs::Jobs::new(bundle.manifest.job_limit, wake.clone());
     let local_ui = crate::local_ui::LocalUi::new(wake.clone());
     jobs.set_native_backend(bus.backend_maker());
-    jobs.set_services(services.clone());
+    let mut job_services = services.clone();
+    // Stream events belong to the root evaluator, not short-lived job evaluators.
+    job_services.http_streams = None;
+    jobs.set_services(job_services);
     let mut runtime = Runtime::with_services(
         32,
         wake.clone(),
@@ -2638,6 +2659,7 @@ fn create_with_theme(
         platform_results: Default::default(),
         calls,
         close_replies: Default::default(),
+        http_streams,
         timers,
         timer_results: Default::default(),
         documents,
@@ -3875,6 +3897,32 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn map_focus_restore_and_remap_focus_notifications_are_not_presence() {
+        let broker = test_broker::Broker::start();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let native = supervisor.handle.clone();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&root, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        host.terminals.install_test_supervisor(supervisor);
+        let ctx = egui::Context::default();
+        // Initial map, comp.window.focus, restore and remap all arrive at
+        // this boundary as WindowFocused(true); none carries human provenance.
+        for cause in ["map", "comp.window.focus", "comp.window.restore", "remap"] {
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::WindowFocused(true)],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
+            assert_eq!(native.presence_for_test(), 0, "{cause}");
+            assert!(native.never_minted(1), "{cause}");
+        }
+    }
     #[test]
     fn raw_input_hook_refreshes_scene_focus_before_the_next_batch() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");

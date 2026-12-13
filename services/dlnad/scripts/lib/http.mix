@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- http: the small HTTP/1.1 subset dlnad speaks to renderers. Pure functions:
 -- request parsing, Range, and response heads. dlnad.mix owns the sockets.
 -- Every response closes the connection (Connection: close), so there is no

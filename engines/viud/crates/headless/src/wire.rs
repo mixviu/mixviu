@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Render-node assembly and the virtual output's renderer contract.
 
 use std::{cell::RefCell, fs::OpenOptions, os::fd::OwnedFd, rc::Rc};
@@ -220,6 +220,12 @@ pub fn install(
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some() {
         state.state.seat.seat.add_pointer();
+    }
+    #[cfg(feature = "test-support")]
+    if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some_and(|root| {
+        !std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
+            .is_ok_and(|mode| mode == "seat-devices")
+    }) {
         let secondary = virtual_output(1);
         secondary.change_current_state(
             Some(mode),
@@ -270,9 +276,9 @@ pub fn install(
             (mode.size.w, mode.size.h).into(),
         )?,
     ];
-    decor::window::install(decor::ChromeTheme::load(
+    decor::window::initialise(
         decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
-    ));
+    );
     let context = Rc::new(RefCell::new(crate::frame::Context::new(
         output.clone(),
         contract.renderer,
@@ -304,7 +310,7 @@ fn virtual_output(index: usize) -> Output {
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "MixOS".into(),
+            make: "Mix".into(),
             model: "Headless".into(),
             serial_number: name,
         },
@@ -469,6 +475,14 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
+    if let Some(activated) = request["outline_activation"].as_bool() {
+        // Deliberately disagree with primary keyboard focus. This fixture
+        // proves chrome never treats a client protocol hint as authority.
+        window.set_activated(activated);
+        protocols::window::shell::send_pending(&window);
+        std::fs::write(path.with_extension("ack"), b"{}").unwrap();
+        return;
+    }
     if request["observe"] == true
         || request["activate"] == true
         || request["client_fullscreen"] == true

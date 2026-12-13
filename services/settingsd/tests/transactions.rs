@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use serde_json::json;
 use settings::*;
 use settingsd::{authority::Authority, store::Store};
@@ -12,12 +12,12 @@ fn binding() -> Binding {
     }
 }
 fn authority(dir: &std::path::Path) -> Authority {
-    let (store, data) = Store::create(dir, binding(), studio()).unwrap();
+    let (store, data) = Store::create(dir, binding(), default_values()).unwrap();
     Authority::new(store, data).unwrap()
 }
-/// A profile on today's default scheme, as every migrated profile names it.
-fn studio() -> registry::Values {
-    registry::Values::from([("appearance.scheme".into(), json!("studio"))])
+/// A profile on today's default Mono scheme, omitted from sparse values.
+fn default_values() -> registry::Values {
+    registry::Values::new()
 }
 fn effective(values: &registry::Values, path: &str) -> serde_json::Value {
     registry::effective(values, path).unwrap_or_default()
@@ -45,7 +45,7 @@ fn unused_design_context_is_refused_before_profile_write() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = authority(dir.path());
     let good = design::EMBEDDED_DEFAULT_SOURCE;
-    let needle = "when: { scheme: \"studio\", mode: \"light\" },";
+    let needle = "when: { scheme: \"forest\", mode: \"light\" },";
     assert_eq!(good.matches(needle).count(), 1);
     let (before_source, after) = good.split_once(needle).unwrap();
     let pairs = "semantics: {\n          pairs: {";
@@ -565,7 +565,7 @@ fn public_machine_fixtures_exercise_dispatch_and_restartable_float_settings() {
     });
     let binding: Binding = serde_json::from_value(fixture["binding"].clone()).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (store, accepted) = Store::create(dir.path(), binding.clone(), studio()).unwrap();
+    let (store, accepted) = Store::create(dir.path(), binding.clone(), default_values()).unwrap();
     let mut state = Authority::new(store, accepted).unwrap();
     assert_eq!(
         settingsd::service::dispatch(&mut state, "settings.describe", "").unwrap()["version"],
@@ -784,7 +784,7 @@ fn the_values_view_is_the_default_and_the_0_8_views_are_gone() {
     for key in ["incarnation", "revision", "binding", "values", "resolved"] {
         assert!(omitted.get(key).is_some(), "{key}");
     }
-    assert_eq!(omitted["values"]["appearance.scheme"], "studio");
+    assert_eq!(omitted["values"]["appearance.scheme"], "mono");
     // Contract 1.0.0 has no `full` or `summary` view and no snapshot schema
     // field; an unknown view is refused, as any unknown field is.
     for body in [
@@ -813,7 +813,7 @@ fn the_snapshot_view_is_schema_3_and_expands_to_the_accepted_snapshot() {
         "the default contexts share one design"
     );
     let expanded = settings::compact::decode(read["snapshot"].clone()).unwrap();
-    assert_eq!(expanded.values, studio());
+    assert_eq!(expanded.values, default_values());
     assert_eq!(expanded.effective, state.snapshot.effective);
     assert_eq!(expanded.revision, state.snapshot.revision);
 }
