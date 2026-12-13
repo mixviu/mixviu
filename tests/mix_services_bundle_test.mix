@@ -6,20 +6,38 @@ $tmp = env("TMPDIR", "/tmp") .. "/mix-service-bundle-" .. uuid()
 $repo = dirname(dirname(script_path()))
 $roots = {prefix: "/srv/fixture", lib: "/srv/fixture/lib", etc: "/srv/fixture/etc", var: "/srv/fixture/var",
   run: "/srv/fixture/run", cache: "/srv/fixture/cache", share: "/srv/fixture/share"}
+fn production_block($source, $name)
+  $start = "-- BEGIN " .. $name .. " (exercised by mix_services_bundle_test)\n"
+  $stop = "-- END " .. $name .. "\n"
+  if len(split($source, $start)) != 2 or len(split($source, $stop)) != 2 or index_of($source, $start) >= index_of($source, $stop) then
+    raise("BUNDLE", "missing or reordered production block: " .. $name)
+  end
+  return split(split($source, $start)[1], $stop)[0]
+end
 try
+  $tracked = lines(trim(run_argv_must(["git", "-C", $repo, "ls-files", "services"])))
+  $owners = $services.discover($tracked, $repo)
+  $required = ["sound", "clipd", "notifyd", "matrix", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "noded"]
+  if any($required, fn($owner) = not contains($owners, $owner)) or any(["udev-forwarder", "daily"], fn($owner) = contains($owners, $owner)) then
+    raise("BUNDLE", "real-tree service owners: " .. json_encode($owners) .. "; required: " .. json_encode($required))
+  end
+  print("PASS real-tree service owners: " .. join($owners, ", "))
   -- A new tracked owner needs no bundler edit. Use the production installer
   -- against a tiny git tree; untracked scripts and host/server owners stay out.
   $fixture = $tmp .. "/repo"
   mkdir($fixture, {parents: true})
   run_argv_must(["git", "init", "-q", $fixture])
-  for $owner in ["new-session", "new-system", "host-only", "server-only", "no-unit", "mixed"]
+  for $owner in ["new-session", "new-system", "host-only", "server-only", "no-unit", "stray-unit", "mixed"]
     $base = $fixture .. "/services/" .. $owner
     mkdir($base .. "/scripts/lib", {parents: true})
     mkdir($base .. "/units", {parents: true})
     write_file($base .. "/scripts/main.mix", "-- runtime\n")
     write_file($base .. "/scripts/lib/nested.mix", "-- nested\n")
     chmod($base .. "/scripts/main.mix", 0o755)
-    if $owner != "no-unit" then
+    if $owner == "stray-unit" then
+      mkdir($base .. "/docs", {parents: true})
+      write_file($base .. "/docs/example.service", "[Service]\nExecStart=fixture\n")
+    elif $owner != "no-unit" then
       $marker = if contains(["host-only", "mixed"], $owner) then "# mixviu-install: host-only\n" else "" end
       write_file($base .. "/units/main.service", $marker .. "[Service]\nExecStart=fixture\n")
     end
@@ -29,9 +47,24 @@ try
   end
   run_argv_must(["git", "-C", $fixture, "add", "."])
   write_file($fixture .. "/services/new-session/scripts/untracked.mix", "-- not tracked\n")
-  $paths = lines(trim(run_argv_must(["git", "-C", $fixture, "ls-files", "services"])))
   $stage = $tmp .. "/scripts"
-  $services.install($stage, $paths, $fixture)
+  -- Execute the production discovery call and manifest/archive blocks, in
+  -- their production order; only require's module path is made absolute.
+  $source = read_file($repo .. "/tools/apps_bundle.mix")
+  $discovery = production_block($source, "service-discovery")
+  $manifest_code = production_block($source, "bundle-manifest")
+  if index_of($source, "-- END service-discovery\n") >= index_of($source, "-- BEGIN bundle-manifest ") then
+    raise("BUNDLE", "service discovery must precede the manifest walk")
+  end
+  $discovery = replace($discovery, 'require("bundle_services.mix")', "require(" .. json_encode($repo .. "/tools/bundle_services.mix") .. ")")
+  mkdir($stage .. "/share/mixviu", {parents: true})
+  mkdir($stage .. "/bin", {parents: true})
+  write_file($stage .. "/env.mx", "{}\n")
+  $archive = $tmp .. "/scripts.tar"
+  $prelude = '$stage = ' .. json_encode($stage) .. "\n$out = " .. json_encode($archive) .. "\n$sha = \"fixture\"\n$when = \"0\"\n$apps = []\n"
+  $prelude = $prelude .. "fn tracked($dir)\n  return lines(trim(run_argv_must([\"git\", \"ls-files\", $dir])))\nend\n"
+  write_file($tmp .. "/manifest.mix", $prelude .. $discovery .. $manifest_code)
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/manifest.mix"], {cwd: $fixture, timeout: 5})
   $expected = []
   for $owner in ["new-session", "new-system", "mixed"]
     for $name in ["main.mix", "lib/nested.mix"]
@@ -40,16 +73,7 @@ try
       if not is_file($stage .. "/" .. $rel) or stat($stage .. "/" .. $rel).perm != 0o644 then raise("BUNDLE", "missing or wrong mode: " .. $rel) end
     end
   end
-  if not deep_eq(sort(walk($stage)), sort($expected)) then raise("BUNDLE", "unexpected service scripts") end
-  -- Exercise apps_bundle's actual manifest and archive code on this stage.
-  mkdir($stage .. "/share/mixviu", {parents: true})
-  mkdir($stage .. "/bin", {parents: true})
-  write_file($stage .. "/env.mx", "{}\n")
-  $source = read_file($repo .. "/tools/apps_bundle.mix")
-  $manifest_code = split(split($source, "-- Manifest of everything packed, then the tar (owner 0, commit time, sorted).\n")[1], "run_argv_must([$mix, \"tools/scene_bundle_check.mix\"")[0]
-  $archive = $tmp .. "/scripts.tar"
-  write_file($tmp .. "/manifest.mix", '$stage = ' .. json_encode($stage) .. "\n$out = " .. json_encode($archive) .. "\n$sha = \"fixture\"\n$when = \"0\"\n$apps = []\n" .. $manifest_code)
-  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/manifest.mix"], {timeout: 5})
+  if not deep_eq(sort(walk($stage .. "/lib")), sort($expected)) then raise("BUNDLE", "unexpected service scripts") end
   $manifest = load_data($stage .. "/share/mixviu/BUNDLE.conf.mix")
   for $path in $expected
     $rel = substr($path, len($stage) + 1)

@@ -2,10 +2,10 @@
 -- Scripts follow the existing desk unit marker and component profile metadata.
 -- Paths are tracked repository-relative files; root is explicit for fixtures.
 $layout = require("../share/layout/files.mix")
-fn install($stage, $paths, $root)
+fn discover($paths, $root)
   $owners = []
   for $f in $paths
-    if not re_match($f, "^services/[^/]+/.+\\.service$") or contains($f, "/tests/") then continue end
+    if not re_match($f, "^services/[^/]+/units/[^/]+\\.service$") then continue end
     if not $layout.desk_unit(read_file($root .. "/" .. $f)) then continue end
     $owner = split($f, "/")[1]
     $component = "services/" .. $owner .. "/component.mx"
@@ -15,6 +15,11 @@ fn install($stage, $paths, $root)
     end
     if not contains($owners, $owner) then push($owners, $owner) end
   end
+  -- Host-only marks a unit, not individual scripts: an eligible owner ships its whole scripts tree.
+  return sort(filter($owners, fn($owner) = any($paths, fn($p) = starts_with($p, "services/" .. $owner .. "/scripts/"))))
+end
+fn install($stage, $paths, $root)
+  $owners = discover($paths, $root)
   for $f in $paths
     if not re_match($f, "^services/[^/]+/scripts/") then continue end
     $owner = split($f, "/")[1]
