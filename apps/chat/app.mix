@@ -132,6 +132,7 @@ fn refreshed($work,$out)
   end
 end
 fn apply_snapshot($status,$rooms,$versions)
+  $state.account_present=$status.ok and type(($status.value ?? {}).user)=="string"
   $state.configured = $status.ok and $status.value.logged_in == true
   if not $state.configured then
     $state.rooms = []; $state.room = nil; $state.rows = []; $state.before = nil
@@ -237,6 +238,7 @@ fn complete($work,$out)
       if $kind=="leave" then schedule() end
       if $kind=="logout" then
         $state.signed_out=true
+        $state.account_present=false
         $state.sequence=$state.sequence+1;$state.selection=$state.selection+1
         $state.pending=nil;$state.dialog=nil
         $state.configured=false;$state.room=nil;$state.rooms=[];$state.rows=[];$state.draft="";$state.reply_to=nil;$state.message=nil
@@ -374,7 +376,7 @@ fn execute_action($id,$p,$source)
       $state.settings=$next
     catch $error $r.respond($r.failure("SETTINGS","Could not save Chat settings"));return end
   else
-    if not $state.configured then $r.respond($r.failure("UNAVAILABLE","Matrix is not configured"));return end
+    if not $state.configured and not ($id=="account.logout" and $state.account_present==true) then $r.respond($r.failure("UNAVAILABLE","Matrix is not configured"));return end
     if contains(["room.join","room.dm","room.invite","account.name"],$id) and $p.value==nil then
       $titles={"room.join":"Join room","room.dm":"Start direct message","room.invite":"Invite user","account.name":"Set display name"}
       show_dialog($id,$titles[$id],if $id=="room.join" then "Room ID or alias" elif $id=="account.name" then "Display name" else "Matrix user ID" end)
