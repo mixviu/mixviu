@@ -181,3 +181,11 @@ fn mutation_replay_matches_pinned_source() {
     );
     assert_eq!(cases, mutations(&[0, 1, 2, 3], 4).collect::<Vec<_>>());
 }
+
+#[test]
+#[should_panic(expected = "demo: prefix[2] len=2: parser boom")]
+fn parser_panics_keep_the_replay_label_and_payload() {
+    hammer("demo", b"123", |bytes| {
+        assert!(bytes.len() != 2, "parser boom");
+    });
+}
