@@ -15,13 +15,22 @@ const CLIPPANEL: &str = scene::fixtures::CLIPPANEL;
 fn shipped_templates_pass_shell_admission() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scenes");
     let mut paths: Vec<_> = std::fs::read_dir(&root)
-        .unwrap_or_else(|error| panic!("source tree missing or unreadable at {}: {error}", root.display()))
+        .unwrap_or_else(|error| {
+            panic!(
+                "source tree missing or unreadable at {}: {error}",
+                root.display()
+            )
+        })
         .map(|entry| entry.unwrap().path())
         // lib contains shared behaviour modules, never an installable scene.
         .filter(|path| path.is_dir() && path.file_name().unwrap() != "lib")
         .map(|directory| {
             let path = directory.join("scene.mix");
-            assert!(path.is_file(), "shipped template {} is missing scene.mix", directory.display());
+            assert!(
+                path.is_file(),
+                "shipped template {} is missing scene.mix",
+                directory.display()
+            );
             path
         })
         .collect();
@@ -71,12 +80,17 @@ fn shell_admission_rejects_fill_as_field_width() {
         .request(SceneCommand::Load, source, &json!({}))
         .unwrap_err();
     let diagnostic = error["diagnostics"]
-        .as_array().unwrap().iter()
+        .as_array()
+        .unwrap()
+        .iter()
         .find(|d| d["code"] == "port-type")
         .unwrap_or_else(|| panic!("expected port-type diagnostic: {error}"));
     assert_eq!(diagnostic["severity"], "Error", "{error}");
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(message.contains("root") && message.contains("width"), "{error}");
+    assert!(
+        message.contains("root") && message.contains("width"),
+        "{error}"
+    );
 }
 
 #[test]
