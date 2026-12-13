@@ -7777,6 +7777,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-broker",
  "tokio",
  "vodozemac",
  "zeroize",

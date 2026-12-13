@@ -5,6 +5,7 @@ pub mod boundary;
 pub mod citizen;
 mod daemon;
 mod requests;
+mod provision;
 pub mod store;
 pub use daemon::main;
 #[cfg(test)]

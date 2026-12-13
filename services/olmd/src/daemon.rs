@@ -14,6 +14,10 @@ pub fn main() -> anyhow::Result<()> {
         &logging::StatsOpts::default(),
         logging::LogDefaults::daemon("olmd").with_stats(false),
     )?;
+    let args: Vec<_> = std::env::args_os().collect();
+    if args.len() == 4 && args[1] == "--provision" {
+        return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(crate::provision::run(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]))).map_err(anyhow::Error::msg);
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
