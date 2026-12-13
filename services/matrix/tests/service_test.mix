@@ -172,7 +172,8 @@ try
   check("read validates event and execute parity", call("matrix.read", {room: "community"}).rc != 0 and call("matrix.execute", {id: "read", params: {room: "community", event: "$historic"}}).rc == 0)
   check("execute refuses unknown fields", call("matrix.execute", {id: "status", extra: true}).rc != 0)
   check("execute query parity", deep_eq(call("matrix.execute", {id: "rooms"}).v, call("matrix.rooms").v))
-  check("all ten actions have schemas", len(call("matrix.actions").v.actions) == 10 and len(filter(call("matrix.actions").v.actions, fn($a) = type($a.schema) == "map")) == 10)
+  $declared=call("matrix.actions").v.actions
+  check("all fifteen actions have schemas",len($declared)==15 and all($declared,fn($a)=type($a.schema)=="map"))
   check("encrypted send refused", call("matrix.send", {room: "!encrypted:example.org", text: "never send"}).rc != 0)
   check("reaction succeeds", call("matrix.react", {room: "community", event: '$message', key: "+1"}).rc == 0)
   $joined = call("matrix.join", {room: "!invite:example.org"})
