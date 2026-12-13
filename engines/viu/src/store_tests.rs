@@ -9,6 +9,90 @@ const STATIC: &str = scene::fixtures::STATIC;
 const FIXTURE: &str = scene::fixtures::CONFORMANCE;
 const CLIPPANEL: &str = scene::fixtures::CLIPPANEL;
 
+// Use the actual shell.scene.load entry point: this includes host template
+// validation, not just the scene parser used by application tests.
+#[test]
+fn shipped_templates_pass_shell_admission() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scenes");
+    let mut paths: Vec<_> = std::fs::read_dir(&root)
+        .unwrap_or_else(|error| {
+            panic!(
+                "source tree missing or unreadable at {}: {error}",
+                root.display()
+            )
+        })
+        .map(|entry| entry.unwrap().path())
+        // lib contains shared behaviour modules, never an installable scene.
+        .filter(|path| path.is_dir() && path.file_name().unwrap() != "lib")
+        .map(|directory| {
+            let path = directory.join("scene.mix");
+            assert!(
+                path.is_file(),
+                "shipped template {} is missing scene.mix",
+                directory.display()
+            );
+            path
+        })
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no shipped scene templates found");
+    let mut failures = Vec::new();
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        if let Err(error) = SceneStore::default().request(SceneCommand::Load, &source, &json!({})) {
+            failures.push(format!("{}: {error}", path.display()));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "shell scene admission:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn shell_admission_rejects_unknown_field_port() {
+    let source = "---\nscene: 1\nname: bad-field\ncitizen: test\n---\n```mix\nroot: {widget: \"field\", value: \"\", unknown_port: true}\n```\n";
+    let error = SceneStore::default()
+        .request(SceneCommand::Load, source, &json!({}))
+        .unwrap_err();
+    let diagnostic = error["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "unknown-port")
+        .unwrap_or_else(|| panic!("expected unknown-port diagnostic: {error}"));
+    assert_eq!(diagnostic["severity"], "Error", "{error}");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown_port on root"),
+        "{error}"
+    );
+}
+
+#[test]
+fn shell_admission_rejects_fill_as_field_width() {
+    // `fill` is a separate port; it must never become a width value.
+    let source = "---\nscene: 1\nname: bad-field-width\ncitizen: test\n---\n```mix\nroot: {widget: \"field\", value: \"\", width: \"fill\"}\n```\n";
+    let error = SceneStore::default()
+        .request(SceneCommand::Load, source, &json!({}))
+        .unwrap_err();
+    let diagnostic = error["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "port-type")
+        .unwrap_or_else(|| panic!("expected port-type diagnostic: {error}"));
+    assert_eq!(diagnostic["severity"], "Error", "{error}");
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("root") && message.contains("width"),
+        "{error}"
+    );
+}
+
 #[test]
 fn bad_desk_theme_only_blocks_staged_writes() {
     let directory = tempfile::tempdir().unwrap();
