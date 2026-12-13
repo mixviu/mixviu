@@ -15,7 +15,16 @@ $C.token = $config.token($C)
 $C.http = fn($method, $url, $body, $headers, $opts) = $transport.http($method, $url, $body, $headers, $opts)
 $C.wait = fn($seconds) = sleep($seconds)
 $C.crypto_ready = false
-$C.olm = fn($verb, $value); send olm $verb body=json_encode($value) timeout=40; if $rc != 0 then raise("OLM", "olm unavailable or refused") end; return if type($result) == "string" then json_parse($result) else $result end; end
+$C.olm = fn($verb, $value)
+  global $C
+  send olm $verb body=json_encode($value) timeout=40
+  $out = if type($result) == "string" then json_parse($result) else $result end
+  if $rc != 0 then
+    if $rc < 0 or ($out ?? {}).error_code == "NOT_OPEN" then $C.crypto_ready = false end
+    raise((if ($out ?? {}).error_code == "NOT_OWNER" then "NOT_OWNER" else "OLM" end), "olm unavailable or refused")
+  end
+  return $out
+end
 $STATE = (env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/matrix/state.json")
 $S = $client.restore($STATE)
 $S.sync_state = "starting"
@@ -119,8 +128,8 @@ on matrix.poll async
     if not $verified then
       $who = $client.verify($C)
       $C.device_id = $who.device_id
-      $C.crypto_ready = $e2ee.open($C)
     end
+    if not $C.crypto_ready then $C.crypto_ready = $e2ee.open($C) end
     $verified = true
     $poll_direct = json_encode($S.direct)
     $POLL = merge($client.poll($C, $S.since), {verified: true})
