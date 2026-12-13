@@ -6,7 +6,7 @@ Run from any working directory using the entry point's absolute path:
 mix tools/media_bench/corpus/generate.mix --corpus /var/tmp/media-bench/corpus
 mix tools/media_bench/run.mix --suite av1enc --engine ffmpeg --corpus /var/tmp/media-bench/corpus --out /var/tmp/media-bench/bounded/av1enc --runs 3
 mix tools/media_bench/run.mix --suite av1dec --engine ffmpeg --variant sustained --corpus /var/tmp/media-bench/corpus --out /var/tmp/media-bench/sustained/av1dec --runs 3
-mix tools/media_bench/run.mix --suite episode --engine ffmpeg --variant sustained --budget unrestricted --episode-run DIR --corpus /var/tmp/media-bench/corpus --out /var/tmp/media-bench/sustained/episode
+mix tools/media_bench/run.mix --suite episode --engine ffmpeg --variant sustained --budget unrestricted --episode-run DIR --media DIR --corpus /var/tmp/media-bench/corpus --out /var/tmp/media-bench/sustained/episode
 mix tools/media_bench/test.mix
 ```
 
@@ -88,6 +88,13 @@ only music plus programme narration, repeated ten times to get process times
 of seconds; the duration/repetition count is recorded. Quality compares one
 original programme duration, with proper codec-delay handling.
 
+`--media DIR` names the operator's private media tree: `pipeline/` holds
+assemble.mix and build.mix, `runs/tts-cache` the narration WAVs. Nothing
+assumes a default location: `opus`, `loudness`, `encode` and `episode` stop
+with an argument error before any work when it is missing (every audio run
+re-hashes the pinned narration against the cache and inventories it).
+`av1enc` and `av1dec` do not use it.
+
 `encode` invokes the private current assemble.mix stills route and separately
 makes motion AV1/Opus WebM. `episode --variant sustained --episode-run DIR`
 dereferences/copies an existing run into a new /var/tmp/media-bench directory,
@@ -103,7 +110,7 @@ two-second synthetic episode-copy path is covered by a separate local smoke
 receipt; it does not replace the commissioned full episode run.
 
 No clip-only default `--episode-run` is available: the 2026-11-21 inventory
-found 18 episode plans under `{home}/.viu/media/runs`, all containing deck/sting
+found 18 episode plans under `{media}/runs`, all containing deck/sting
 parts and/or native parts. No default is invented. Non-native mixed plans
 with assembly takes exist (including `2026-11-15-bus-sniffer` and `2026-11-20`),
 but they are not clip-only; an operator must choose a run explicitly.
