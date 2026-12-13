@@ -40,7 +40,7 @@ impl Fixture {
         drop(settingsd::store::Store::create(
             root.path(),
             settings::Binding { instance: "headless-test".into(), profile: "default".into() },
-            Default::default(),
+            std::collections::BTreeMap::from([("agent_seat.default".into(), json!(true))]),
         ).unwrap());
         let url = bus.url.clone();
         let (stop, stopped) = tokio::sync::oneshot::channel();

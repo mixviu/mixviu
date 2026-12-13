@@ -823,6 +823,7 @@ impl Dispatch {
         &mut self,
         pointer: &smithay::input::pointer::PointerHandle<Dispatch>,
     ) {
+        self.hover.cancel();
         self.seat.constraints_suspended = true;
         self.abandon_active_constraint(pointer);
     }

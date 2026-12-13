@@ -96,7 +96,10 @@ pub fn motion(lp: &mut Loop) {
         return;
     }
     // A pointer grab/constraint freezes the target, rather than following the drag.
-    if super::constraint::constraint_active(lp) || pointer_grabbed(lp) {
+    if super::constraint::constraint_active(lp)
+        || super::constraint::hand_active(lp)
+        || pointer_grabbed(lp)
+    {
         lp.state.hover.cancel();
         return;
     }
