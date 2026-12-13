@@ -9,7 +9,7 @@ $APPS = env("APPS_SERVICE", "apps")
 $REL = env("RELEASES_SERVICE", "releases")
 $prefix = env("MIX_PREFIX", "/opt/mix")
 $state = {query: "", tab: "mixviu", variant: "A", entries: [], icons: {}, selected: "", busy: "", phase: "", note: "", result: "",
-  open: false, sequence: 0, queued: false, ready: false}
+  open: false, sequence: 0, queued: false, ready: false, errors: {}}
 
 fn running_ids()
   $out = $r.call($APPS, "apps.running", {})
@@ -37,7 +37,7 @@ fn collect()
   if type($listed.value) != "list" then return $r.failure("apps_invalid_reply", "apps.list must return a list") end
   $rel = $r.call($REL, "releases.list", {})
   $catalogue = $rel.ok and type($rel.value) == "list" ? $rel.value : []
-  $note = $rel.ok ? "" : "Craft apps unavailable: releasesd is not answering"
+  $note = $rel.ok ? "" : "App catalogue unavailable: releasesd is not answering"
   $entries = $p.application_entries($listed.value, $catalogue, $prefix, running_ids())
   $resolved = []
   for $e in $entries
@@ -65,8 +65,8 @@ fn model()
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
       $badge = $e.update != nil ? "update" : $e.badge
-      if $state.variant != "A" and $e.installed and $badge == "" then $badge = "installed" end
-      push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $badge, $e.kind,
+      if $state.variant != "A" and $e.installed and $badge == "" and not ($e.system ?? false) then $badge = "installed" end
+      push($rows, {id: $e.key, cells: [$e.title, $state.errors[$e.app] ?? $e.sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
         $state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background",
@@ -75,16 +75,16 @@ fn model()
   end
   $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
   $e = selected_entry()
-  if $e != nil and $e.kind == "craft" then
+  if $e != nil and $e.app != nil then
     $sel.hidden = false
     $sel.icon = $e.icon
     $sel.name = $e.title
-    $sel.sub = $e.sub
+    $sel.sub = ($state.errors[$e.app] ?? $e.sub) .. (if ($e.notes ?? "") != "" then " · " .. $e.notes else "" end)
     $sel.primary = if $e.installed then "Open" elif $state.busy == $e.app then "Installing…" else "Install" end
     $sel.primary_hidden = not $e.installed
     $sel.update = if $e.update != nil then "Update to " .. $e.update else "Update" end
     $sel.update_hidden = true
-    $sel.remove_hidden = $e.kind != "craft" or not $e.installed or $state.busy != ""
+    $sel.remove_hidden = ($e.system ?? false) or not $e.installed or $state.busy != ""
     if len($e.libs) > 0 then
       $sel.libs = "This computer lacks " .. join($e.libs, ", ") .. "; parts of the app (such as sound) may not work."
       $sel.libs_hidden = false
@@ -130,7 +130,7 @@ end
 
 -- Long releasesd calls (install, update) answer when done; progress arrives
 -- as releases.progress meanwhile.
-fn releases_op($op, $app)
+fn releases_op($op, $app, $launch = nil)
   if $state.busy != "" then return $r.failure("busy", "Already working on " .. $state.busy) end
   $state.busy = $app
   $state.phase = ""
@@ -144,8 +144,20 @@ fn releases_op($op, $app)
   $body = $result
   $state.busy = ""
   $state.phase = ""
-  $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. slice(to_string($body.message ?? $body), 0, 160) end
+  $state.result = if $code == 0 then ($op == "remove" ? "Removed " : ($op == "update" ? "Updated " : "Installed ")) .. $app else $op .. " " .. $app .. " failed: " .. to_string($body.error_code ?? "") .. " " .. to_string($body.message ?? $body) end
+  $state.errors[$app] = $code == 0 ? nil : $state.result
   schedule()
+  if $code == 0 and $launch != nil then
+    $reloaded = $r.call($APPS, "apps.reload", {})
+    if not $reloaded.ok then return $reloaded end
+    $out = $r.call($APPS, "apps.launch", {id:$launch})
+    if not $out.ok then
+      $state.result = "Installed " .. $app .. "; could not start: " .. to_string($out.value.message ?? $out.value)
+      publish_view()
+      return $out
+    end
+    return $out
+  end
   return {ok: $code == 0, rc: $code == 0 ? 0 : 21, value: {op: $op, app: $app, rc: $code}}
 end
 
@@ -163,7 +175,7 @@ fn primary()
     if not $closed.ok then return $closed end
     return {ok: true, rc: 0, value: {launched: $e.launch_id}}
   end
-  return releases_op("install", $e.app)
+  return releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil)
 end
 
 on refresh async
@@ -201,14 +213,14 @@ on row_action async
     $r.respond(primary())
     return
   end
-  if not $e.installed then $r.respond(releases_op("install", $e.app))
+  if not $e.installed then $r.respond(releases_op("install", $e.app, $e.kind == "other" ? $e.launch_id : nil))
   elif $e.update != nil then $r.respond(releases_op("update", $e.app))
   else $r.respond(publish_view()) end
 end
 on details
   $state.selected = $r.item_id($event)
   $e = selected_entry()
-  if $e == nil or $e.kind != "craft" then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  if $e == nil or $e.app == nil then $r.respond($r.failure("no_selection", "Select a catalogue app first")); return end
   $r.respond(publish_view())
 end
 on launch_first async
@@ -220,6 +232,12 @@ end
 on launcher.launch async
   $id = $r.event_args($event).id
   if type($id) != "string" or $id == "" then $r.respond($r.failure("invalid_args", "id is required")); return end
+  for $e in $state.entries
+    if not $e.installed and $e.kind == "other" and ($e.app == $id or $e.launch_id == $id) then
+      $r.respond(releases_op("install", $e.app, $e.launch_id))
+      return
+    end
+  end
   $out = $r.call($APPS, "apps.launch", {id: $id})
   if $out.ok then $out = $r.popup($ctx, "close") end
   $r.respond($out)

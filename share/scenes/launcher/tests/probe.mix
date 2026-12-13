@@ -12,7 +12,7 @@ fn probe_source($root)
   $body = "$state = " .. before(after($s, "$state = "), "\non refresh async")
   $body = replace($body, "  send $REL $command body=json_encode($payload) timeout=1800", "  $sent = release_call($REL, $command, $payload)\n  $rc = $sent.rc\n  $result = $sent.body")
   $body = $body .. "\nfn set_tab(" .. before(after($s, "fn set_tab("), "\non tab\n")
-  for $h in ["pick", "details", "filter", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited"]
+  for $h in ["pick", "details", "filter", "primary", "update", "remove", "releases.progress", "launcher.tab", "launch_first", "scenes.changed", "row_action", "launcher.style", "apps.exited", "launcher.launch"]
     $body = $body .. handler($s, $h)
   end
   $body = replace($body, "reply(", "record_reply(")
