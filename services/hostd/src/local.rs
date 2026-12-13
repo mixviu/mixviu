@@ -62,6 +62,7 @@ pub fn listener(path: &Path) -> anyhow::Result<UnixListener> {
         std::fs::remove_file(path).with_context(|| format!("remove stale {}", path.display()))?;
     }
     let listener = UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
+    // Reads stay open; writes and thaw require uid 0 or group hostd.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     Ok(listener)
 }
@@ -166,10 +167,19 @@ mod tests {
         let root = dir.path().join("root");
         std::fs::create_dir_all(root.join("proc/sys/kernel")).unwrap();
         std::fs::write(root.join("proc/sys/kernel/hostname"), "example\n").unwrap();
-        let listener = listener(&socket).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
+        std::fs::create_dir(root.join("etc")).unwrap();
+        std::fs::write(
+            root.join("etc/passwd"),
+            format!("tester:x:{uid}:{gid}::/:/bin/false\n"),
+        )
+        .unwrap();
+        std::fs::write(root.join("etc/group"), "hostd:x:123:tester\n").unwrap();
+        let bound = listener(&socket).unwrap();
         let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o666);
-        tokio::spawn(serve(listener, Host::fixture(&root)));
+        tokio::spawn(serve(bound, Host::fixture(&root)));
 
         let (rc, body) = call(&socket, "host.info", json!({})).await.unwrap();
         assert_eq!((rc, &body["hostname"]), (0, &json!("example")));
@@ -178,7 +188,7 @@ mod tests {
             .unwrap();
         assert_eq!((rc, &body["error_code"]), (10, &json!("UNKNOWN_COMMAND")));
 
-        // A socket caller needs no policy file, uid or cgroup grant.
+        // The fixture grants this test account listed membership.
         let (rc, _) = call(&socket, "hostd.freeze", json!({"reason":"test"}))
             .await
             .unwrap();
@@ -186,6 +196,46 @@ mod tests {
         let (rc, body) = call(&socket, "hostd.thaw", json!({})).await.unwrap();
         assert_eq!(rc, 0);
         assert_eq!(body["thawed"], true);
+
+        // A separate fixture grants nobody. Root is always authorised, so
+        // run the socket probe as an unprivileged child even on root workers.
+        let denied_root = dir.path().join("denied");
+        std::fs::create_dir_all(denied_root.join("etc")).unwrap();
+        std::fs::write(denied_root.join("etc/passwd"), "").unwrap();
+        std::fs::write(denied_root.join("etc/group"), "hostd:x:123:\n").unwrap();
+        let denied_socket = dir.path().join("denied.sock");
+        tokio::spawn(serve(
+            listener(&denied_socket).unwrap(),
+            Host::fixture(&denied_root),
+        ));
+        if uid == 0 {
+            use std::os::unix::process::CommandExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "local::tests::ungranted_socket_probe"])
+                .env("HOSTD_DENIED_SOCKET", &denied_socket)
+                .uid(65534)
+                .gid(65534);
+            let status = tokio::task::spawn_blocking(move || child.status().unwrap())
+                .await
+                .unwrap();
+            assert!(status.success());
+        } else {
+            let (rc, body) = call(&denied_socket, "hostd.thaw", json!({})).await.unwrap();
+            assert_eq!((rc, &body["status"]), (10, &json!("not_authorised")));
+        }
+    }
+
+    #[tokio::test]
+    async fn ungranted_socket_probe() {
+        let Some(socket) = std::env::var_os("HOSTD_DENIED_SOCKET") else {
+            return;
+        };
+        let (rc, body) = call(Path::new(&socket), "hostd.thaw", json!({}))
+            .await
+            .unwrap();
+        assert_eq!((rc, &body["status"]), (10, &json!("not_authorised")));
     }
 
     /// Callers that pipeline requests and never read the replies take
