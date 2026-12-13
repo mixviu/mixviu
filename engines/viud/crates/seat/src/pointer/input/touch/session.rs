@@ -52,7 +52,8 @@ fn resync(_loop: &mut Loop, time: u32) {
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Deliberate, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Deliberate,
+        surfaces::SeatKind::Human,
     );
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
@@ -177,7 +178,8 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
 pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     let id = i32::from(event.slot());
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
@@ -219,7 +221,8 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
 pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Deliberate, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Deliberate,
+        surfaces::SeatKind::Human,
     );
     let id = i32::from(event.slot());
     let time = event.time_msec();
@@ -282,7 +285,8 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
 pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),

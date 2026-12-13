@@ -223,21 +223,43 @@ pub fn input_received_on<I: InputBackend>(
     _loop: &mut Loop,
     seat: surfaces::SeatKind,
 ) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate, seat);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+        seat,
+    );
     let serial = world::comp::panels::input::serial();
-    let Some(handle) = world::comp::injection::seat(_loop, seat) else { return; };
-    let Some(keyboard) = handle.get_keyboard() else { return; };
+    let Some(handle) = world::comp::injection::seat(_loop, seat) else {
+        return;
+    };
+    let Some(keyboard) = handle.get_keyboard() else {
+        return;
+    };
     let before = keyboard.current_focus();
-    let guarded = if seat == surfaces::SeatKind::Human { Some(_loop.state.guarded_focus) } else { None };
-    if guarded.is_some() { _loop.state.guarded_focus |= keyboard.is_grabbed() || handle.input_method().keyboard_grabbed(); }
+    let guarded = if seat == surfaces::SeatKind::Human {
+        Some(_loop.state.guarded_focus)
+    } else {
+        None
+    };
+    if guarded.is_some() {
+        _loop.state.guarded_focus |=
+            keyboard.is_grabbed() || handle.input_method().keyboard_grabbed();
+    }
     input_event::<I>(event, _loop, seat, serial);
     if let Some(guarded) = guarded {
         _loop.state.guarded_focus = guarded;
-        if keyboard.current_focus() != before { _loop.state.note_keyboard_focus(serial); }
+        if keyboard.current_focus() != before {
+            _loop.state.note_keyboard_focus(serial);
+        }
     }
 }
 
-fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, seat: surfaces::SeatKind, serial: smithay::utils::Serial) {
+fn input_event<I: InputBackend>(
+    event: &I::KeyboardKeyEvent,
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+    serial: smithay::utils::Serial,
+) {
     let time = Event::time_msec(event);
     let key_state = event.state();
     let key_code = event.key_code();
@@ -355,11 +377,9 @@ fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, s
         // Layer-shell focus is seat-local; compositor UI remains in its owning
         // seat's registry. Public shell layers advertise the agent seat too.
         if let Some(surface) = exclusive_layer(_loop) {
-            _loop.state.focus_keyboard(
-                &keyboard,
-                Some(surface),
-                SERIAL_COUNTER.next_serial(),
-            );
+            _loop
+                .state
+                .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
         }
         !is_dark(_loop)
     } else {
@@ -382,7 +402,8 @@ fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, s
         );
     }
     if forward {
-        if seat == surfaces::SeatKind::Human && !keyboard.is_grabbed()
+        if seat == surfaces::SeatKind::Human
+            && !keyboard.is_grabbed()
             && !_loop.state.seat.seat.input_method().keyboard_grabbed()
             && let Some(surface) = keyboard.current_focus()
         {
@@ -408,18 +429,31 @@ fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, s
 /// shortcuts. UI surface focused → dispatch to UI (modifier tracking + char);
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
+    );
     let serial = world::comp::panels::input::serial();
     let keyboard = _loop.state.seat.seat.get_keyboard();
     let before = keyboard.as_ref().and_then(|k| k.current_focus());
     let guarded = _loop.state.guarded_focus;
-    _loop.state.guarded_focus |= keyboard.as_ref().is_some_and(|k| k.is_grabbed()) || _loop.state.seat.seat.input_method().keyboard_grabbed();
+    _loop.state.guarded_focus |= keyboard.as_ref().is_some_and(|k| k.is_grabbed())
+        || _loop.state.seat.seat.input_method().keyboard_grabbed();
     inject_key_event(_loop, key_code, pressed, time, serial);
     _loop.state.guarded_focus = guarded;
-    if keyboard.and_then(|k| k.current_focus()) != before { _loop.state.note_keyboard_focus(serial); }
+    if keyboard.and_then(|k| k.current_focus()) != before {
+        _loop.state.note_keyboard_focus(serial);
+    }
 }
 
-fn inject_key_event(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32, serial: smithay::utils::Serial) {
+fn inject_key_event(
+    _loop: &mut Loop,
+    key_code: Keycode,
+    pressed: bool,
+    time: u32,
+    serial: smithay::utils::Serial,
+) {
     let seat = surfaces::SeatKind::Human;
     let key_state = if pressed {
         KeyState::Pressed

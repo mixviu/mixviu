@@ -51,7 +51,13 @@ pub fn dispatch_on(
         )>,
     >,
 ) {
-    let _input = (seat == surfaces::SeatKind::Agent).then(|| world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Motion, seat));
+    let _input = (seat == surfaces::SeatKind::Agent).then(|| {
+        world::comp::panels::input::Scope::begin(
+            &mut _loop.inner.comp,
+            world::comp::panels::input::Kind::Motion,
+            seat,
+        )
+    });
     let serial = user_serial.unwrap_or_else(|| smithay::utils::SERIAL_COUNTER.next_serial());
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and

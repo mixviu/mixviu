@@ -15,7 +15,8 @@ pub fn absolute<I: InputBackend>(
 ) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Motion, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Motion,
+        surfaces::SeatKind::Human,
     );
 
     // Absolute devices bypass confinement; discard any relative edge claim.
@@ -256,7 +257,8 @@ pub fn relative<I: InputBackend>(
 ) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Motion, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Motion,
+        surfaces::SeatKind::Human,
     );
 
     // Full-output context for the physical-accumulator clamp bounds.

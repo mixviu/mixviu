@@ -7,7 +7,8 @@ use world::state::Loop;
 pub fn axis<I: InputBackend>(event: &<I as InputBackend>::PointerAxisEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     {
         let location = _loop

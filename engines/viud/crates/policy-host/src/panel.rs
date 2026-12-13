@@ -443,7 +443,9 @@ fn service_panel_focus(lp: &mut Loop) {
     let requests = std::mem::take(&mut lp.inner.comp.panels.focus_owed);
     for (key, claim) in requests {
         let human = claim.2 == surfaces::SeatKind::Human;
-        if world::comp::session_lock::active(lp) || (human && keyboard_guarded(lp)) { continue; }
+        if world::comp::session_lock::active(lp) || (human && keyboard_guarded(lp)) {
+            continue;
+        }
         let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
             continue;
         };
@@ -467,12 +469,13 @@ fn service_panel_focus(lp: &mut Loop) {
             continue;
         };
         if world::comp::panels::concealed(&surface)
-            || (human && (world::comp::latch::active(lp)
-            || !world::comp::panels::input_is_current(
-                &surface,
-                &lp.inner.comp,
-                lp.state.keyboard_focus_serial,
-            )))
+            || (human
+                && (world::comp::latch::active(lp)
+                    || !world::comp::panels::input_is_current(
+                        &surface,
+                        &lp.inner.comp,
+                        lp.state.keyboard_focus_serial,
+                    )))
         {
             continue;
         }

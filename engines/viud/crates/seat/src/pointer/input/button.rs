@@ -48,7 +48,11 @@ pub fn button_on<I: InputBackend>(
     _loop: &mut Loop,
     seat: surfaces::SeatKind,
 ) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate, seat);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+        seat,
+    );
     let serial = world::comp::panels::input::serial();
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);

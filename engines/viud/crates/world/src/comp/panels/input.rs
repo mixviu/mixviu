@@ -43,12 +43,19 @@ impl Scope {
         let previous = ACTIVE.with_borrow(Clone::clone);
         // Agent routing cannot inherit Human authority, even when emulated
         // synchronously inside a Human event. Human nesting cannot promote it.
-        let event = previous.clone().filter(|event| seat == surfaces::SeatKind::Human || event.seat == seat).unwrap_or_else(|| Context {
-            seat,
-            serial: SERIAL_COUNTER.next_serial(),
-            kind,
-            preceding: if seat == surfaces::SeatKind::Human { comp.panels.latest_input.clone() } else { None },
-        });
+        let event = previous
+            .clone()
+            .filter(|event| seat == surfaces::SeatKind::Human || event.seat == seat)
+            .unwrap_or_else(|| Context {
+                seat,
+                serial: SERIAL_COUNTER.next_serial(),
+                kind,
+                preceding: if seat == surfaces::SeatKind::Human {
+                    comp.panels.latest_input.clone()
+                } else {
+                    None
+                },
+            });
         let serial = event.serial;
         ACTIVE.replace(Some(event));
         super::note_routed_input(comp, serial);
@@ -133,12 +140,19 @@ fn cleanup_does_not_record_or_promote_emulated_releases() {
 
 #[test]
 fn agent_scope_is_inert_even_inside_human_input() {
-    use surfaces::{SeatKind::{Agent, Human}, SurfaceId};
+    use surfaces::{
+        SeatKind::{Agent, Human},
+        SurfaceId,
+    };
     let mut comp = super::super::CompState::default();
     let _human = Scope::begin(&mut comp, Kind::Operator, Human);
     let human_serial = serial();
-    comp.panels.input_authority.insert(SurfaceId(1), (1, human_serial));
-    comp.panels.keyboard_returns.insert(SurfaceId(1), (1, Some(SurfaceId(2))));
+    comp.panels
+        .input_authority
+        .insert(SurfaceId(1), (1, human_serial));
+    comp.panels
+        .keyboard_returns
+        .insert(SurfaceId(1), (1, Some(SurfaceId(2))));
     let before = format!("{:?}", comp.panels);
     for kind in [Kind::Motion, Kind::Deliberate, Kind::Operator, Kind::Revoke] {
         let _agent = Scope::begin(&mut comp, kind, Agent);
@@ -150,7 +164,11 @@ fn agent_scope_is_inert_even_inside_human_input() {
             let _nested = Scope::begin(&mut comp, Kind::Operator, Human);
             assert_eq!(seat(), Agent, "Human nesting promoted Agent provenance");
         }
-        assert_eq!(format!("{:?}", comp.panels), before, "Agent scope changed Human panel state");
+        assert_eq!(
+            format!("{:?}", comp.panels),
+            before,
+            "Agent scope changed Human panel state"
+        );
     }
     assert_eq!(seat(), Human);
     assert_eq!(serial(), human_serial);

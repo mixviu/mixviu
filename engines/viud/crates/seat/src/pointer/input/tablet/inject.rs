@@ -42,7 +42,8 @@ fn key(_loop: &mut Loop, code: u32, pressed: bool, time: u32) {
 pub fn combo(_loop: &mut Loop, bind: &KeyBind, edge_pressed: bool, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     if bind.key == 0 {
         return;
@@ -72,7 +73,8 @@ pub fn combo(_loop: &mut Loop, bind: &KeyBind, edge_pressed: bool, time: u32) {
 pub fn wheel(_loop: &mut Loop, mods: &[u32], v120: i32, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     for &m in mods {
         key(_loop, m, true, time);

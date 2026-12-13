@@ -57,7 +57,9 @@ impl RequestInterposer for Dispatch {
         I: Resource + 'static,
         I::Request: 'static,
     {
-        use smithay::wayland::{input_method::InputMethodUserData, virtual_keyboard::VirtualKeyboardUserData};
+        use smithay::wayland::{
+            input_method::InputMethodUserData, virtual_keyboard::VirtualKeyboardUserData,
+        };
         let human = if let Some(data) = resource.data::<VirtualKeyboardUserData<Self>>() {
             data.seat() == &self.seat.seat
         } else if let Some(data) = resource.data::<InputMethodUserData<Self>>() {
@@ -65,7 +67,9 @@ impl RequestInterposer for Dispatch {
         } else {
             false
         };
-        if human { note_injected_input(self, request); }
+        if human {
+            note_injected_input(self, request);
+        }
         PreRequest::Continue
     }
 }

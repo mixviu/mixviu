@@ -1366,4 +1366,3 @@ pub fn screen_off_value(value: &Value) -> Result<Option<u64>, SetValidationError
 #[cfg(test)]
 #[path = "observation_tests.rs"]
 mod tests;
-

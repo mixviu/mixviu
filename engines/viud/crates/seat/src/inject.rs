@@ -205,7 +205,8 @@ impl InputBackend for Injected {
 pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut lp.inner.comp,
-        world::comp::panels::input::Kind::Operator, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
     );
     let (width, height) = lp.size_ctx_all().screen_size_physical;
     let event = Abs {
@@ -220,7 +221,8 @@ pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
 pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut lp.inner.comp,
-        world::comp::panels::input::Kind::Operator, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
     );
     crate::pointer::input::motion::relative::<Injected>(&Rel { time, dx, dy }, lp);
 }
@@ -239,7 +241,11 @@ pub fn pointer_at_on(
     relative: Option<Point<f64, smithay::utils::Logical>>,
     time: u32,
 ) {
-    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer())
     else {
         return;
@@ -280,7 +286,11 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
 }
 
 pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let state = if pressed {
         ButtonState::Pressed
     } else {
@@ -300,7 +310,8 @@ pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: 
 pub fn scroll(lp: &mut Loop, scroll: Scroll) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut lp.inner.comp,
-        world::comp::panels::input::Kind::Operator, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
     );
     crate::pointer::input::axis::axis::<Injected>(&scroll, lp);
 }
@@ -310,7 +321,11 @@ pub fn key(lp: &mut Loop, code: Keycode, pressed: bool, time: u32) {
 }
 
 pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let state = if pressed {
         KeyState::Pressed
     } else {

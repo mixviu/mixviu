@@ -14,7 +14,8 @@ use world::state::Loop;
 pub fn button(_loop: &mut Loop, key: &str, button: u32, pressed: bool, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke, surfaces::SeatKind::Human,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     let bound = _loop.inner.preference.pen.pad_action(key, button);
     match bound {
