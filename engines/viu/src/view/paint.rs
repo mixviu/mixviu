@@ -270,76 +270,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             *offset = (*offset - wheel).clamp(0.0, area.max_scroll());
         }
     }
-    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
-    let mut bars = std::collections::BTreeMap::new();
-    for item in &placed {
-        let id = item.scroll_id();
-        let Some(area) = scene
-            .layout
-            .lists
-            .get(id)
-            .filter(|area| area.max_scroll() > 0.0)
-        else {
-            continue;
-        };
-        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-        if !rect.is_positive() {
-            continue;
-        }
-        // Floating bars expand only when the pointer reaches the bar.
-        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
-        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
-        let response_id = Id::unique(("scene-scroll", id));
-        let response = ui.interact(
-            hot_rect.intersect(clip),
-            response_id,
-            Sense::click_and_drag(),
-        );
-        let active = response.is_pointer_button_down_on();
-        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
-        let mut bar = scroll_bar(
-            rect,
-            area.content_height,
-            *offset,
-            &scroll_style,
-            (hot, active),
-            ink,
-        );
-        if response.drag_started() {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(response_id, *offset));
-        }
-        if response.dragged() {
-            let from = ui
-                .ctx()
-                .data(|data| data.get_temp::<f32>(response_id))
-                .unwrap_or(*offset);
-            let travel = rect.height() - bar.thumb.height();
-            if travel > 0.0 {
-                *offset = (from + response.drag_delta().y * area.max_scroll() / travel)
-                    .clamp(0.0, area.max_scroll());
-            }
-        } else if response.clicked()
-            && let Some(at) = response.interact_pointer_pos()
-            && !bar.thumb.contains(at)
-        {
-            let travel = rect.height() - bar.thumb.height();
-            if travel > 0.0 {
-                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
-                    / travel)
-                    .clamp(0.0, area.max_scroll());
-            }
-        }
-        bar = scroll_bar(
-            rect,
-            area.content_height,
-            *offset,
-            &scroll_style,
-            (hot, active),
-            ink,
-        );
-        bars.insert(id.to_owned(), bar);
-    }
     let styles = scene.text_styles();
     // The textures this pass draws; the rest are dropped after it (egui
     // frees them, and the painter retires them a pass later).
@@ -864,17 +794,82 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                 .mul_rect(*r);
         }
     }
-    // The foreground at the design's alpha blends into the surface beneath it.
+    // Register overlay bars after content so they own presses over clickable rows.
+    let scroll_style = toolkit::style::scroll_style(&scene.theme().style());
     for item in &placed {
-        if let Some(bar) = bars.get(item.scroll_id()) {
-            let (_, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
-            let painter = ui
-                .ctx()
-                .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
-                .with_clip_rect(clip.intersect(ui.clip_rect()));
-            painter.rect_filled(bar.track, bar.radius, bar.track_colour);
-            painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
+        let id = item.scroll_id();
+        let Some(area) = scene
+            .layout
+            .lists
+            .get(id)
+            .filter(|area| area.max_scroll() > 0.0)
+        else {
+            continue;
+        };
+        let (rect, clip) = item.scrolled(&scene.layout, &scene.scroll, full);
+        if !rect.is_positive() {
+            continue;
         }
+        // Floating bars expand only when the pointer reaches the bar.
+        let hot_rect = scroll_track(rect, scroll_style.bar_width, scroll_style.bar_outer_margin);
+        let hot = pointer.is_some_and(|at| hot_rect.intersect(clip).contains(at));
+        let response_id = Id::unique(("scene-scroll", id));
+        let response = ui.interact(
+            hot_rect.intersect(clip),
+            response_id,
+            Sense::click_and_drag(),
+        );
+        let active = response.is_pointer_button_down_on();
+        let offset = scene.scroll.entry(id.to_owned()).or_insert(0.0);
+        let mut bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        if response.drag_started() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(response_id, *offset));
+        }
+        if response.dragged() {
+            let from = ui
+                .ctx()
+                .data(|data| data.get_temp::<f32>(response_id))
+                .unwrap_or(*offset);
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = (from
+                    + response.total_drag_delta().unwrap_or_default().y * area.max_scroll()
+                        / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        } else if response.clicked()
+            && let Some(at) = response.interact_pointer_pos()
+            && !bar.thumb.contains(at)
+        {
+            let travel = rect.height() - bar.thumb.height();
+            if travel > 0.0 {
+                *offset = ((at.y - rect.top() - bar.thumb.height() / 2.0) * area.max_scroll()
+                    / travel)
+                    .clamp(0.0, area.max_scroll());
+            }
+        }
+        bar = scroll_bar(
+            rect,
+            area.content_height,
+            *offset,
+            &scroll_style,
+            (hot, active),
+            ink,
+        );
+        let painter = ui
+            .ctx()
+            .layer_painter(layers.get(&item.key).copied().unwrap_or(ui.layer_id()))
+            .with_clip_rect(clip.intersect(ui.clip_rect()));
+        painter.rect_filled(bar.track, bar.radius, bar.track_colour);
+        painter.rect_filled(bar.thumb, bar.radius, bar.handle_colour);
     }
     motion.end(ui);
     scene.motion = motion;
