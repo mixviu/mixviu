@@ -70,7 +70,11 @@ impl Origin {
         let mut origin = Self::from_command(delivery.command());
         if let Self::LocalBus { uid, gid, .. } = &mut origin
             && let Some(principal) = delivery.principal()
-            && matches!(principal.assurance, bus::native_session::Assurance::LocalUnix | bus::native_session::Assurance::SessionBound)
+            && matches!(
+                principal.assurance,
+                bus::native_session::Assurance::LocalUnix
+                    | bus::native_session::Assurance::SessionBound
+            )
         {
             *uid = Some(principal.unix_uid);
             *gid = Some(principal.unix_gid);
@@ -85,7 +89,11 @@ impl Origin {
     pub fn authorised(&self, root: &std::path::Path) -> bool {
         match self {
             Self::Local(caller) => crate::grant::authorised(root, caller.uid, caller.gid),
-            Self::LocalBus { uid: Some(uid), gid: Some(gid), .. } => crate::grant::authorised(root, *uid, *gid),
+            Self::LocalBus {
+                uid: Some(uid),
+                gid: Some(gid),
+                ..
+            } => crate::grant::authorised(root, *uid, *gid),
             Self::LocalBus { .. } | Self::Mesh | Self::Unstamped => false,
         }
     }

@@ -8,10 +8,12 @@ use tokio::sync::mpsc;
 
 /// A command with its verified context, or accumulated loss/lifecycle invalidation.
 pub enum BoundedDeliveryEvent {
-    Command(SupervisedDelivery),
+    Command(Box<SupervisedDelivery>),
     /// Lost requests contribute their exact count. A missed id-less notice
     /// contributes one invalidation; it is never an admissible command.
-    Overflow { dropped: u64 },
+    Overflow {
+        dropped: u64,
+    },
 }
 
 /// Bounded contextual stream surviving reconnects. The native reader holds at
@@ -20,9 +22,9 @@ pub enum BoundedDeliveryEvent {
 /// in this receiver's invalidation-before-command slot. Dequeued
 /// commands held by the application are outside this transport bound.
 pub struct BoundedDeliveryReceiver {
-    receiver: mpsc::Receiver<SupervisedDelivery>,
+    receiver: mpsc::Receiver<Box<SupervisedDelivery>>,
     overflow: Arc<OverflowState>,
-    deferred: Option<SupervisedDelivery>,
+    deferred: Option<Box<SupervisedDelivery>>,
 }
 
 impl BoundedDeliveryReceiver {
@@ -57,16 +59,25 @@ impl BoundedDeliveryReceiver {
 }
 
 pub(crate) struct BoundedDeliverySender {
-    sender: mpsc::Sender<SupervisedDelivery>,
+    sender: mpsc::Sender<Box<SupervisedDelivery>>,
     overflow: Arc<OverflowState>,
 }
 
 impl BoundedDeliverySender {
-    pub(crate) async fn closed(&self) { self.sender.closed().await }
-    pub(crate) fn is_closed(&self) -> bool { self.sender.is_closed() }
-    pub(crate) fn record_overflow(&self, dropped: u64) { self.overflow.record(dropped); }
-    pub(crate) fn try_send(&self, delivery: SupervisedDelivery) -> Result<(), mpsc::error::TrySendError<SupervisedDelivery>> {
-        self.sender.try_send(delivery)
+    pub(crate) async fn closed(&self) {
+        self.sender.closed().await
+    }
+    pub(crate) fn is_closed(&self) -> bool {
+        self.sender.is_closed()
+    }
+    pub(crate) fn record_overflow(&self, dropped: u64) {
+        self.overflow.record(dropped);
+    }
+    pub(crate) fn try_send(
+        &self,
+        delivery: SupervisedDelivery,
+    ) -> Result<(), mpsc::error::TrySendError<Box<SupervisedDelivery>>> {
+        self.sender.try_send(Box::new(delivery))
     }
 }
 
@@ -74,7 +85,14 @@ pub(crate) fn channel(capacity: usize) -> (BoundedDeliverySender, BoundedDeliver
     let (sender, receiver) = mpsc::channel(capacity);
     let overflow = Arc::new(OverflowState::default());
     (
-        BoundedDeliverySender { sender, overflow: overflow.clone() },
-        BoundedDeliveryReceiver { receiver, overflow, deferred: None },
+        BoundedDeliverySender {
+            sender,
+            overflow: overflow.clone(),
+        },
+        BoundedDeliveryReceiver {
+            receiver,
+            overflow,
+            deferred: None,
+        },
     )
 }

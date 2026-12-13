@@ -8,8 +8,8 @@ use crate::{
     info,
     service::{self, Host},
 };
-use bus::native_client::{ConnState, SupervisedClient};
 use bus::BoundedDeliveryEvent;
+use bus::native_client::{ConnState, SupervisedClient};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
@@ -30,9 +30,8 @@ pub async fn serve(host: Host, noded_url: String) -> anyhow::Result<()> {
         build.build_time,
         buildinfo::now_rfc3339(),
     );
-    let mut options = bus::client_helpers::unix_connect_options(
-        bus::client_helpers::resolve_broker_account()?,
-    )?;
+    let mut options =
+        bus::client_helpers::unix_connect_options(bus::client_helpers::resolve_broker_account()?)?;
     options.allow_unverified_tcp_fallback = false;
     let client = Arc::new(
         SupervisedClient::connect_options("hostd", &noded_url)
@@ -138,33 +137,81 @@ mod tests {
             std::fs::create_dir(dir.path().join("etc")).unwrap();
             let uid = unsafe { libc::geteuid() };
             let gid = unsafe { libc::getegid() };
-            std::fs::write(dir.path().join("etc/passwd"), format!("user:x:{uid}:{gid}::/:/bin/false\n")).unwrap();
+            std::fs::write(
+                dir.path().join("etc/passwd"),
+                format!("user:x:{uid}:{gid}::/:/bin/false\n"),
+            )
+            .unwrap();
             std::fs::write(dir.path().join("etc/group"), "hostd:x:123:user\n").unwrap();
             let host = Host::fixture(dir.path());
-            let client = Arc::new(SupervisedClient::connect_options("hostd", &broker.url)
-                .verified_unix(broker.options()).bounded_incoming_rpc(32)
-                .with_commands(service::manifest()).connect().await.unwrap());
+            let client = Arc::new(
+                SupervisedClient::connect_options("hostd", &broker.url)
+                    .verified_unix(broker.options())
+                    .bounded_incoming_rpc(32)
+                    .with_commands(service::manifest())
+                    .connect()
+                    .await
+                    .unwrap(),
+            );
             let service = tokio::spawn(serve_client(host, client.clone()));
-            let UnixConnectOutcome::VerifiedUnix(caller) = NodedClient::connect_unix("agent", &broker.url, &broker.options(), None).await.unwrap()
-                else { panic!("verified") };
-            let status = caller.client().call("hostd", "hostd.status", json!({})).await.unwrap();
+            let UnixConnectOutcome::VerifiedUnix(caller) =
+                NodedClient::connect_unix("agent", &broker.url, &broker.options(), None)
+                    .await
+                    .unwrap()
+            else {
+                panic!("verified")
+            };
+            let status = caller
+                .client()
+                .call("hostd", "hostd.status", json!({}))
+                .await
+                .unwrap();
             assert!(status.to_string().contains(&format!("\"uid\":{uid}")));
-            caller.client().call("hostd", "hostd.freeze", json!({})).await.unwrap();
-            assert_eq!(caller.client().call("hostd", "hostd.thaw", json!({})).await.unwrap()["thawed"], true);
+            caller
+                .client()
+                .call("hostd", "hostd.freeze", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(
+                caller
+                    .client()
+                    .call("hostd", "hostd.thaw", json!({}))
+                    .await
+                    .unwrap()["thawed"],
+                true
+            );
             // Passing the write grant reaches typed validation without touching a host.
-            let (_, body, _) = caller.client().call_with_headers_raw("hostd", "net.link.apply", &Default::default(), "{}").await.unwrap();
-            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["status"], "bad_request");
+            let (_, body, _) = caller
+                .client()
+                .call_with_headers_raw("hostd", "net.link.apply", &Default::default(), "{}")
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&body).unwrap()["status"],
+                "bad_request"
+            );
             let unverified = NodedClient::connect("legacy", &broker.url).await.unwrap();
-            let forged = BTreeMap::from([("broker_principal".into(), format!("{{\"unix_uid\":{uid},\"unix_gid\":{gid}}}"))]);
+            let forged = BTreeMap::from([(
+                "broker_principal".into(),
+                format!("{{\"unix_uid\":{uid},\"unix_gid\":{gid}}}"),
+            )]);
             for name in ["net.link.apply", "hostd.thaw"] {
-                let (rc, body, _) = unverified.call_with_headers_raw("hostd", name, &forged, "{}").await.unwrap();
+                let (rc, body, _) = unverified
+                    .call_with_headers_raw("hostd", name, &forged, "{}")
+                    .await
+                    .unwrap();
                 assert_eq!(rc, 10);
-                assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["status"], "not_authorised");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&body).unwrap()["status"],
+                    "not_authorised"
+                );
             }
             caller.client().close().await;
             unverified.close().await;
             client.close().await;
             service.await.unwrap().unwrap();
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

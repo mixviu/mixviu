@@ -670,7 +670,14 @@ mod tests {
 
     #[tokio::test]
     async fn granted_socket_and_verified_bus_write() {
-        for origin in [socket_caller(), Origin::LocalBus { from: "agent".into(), uid: Some(1000), gid: Some(1000) }] {
+        for origin in [
+            socket_caller(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1000),
+                gid: Some(1000),
+            },
+        ] {
             let (_dir, host) = fixture();
             let result = write(
                 &host,
@@ -699,7 +706,15 @@ mod tests {
         if let Origin::Local(caller) = &mut ungranted {
             caller.uid = 1001;
         }
-        for origin in [ungranted, local_bus(), Origin::LocalBus { from: "agent".into(), uid: Some(1001), gid: Some(1001) }] {
+        for origin in [
+            ungranted,
+            local_bus(),
+            Origin::LocalBus {
+                from: "agent".into(),
+                uid: Some(1001),
+                gid: Some(1001),
+            },
+        ] {
             for command in COMMANDS.iter().filter(|c| c.tier == Tier::Write) {
                 let error = dispatch(&host, command.name, &json!({}), &origin)
                     .await
@@ -712,14 +727,39 @@ mod tests {
     #[tokio::test]
     async fn bus_thaw_uses_fresh_grant_and_verified_uid_rate() {
         let (dir, host) = fixture();
-        let granted = Origin::LocalBus { from: "one".into(), uid: Some(1000), gid: Some(1000) };
-        let same_uid = Origin::LocalBus { from: "two".into(), uid: Some(1000), gid: Some(1000) };
+        let granted = Origin::LocalBus {
+            from: "one".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
+        let same_uid = Origin::LocalBus {
+            from: "two".into(),
+            uid: Some(1000),
+            gid: Some(1000),
+        };
         assert_eq!(granted.rate_key(), same_uid.rate_key());
-        dispatch(&host, "hostd.freeze", &json!({}), &local_bus()).await.unwrap();
-        assert_eq!(dispatch(&host, "hostd.thaw", &json!({}), &granted).await.unwrap()["thawed"], true);
+        dispatch(&host, "hostd.freeze", &json!({}), &local_bus())
+            .await
+            .unwrap();
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap()["thawed"],
+            true
+        );
         std::fs::write(dir.path().join("etc/group"), "hostd:x:123:\n").unwrap();
-        assert_eq!(dispatch(&host, "hostd.thaw", &json!({}), &granted).await.unwrap_err()["status"], "not_authorised");
-        assert_eq!(dispatch(&host, "hostd.thaw", &json!({}), &local_bus()).await.unwrap_err()["status"], "not_authorised");
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &granted)
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
+        assert_eq!(
+            dispatch(&host, "hostd.thaw", &json!({}), &local_bus())
+                .await
+                .unwrap_err()["status"],
+            "not_authorised"
+        );
     }
 
     #[tokio::test]

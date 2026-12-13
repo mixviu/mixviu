@@ -32,9 +32,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex as TokioMutex, RwLock, mpsc, watch};
 
 use super::IncomingCommand;
-use super::contextual::{self, BoundedDeliveryReceiver, BoundedDeliverySender};
 use super::connection::ConnectionIncoming;
 use super::connection::{Connection, ConnectionOptions};
+use super::contextual::{self, BoundedDeliveryReceiver, BoundedDeliverySender};
 use super::error::{ClientError, RegistrationRejected, SupervisedError};
 use crate::BusMessage;
 
@@ -561,7 +561,10 @@ impl SupervisedClient {
     /// reports lost requests and lifecycle gaps explicitly. See
     /// [BoundedDeliveryReceiver] for the transport's memory bound.
     pub fn deliveries_bounded(&self) -> Option<BoundedDeliveryReceiver> {
-        self.bounded_deliveries_rx.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.bounded_deliveries_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Current registration only. Each queued delivery carries its own status.
@@ -1018,15 +1021,26 @@ impl SupervisorOutgoing {
         }
     }
 
-    fn forward_contextual(&self, event: BoundedIncomingEvent, principal: Option<crate::native_session::BrokerPrincipal>, protected_recipient: bool) -> ForwardOutcome {
-        let Self::ContextualBounded(sender) = self else { unreachable!() };
+    fn forward_contextual(
+        &self,
+        event: BoundedIncomingEvent,
+        principal: Option<crate::native_session::BrokerPrincipal>,
+        protected_recipient: bool,
+    ) -> ForwardOutcome {
+        let Self::ContextualBounded(sender) = self else {
+            unreachable!()
+        };
         match event {
             BoundedIncomingEvent::Overflow { dropped } => {
                 sender.record_overflow(dropped);
                 ForwardOutcome::Sent
             }
             BoundedIncomingEvent::Command(command) => {
-                let delivery = SupervisedDelivery { command, principal, protected_recipient };
+                let delivery = SupervisedDelivery {
+                    command,
+                    principal,
+                    protected_recipient,
+                };
                 match sender.try_send(delivery) {
                     Ok(()) => ForwardOutcome::Sent,
                     Err(mpsc::error::TrySendError::Closed(_)) => ForwardOutcome::Stopped,

@@ -173,7 +173,10 @@ impl NativeIncomingSender {
                 // A full refusal queue means the owner has not drained the ones
                 // already handed over, so writing more cannot help; the caller
                 // still has its own deadline.
-                if matches!(refusals.try_send(refused.refusal()), Err(mpsc::error::TrySendError::Full(_))) {
+                if matches!(
+                    refusals.try_send(refused.refusal()),
+                    Err(mpsc::error::TrySendError::Full(_))
+                ) {
                     lost.fetch_add(1, Ordering::Relaxed);
                 }
                 NativeSend::Accepted
