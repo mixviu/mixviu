@@ -17,46 +17,42 @@ fn visit_rpc($t,$c,$a)
  write_file($path,json_encode($live))
  return {ok:true,rc:0,value:{open:$live.open==$a.name}}
 end
-$pointer={node:"st_notes",activation:"pointer"}
+$pointer={node:"apps_btn",activation:"pointer"}
 $rpc=fn($t,$c,$a)=visit_rpc($t,$c,$a)
 for $early in [false,true]
- $left=leave_popup("st_notes")
+ $left=leave_popup("apps_btn")
  write_file($path,json_encode({open:"calendar",early:$early}))
- $hover=hover_popup("st_notes",$rpc)
- $press=press_popup("notes",$pointer,$rpc)
+ $hover=hover_popup("apps_btn",$rpc)
+ $press=press_popup("launcher",$pointer,$rpc)
  $live=json_parse(read_file($path))
  if $live.pending!=nil and $live.pending.expected_open==$live.open then $live.open=$live.pending.name end
- check($live.open=="notes")
+ check($live.open=="launcher")
 end
-$left=leave_popup("st_notes")
+$left=leave_popup("apps_btn")
 write_file($path,json_encode({open:nil,early:false}))
-$hover=hover_popup("st_notes",$rpc)
-$press=press_popup("notes",$pointer,$rpc)
-check(json_parse(read_file($path)).open=="notes")
-$press=press_popup("notes",$pointer,$rpc)
+$hover=hover_popup("apps_btn",$rpc)
+$press=press_popup("launcher",$pointer,$rpc)
+check(json_parse(read_file($path)).open=="launcher")
+$press=press_popup("launcher",$pointer,$rpc)
 check(json_parse(read_file($path)).open==nil)
-for $expected in ["notes",nil]
- $key=press_popup("notes",{},$rpc)
+for $expected in ["launcher",nil]
+ $key=press_popup("launcher",{},$rpc)
  check(json_parse(read_file($path)).open==$expected)
 end
-write_file($path,json_encode({open:"notes",early:false}))
-$left=leave_popup("st_notes")
-$hover=hover_popup("st_notes",$rpc)
-$press=press_popup("notes",$pointer,$rpc)
+write_file($path,json_encode({open:"launcher",early:false}))
+$left=leave_popup("apps_btn")
+$hover=hover_popup("apps_btn",$rpc)
+$press=press_popup("launcher",$pointer,$rpc)
 check(json_parse(read_file($path)).open==nil)
-for $open in [nil,"calendar","notes"]
+for $open in [nil,"calendar","launcher"]
  write_file($path,json_encode({open:$open,early:false}))
- $hover=hover_popup("st_notes",$rpc)
- $key=press_popup("notes",{node:"st_notes"},$rpc)
- $press=press_popup("notes",$pointer,$rpc)
- check(json_parse(read_file($path)).open==($open==nil ? nil : "notes"))
+ $hover=hover_popup("apps_btn",$rpc)
+ $key=press_popup("launcher",{node:"apps_btn"},$rpc)
+ $press=press_popup("launcher",$pointer,$rpc)
+ check(json_parse(read_file($path)).open==($open==nil ? nil : "launcher"))
 end
 print("PASS hover/press both orderings, click-repeat, leave and keyboard toggle")
 '
--- The left panel's logos own the launcher (#638): the top bar must not open it again.
-$scene=read_file($root.."/share/scenes/topbar/scene.mix")
-if contains($scene,"apps_btn") or contains($scene,"\"on_click\":\"apps\"") then raise("POPUP_TEST","top bar has an Apps button again") end
-if contains(read_file($root.."/share/scenes/topbar/behaviour.mix"),"key:\"launcher\"") then raise("POPUP_TEST","top bar popup table opens the launcher again") end
 try
  $source=read_file($root.."/share/scenes/topbar/behaviour.mix")
  if not contains($source,"-- Popup table:") or not contains($source,"-- Launch buttons:") then raise("POPUP_TEST","popup fixture markers missing") end

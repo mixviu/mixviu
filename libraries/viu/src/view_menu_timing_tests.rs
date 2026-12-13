@@ -144,8 +144,8 @@ fn topbar_input_timing_probe() {
         ctx.run_ui(input(t, None), |ui| drop(view.show(ui)))
             .drop_without_applying_deltas();
     }
-    let [notes, clock, term] =
-        ["st_notes", "clock", "term_btn"].map(|id| view.geometry[id].center());
+    let [apps, clock, term] =
+        ["apps_btn", "clock", "term_btn"].map(|id| view.geometry[id].center());
     let mut frame = |raw| {
         let mut events = Vec::new();
         ctx.run_ui(raw, |ui| events = view.show(ui))
@@ -153,20 +153,20 @@ fn topbar_input_timing_probe() {
         events
     };
     for (t, pressed) in [(1., true), (1.1, false)] {
-        let events = frame(input(t, Some((notes, Some(pressed)))));
+        let events = frame(input(t, Some((apps, Some(pressed)))));
         assert_eq!(
-            events.iter().filter(|e| e.command == "notes").count(),
+            events.iter().filter(|e| e.command == "apps").count(),
             usize::from(pressed)
         );
         if pressed {
             assert_eq!(
-                events.iter().find(|e| e.command == "notes").unwrap().body["activation"],
+                events.iter().find(|e| e.command == "apps").unwrap().body["activation"],
                 "pointer"
             );
         }
     }
     let events = frame(input(1.2, Some((clock, None))));
-    for (command, node) in [("popup_hover", "clock"), ("popup_leave", "st_notes")] {
+    for (command, node) in [("popup_hover", "clock"), ("popup_leave", "apps_btn")] {
         assert!(
             events
                 .iter()
