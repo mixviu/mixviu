@@ -31,7 +31,8 @@ pub struct Caller {
 #[serde(tag = "via", rename_all = "snake_case")]
 pub enum Origin {
     Local(Caller),
-    /// A same-host request, stamped by the local broker.
+    /// A same-host request, stamped by the local broker. The current TCP
+    /// client has no authenticated principal; writes and thaw fail closed.
     LocalBus {
         from: String,
     },
@@ -61,6 +62,13 @@ impl Origin {
 
     pub fn is_local(&self) -> bool {
         matches!(self, Self::Local(_) | Self::LocalBus { .. })
+    }
+
+    pub fn authorised(&self, root: &std::path::Path) -> bool {
+        match self {
+            Self::Local(caller) => crate::grant::authorised(root, caller.uid, caller.gid),
+            Self::LocalBus { .. } | Self::Mesh | Self::Unstamped => false,
+        }
     }
 
     /// Rate accounting only; this identity never determines access.

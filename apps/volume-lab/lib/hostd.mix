@@ -1,6 +1,6 @@
 -- hostd client for scene behaviours: one request per connection over the
 -- local socket (NUL-terminated JSON frames, docs/hostd/README.md). Writes go only
--- this way; hostd also accepts local Bus writes. Every answer is a map:
+-- this way; hostd currently refuses all Bus writes. Every answer is a map:
 --   {ok: true, body}                  rc 0
 --   {ok: false, status, body}         hostd refused (rc 10; status from body)
 --   {ok: false, status: "unavailable", message, sent}   no socket, no
@@ -68,7 +68,7 @@ fn uncertain($out)
   return $out.status == "timeout" or ($out.status == "unavailable" and $out.sent == true)
 end
 
--- Host availability and freeze state apply equally to every local caller.
+-- Status reads are open; writes and thaw require uid 0 or group hostd.
 fn access_state()
   $out = call("hostd.status", {})
   if not $out.ok then return {available: $out.status != "unavailable", frozen: false} end
