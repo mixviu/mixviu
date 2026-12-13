@@ -306,7 +306,7 @@ pub fn human_targeted_preflight<H: Clone + Eq + Hash>(
         Some("exclusive_layer")
     } else if record.minimized() {
         Some("minimized")
-    } else if !crate::workspaces::on_workspace(record, facts.current_workspace) {
+    } else if !crate::workspaces::on_workspace(registry, record, facts.current_workspace) {
         Some("other_workspace")
     } else if !facts.input_presentable {
         Some("not_presentable")

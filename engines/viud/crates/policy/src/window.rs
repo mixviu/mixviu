@@ -398,6 +398,7 @@ pub fn focus<H: Clone + Eq + Hash>(
             cause: "comp.window",
         });
         let allowed = workspaces::switch_allowed_for(
+            registry,
             record,
             SwitchGates {
                 session_lock: scene.session_lock,
@@ -412,7 +413,7 @@ pub fn focus<H: Clone + Eq + Hash>(
     }
     let on_screen = switched
         || (facts.visible
-            && workspaces::on_workspace(record, workspace_state.current(default_output)));
+            && workspaces::on_workspace(registry, record, workspace_state.current(default_output)));
     let reason = if scene.exclusive_layer {
         Some("exclusive_layer")
     } else if record.minimized() {
@@ -686,7 +687,7 @@ pub fn wait_outcome<H: Clone + Eq + Hash>(
             WaitUntil::Visible => facts.visible && !record.minimized(),
             WaitUntil::Presented => {
                 !record.minimized()
-                    && workspaces::on_workspace(record, current_workspace)
+                    && workspaces::on_workspace(registry, record, current_workspace)
                     && facts.presented_since_map
             }
             WaitUntil::Size { width, height } => facts.geometry_size == (width, height),
@@ -938,7 +939,7 @@ pub fn send_to_workspace<H: Clone + Eq + Hash>(
 ) -> Result<(ControlReply, Vec<Effect>), ControlReply> {
     let record = resolve(registry, id, generation)?;
     let sid = record.id();
-    let follow_now = follow && workspaces::switch_allowed_for(record, gates).is_some();
+    let follow_now = follow && workspaces::switch_allowed_for(registry, record, gates).is_some();
     let moved = if follow_now {
         workspace_state.move_and_follow(registry, default_output, sid, index.into(), true)
     } else {

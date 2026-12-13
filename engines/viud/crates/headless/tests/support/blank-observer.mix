@@ -4,8 +4,16 @@
 $edges = []
 $inhibitors = []
 $record_states = []
+$placements = []
 subscribe("comp-headless.props.changed")
 subscribe("comp-headless.record.state")
+subscribe("comp-headless.window.placement_requested")
+on window.placement_requested
+  push($placements, $event.args)
+end
+on observer.placements
+  reply(0, json_encode($placements))
+end
 on record.state
   push($record_states, $event.args)
 end

@@ -38,6 +38,7 @@ pub mod lifecycle_motion;
 pub mod occlusion;
 pub mod panels;
 pub mod placement;
+pub mod placement_menu;
 pub mod presentation;
 pub mod recording;
 pub mod region;
@@ -718,7 +719,7 @@ impl CompState {
             record.role().carries_workspace()
                 && (!self.visually_visible(id)
                     || record.minimized()
-                    || !policy::workspaces::on_workspace(record, current))
+                    || !policy::workspaces::on_workspace(&self.registry, record, current))
         })
     }
 
@@ -976,6 +977,15 @@ impl CompState {
 
     pub fn take_placement_events(&self) -> Vec<comp_model::observation::ObservationRecord> {
         std::mem::take(&mut *self.placement_events.borrow_mut())
+    }
+
+    pub fn queue_placement_menu(&self, payload: serde_json::Value) {
+        self.placement_events.borrow_mut().push(
+            comp_model::observation::ObservationRecord::PlacementRequested {
+                payload,
+                event_seq: 0,
+            },
+        );
     }
 
     pub fn float_snapshot(
