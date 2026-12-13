@@ -97,6 +97,7 @@ pub struct State {
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
     pub keyboard_focus: Option<WlSurface>,
+    pub activated: bool,
     pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
@@ -1067,6 +1068,9 @@ impl Dispatch<XdgToplevel, ()> for State {
             states,
         } = event
         {
+            state.activated = states.chunks_exact(4).any(|bytes| {
+                u32::from_ne_bytes(bytes.try_into().unwrap()) == xdg_toplevel::State::Activated as u32
+            });
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,

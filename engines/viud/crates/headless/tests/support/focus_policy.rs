@@ -138,8 +138,8 @@ impl Fixture {
         control.recv(&mut ack).unwrap();
         assert_eq!(ack, *b"A");
         let stream = || UnixStream::connect(process.root.join("wayland-headless-test")).unwrap();
-        let a = Pattern::sized(stream(), "dev.mix.focus_a", (300, 220), false);
-        let b = Pattern::sized(stream(), "dev.mix.focus_b", (300, 220), false);
+        let a = Pattern::sized(stream(), "dev.mix.focusa", (300, 220), false);
+        let b = Pattern::sized(stream(), "dev.mix.focusb", (300, 220), false);
         let mut f = Self {
             process,
             a,
@@ -249,7 +249,7 @@ impl Fixture {
             .as_array()
             .unwrap()
             .iter()
-            .find(|r| r["app_id"] == format!("dev.mix.focus_{name}"))
+            .find(|r| r["app_id"] == format!("dev.mix.focus{name}"))
             .unwrap()
             .clone()
     }
@@ -298,6 +298,8 @@ impl Fixture {
         let truth = self.bus.call(COMP, "viud.truth", json!({}));
         assert_eq!(truth["focus"]["window"], target(&self.row(name)), "{truth}");
         assert_eq!(self.row(name)["activated"], true);
+        assert!(if name == "a" { self.a.state.activated } else { self.b.state.activated }, "client did not receive activation");
+        assert!(!if name == "a" { self.b.state.activated } else { self.a.state.activated }, "the other client remained activated");
         assert_eq!(
             if name == "a" {
                 &self.a.state.keyboard_focus
@@ -406,7 +408,7 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
         return;
     }
     let mut f = Fixture::new("focus-stationary", true, 30, "titlebar");
-    f.motion("human", "b", 50, 80);
+    f.motion("human", "b", 140, 200);
     f.pump_for(100);
     f.focus("a", true);
     let order = f.order();
@@ -422,13 +424,15 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     assert_eq!(pointer["human"]["pointer_focus"]["id"], f.row("b")["id"]);
     let mut c = Pattern::sized(
         UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
-        "dev.mix.focus_c",
+        "dev.mix.focusc",
         (300, 220),
         false,
     );
     c.pump();
     f.pump_for(50);
     f.assert_focus("a");
+    let pointer = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(pointer["human"]["pointer_focus"]["id"], f.row("c")["id"], "new C must map under the standing pointer");
     f.place("c", 500, 100);
     c.allow_resize();
     f.pump_for(50);
@@ -472,13 +476,13 @@ fn placement_focus_05_background_never_clears_keyboard() {
     f.assert_focus("a");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        if f.bus.request("osd", "osd.list", json!({}))["rc"] == 0 {
+        if f.bus.request("osd-comp-headless", "osd.list", json!({}))["rc"] == 0 {
             break;
         }
         assert!(Instant::now() < deadline, "OSD did not register");
         f.pump_for(20);
     }
-    f.bus.call("osd","osd.show",json!({"id":"focus-proof","scene":{"kind":"caption","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}));
+    f.bus.call("osd-comp-headless","osd.show",json!({"id":"focus-proof","scene":{"kind":"caption","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}));
     f.pump_for(100);
     f.bus.call(
         COMP,
@@ -564,8 +568,9 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
     f.motion("human", "a", 50, 80);
     f.pump_for(100);
     f.assert_focus("a");
-    let constraint = f.a.confine();
+    let constraint = f.a.confine_region(300, 220);
     f.pump_for(30);
+    assert!(f.a.state.confined, "the guard proof requires an active constraint");
     f.bus.call(
         COMP,
         "comp.input.pointer.move",
@@ -727,13 +732,13 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.focus("a", true);
 
     let _app = TitlebarApp(
-        std::process::Command::new(bus::binary("mix"))
+        std::process::Command::new(bus::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")))
             .arg("--serve")
             .arg(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("tests/support/focus_titlebar.mix"),
             )
-            .args(["--name", "focus_a"])
+            .args(["--name", "focusa"])
             .env("MIX_NODED_URL", &f.bus.url)
             .env("MIX_RUN", f.bus.root().join("run"))
             .env("MIX_ETC", f.bus.root().join("etc"))
@@ -744,7 +749,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let reply = f.bus.request("focus_a", "fixture.state", json!({}));
+        let reply = f.bus.request("focusa", "fixture.state", json!({}));
         if reply["rc"] == 0 && reply["body"]["reads"].as_u64().unwrap_or(0) > 0 {
             break;
         }
@@ -772,11 +777,11 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.click("agent");
     assert_eq!(f.order(), order);
 
-    // The declaring registration is focus_a; claiming focus_b cannot attach its band.
+    // The declaring registration is focusa; claiming focusb cannot attach its band.
     f.bus.call(
-        "focus_a",
+        "focusa",
         "fixture.band",
-        json!({"service":"focus_b","bands":{"":200}}),
+        json!({"service":"focusb","bands":{"":200}}),
     );
     f.pump_for(150);
     f.focus("a", true);
@@ -801,7 +806,7 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     ];
     let mut c = Pattern::sized(
         UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
-        "dev.mix.focus_c",
+        "dev.mix.focusc",
         (300, 220),
         true,
     );
