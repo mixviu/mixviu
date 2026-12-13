@@ -7,11 +7,8 @@
 
 use std::process::Command;
 
-fn temp_prefix(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mix-agent-sub-{}-{}", name, std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_prefix(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("mix-agent-sub-{name}-")).tempdir().expect("create temporary test directory")
 }
 
 fn mix_agent(prefix: &std::path::Path, args: &[&str]) -> std::process::Output {
@@ -28,7 +25,8 @@ fn mix_agent(prefix: &std::path::Path, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn runs_the_installed_cli_with_its_args_and_exit_code() {
-    let prefix = temp_prefix("ok");
+    let temp = temp_prefix("ok");
+    let prefix = temp.path();
     std::fs::create_dir_all(prefix.join("lib/agentd")).unwrap();
     std::fs::write(
         prefix.join("lib/agentd/agent_cli.mix"),
@@ -46,12 +44,12 @@ fn runs_the_installed_cli_with_its_args_and_exit_code() {
         String::from_utf8_lossy(&out.stdout),
         "send,abcd1234,hi there\n"
     );
-    let _ = std::fs::remove_dir_all(&prefix);
 }
 
 #[test]
 fn says_so_when_agentd_is_not_installed() {
-    let prefix = temp_prefix("missing");
+    let temp = temp_prefix("missing");
+    let prefix = temp.path();
     let out = mix_agent(&prefix, &["list"]);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
@@ -61,12 +59,12 @@ fn says_so_when_agentd_is_not_installed() {
         err.contains("not installed") && err.contains(&prefix.display().to_string()),
         "stderr={err}"
     );
-    let _ = std::fs::remove_dir_all(&prefix);
 }
 
 #[test]
 fn peers_runs_peersd_cli_with_its_args_and_exit_code() {
-    let prefix = temp_prefix("peers");
+    let temp = temp_prefix("peers");
+    let prefix = temp.path();
     std::fs::create_dir_all(prefix.join("lib/peersd")).unwrap();
     std::fs::write(
         prefix.join("lib/peersd/peers_cli.mix"),
@@ -87,5 +85,4 @@ fn peers_runs_peersd_cli_with_its_args_and_exit_code() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "msg,all,landed\n");
-    let _ = std::fs::remove_dir_all(&prefix);
 }

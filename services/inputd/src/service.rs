@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn a_mesh_caller_reaches_every_keymap_mutation() {
-        let (dir, path) = keymap_dir("mesh", r#"{"version":1,"physical":[]}"#);
+        let (_dir, path) = keymap_dir("mesh", r#"{"version":1,"physical":[]}"#);
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let before = resolver.lock().unwrap().generation();
@@ -733,7 +733,6 @@ mod tests {
         let (rc, reply) = run_as(&resolver, &store, mesh, commands::RELOAD, json!({}));
         assert_eq!(rc, 0, "{reply}");
         assert_eq!(reply["ok"], true);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -991,8 +990,8 @@ mod tests {
 
     #[test]
     fn reload_reports_dropped_rows_and_keeps_the_good_ones() {
-        let dir = std::env::temp_dir().join(format!("inputd-reload-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(
             &path,
@@ -1012,7 +1011,6 @@ mod tests {
             &mut injector,
             &cmd,
         );
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(rc, 0, "{reply}");
         let reply: Value = serde_json::from_str(&reply).unwrap();
         let dropped = reply["dropped"].as_array().expect("dropped list");
@@ -1038,11 +1036,9 @@ mod tests {
     }
 
     /// A fresh directory holding `keymap.json` with `text`.
-    fn keymap_dir(tag: &str, text: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("inputd-store-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("keymap.json");
+    fn keymap_dir(tag: &str, text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::Builder::new().prefix(&format!("inputd-store-{tag}-")).tempdir().expect("create temporary test directory");
+        let path = dir.path().join("keymap.json");
         std::fs::write(&path, text).unwrap();
         (dir, path)
     }
@@ -1078,7 +1074,7 @@ mod tests {
         // main hands the startup outcome straight to the Store: the path stays
         // configured and persistence is off. bind/unbind still change the live
         // table (rc 0) but must not touch the file, and must say why.
-        let (dir, path) = keymap_dir("disabled", "not json");
+        let (_dir, path) = keymap_dir("disabled", "not json");
         let reason = format!("{}: unusable and could not be moved aside", path.display());
         let store = Store::new(Some(path.clone()), None, Some(reason.clone()));
         let resolver = resolver();
@@ -1092,12 +1088,11 @@ mod tests {
         assert_eq!(reply["persisted"], false);
         assert_eq!(reply["persist_disabled"], reason.as_str());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_enabled_store_writes_and_leaves_the_reply_shape_unchanged() {
-        let (dir, path) = keymap_dir("enabled", "{}");
+        let (_dir, path) = keymap_dir("enabled", "{}");
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let (rc, reply) = run(&resolver, &store, commands::BIND, bind_row());
@@ -1105,14 +1100,13 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).expect("bind persisted a loadable file");
         assert!(written.rows.iter().any(|r| r.action.as_str() == "user.f05"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_failed_save_is_reported_as_persist_error() {
         // The path's parent is a regular FILE, so create_dir_all fails (as
         // root too): persistence is enabled but the save itself errors.
-        let (dir, blocker) = keymap_dir("save-error", "x");
+        let (_dir, blocker) = keymap_dir("save-error", "x");
         let store = Store::new(Some(blocker.join("keymap.json")), None, None);
         let (rc, reply) = run(&resolver(), &store, commands::BIND, bind_row());
         assert_eq!(rc, 0, "{reply}");
@@ -1121,12 +1115,11 @@ mod tests {
             reply["persist_error"].as_str().unwrap().contains("save"),
             "{reply}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reload_reports_the_real_state_and_reenables_once_the_file_is_fixed() {
-        let (dir, path) = keymap_dir("reenable", "not json");
+        let (_dir, path) = keymap_dir("reenable", "not json");
         let reason = format!("{}: unusable and could not be moved aside", path.display());
         let store = Store::new(Some(path.clone()), None, Some(reason.clone()));
         let resolver = resolver();
@@ -1155,7 +1148,6 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).unwrap();
         assert_eq!(written.rows.len(), 2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1164,7 +1156,7 @@ mod tests {
         // then lands at the path; before the fix, reload refused it but the
         // next bind renamed a version-1 document over it with no backup.
         let current = r#"{"version":1,"physical":[]}"#;
-        let (dir, path) = keymap_dir("runtime-newer", current);
+        let (_dir, path) = keymap_dir("runtime-newer", current);
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
         let newer = format!(
@@ -1212,7 +1204,6 @@ mod tests {
         assert!(reply.get("persisted").is_none(), "{reply}");
         let written = keymap_file::load(&path).expect("bind persisted a loadable file");
         assert!(written.rows.iter().any(|r| r.action.as_str() == "user.f05"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1223,7 +1214,8 @@ mod tests {
         // owned by the child's uid so it can restore the mode itself, and the
         // directory is world-writable so a wrong save WOULD succeed.
         use crate::keymap_file::tests::{chmod, run_perm_child_in, scratch_tmp};
-        let dir = scratch_tmp("reload-eacces");
+        let temp = scratch_tmp("reload-eacces");
+        let dir = temp.path();
         chmod(&dir, 0o777);
         let path = dir.join("keymap.json");
         std::fs::write(&path, r#"{"version":1,"physical":[]}"#).unwrap();
@@ -1235,7 +1227,6 @@ mod tests {
         }
         chmod(&path, 0o000);
         run_perm_child_in("service::tests", "perm_child_reload_eacces", &dir);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1282,7 +1273,7 @@ mod tests {
     fn a_reload_of_a_missing_file_leaves_writing_on() {
         // Unchanged behaviour: rc 10 "could not be read: absent", no
         // persist_disabled, and the next bind creates the file.
-        let (dir, path) = keymap_dir("reload-absent", "{}");
+        let (_dir, path) = keymap_dir("reload-absent", "{}");
         std::fs::remove_file(&path).unwrap();
         let store = Store::new(Some(path.clone()), None, None);
         let resolver = resolver();
@@ -1300,20 +1291,18 @@ mod tests {
         assert_eq!(rc, 0, "{reply}");
         assert!(reply.get("persisted").is_none(), "{reply}");
         assert!(keymap_file::load(&path).is_ok(), "bind created the file");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn recovered_from_survives_a_later_successful_reload() {
-        let (dir, path) = keymap_dir("survives", r#"{"version":1,"physical":[]}"#);
-        let backup = dir.join("keymap.json.bad-20260924-101112");
+        let (_dir, path) = keymap_dir("survives", r#"{"version":1,"physical":[]}"#);
+        let backup = _dir.path().join("keymap.json.bad-20260924-101112");
         let store = Store::new(Some(path), Some(backup.clone()), None);
         let resolver = resolver();
         let (rc, _) = run(&resolver, &store, commands::RELOAD, json!({}));
         assert_eq!(rc, 0);
         let (_, query) = run(&resolver, &store, commands::QUERY, json!({}));
         assert_eq!(query["recovered_from"], backup.to_str().unwrap());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

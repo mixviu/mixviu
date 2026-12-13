@@ -988,34 +988,21 @@ mod tests {
     }
 
     /// A fresh directory under the system temporary directory, removed on drop.
-    struct Scratch(PathBuf);
+    struct Scratch(tempfile::TempDir);
 
     impl Scratch {
         fn new() -> Self {
-            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "toolkit-icons-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            Self(root)
+            Self(tempfile::TempDir::new().expect("create temporary test directory"))
         }
 
         fn write(&self, path: &str, data: &str) {
-            let path = self.0.join(path);
+            let path = self.0.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, data).unwrap();
         }
 
         fn lookup(&self, theme: &str) -> Lookup {
-            Lookup::in_data_dirs(theme, [self.0.clone()])
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            std::fs::remove_dir_all(&self.0).unwrap();
+            Lookup::in_data_dirs(theme, [self.0.path().to_path_buf()])
         }
     }
 

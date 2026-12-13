@@ -429,9 +429,8 @@ mod tests {
 
     #[test]
     fn scan_uses_parser_and_ignores_builtin_names_in_strings_and_comments() {
-        let dir = std::env::temp_dir().join(format!("mix-coverage-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         std::fs::write(
             dir.join("fixture.mix"),
             "-- fake print(len(x))\n\
@@ -450,6 +449,5 @@ mod tests {
         assert_eq!(coverage.keywords.get("print"), Some(&1));
         assert_eq!(coverage.keywords.get("function"), Some(&1));
         assert_eq!(coverage.dynamic_calls, 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

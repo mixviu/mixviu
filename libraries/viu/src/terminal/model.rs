@@ -2210,19 +2210,11 @@ mod tests {
         if unsafe { libc::geteuid() } == 0 {
             return;
         }
-        let path = std::env::temp_dir().join(format!(
-            "term-c6-cwd-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&path).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let path = temp.path();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = validate_cwd(path.to_str().unwrap());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::remove_dir(&path).unwrap();
         assert!(
             result
                 .unwrap_err()

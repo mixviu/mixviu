@@ -126,9 +126,9 @@ impl Broker {
 }
 
 /// One broker, or a mesh of brokers that admit each other by a signed
-/// inventory. Evidence is kept when a test fails.
+/// inventory.
 struct Fixture {
-    root: PathBuf,
+    root: tempfile::TempDir,
     brokers: Vec<Broker>,
 }
 impl Drop for Fixture {
@@ -136,22 +136,12 @@ impl Drop for Fixture {
         for broker in &mut self.brokers {
             broker.process.stop();
         }
-        if std::thread::panicking() {
-            eprintln!("settings bus evidence retained at {}", self.root.display());
-        } else {
-            let _ = fs::remove_dir_all(&self.root);
-        }
     }
 }
 impl Fixture {
     fn new(names: &[&str]) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "settingsd-bus-{}-{}",
-            std::process::id(),
-            uuid::Uuid::now_v7().simple()
-        ));
-        fs::create_dir(&root).unwrap();
-        fs::set_permissions(&root, fs::Permissions::from_mode(0o711)).unwrap();
+        let root = tempfile::Builder::new().prefix("settingsd-bus-").tempdir().expect("create temporary test directory");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o711)).unwrap();
         let ips: Vec<String> = (0..names.len())
             .map(|i| format!("127.0.0.{}", i + 2))
             .collect();
@@ -203,7 +193,7 @@ impl Fixture {
         drop(reservations);
         let mut brokers = Vec::new();
         for (i, name) in names.iter().enumerate() {
-            let broker_root = root.join(name);
+            let broker_root = root.path().join(name);
             for dir in ["etc/noded", "var/noded", "run", "home"] {
                 fs::create_dir_all(broker_root.join(dir)).unwrap();
             }
@@ -242,7 +232,7 @@ impl Fixture {
 
     /// A fresh profile for `instance`, made by the binary under test.
     fn profile(&self, instance: &str) -> PathBuf {
-        let root = self.root.join(format!("profile-{instance}"));
+        let root = self.root.path().join(format!("profile-{instance}"));
         let status = Command::new(env!("CARGO_BIN_EXE_settingsd"))
             .args(["init", "--instance", instance, "--root"])
             .arg(&root)
@@ -427,7 +417,7 @@ fn a_batch_publishes_exactly_its_prefixes_and_a_reconnect_republishes_every_topi
     runtime().block_on(async {
         let mut fixture = Fixture::new(&["alpha"]);
         let profile = fixture.profile("alpha");
-        let log = fixture.root.join("authority.log");
+        let log = fixture.root.path().join("authority.log");
         let broker = &fixture.brokers[0];
         let _authority = broker.settingsd(
             &[
@@ -581,10 +571,10 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
     runtime().block_on(async {
         let mut fixture = Fixture::new(&["alpha", "beta"]);
         let profile = fixture.profile("alpha");
-        let mirror_root = fixture.root.join("mirror");
+        let mirror_root = fixture.root.path().join("mirror");
         let (authority_log, mirror_log) = (
-            fixture.root.join("authority.log"),
-            fixture.root.join("mirror.log"),
+            fixture.root.path().join("authority.log"),
+            fixture.root.path().join("mirror.log"),
         );
         let authority_args = [
             "serve",

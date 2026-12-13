@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn temp_root(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("mix-stats-process-{}-{label}", std::process::id()))
+fn temp_root(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("mix-stats-{label}-")).tempdir().expect("create temporary test directory")
 }
 
 fn command(state: &Path) -> Command {
@@ -46,8 +46,8 @@ fn raw_files(state: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn records_c_script_and_stdin_modes_with_basename_only() {
-    let state = temp_root("modes");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("modes");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
 
     let output = command(&state)
@@ -103,14 +103,13 @@ fn records_c_script_and_stdin_modes_with_basename_only() {
             .unwrap()
             .contains("private/source")
     );
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn disabled_values_create_no_stats_state() {
     for (index, value) in ["off", "FALSE", "0"].into_iter().enumerate() {
-        let state = temp_root(&format!("disabled-{index}"));
-        let _ = std::fs::remove_dir_all(&state);
+        let dir = temp_root(&format!("disabled-{index}"));
+        let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let output = command(&state)
             .env("MIX_STATS", value)
@@ -119,14 +118,13 @@ fn disabled_values_create_no_stats_state() {
             .unwrap();
         assert!(output.status.success());
         assert!(!state.join("mix").exists(), "MIX_STATS={value}");
-        let _ = std::fs::remove_dir_all(&state);
     }
 }
 
 #[test]
 fn disabled_repl_stats_command_prints_the_disabled_message() {
-    let state = temp_root("disabled-repl");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("disabled-repl");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_mix"))
         .env("XDG_STATE_HOME", &state)
@@ -148,13 +146,12 @@ fn disabled_repl_stats_command_prints_the_disabled_message() {
         String::from_utf8_lossy(&output.stdout).contains("Usage statistics — disabled (MIX_STATS)")
     );
     assert!(!state.join("mix").exists());
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn records_optimised_builtin_expression_keywords_aliases_and_command_lists() {
-    let state = temp_root("tracking-gaps");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("tracking-gaps");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join(".mixrc"), "alias ll = \"printf alias\"\n").unwrap();
     let code = "$m = {a: []}\n\
@@ -198,13 +195,12 @@ fn records_optimised_builtin_expression_keywords_aliases_and_command_lists() {
     assert!(doc["commands"]["printf"].as_u64().unwrap() >= 2);
     assert_eq!(doc["commands"]["true"], 1);
     assert_eq!(doc["commands"]["false"], 1);
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn sourced_shell_tracks_expanded_heads_for_each_executed_branch() {
-    let state = temp_root("sourced-command-tracking");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("sourced-command-tracking");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let sourced = state.join("commands.mix");
     std::fs::write(
@@ -226,13 +222,12 @@ fn sourced_shell_tracks_expanded_heads_for_each_executed_branch() {
     assert_eq!(doc["commands"]["true"], 1);
     assert_eq!(doc["commands"]["false"], 1);
     assert!(doc["commands"].get("sx").is_none());
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn report_windows_reject_noncanonical_arguments() {
-    let state = temp_root("invalid-windows");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("invalid-windows");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let since = command(&state)
         .args(["stats", "since", "2026-8-1"])
@@ -244,13 +239,12 @@ fn report_windows_reject_noncanonical_arguments() {
         .output()
         .unwrap();
     assert!(!week.status.success());
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn hostile_persisted_timestamp_report_finishes_within_two_seconds() {
-    let state = temp_root("hostile-timestamp");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("hostile-timestamp");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(state.join("mix")).unwrap();
     std::fs::write(
         state.join("mix/current.json"),
@@ -306,15 +300,14 @@ fn hostile_persisted_timestamp_report_finishes_within_two_seconds() {
             .filter_map(Result::ok)
             .any(|entry| entry.file_name().to_string_lossy().ends_with(".corrupt"))
     );
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn reports_legacy_store_migration_advisory() {
-    let root = temp_root("legacy-advisory");
+    let dir = temp_root("legacy-advisory");
+    let root = dir.path().join("state");
     let state = root.join("state");
     let source = root.join("source");
-    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(source.join("_stats")).unwrap();
     std::fs::write(source.join("_stats/current.json"), "{}").unwrap();
     let output = command(&state)
@@ -324,25 +317,23 @@ fn reports_legacy_store_migration_advisory() {
         .unwrap();
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("legacy stats found"));
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn exit_request_flushes_and_preserves_status() {
-    let state = temp_root("exit");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("exit");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let output = command(&state).args(["-c", "exit(7)"]).output().unwrap();
     assert_eq!(output.status.code(), Some(7));
     let buckets = buckets(&state);
     assert_eq!(buckets[0]["builtins"]["exit"], 1);
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn sourced_shell_exit_flushes_and_preserves_status() {
-    let state = temp_root("sourced-exit");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("sourced-exit");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let sourced = state.join("sourced.mix");
     std::fs::write(&sourced, "true\nexit 7\n").unwrap();
@@ -355,19 +346,16 @@ fn sourced_shell_exit_flushes_and_preserves_status() {
     let output = command(&state).arg(&outer).output().unwrap();
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(raw_files(&state).len(), 1);
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn stats_failure_never_changes_script_status() {
-    let root = temp_root("invalid-state");
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_file(&root);
+    let dir = temp_root("invalid-state");
+    let root = dir.path().join("state");
     std::fs::write(&root, "not a directory").unwrap();
     let output = command(&root).args(["-c", "print(42)"]).output().unwrap();
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
-    let _ = std::fs::remove_file(&root);
 }
 
 fn run_lines(path: &Path) -> usize {
@@ -380,8 +368,8 @@ fn run_lines(path: &Path) -> usize {
 
 #[test]
 fn concurrent_runs_append_without_contention_and_all_land() {
-    let state = temp_root("concurrent");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("concurrent");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     let runs = 16;
     let children: Vec<_> = (0..runs)
@@ -407,13 +395,12 @@ fn concurrent_runs_append_without_contention_and_all_land() {
     let doc = current_doc(&state);
     assert_eq!(doc["builtins"]["length"], runs);
     assert_eq!(doc["sessions"].as_array().unwrap().len(), runs);
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn a_partial_last_line_does_not_cost_the_next_run() {
-    let state = temp_root("partial");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("partial");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     assert!(
         command(&state)
@@ -438,13 +425,12 @@ fn a_partial_last_line_does_not_cost_the_next_run() {
     let doc = current_doc(&state);
     assert_eq!(doc["builtins"]["length"], 2);
     assert_eq!(doc["sessions"].as_array().unwrap().len(), 2);
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn the_old_weekly_store_is_read_in_place() {
-    let state = temp_root("migration");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("migration");
+    let state = dir.path().join("state");
     let mix = state.join("mix");
     std::fs::create_dir_all(&mix).unwrap();
     let bucket = |date: &str, count: u64| {
@@ -516,13 +502,12 @@ fn the_old_weekly_store_is_read_in_place() {
         );
     }
     assert!(!mix.join("legacy").exists() && !mix.join("jsonl.migrated").exists());
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 #[test]
 fn query_answers_sql_over_the_old_tables() {
-    let state = temp_root("query");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("query");
+    let state = dir.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     for _ in 0..2 {
         assert!(
@@ -540,7 +525,6 @@ fn query_answers_sql_over_the_old_tables() {
         ),
         "2\t2"
     );
-    let _ = std::fs::remove_dir_all(&state);
 }
 
 /// The last line of `mix stats query SQL`: the single result row.
@@ -616,8 +600,8 @@ fn median_run(state: &Path, stats: &str, runs: usize) -> Duration {
 /// more than a run with stats off.
 #[test]
 fn the_exit_path_only_appends_whatever_the_history() {
-    let state = temp_root("exit-history");
-    let _ = std::fs::remove_dir_all(&state);
+    let dir = temp_root("exit-history");
+    let state = dir.path().join("state");
     let mix = state.join("mix");
     std::fs::create_dir_all(mix.join("runs")).unwrap();
     for month in 1..=4 {
@@ -678,5 +662,4 @@ fn the_exit_path_only_appends_whatever_the_history() {
         );
         drop(lock);
     }
-    let _ = std::fs::remove_dir_all(&state);
 }

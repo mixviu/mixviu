@@ -2196,11 +2196,8 @@ mod tests {
     use super::*;
     use mix::stats::{ExecutionMode, StatsContext, current_epoch_day};
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mix-stats-{}-{label}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_dir(label: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(&format!("mix-stats-{label}-")).tempdir().expect("create temporary test directory")
     }
 
     fn bucket(date: &str, name: &str, count: u64) -> StatsBucket {
@@ -2298,7 +2295,8 @@ mod tests {
     fn current_window_keeps_overview_and_never_on_same_counters() {
         let mut pending = UsageStats::for_execution(StatsContext::new(ExecutionMode::C, None));
         pending.track_keyword("if");
-        let dir = temp_dir("window");
+        let temp = temp_dir("window");
+        let dir = temp.path().to_path_buf();
         let snapshot =
             load_snapshot_from(&dir, StatsWindow::CurrentWeek, Some(&pending), false, false)
                 .unwrap();
@@ -2309,7 +2307,6 @@ mod tests {
                 .filter(|name| snapshot.counters.keywords.get(**name).copied().unwrap_or(0) == 0)
                 .any(|name| *name == "if")
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The exit path appends and does nothing else: with a large history
@@ -2317,7 +2314,8 @@ mod tests {
     /// held by someone else, it touches no file but today's and is fast.
     #[test]
     fn the_exit_path_only_appends_with_a_large_history_and_a_held_lock() {
-        let dir = temp_dir("exit-path");
+        let temp = temp_dir("exit-path");
+        let dir = temp.path().to_path_buf();
         for days in 2..120 {
             let day = days_ago(days);
             for index in 0..20 {
@@ -2353,12 +2351,12 @@ mod tests {
         let was = expected.remove(&today_file).unwrap();
         assert_eq!(after, expected, "the exit path touched another file");
         assert!(grown.0 > was.0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_short_write_is_dropped_and_never_retried() {
-        let dir = temp_dir("short");
+        let temp = temp_dir("short");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         let mut calls = 0;
         let mut short = |file: &mut File, bytes: &[u8]| {
@@ -2380,12 +2378,12 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 1, "both torn records are skipped");
         assert_eq!(snapshot.sessions.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_complete_record_missing_only_its_newline_counts_once_and_the_next_survives() {
-        let dir = temp_dir("no-newline");
+        let temp = temp_dir("no-newline");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         let mut calls = 0;
         let mut all_but_newline = |file: &mut File, bytes: &[u8]| {
@@ -2400,12 +2398,12 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 6);
         assert_eq!(snapshot.sessions.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_retried_mid_session_flush_counts_once_by_batch() {
-        let dir = temp_dir("retry");
+        let temp = temp_dir("retry");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         let mut pending = empty_doc("");
         pending.buckets.push(bucket(&day, "len", 3));
@@ -2432,12 +2430,12 @@ mod tests {
         };
         assert!(flush_pending_to(&dir, &pending, &mut failing).is_err());
         assert_eq!(len_count(&all(&dir)), 3);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn parallel_runs_all_land() {
-        let dir = temp_dir("parallel");
+        let temp = temp_dir("parallel");
+        let dir = temp.path().to_path_buf();
         let workers: Vec<_> = (0..64)
             .map(|_| {
                 let dir = dir.clone();
@@ -2450,7 +2448,6 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 64);
         assert_eq!(snapshot.sessions.len(), 64);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The offset just past each record's closing brace in a raw file, found
@@ -2471,7 +2468,8 @@ mod tests {
     /// A raw-day cache in the format 581b28e wrote: no payload range.
     #[test]
     fn a_cache_without_payload_bounds_is_reread_so_ops_apply() {
-        let dir = temp_dir("old-cache");
+        let temp = temp_dir("old-cache");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         record(&dir, &today_run("len"), &day);
         record(&dir, &today_run("len"), &day);
@@ -2502,7 +2500,6 @@ mod tests {
         let snapshot = all(&dir);
         assert!(snapshot.counters.builtins.is_empty());
         assert!(snapshot.sessions.is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     fn write_cache_value(dir: &Path, day: &str, value: &str) {
@@ -2524,7 +2521,8 @@ mod tests {
                 VERIFICATION_TIME_OVERRIDE_NS.set(None);
             }
         }
-        let dir = temp_dir("settled-report");
+        let temp = temp_dir("settled-report");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(7);
         record(&dir, &run_on("a", &day, "len"), &day);
         let legacy = dir.join("current.json");
@@ -2549,12 +2547,12 @@ mod tests {
         assert!(bounds.exists());
         assert!(read_cache_header(&cache, CacheKind::RawAggregate).is_some());
         assert!(read_cache_header(&bounds, CacheKind::LegacyBounds).is_some());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_source_with_a_future_mtime_does_not_write_a_cache() {
-        let dir = temp_dir("future-cache");
+        let temp = temp_dir("future-cache");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(7);
         record(&dir, &run_on("a", &day, "len"), &day);
         let legacy = dir.join("current.json");
@@ -2587,12 +2585,12 @@ mod tests {
             }
             .predates_cache(0)
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_cache_is_used_only_while_it_matches_the_raw_file() {
-        let dir = temp_dir("cache");
+        let temp = temp_dir("cache");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(5);
         record(&dir, &run_on("a", &day, "len"), &day);
         record(&dir, &run_on("b", &day, "len"), &day);
@@ -2626,12 +2624,12 @@ mod tests {
             assert_eq!(len_count(&snapshot), 2, "{value}");
             assert_eq!(snapshot.sessions.len(), 2);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_late_append_after_caching_makes_the_entry_stale() {
-        let dir = temp_dir("late");
+        let temp = temp_dir("late");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(3);
         record(&dir, &run_on("a", &day, "len"), &day);
         cache_settled_day(&dir, &day);
@@ -2659,12 +2657,12 @@ mod tests {
             FileId::of(&fs::metadata(run_path(&dir, &day)).unwrap())
         );
         assert_eq!(len_count(&all(&dir)), 2, "the refreshed entry is exact");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_clock_rolled_back_onto_a_cached_day_still_counts() {
-        let dir = temp_dir("rollback");
+        let temp = temp_dir("rollback");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(9);
         record(&dir, &run_on("a", &day, "len"), &day);
         cache_settled_day(&dir, &day);
@@ -2683,12 +2681,12 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 2);
         assert_eq!(snapshot.sessions.len(), 2);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_cache_entry_without_a_readable_raw_file_counts_nothing() {
-        let dir = temp_dir("orphan");
+        let temp = temp_dir("orphan");
+        let dir = temp.path().to_path_buf();
         let missing = days_ago(4);
         let stats = record_json(&run_on("ghost", &missing, "len"));
         write_cache_value(
@@ -2704,12 +2702,12 @@ mod tests {
         let snapshot = all_caching(&dir);
         assert_eq!(len_count(&snapshot), 0);
         assert!(snapshot.sessions.is_empty());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn clear_concurrent_with_appenders_loses_nothing_and_applies_only_before_it() {
-        let dir = temp_dir("clear-race");
+        let temp = temp_dir("clear-race");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         let workers: Vec<_> = (0..64)
             .map(|index| {
@@ -2773,12 +2771,12 @@ mod tests {
             kept,
             "only runs stored after both clears keep it"
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn ops_apply_to_cached_days_and_split_a_day_by_position() {
-        let dir = temp_dir("ops");
+        let temp = temp_dir("ops");
+        let dir = temp.path().to_path_buf();
         let old = days_ago(3);
         record(&dir, &run_on("a", &old, "len"), &old);
         cache_settled_day(&dir, &old);
@@ -2806,12 +2804,12 @@ mod tests {
         let snapshot = all_caching(&dir);
         assert_eq!(snapshot.counters.builtins.get("upper"), Some(&1));
         assert_eq!(snapshot.sessions.len(), 3, "a clear keeps the runs");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reset_drops_the_current_week_before_it_and_keeps_older_days_and_pending_buckets() {
-        let dir = temp_dir("reset");
+        let temp = temp_dir("reset");
+        let dir = temp.path().to_path_buf();
         let old = "2026-01-05";
         record(&dir, &run_on("old", old, "len"), old);
         record(&dir, &today_run("upper"), &today_string());
@@ -2829,7 +2827,6 @@ mod tests {
         assert_eq!(snapshot.counters.builtins.get("join"), Some(&1));
         assert_eq!(pending.buckets.len(), 1);
         assert_eq!(pending.buckets[0].date, old);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     fn weekly_doc(week: &str, runs: &[UsageStats]) -> UsageStats {
@@ -2850,7 +2847,8 @@ mod tests {
 
     #[test]
     fn an_interrupted_old_rotation_is_counted_once() {
-        let dir = temp_dir("rotation");
+        let temp = temp_dir("rotation");
+        let dir = temp.path().to_path_buf();
         // The old store rotated a 2026-W02 current.json into 2026-W02.json,
         // recording its fingerprint, then died before removing current.json.
         let current_text = weekly_doc("2026-W02", &[run_on("a", "2026-01-06", "len")])
@@ -2881,12 +2879,12 @@ mod tests {
         archive.rotation_sources.clear();
         fs::write(dir.join("2026-W02.json"), archive.to_json().to_string()).unwrap();
         assert_eq!(len_count(&all(&dir)), 3);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_old_binary_writing_after_the_new_store_ran_stays_visible() {
-        let dir = temp_dir("mixed-fleet");
+        let temp = temp_dir("mixed-fleet");
+        let dir = temp.path().to_path_buf();
         record(&dir, &today_run("len"), &today_string());
         let week = current_iso_week();
         let today = today_string();
@@ -2906,12 +2904,12 @@ mod tests {
         assert_eq!(snapshot.counters.builtins.get("upper"), Some(&2));
         assert_eq!(len_count(&snapshot), 1);
         assert_eq!(snapshot.sessions.len(), 3);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn query_runs_sql_over_the_old_schema_loaded_in_memory() {
-        let dir = temp_dir("query");
+        let temp = temp_dir("query");
+        let dir = temp.path().to_path_buf();
         let old = days_ago(9);
         record(&dir, &run_on("a", &old, "len"), &old);
         record(&dir, &run_on("b", &old, "len"), &old);
@@ -2940,12 +2938,12 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, (3, 4, i64::MAX, i64::MAX));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn stale_temps_go_only_when_a_report_sweeps() {
-        let dir = temp_dir("temps");
+        let temp = temp_dir("temps");
+        let dir = temp.path().to_path_buf();
         let stale = dir.join(".current.json.1.0.tmp");
         let fresh = dir.join(".current.json.2.0.tmp");
         for path in [&stale, &fresh] {
@@ -2962,7 +2960,6 @@ mod tests {
         remove_stale_temps(&dir);
         assert!(!stale.exists());
         assert!(fresh.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// N1: attempts that land but report an error (an EIO after a failed
@@ -2970,7 +2967,8 @@ mod tests {
     /// write them again under a new batch id.
     #[test]
     fn uncertain_failures_after_landing_are_dropped_not_handed_back() {
-        let dir = temp_dir("uncertain");
+        let temp = temp_dir("uncertain");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         let mut pending = empty_doc("");
         pending.buckets.push(bucket(&day, "len", 4));
@@ -2986,7 +2984,6 @@ mod tests {
         );
         assert_eq!(calls, PENDING_FLUSH_ATTEMPTS);
         assert_eq!(len_count(&all(&dir)), 4, "every landed copy is one batch");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A record with a chosen write time, framed and appended to `day`.
@@ -3008,7 +3005,8 @@ mod tests {
     /// N2: an op covers what was stored before it, whatever the clocks said.
     #[test]
     fn ops_follow_storage_position_not_the_clock() {
-        let dir = temp_dir("position");
+        let temp = temp_dir("position");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         // Written before the clear by a process whose clock ran ahead...
         append_record_at(&dir, &day, &run_on("ahead", &day, "len"), u64::MAX / 2);
@@ -3022,14 +3020,14 @@ mod tests {
             "only the record stored after the clear keeps len"
         );
         assert_eq!(snapshot.sessions.len(), 2);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Ops cover only the JSONL store; while a legacy document exists they
     /// refuse and record nothing.
     #[test]
     fn clear_and_reset_refuse_while_legacy_documents_exist() {
-        let dir = temp_dir("refuse");
+        let temp = temp_dir("refuse");
+        let dir = temp.path().to_path_buf();
         record(&dir, &today_run("len"), &today_string());
         let legacy = weekly_doc("2026-W02", &[run_on("a", "2026-01-06", "len")]);
         for name in ["current.json", "2026-W02.json"] {
@@ -3047,7 +3045,6 @@ mod tests {
         }
         append_op(&dir, OpKind::Clear("len".into())).unwrap();
         assert_eq!(len_count(&all(&dir)), 0);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Finding 2: a record that lost only its final newline ends at its
@@ -3055,7 +3052,8 @@ mod tests {
     /// next run supplies does not uncover it, raw or cached.
     #[test]
     fn a_record_cleared_after_a_short_write_stays_cleared() {
-        let dir = temp_dir("short-then-clear");
+        let temp = temp_dir("short-then-clear");
+        let dir = temp.path().to_path_buf();
         let mut all_but_newline =
             |file: &mut File, bytes: &[u8]| file.write(&bytes[..bytes.len() - 1]);
         let today = today_string();
@@ -3091,14 +3089,14 @@ mod tests {
             );
         }
         assert!(cache_path(&dir, &past).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Finding 3: an archive an old binary creates after the snapshot
     /// validated was never captured, so it cannot hide current.json.
     #[test]
     fn an_archive_created_after_the_snapshot_cannot_hide_current() {
-        let dir = temp_dir("late-archive");
+        let temp = temp_dir("late-archive");
+        let dir = temp.path().to_path_buf();
         let current_text = weekly_doc("2026-W02", &[run_on("a", "2026-01-06", "len")])
             .to_json()
             .to_string();
@@ -3121,14 +3119,14 @@ mod tests {
         // By construction: the snapshot held current.json alone, one run of len.
         assert_eq!(legacy.builtins.get("len"), Some(&1));
         assert_eq!(legacy.sessions.len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Concurrent clears and resets take turns under ops.lock, and refuse
     /// once the wait runs out.
     #[test]
     fn ops_wait_for_ops_lock_and_refuse_when_it_stays_busy() {
-        let dir = temp_dir("ops-lock");
+        let temp = temp_dir("ops-lock");
+        let dir = temp.path().to_path_buf();
         record(&dir, &today_run("len"), &today_string());
         let held = StatsLock::acquire(&dir, OPS_LOCK, true, Duration::ZERO).unwrap();
         let waiting = {
@@ -3151,14 +3149,14 @@ mod tests {
         let _held = StatsLock::acquire(&dir, OPS_LOCK, true, Duration::ZERO).unwrap();
         let error = append_op(&dir, OpKind::Clear("len".into())).unwrap_err();
         assert!(error.contains("ops.lock busy"), "{error}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// N4: a raw file can hold buckets dated another day (the clock moved
     /// back mid-process); windows filter by each bucket's own date.
     #[test]
     fn a_raw_file_holding_another_weeks_buckets_is_filtered_by_bucket_date() {
-        let dir = temp_dir("bucket-dates");
+        let temp = temp_dir("bucket-dates");
+        let dir = temp.path().to_path_buf();
         // Written into 2026-01-05 (week 2) but dated 2026-01-12 (week 3).
         record(&dir, &run_on("moved", "2026-01-12", "len"), "2026-01-05");
         cache_settled_day(&dir, "2026-01-05");
@@ -3184,13 +3182,13 @@ mod tests {
             assert_eq!(len_count(&week2), 0);
         }
         assert!(cache_path(&dir, "2026-01-05").exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// N4: a legacy document can hold a day from the neighbouring week.
     #[test]
     fn a_legacy_document_holding_a_neighbouring_weeks_day_is_counted_there() {
-        let dir = temp_dir("legacy-dates");
+        let temp = temp_dir("legacy-dates");
+        let dir = temp.path().to_path_buf();
         // 2026-08-30 is the Sunday of week 35; current.json is week 36.
         let archive = weekly_doc("2026-W35", &[run_on("a", "2026-08-29", "upper")]);
         let current = weekly_doc(
@@ -3214,14 +3212,14 @@ mod tests {
             assert_eq!(week35.counters.builtins.get("upper"), Some(&2));
             assert_eq!(week35.sessions.len(), 2);
         }
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// N5: a same-length rewrite of a cached day, even with its mtime put
     /// back, is not served from the cache.
     #[test]
     fn a_same_length_rewrite_is_not_served_from_the_cache() {
-        let dir = temp_dir("same-length");
+        let temp = temp_dir("same-length");
+        let dir = temp.path().to_path_buf();
         let day = days_ago(7);
         record(&dir, &run_on("a", &day, "len"), &day);
         cache_settled_day(&dir, &day);
@@ -3261,14 +3259,14 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 0);
         assert_eq!(snapshot.counters.builtins.get("abs"), Some(&1));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// N6: a legacy document changing mid-read is read again; one that never
     /// settles is reported as unstable rather than silently mixed.
     #[test]
     fn a_legacy_store_changing_mid_read_is_read_again() {
-        let dir = temp_dir("legacy-race");
+        let temp = temp_dir("legacy-race");
+        let dir = temp.path().to_path_buf();
         let week = current_iso_week();
         let today = today_string();
         let doc = |count: u64| {
@@ -3308,12 +3306,12 @@ mod tests {
         let (_, unstable) =
             legacy_contribution(&dir, &StatsWindow::AllTime, false, &mut never_settles);
         assert!(unstable);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_thousand_clears_of_one_name_collapse_to_one_op() {
-        let dir = temp_dir("collapse");
+        let temp = temp_dir("collapse");
+        let dir = temp.path().to_path_buf();
         let day = today_string();
         for index in 0..1000 {
             if index % 100 == 0 {
@@ -3326,7 +3324,6 @@ mod tests {
         let snapshot = all(&dir);
         assert_eq!(len_count(&snapshot), 1, "only the run after the last clear");
         assert_eq!(snapshot.sessions.len(), 11);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -13,33 +11,12 @@ use mesh_trust::inventory::{
 };
 use serde_json::{Value, json};
 
-static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("mesh-sign-{tag}-{}-{sequence}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("mesh-sign-{tag}-")).tempdir().expect("create temporary test directory")
 }
 
 struct Fixture {
-    _dir: TempDir,
+    _dir: tempfile::TempDir,
     signed: PathBuf,
     genesis_pub: PathBuf,
     wrong_pub: PathBuf,
@@ -75,7 +52,7 @@ impl Fixture {
     }
 
     fn with_recovery_generation(recovery_generation: Option<u64>) -> Self {
-        let dir = TempDir::new("verify");
+        let dir = temp_dir("verify");
         let signing_key = SigningKey::from_bytes(&[7u8; 32]);
         let pubkey_b64 = B64.encode(signing_key.verifying_key().to_bytes());
         let payload = InventoryPayload {
@@ -218,7 +195,7 @@ fn mesh_is_reserved_at_the_prompt_with_an_explicit_script_escape() {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let dir = TempDir::new("repl-dispatch");
+    let dir = temp_dir("repl-dispatch");
     std::fs::write(dir.path().join("mesh"), "print(\"explicit mesh script\")\n").unwrap();
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
@@ -530,7 +507,7 @@ fn against_authored_fails_when_a_member_field_changes() {
 fn throwaway_genesis_sign_verify_tamper_and_epoch_floor() {
     use mesh_trust::inventory::{NodeTrustState, TrustedKey};
 
-    let dir = TempDir::new("end-to-end");
+    let dir = temp_dir("end-to-end");
     let db = dir.path().join("secrets.db");
     let inventory = dir.path().join("inventory.mix");
     let signed_path = dir.path().join("inventory.signed");

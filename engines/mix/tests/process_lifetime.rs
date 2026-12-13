@@ -19,7 +19,7 @@ use std::os::fd::FromRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 fn command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mix"));
@@ -37,7 +37,8 @@ fn command() -> Command {
 
 #[test]
 fn plain_process_watch_without_handlers_exits() {
-    let dir = scratch_dir("watch-no-handlers");
+    let temp = scratch_dir("watch-no-handlers");
+    let dir = temp.path();
     let script = write_script(&dir, "process_watch([\"true\"])\n");
     let mut child = command()
         .arg("--no-prelude")
@@ -59,20 +60,10 @@ fn plain_process_watch_without_handlers_exits() {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn scratch_dir(label: &str) -> PathBuf {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before epoch")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "mix-process-lifetime-{label}-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+fn scratch_dir(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("mix-lifetime-{label}-")).tempdir().expect("create temporary test directory")
 }
 
 fn pid_is_gone(pid: u32) -> bool {
@@ -144,7 +135,8 @@ fn write_script(dir: &Path, source: &str) -> PathBuf {
 /// its marker) and leave neither the leader nor the descendant running.
 #[test]
 fn owned_spawn_group_is_terminated_when_mix_exits_normally() {
-    let dir = scratch_dir("graceful");
+    let temp = scratch_dir("graceful");
+    let dir = temp.path();
     let d = dir.display().to_string();
     let source = format!(
         "$pid = spawn({}, {{die_with_parent: true}})\n\
@@ -175,7 +167,6 @@ fn owned_spawn_group_is_terminated_when_mix_exits_normally() {
         kill_leftover(desc);
     }
     let termed = dir.join("term").exists();
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(leader_gone, "owned leader {leader} outlived mix");
     assert!(desc_gone, "owned descendant {desc} outlived mix");
     assert!(
@@ -189,7 +180,8 @@ fn owned_spawn_group_is_terminated_when_mix_exits_normally() {
 /// documented limit — and is cleaned up by the test, not asserted.)
 #[test]
 fn owned_spawn_leader_dies_when_mix_is_killed() {
-    let dir = scratch_dir("crash");
+    let temp = scratch_dir("crash");
+    let dir = temp.path();
     let d = dir.display().to_string();
     let source = format!(
         "spawn({}, {{die_with_parent: true}})\n\
@@ -218,7 +210,6 @@ fn owned_spawn_leader_dies_when_mix_is_killed() {
     }
     kill_leftover(desc);
     let termed = dir.join("term").exists();
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         leader_gone,
         "PDEATHSIG did not end owned leader {leader} after mix was killed"
@@ -233,7 +224,8 @@ fn owned_spawn_leader_dies_when_mix_is_killed() {
 /// default spawn contract ("fire-and-forget, owns nothing") is unchanged.
 #[test]
 fn plain_spawn_child_survives_mix_exit() {
-    let dir = scratch_dir("plain");
+    let temp = scratch_dir("plain");
+    let dir = temp.path();
     let d = dir.display().to_string();
     let source = format!(
         "spawn([\"sh\", \"-c\", \"echo $$ > {d}/leader; exec sleep 60\"])\n\
@@ -254,12 +246,12 @@ fn plain_spawn_child_survives_mix_exit() {
     std::thread::sleep(Duration::from_millis(300));
     let alive = !pid_is_gone(leader);
     kill_leftover(leader);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(alive, "a plain spawn child must not be ended by mix's exit");
 }
 
 fn run_with_stdin(label: &str, source: &str, stdin: Stdio, feed: Option<&[u8]>) -> (bool, String) {
-    let dir = scratch_dir(label);
+    let temp = scratch_dir(label);
+    let dir = temp.path();
     let script = write_script(&dir, source);
     let mut child = command()
         .arg(&script)
@@ -283,13 +275,11 @@ fn run_with_stdin(label: &str, source: &str, stdin: Stdio, feed: Option<&[u8]>) 
             pty::Session::new(&child).kill();
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_dir_all(&dir);
             panic!("`{label}` wedged — a child blocked on inherited stdin?");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
     let out = child.wait_with_output().expect("collect output");
-    let _ = std::fs::remove_dir_all(&dir);
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

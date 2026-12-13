@@ -341,8 +341,8 @@ mod tests {
     #[test]
     fn provisioning_rejects_links_and_traversal_before_external_side_effects() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("settings-provision-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let root = temp.path();
         let outside = root.join("outside");
         std::fs::create_dir(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
@@ -355,13 +355,12 @@ mod tests {
         let held = create_directory(&target).unwrap();
         assert_eq!(held.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         assert!(create_directory(&target).is_ok());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn failed_pre_rename_keeps_old_bytes_post_rename_is_ambiguous() {
-        let dir = std::env::temp_dir().join(format!("settings-atomic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let path = dir.join("desktop.conf.mix");
         for fail in [
             Stage::Prepare,
@@ -388,27 +387,25 @@ mod tests {
                 }
             );
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn symlink_destination_does_not_overwrite_external_file() {
-        let dir = std::env::temp_dir().join(format!("settings-symlink-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let outside = dir.join("outside");
         std::fs::write(&outside, b"keep").unwrap();
         let path = dir.join("candidate");
         std::os::unix::fs::symlink(&outside, &path).unwrap();
         assert!(replace(&path, b"bad").is_err());
         assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn open_nested_walks_and_the_descriptor_survives_a_rename() {
         use std::io::Read;
-        let root = std::env::temp_dir().join(format!("settings-nested-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let root = temp.path();
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/file.txt"), b"pinned").unwrap();
         let held = open_directory(&root).unwrap();
@@ -423,14 +420,12 @@ mod tests {
         file.read_to_string(&mut bytes).unwrap();
         assert_eq!(bytes, "pinned");
         assert!(open_nested(&held, Path::new("a/b/file.txt")).is_ok());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn open_nested_refuses_symlinks_at_every_level() {
-        let root =
-            std::env::temp_dir().join(format!("settings-nested-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let root = temp.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::create_dir_all(root.join("outside")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"pinned").unwrap();
@@ -450,15 +445,13 @@ mod tests {
         std::fs::remove_dir(root.join("a")).unwrap();
         std::os::unix::fs::symlink(root.join("outside"), root.join("a")).unwrap();
         assert!(open_nested(&held, Path::new("a/evil.txt")).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn open_nested_refuses_escapes_and_non_regular_components() {
         use std::os::unix::ffi::OsStrExt;
-        let root =
-            std::env::temp_dir().join(format!("settings-nested-refuse-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let root = temp.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"data").unwrap();
         let held = open_directory(&root).unwrap();
@@ -472,7 +465,6 @@ mod tests {
         let fifo = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(open_nested(&held, Path::new("a/pipe")).is_err());
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -480,8 +472,8 @@ mod tests {
         use std::ffi::OsStr;
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
-        let root = std::env::temp_dir().join(format!("settings-nested-raw-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let root = temp.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"data").unwrap();
         let held = open_directory(&root).unwrap();
@@ -502,6 +494,5 @@ mod tests {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"plain");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }

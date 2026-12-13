@@ -16,41 +16,31 @@
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// A private PATH directory holding one of each candidate shape.
 struct Bed {
-    dir: PathBuf,
+    dir: tempfile::TempDir,
 }
 
 impl Bed {
     fn new(tag: &str) -> Self {
-        let mut dir = std::env::temp_dir();
-        dir.push(format!(
-            "mix-which-{}-{}-{}",
-            tag,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::Builder::new().prefix(&format!("mix-which-{tag}-")).tempdir().expect("create temporary test directory");
 
         // A regular file with NO execute bit — the bug's exhibit.
-        let plain = dir.join("notrunnable");
+        let plain = dir.path().join("notrunnable");
         fs::write(&plain, "#!/bin/sh\necho nope\n").unwrap();
         fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
 
         // A genuinely executable file.
-        let exe = dir.join("runnable");
+        let exe = dir.path().join("runnable");
         fs::write(&exe, "#!/bin/sh\necho yes\n").unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
 
         // A DIRECTORY whose name looks like a command. X_OK is true for a
         // searchable directory, so an execute-only check would return it.
-        fs::create_dir_all(dir.join("adirectory")).unwrap();
+        fs::create_dir_all(dir.path().join("adirectory")).unwrap();
 
         Bed { dir }
     }
@@ -61,7 +51,7 @@ impl Bed {
             .arg("-c")
             .arg(expr)
             .env("MIX_STATS", "off")
-            .env("PATH", &self.dir)
+            .env("PATH", self.dir.path())
             .output()
             .expect("mix binary must run");
         assert!(
@@ -70,12 +60,6 @@ impl Bed {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-}
-
-impl Drop for Bed {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -95,7 +79,7 @@ fn executable_file_on_path_is_found() {
     let got = bed.eval("print(\"\" .. which(\"runnable\"))");
     assert_eq!(
         got,
-        bed.dir.join("runnable").to_string_lossy(),
+        bed.dir.path().join("runnable").to_string_lossy(),
         "the executable must still be found — this is the half that must not regress"
     );
 }
@@ -118,7 +102,7 @@ fn losing_the_execute_bit_changes_the_answer() {
     // Ties the result to the actual permission rather than to the filename:
     // the same path, chmod'd, must flip from found to nil.
     let bed = Bed::new("chmod");
-    let target = bed.dir.join("runnable");
+    let target = bed.dir.path().join("runnable");
 
     assert_ne!(bed.eval("print(\"\" .. which(\"runnable\"))"), "nil");
 
@@ -144,7 +128,7 @@ fn non_string_argument_raises_rather_than_being_coerced() {
         .arg("-c")
         .arg("which([\"runnable\"])")
         .env("MIX_STATS", "off")
-        .env("PATH", &bed.dir)
+        .env("PATH", bed.dir.path())
         .output()
         .expect("mix binary must run");
     assert!(!out.status.success(), "which(list) must fail");

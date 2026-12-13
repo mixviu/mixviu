@@ -7,32 +7,10 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("mix-repl-{label}-{}-{serial}", std::process::id()));
-        fs::create_dir(&path).expect("create temporary test directory");
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn temp_dir(label: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(&format!("mix-repl-{label}-")).tempdir().expect("create temporary test directory")
 }
 
 fn run_repl(cwd: &Path, input: &str) -> Output {
@@ -74,7 +52,7 @@ fn output_text(output: &Output) -> (String, String) {
 
 #[test]
 fn trailing_concat_drives_the_real_repl_accumulator() {
-    let dir = TempDir::new("concat-continuation");
+    let dir = temp_dir("concat-continuation");
     let input = "$s = \"left\" ..\n\"right\"\nprint($s)\n";
 
     let (stdout, stderr) = output_text(&run_repl(dir.path(), input));
@@ -87,7 +65,7 @@ fn trailing_concat_drives_the_real_repl_accumulator() {
 
 #[test]
 fn mix_file_runs_with_positionals_and_returns_to_repl() {
-    let dir = TempDir::new("file");
+    let dir = temp_dir("file");
     let script = dir.path().join("hello.mix");
     fs::write(&script, "print(\"ran: \" .. $1)\n").expect("write script");
     let input = format!(
@@ -104,7 +82,7 @@ fn mix_file_runs_with_positionals_and_returns_to_repl() {
 
 #[test]
 fn meta_name_wins_over_same_named_file_in_cwd() {
-    let dir = TempDir::new("precedence");
+    let dir = temp_dir("precedence");
     fs::write(dir.path().join("status"), "print(\"wrong script\")\n")
         .expect("write shadowed script");
 
@@ -120,7 +98,7 @@ fn meta_name_wins_over_same_named_file_in_cwd() {
 
 #[test]
 fn unknown_non_file_names_token_then_shows_help() {
-    let dir = TempDir::new("unknown");
+    let dir = temp_dir("unknown");
 
     let (stdout, stderr) = output_text(&run_repl(dir.path(), "mix not-a-command\n"));
     assert!(stdout.contains("mix meta-commands:"), "stdout:\n{stdout}");
@@ -132,7 +110,7 @@ fn unknown_non_file_names_token_then_shows_help() {
 
 #[test]
 fn non_zero_script_status_is_reported_and_repl_survives() {
-    let dir = TempDir::new("non-zero");
+    let dir = temp_dir("non-zero");
     let script = dir.path().join("fail.mix");
     fs::write(&script, "exit(7)\n").expect("write failing script");
     let input = format!(

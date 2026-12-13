@@ -853,8 +853,8 @@ mod tests {
 
     #[test]
     fn reload_prevalidates_parse_and_sets_the_flag_only_on_success() {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("mix-reload-test-{}.mix", std::process::id()));
+        let dir = tempfile::TempDir::new().expect("create temporary test directory");
+        let path = dir.path().join("reload.mix");
 
         // Valid source → rc:0 + reload flag (the pump breaks, driver swaps).
         std::fs::write(&path, "on demo.ping\n  reply(\"pong\")\nend\n").unwrap();
@@ -885,7 +885,6 @@ mod tests {
         );
 
         // Missing file → rc:10, no flag.
-        std::fs::remove_file(&path).unwrap();
         let out = r
             .handle_reserved("RELOAD", None, "", &[], true)
             .expect("reserved");

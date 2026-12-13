@@ -21,7 +21,7 @@ use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const SIZE: usize = 16 * 1024 * 1024;
 const ROUNDS: u64 = 5;
@@ -69,15 +69,8 @@ fn unpublished_temp_present(dir: &Path) -> bool {
 
 #[test]
 fn sigkill_mid_rewrite_leaves_a_complete_old_or_new_file() {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("clock")
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "mix-write-atomic-crash-{}-{nonce}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let target = dir.join("state");
     let script = dir.join("loop.mix");
     {
@@ -193,7 +186,6 @@ fn sigkill_mid_rewrite_leaves_a_complete_old_or_new_file() {
             bytes.last().map(|b| *b as char)
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(
         pre_publish_kills >= 1,
         "no round stopped the writer before publication — the test proved nothing"
