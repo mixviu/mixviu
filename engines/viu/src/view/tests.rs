@@ -663,8 +663,8 @@ name: export-footer
 citizen: test
 ---
 ```mix
-root: {{widget: "column", children: ["footer"]}}
-footer: {{widget: "row", width: "fill", wrap: true, gap: {GAP}, justify: "end", children: ["cancel", "export"]}}
+root: {{widget: "column", align: "stretch", children: ["footer"]}}
+footer: {{widget: "row", wrap: true, gap: {GAP}, justify: "end", children: ["cancel", "export"]}}
 cancel: {{widget: "button", label: "Cancel"}}
 export: {{widget: "button", label: "Export", tone: "primary"}}
 ```
