@@ -333,9 +333,12 @@ stretches its cross axis. This is the same flex sizing used by non-wrapping
 text and lists. Wrapping text in a column instead keeps its measured line
 height and stretches horizontally. Without fill or width a field keeps its
 160 px width and natural line height (a stretching row may stretch its height).
-Authored fill (even false) cannot coexist with an explicit width on either
-field or text, including a bound width: both use the same flex width, not an
-independent text wrapping width. Min width/height cannot exceed max; list max_rows
+Authored field fill (even false) cannot coexist with an explicit width,
+including a bound width. Text retains width plus fill for v0 document
+compatibility (see `libraries/scene/tests/fixtures/conformance.scene.mix:11`);
+its width is the same flex width, not a separate wrapping width. Field fill
+is newly admitted and requires one sizing intent, without changing that text
+contract. Min width/height cannot exceed max; list max_rows
 cannot coexist with max_height. Rows are objects containing unique nonempty
 string id and string-list cells (additional fields can be read through item).
 (`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:525`.)
