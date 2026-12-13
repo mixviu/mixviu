@@ -16,7 +16,9 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
     let fitted = parse(include_str!("../tests/fixtures/day2-decor-changes.csv"));
     // Mark approved the post-walk muted-ink repair on 2026-12-13. Preserve
     // the historical oracles and account for every affected caption alias.
-    let repaired = parse(include_str!("../tests/fixtures/contrast-repair-decor-changes.csv"));
+    let repaired = parse(include_str!(
+        "../tests/fixtures/contrast-repair-decor-changes.csv"
+    ));
     assert_eq!(before.len(), 6 * 2 * 3 * 45);
     let mut differences = vec![];
     let mut floors = vec![];
@@ -146,7 +148,11 @@ fn s7_decor_colours_equal_the_oracle_except_named_role_moves() {
         }
     }
     assert_eq!(checked, before.len());
-    assert_eq!(repaired_checked, repaired.len(), "every repaired field is exercised");
+    assert_eq!(
+        repaired_checked,
+        repaired.len(),
+        "every repaired field is exercised"
+    );
     assert_eq!(
         fitted_checked,
         fitted.len(),
