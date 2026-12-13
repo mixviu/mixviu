@@ -417,7 +417,7 @@ pub struct StyleFamilySource {
 
 /// One authored style token: a flag, a number or a name. The compiler types
 /// it against the token's declaration.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum StyleValueSource {
     Flag(bool),
@@ -897,9 +897,6 @@ pub fn parse_design_source(
             error.to_string(),
         )
     })?;
-    if let Some(family) = &mut v1.families.style {
-        crate::family::style::retain_legacy(family);
-    }
     // Canonicalise only scheme selectors at the read boundary. The authored
     // source bytes and all arbitrary token names remain unchanged.
     if let Some(style) = v1.families.style.as_mut()

@@ -264,10 +264,10 @@ mod tests {
             .metrics
             .bars
         };
-        let (pro, studio) = (sizes(Scheme::Pro), sizes(Scheme::Studio));
+        let (pro, studio) = (sizes(Scheme::Ocean), sizes(Scheme::Mono));
         assert_eq!(
             (pro.options, pro.status, pro.tool, pro.rail),
-            (36.0, 24.0, 40.0, 36.0)
+            (42.0, 30.0, 50.0, 44.0)
         );
         assert_eq!(
             (studio.options, studio.status, studio.tool, studio.rail),

@@ -274,7 +274,14 @@ fn term_470_changes_only_four_light_terminal_ansi_entries() {
     let before = document(BEFORE_470_SOURCE);
     let after = document(BEFORE_610_SOURCE);
     let mut changed = 0;
-    for scheme in design::Scheme::ALL {
+    for scheme in design::Scheme::ALL.into_iter().chain([
+        design::Scheme::Pro,
+        design::Scheme::Studio,
+        design::Scheme::Classic,
+        design::Scheme::Breeze,
+        design::Scheme::Adwaita,
+        design::Scheme::Mix,
+    ]) {
         for mode in design::Mode::ALL {
             let context = design::DesignContext {
                 scheme,
@@ -456,7 +463,7 @@ fn shipped_default_bytes_match_the_quiet_scroll_pins() {
 
 #[test]
 fn s8a_changes_only_the_shipped_source_identity() {
-    // Canonical selector names leave this historical source identity pinned.
+    // S8 deletes current authored palettes; keep S8a's historical bytes pinned.
     let mut snapshot = snapshot_with_source(include_str!(
         "fixtures/2026-12-13-before-s8-deletion.theme.conf.mix"
     ));

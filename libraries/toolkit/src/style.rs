@@ -34,27 +34,26 @@ pub fn token_colour(value: design::family::style::StyleColour) -> Color32 {
 /// Resolve semantic colours before any toolkit rendering or tuning.
 pub fn roles(theme: &Theme) -> design::roles::Roles {
     let accent = theme.accent().expect("compiled design accent").to_linear();
+    // A styled authored source already owns its accent ramp. Its resolved
+    // automatic accent is a selection fill, not a replacement ramp seed.
+    let override_accent = (theme.dictionary().style.is_none()
+        || design::desktop_tint::is_projected(theme.dictionary())
+        || theme.context().accent != design::AccentChoice::Auto)
+        .then_some(accent);
     design::roles::Roles::resolve_with_override(
         theme.dictionary(),
         theme.mode(),
         theme.contrast(),
         design::scale::DEFAULT_STRENGTH,
         accent,
-        Some(accent),
+        override_accent,
     )
     .expect("compiled design roles")
 }
 
-/// The egui style for `theme`. A style with chrome widgets takes its whole
-/// egui style from the chrome family ([`crate::chrome::style`]); one with
-/// pair widgets is built on egui's default for the theme's mode by
-/// [`pair_style`].
+/// The egui style for `theme`, using the house chrome grammar.
 pub fn style(theme: &Theme) -> Style {
-    let mut style = if theme.style().widgets == design::family::style::Widgets::Chrome {
-        crate::chrome::style(theme)
-    } else {
-        pair_style(theme)
-    };
+    let mut style = crate::chrome::style(theme);
     let tokens = theme.style();
     style.spacing.scroll = scroll_style(&tokens);
     if theme.overlay().reduced_motion || theme.ui().reduced_motion {

@@ -236,87 +236,109 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
 }
 
 #[test]
-fn strength_none_preserves_every_unexempted_panel_pixel() {
-    for scheme in [
-        design::Scheme::Ocean,
-        design::Scheme::Crimson,
-        design::Scheme::Stone,
-        design::Scheme::Forest,
-        design::Scheme::Sunset,
-        design::Scheme::Mono,
-    ] {
+fn s8_form_preserves_every_house_panel_role_in_twelve_contexts() {
+    let before = design::parse_design_source(
+        design::SourceIdentity::new("frozen-house-panel"),
+        include_str!(
+            "../../../../services/settingsd/tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix"
+        ),
+    )
+    .unwrap();
+    for scheme in design::Scheme::REVISION_ONE {
         for mode in design::Mode::ALL {
-            // This is S2's historical, untinted DCS/Plain parity fixture.
-            // The live family projection has its own 72-case floor guard.
-            let theme = toolkit::Theme::from_source_in(
-                "untinted-panel-parity",
-                design::EMBEDDED_DEFAULT_SOURCE,
+            // S8 replaces the retired Plain/raw-source pixel oracle with the
+            // independent house source also used by design's S8 token oracle.
+            // #610's quiet scroll tokens do not change these panel colours.
+            let context = design::desktop_tint::context(
+                &before,
                 design::DesignContext {
                     scheme,
                     mode,
-                    style: Some(design::Style::Plain),
+                    style: Some(design::Style::Adwaita),
                     ..Default::default()
                 },
+            );
+            let resolved = match design::compile_desktop_context(&before, context.clone()) {
+                design::DesignCompileResult::Success(s) => s.candidate,
+                design::DesignCompileResult::Fatal(f) => panic!("{:?}", f.diagnostics),
+            };
+            let dictionary = resolved.dictionary();
+            let after = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                style: None,
+                ..Default::default()
+            });
+            let accent = design::accent_for(dictionary, dictionary.style.unwrap().widgets).unwrap();
+            let expected = design::roles::Roles::resolve_with_override(
+                dictionary,
+                mode,
+                context.contrast,
+                0.0,
+                design::roles::from_bytes(accent.to_srgba8()),
+                context
+                    .accent
+                    .resolve(mode)
+                    .map(|c| design::roles::from_bytes(c.to_srgba8())),
             )
             .unwrap();
-            let roles = roles(&theme, 0.0).unwrap();
+            let actual = roles(&after, 0.0).unwrap();
             assert_eq!(
-                linear(roles.panel("pressed").unwrap()),
-                toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,
-                "{scheme:?} {mode:?} pressed"
+                actual.values.keys().collect::<Vec<_>>(),
+                expected.values.keys().collect::<Vec<_>>()
             );
-            for name in [
-                "background",
-                "raised",
-                "foreground",
-                "muted",
-                "accent",
-                "accent-soft",
-                "hover",
-            ] {
-                let expected = reference::legacy_colour(&theme, &format!("panel.{name}")).unwrap();
+            for (name, value) in &expected.values {
+                let alias = match *name {
+                    "accent" => "accent-fill",
+                    "accent.hover" => "accent-hover",
+                    "accent.soft" => "accent-soft",
+                    "accent.ink" => "accent",
+                    other => other,
+                };
                 assert_eq!(
-                    linear(roles.panel(name).unwrap()),
-                    expected,
-                    "{scheme:?} {mode:?} {name}"
+                    scene_colour(&after, &format!("panel.{alias}")),
+                    Some(linear(value.colour)),
+                    "{scheme:?}/{mode:?} panel.{name}"
                 );
             }
-            // r6 explicitly exempts ordinary borders in addition to the four
-            // selection roles. Their old values failed in all twelve rows.
-            assert!(
-                design::roles::ratio(
-                    roles.values["surface"].colour,
-                    roles.values["border"].colour
-                ) >= 1.3
-            );
         }
     }
 }
 
 #[test]
-fn explicit_accent_still_colours_selection_until_s6() {
-    for mode in design::Mode::ALL {
-        let make = |name| {
-            toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Adwaita,
-                mode,
-                accent: design::AccentChoice::from_name(name).unwrap(),
-                ..Default::default()
-            })
-        };
-        let blue = make("#3584e4");
-        let red = make("#e43535");
-        for name in [
-            "panel.selected",
-            "panel.selected-hover",
-            "panel.selected-foreground",
-        ] {
-            assert_ne!(
-                scene_colour(&blue, name),
-                scene_colour(&red, name),
-                "{mode:?} {name}"
-            );
-            assert!(scene_colour(&blue, name).is_some());
+fn s8_selection_follows_selected_roles_with_explicit_accent() {
+    // S6/S8 ruling: selected fill and ink come from their resolved roles.
+    // An accent override is not an instruction to recolour every selection.
+    for scheme in design::Scheme::REVISION_ONE {
+        for mode in design::Mode::ALL {
+            let make = |name| {
+                toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    accent: design::AccentChoice::from_name(name).unwrap(),
+                    ..Default::default()
+                })
+            };
+            let blue = make("#3584e4");
+            let red = make("#e43535");
+            // The house context normalises accent inputs to the scheme tint.
+            for theme in [&blue, &red] {
+                let expected = roles(theme, design::scale::DEFAULT_STRENGTH).unwrap();
+                for (alias, role) in [
+                    ("selected", "selected"),
+                    ("selected-hover", "selected.hover"),
+                    ("selected-foreground", "selected.ink"),
+                    ("selected-border", "selected.border"),
+                    ("selected-hover-border", "selected.hover.border"),
+                ] {
+                    assert_eq!(
+                        scene_colour(theme, &format!("panel.{alias}")),
+                        Some(linear(expected.values[role].colour)),
+                        "{scheme:?}/{mode:?} {alias} accent={:?}",
+                        theme.context().accent
+                    );
+                }
+            }
         }
     }
 }

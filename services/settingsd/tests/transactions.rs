@@ -45,7 +45,7 @@ fn unused_design_context_is_refused_before_profile_write() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = authority(dir.path());
     let good = design::EMBEDDED_DEFAULT_SOURCE;
-    let needle = "when: { scheme: \"studio\", mode: \"light\" },";
+    let needle = "when: { scheme: \"forest\", mode: \"light\" },";
     assert_eq!(good.matches(needle).count(), 1);
     let (before_source, after) = good.split_once(needle).unwrap();
     let pairs = "semantics: {\n          pairs: {";

@@ -235,38 +235,26 @@ fn components_in_every_chrome_theme() {
 }
 
 #[test]
-fn components_in_the_pair_style() {
+fn components_in_the_house_form() {
     let mut results = egui_kittest::SnapshotResults::new();
-    for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
-        // This fixture records the historical Plain pair style, rather than
-        // the live desktop's family tint projection.
-        let theme = toolkit::Theme::from_source_in(
-            "historical-plain-fixture",
-            design::EMBEDDED_DEFAULT_SOURCE,
-            design::DesignContext {
-                scheme: Scheme::Ocean,
-                mode,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .with_choice(&toolkit::theme::Choice {
-            style: Some(Some(design::Style::Plain)),
+    for (id, mode) in [("house_light", Mode::Light), ("house_dark", Mode::Dark)] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: Scheme::Ocean,
+            mode,
             ..Default::default()
-        })
-        .unwrap();
+        });
         let mut h = window_for(theme, false);
         results.add(h.try_snapshot(format!("components_{id}")));
     }
 }
 
 #[test]
-fn dialogs_in_pro_medium_studio_and_classic() {
+fn dialogs_in_ocean_light_forest_and_mono() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("proMedium", Scheme::Pro, Mode::Light),
-        ("studio", Scheme::Studio, Mode::Dark),
-        ("classic", Scheme::Classic, Mode::Light),
+        ("oceanLight", Scheme::Ocean, Mode::Light),
+        ("forest", Scheme::Forest, Mode::Dark),
+        ("mono", Scheme::Mono, Mode::Light),
     ] {
         let mut h = window(scheme, mode, true);
         // Keyboard focus on the default button: its focus ring shows.
@@ -277,11 +265,11 @@ fn dialogs_in_pro_medium_studio_and_classic() {
 }
 
 #[test]
-fn an_open_combo_list_in_pro_medium_and_studio_light() {
+fn an_open_combo_list_in_ocean_light_and_forest_light() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("proMedium", Scheme::Pro, Mode::Light),
-        ("studioLight", Scheme::Studio, Mode::Light),
+        ("oceanLight", Scheme::Ocean, Mode::Light),
+        ("forestLight", Scheme::Forest, Mode::Light),
     ] {
         let mut h = window(scheme, mode, false);
         h.get_by_role(Role::ComboBox).click();
@@ -293,13 +281,13 @@ fn an_open_combo_list_in_pro_medium_and_studio_light() {
 }
 
 #[test]
-fn a_tooltip_with_its_shortcut_in_pro_dark() {
-    let mut h = window(Scheme::Pro, Mode::Dark, false);
+fn a_tooltip_with_its_shortcut_in_ocean_dark() {
+    let mut h = window(Scheme::Ocean, Mode::Dark, false);
     let at = h.get_by_label("Brush settings (Ctrl+B)").rect().center();
     h.hover_at(at);
     // Rest still past the 0.35 s delay.
     h.run_steps(40);
-    h.snapshot("tooltip_pro");
+    h.snapshot("tooltip_ocean");
 }
 
 #[path = "support/harness.rs"]

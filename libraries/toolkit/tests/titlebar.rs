@@ -40,7 +40,7 @@ fn minimum_window_keeps_menu_tail_and_captions_disjoint() {
         "{FTL}macros = Macros\nsearch = Search\nkeys = Keys\nmode = Mode\n"
     ));
     let theme = Theme::for_context(design::DesignContext {
-        scheme: design::Scheme::Studio,
+        scheme: design::Scheme::Forest,
         mode: design::Mode::Dark,
         ..Default::default()
     })
@@ -618,7 +618,7 @@ fn compact_menu_titlebars_on_host() {
                 toolkit::install(
                     &h.ctx,
                     &Theme::for_context(design::DesignContext {
-                        scheme: design::Scheme::Studio,
+                        scheme: design::Scheme::Forest,
                         ..Default::default()
                     })
                     .framed(decorations, CaptionSide::Right)
@@ -742,7 +742,7 @@ fn title_band_layouts_and_hosted_actions_on_host() {
         toolkit::install(
             &h.ctx,
             &Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Studio,
+                scheme: design::Scheme::Forest,
                 ..Default::default()
             })
             .framed(decorations, design::CaptionSide::resolve(captions))

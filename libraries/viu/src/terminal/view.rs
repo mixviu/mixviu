@@ -487,7 +487,8 @@ mod tests {
                         tokens.scroll_width_hot
                     } as f32
                 );
-                let ink = toolkit::chrome::Chrome::for_theme(&theme).palette.text;
+                let ink =
+                    toolkit::style::colour(toolkit::style::roles(&theme).colour("ink").unwrap());
                 for (hot, active, handle, track) in [
                     (
                         false,
@@ -1985,6 +1986,9 @@ impl Views {
         let response = ui.interact(area, id, Sense::focusable_noninteractive());
         ui.memory_mut(|m| m.options.input_options.surrender_focus_on = surrender);
         let tokens = toolkit::chrome::Chrome::of(ui.ctx()).style;
+        let roles = crate::appearance::roles(ui.ctx());
+        let role =
+            |name| toolkit::style::colour(roles.colour(name).expect("terminal semantic role"));
         let metrics = terminal.scroll_metrics();
         let content_area = scroll_grid_area(area, metrics.0, &tokens);
         let ((cols, rows), grid, border) = grid_geometry(
@@ -2071,7 +2075,7 @@ impl Views {
             ],
             Some(body.ansi),
         );
-        let accent = toolkit::chrome::Chrome::of(ui.ctx()).palette.accent;
+        let accent = role("accent");
         let prompt_key = egui::Id::new(("term.prompt", accent, body.background));
         let prompt = ui.ctx().data_mut(|data| {
             *data.get_temp_mut_or_insert_with(prompt_key, || {
@@ -2142,18 +2146,17 @@ impl Views {
                 })
             });
         }
-        let palette = toolkit::chrome::Chrome::of(ui.ctx()).palette;
         let ring = if focus_target && p["show_focus"] == true {
             if p["focus_ring"] == "accent" {
-                palette.card_border.lerp_to_gamma(
-                    palette.accent,
+                role("border").lerp_to_gamma(
+                    role("accent"),
                     p["focus_strength"].as_f64().unwrap_or(0.25).clamp(0.0, 1.0) as f32,
                 )
             } else {
-                palette.card_border.lerp_to_gamma(palette.text, 0.25)
+                role("border").lerp_to_gamma(role("ink"), 0.25)
             }
         } else {
-            palette.card_border
+            role("border")
         };
         ui.painter().rect_filled(area, 0.0, ring);
         ui.painter().rect_filled(inner, 0.0, body.background);
@@ -2185,13 +2188,13 @@ impl Views {
             let galley = painter.layout_no_wrap(
                 surface.preedit.clone(),
                 egui::FontId::monospace(caret.height() * 0.8),
-                palette.text,
+                role("ink"),
             );
             let rect = Rect::from_min_size(
                 caret.min,
                 egui::vec2(galley.size().x.max(caret.width()), caret.height()),
             );
-            painter.rect_filled(rect, 0.0, palette.field);
+            painter.rect_filled(rect, 0.0, body.background);
             painter.galley(
                 egui::pos2(rect.min.x, rect.center().y - galley.size().y / 2.0),
                 galley,
@@ -2200,7 +2203,7 @@ impl Views {
             painter.hline(
                 rect.x_range(),
                 rect.bottom() - 1.0,
-                egui::Stroke::new(1.0, palette.accent),
+                egui::Stroke::new(1.0, role("accent")),
             );
         }
         if let Some(bar) = &surface.scroll {

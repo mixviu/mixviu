@@ -389,7 +389,13 @@ pub fn resolve_with_embedded_and_accents(
                 tints: design::Tints::default(),
             })
         };
-        let selected = selection().map_err(|e| vec![e])?;
+        let mut selected = selection().map_err(|e| vec![e])?;
+        // Retired names in saved format-four settings select the current house
+        // scheme only against the current embedded source. Historical and
+        // authored sources keep their original axes for seal verification.
+        if source == design::EMBEDDED_DEFAULT_SOURCE {
+            selected.scheme = selected.scheme.current();
+        }
         let (projection, accent) = compile_context(&doc, selected, app_axis, &mut compiled)
             .map_err(|diagnostics| {
                 diagnostics

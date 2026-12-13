@@ -388,11 +388,9 @@ mod tests {
     #[test]
     fn with_no_design_shared_the_overhead_stays_bounded() {
         let mut desktop = Desktop::default();
-        let schemes = [
-            "ocean", "crimson", "stone", "forest", "sunset", "mono", "pro", "studio", "classic",
-            "breeze", "adwaita",
-        ];
-        for i in 0..16 {
+        let schemes = ["ocean", "crimson", "stone", "forest", "sunset", "mono"];
+        // Eleven distinct app contexts plus the desktop's Mono dark context.
+        for i in 0..11 {
             desktop.apps.insert(
                 format!("app{i:02}"),
                 crate::AppOverride {
@@ -406,7 +404,7 @@ mod tests {
         let compact = encode(&full).unwrap();
         let full_len = serde_json::to_vec(&full).unwrap().len();
         let compact_len = serde_json::to_vec(&compact).unwrap().len();
-        assert!(compact.designs.len() >= 17, "{}", compact.designs.len());
+        assert_eq!(compact.designs.len(), 12);
         assert!(
             compact_len <= full_len + MAX_OVERHEAD_BYTES,
             "{compact_len} vs {full_len}"

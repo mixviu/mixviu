@@ -1551,16 +1551,10 @@ fn embedded_default_compiles_without_errors_in_all_scheme_mode_contexts() {
         "every scheme/mode point must be checked"
     );
     assert_eq!(unsafe_web_accents, BTreeSet::new());
-    // Revision one: 156 and 192 over its twelve contexts. Each compile checks
-    // every context, so totals scale with contexts x compiles. The three chrome
-    // schemes take the mono palette for their pairs, so per compile they add
-    // mono's own warnings three times (+6 and +24), with the new chrome palettes adding their own warnings.
-    // Totals below cover all twenty-four contexts and compiles; the derived
-    // scheme adds its own non-text and ring-walk warnings (two contexts more
-    // in each compile, and two compiles more).
+    // The six current families retain revision one's twelve-context totals.
     assert_eq!(
         diagnostic_counts,
-        BTreeMap::from([("non-text-contrast", 600), ("ring-walk-distance", 1560),])
+        BTreeMap::from([("non-text-contrast", 156), ("ring-walk-distance", 192),])
     );
 }
 

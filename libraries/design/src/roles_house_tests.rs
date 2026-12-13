@@ -3,6 +3,87 @@
 use super::*;
 use crate::{DesignCompileResult, DesignContext, Scheme, SourceIdentity, Style};
 
+fn status_change(scheme: Scheme, name: &str) -> (&'static str, &'static str) {
+    let (warning, danger) = match scheme {
+        Scheme::Ocean => ("#f4c0ab", "#f4bebc"),
+        Scheme::Crimson => ("#feb79b", "#feb5b1"),
+        Scheme::Stone => ("#fbbb9f", "#fbb9b4"),
+        Scheme::Forest => ("#f6c0a4", "#f6bfb7"),
+        Scheme::Sunset => ("#ffb799", "#ffb5ae"),
+        Scheme::Mono => ("#f9bea6", "#f9bcb8"),
+        _ => unreachable!(),
+    };
+    if name == "warning" {
+        ("#ffa37d", warning)
+    } else {
+        ("#ffa09a", danger)
+    }
+}
+
+#[test]
+fn s7_status_ink_preserves_passing_values_and_first_step_on_both_surfaces() {
+    let doc = crate::parse_design_source(
+        SourceIdentity::new("s7-status-floor"),
+        crate::EMBEDDED_DEFAULT_SOURCE,
+    )
+    .unwrap();
+    for scheme in Scheme::REVISION_ONE {
+        for mode in Mode::ALL {
+            for contrast in Contrast::ALL {
+                let DesignCompileResult::Success(compiled) = crate::compile_desktop_context(
+                    &doc,
+                    DesignContext {
+                        scheme,
+                        mode,
+                        contrast,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("compile {scheme:?}/{mode:?}/{contrast:?}")
+                };
+                let d = compiled.candidate.dictionary();
+                let accent = crate::resolved_accent_of(d).unwrap().to_linear();
+                let roles =
+                    Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent)
+                        .unwrap();
+                let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+                for name in ["warning", "danger"] {
+                    let today = d.chrome.as_ref().unwrap().get(name).unwrap();
+                    let passes = |c| {
+                        ["surface", "hover"]
+                            .iter()
+                            .all(|bg| ratio(c, roles.colour(bg).unwrap()) >= floor)
+                    };
+                    let expected = (0..=100)
+                        .map(|step| gamma(today, roles.colour("ink").unwrap(), step as f32 / 100.0))
+                        .find(|c| passes(*c))
+                        .unwrap();
+                    let actual = roles.colour(name).unwrap();
+                    assert_eq!(actual.to_srgba8(), expected.to_srgba8());
+                    assert!(passes(actual));
+                    if passes(today) {
+                        assert_eq!(actual.to_srgba8(), today.to_srgba8());
+                    }
+                    if contrast == Contrast::Normal && actual.to_srgba8() != today.to_srgba8() {
+                        assert_eq!(mode, Mode::Dark);
+                        let (old, new) = status_change(scheme, name);
+                        assert_eq!(
+                            today.to_srgba8(),
+                            crate::Colour8::from_hex(old).unwrap().0,
+                            "{scheme:?}/{mode:?}/{name} before"
+                        );
+                        assert_eq!(
+                            actual.to_srgba8(),
+                            crate::Colour8::from_hex(new).unwrap().0,
+                            "{scheme:?}/{mode:?}/{name} after"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Columns: text_dim, text_faint, hover, pressed, card_border, field_border,
 // separator, row_selected. The selection column is a translucent wash;
 // equality is checked after compositing it on the shared surface.
@@ -326,7 +407,12 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
             ));
             for (legacy, role, expected) in samples {
                 let actual = roles.colour(role).unwrap().to_srgba8();
-                let expected = expected.to_srgba8();
+                let mut expected = expected.to_srgba8();
+                if mode == Mode::Dark && matches!(role, "warning" | "danger") {
+                    let (old, new) = status_change(scheme, role);
+                    assert_eq!(expected, crate::Colour8::from_hex(old).unwrap().0);
+                    expected = crate::Colour8::from_hex(new).unwrap().0;
+                }
                 let tolerance = u8::from(role == "selected");
                 if actual
                     .iter()
