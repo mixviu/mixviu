@@ -845,7 +845,7 @@ fn mozilla_runtime($app, $top)
   $hints = []
   $files = filter(walk($top), fn($p) = is_file($p) and (contains(basename($p), ".so") or ends_with($p, "-bin") or basename($p) == $app.product))
   for $file in $files
-    $out = run_argv(["ldd", $file], {timeout:5, env:{LD_LIBRARY_PATH:$top .. (env("LD_LIBRARY_PATH", "") == "" ? "" : ":" .. env("LD_LIBRARY_PATH"))}})
+    $out = run_argv(["ldd", $file], {timeout:5, env:{LC_ALL:"C", LD_LIBRARY_PATH:$top .. (env("LD_LIBRARY_PATH", "") == "" ? "" : ":" .. env("LD_LIBRARY_PATH"))}})
     $text = ($out.stdout ?? "") .. ($out.stderr ?? "")
     for $line in lines($text)
       if contains($line, "=> not found") then
