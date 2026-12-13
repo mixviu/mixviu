@@ -63,7 +63,10 @@ pub fn validate_manifest_name(name: &str, index: usize) -> Result<(), ManifestNa
         return Err(ManifestNameError::Segments);
     }
     if name.split('.').any(|part| {
-        part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        part.is_empty()
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     }) {
         return Err(ManifestNameError::Charset);
     }
@@ -75,7 +78,13 @@ mod manifest_name_tests {
     use super::*;
     #[test]
     fn shared_limits_and_boundaries() {
-        for name in ["a".repeat(64), "a.b.c.d.e.f".into(), "scene-chat.props.get".into(), "example-rpc".into(), "A_1.b-c".into()] {
+        for name in [
+            "a".repeat(64),
+            "a.b.c.d.e.f".into(),
+            "scene-chat.props.get".into(),
+            "example-rpc".into(),
+            "A_1.b-c".into(),
+        ] {
             assert_eq!(validate_manifest_name(&name, 511), Ok(()));
         }
         for (name, index, error) in [

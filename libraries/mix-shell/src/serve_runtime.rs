@@ -692,11 +692,15 @@ mod tests {
         let (published_tx, published_rx) = tokio::sync::oneshot::channel();
         let broker = std::thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
             let mut ws = tungstenite::accept(socket).unwrap();
             let mut published_tx = Some(published_tx);
             while let Ok(frame) = ws.read() {
-                let tungstenite::Message::Text(text) = frame else { continue };
+                let tungstenite::Message::Text(text) = frame else {
+                    continue;
+                };
                 let request = ::bus::parse(&text).unwrap();
                 if request.command_name() == Some("noded.commands.set") {
                     let names: Vec<String> = serde_json::from_str(&request.body).unwrap();
@@ -710,7 +714,10 @@ mod tests {
                     .with_header("to", "scene-chat")
                     .with_header("id", request.get("id").unwrap())
                     .with_header("rc", "0");
-                if ws.send(tungstenite::Message::Text(response.to_wire().into())).is_err() {
+                if ws
+                    .send(tungstenite::Message::Text(response.to_wire().into()))
+                    .is_err()
+                {
                     break;
                 }
             }

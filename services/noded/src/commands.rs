@@ -329,9 +329,17 @@ mod tests {
 
     #[test]
     fn hyphenated_service_props_manifest_is_retained() {
-        let names = ["scene-chat.props.get", "scene-chat.props.list", "scene-chat.props.describe", "example-rpc"];
+        let names = [
+            "scene-chat.props.get",
+            "scene-chat.props.list",
+            "scene-chat.props.describe",
+            "example-rpc",
+        ];
         let mut manifest = Manifest::default();
-        assert_eq!(manifest.replace(&serde_json::to_string(&names).unwrap()), "0");
+        assert_eq!(
+            manifest.replace(&serde_json::to_string(&names).unwrap()),
+            "0"
+        );
         assert_eq!(manifest.names.len(), names.len());
         for name in names {
             assert!(manifest.names.contains(name));
