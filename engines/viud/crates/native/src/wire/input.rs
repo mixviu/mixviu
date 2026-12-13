@@ -49,7 +49,7 @@ fn handle_pad(state: &mut Loop, event: &TabletPadEvent) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut state.inner.comp,
         world::comp::panels::input::Kind::Revoke,
-        surfaces::SeatKind::Human,
+        world::comp::panels::input::SeatKind::Human,
     );
     // Local scope so the input-crate `EventTrait::device`/`TabletPadEventTrait::time`
     // don't collide with smithay's `Event::device` used by the touch code above.
@@ -212,7 +212,7 @@ pub fn register(
             let _input = world::comp::panels::input::Scope::device(
                 &mut state.inner.comp,
                 &event,
-                surfaces::SeatKind::Human,
+                world::comp::panels::input::SeatKind::Human,
             );
             inventory::observe(&event);
             let lifecycle = matches!(

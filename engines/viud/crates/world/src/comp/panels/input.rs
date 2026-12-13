@@ -4,6 +4,7 @@
 use smithay::backend::input::{InputBackend, InputEvent};
 use smithay::utils::{SERIAL_COUNTER, Serial};
 use std::cell::RefCell;
+pub use surfaces::SeatKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
