@@ -39,5 +39,5 @@ tab_craft: {"align":"center","background":"= $model.tabs.craft.background","chil
 tab_craft_t: {"bold":"= $model.tabs.craft.bold","color":"= $model.tabs.craft.color","size":12,"text":"Craft","widget":"text"}
 tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
 tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.color","size":12,"text":"Other","widget":"text"}
-app_running: {"color":"panel.accent","hidden":"= $item.cells[3] != \"running\"","size":11,"text":"●","tooltip":{"title":"Running"},"widget":"text"}
+app_running: {"color":"panel.accent","h":16,"hidden":"= $item.cells[3] != \"running\"","src":"icon:dot","tooltip":{"title":"Running"},"w":16,"widget":"image"}
 ```

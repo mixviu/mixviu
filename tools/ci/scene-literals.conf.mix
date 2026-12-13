@@ -492,7 +492,8 @@
 {"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"body\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
 {"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"error\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
 {"id":"[\"apps/theming-gallery/scene.mix\",\"scene\",[\"muted\"],\"size\",\"length\",0]","reason":"Fixed body/muted/error text specimens in the colour comparison sheet; gallery chrome remains guarded.","value":14},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_running\"],\"size\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":11},
 {"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"w\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16},
-{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"h\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16}
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_badge\"],\"h\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_running\"],\"w\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16},
+{"id":"[\"share/scenes/launcher/scene.mix\",\"scene\",[\"app_running\"],\"h\",\"length\",0]","reason":"Small launcher status glyph; theme roles supply colour.","value":16}
 ]}
