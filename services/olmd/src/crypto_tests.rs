@@ -74,8 +74,12 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     let alice = user_id!("@alice:example.test");
     let bob = user_id!("@bob:example.test");
     let room = room_id!("!encrypted:example.test");
-    let store=std::sync::Arc::new(MemoryStore::new());
-    let a = OlmMachineBuilder::new(alice,"A".into()).with_crypto_store(store.clone()).build().await.unwrap();
+    let store = std::sync::Arc::new(MemoryStore::new());
+    let a = OlmMachineBuilder::new(alice, "A".into())
+        .with_crypto_store(store.clone())
+        .build()
+        .await
+        .unwrap();
     let b = OlmMachine::new(bob, "B".into()).await;
     let ak = upload(&a).await;
     let bk = upload(&b).await;
@@ -110,8 +114,14 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     )
     .await
     .unwrap();
-    crate::rotation::save(&a,room,&json!({"algorithm":"m.megolm.v1.aes-sha2","rotation_period_msgs":1})).await.unwrap();
-    let encryption = crate::rotation::load(&a,room).await.unwrap();
+    crate::rotation::save(
+        &a,
+        room,
+        &json!({"algorithm":"m.megolm.v1.aes-sha2","rotation_period_msgs":1}),
+    )
+    .await
+    .unwrap();
+    let encryption = crate::rotation::load(&a, room).await.unwrap();
     let shares = a
         .share_room_key(room, [alice, bob].into_iter(), encryption.clone())
         .await
@@ -147,9 +157,16 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     let decoded: Value = serde_json::from_str(result.event.json().get()).unwrap();
     assert_eq!(decoded["content"]["body"], "synthetic late-key message");
     drop(a);
-    let a=OlmMachineBuilder::new(alice,"A".into()).with_crypto_store(store).build().await.unwrap();
-    let encryption=crate::rotation::load(&a,room).await.unwrap();
-    assert_eq!(encryption.rotation_period_msgs,1,"rotation limits survive an ordinary machine restart");
+    let a = OlmMachineBuilder::new(alice, "A".into())
+        .with_crypto_store(store)
+        .build()
+        .await
+        .unwrap();
+    let encryption = crate::rotation::load(&a, room).await.unwrap();
+    assert_eq!(
+        encryption.rotation_period_msgs, 1,
+        "rotation limits survive an ordinary machine restart"
+    );
     let rotated = a
         .share_room_key(room, [alice, bob].into_iter(), encryption)
         .await

@@ -90,11 +90,19 @@ impl Citizen {
             // Reset archives also fence retired device IDs after a daemon
             // restart. Never recreate an archived identity as a new machine.
             let parent = directory.parent().ok_or("STORE")?;
-            let prefix = format!("{}.reset-", directory.file_name().ok_or("STORE")?.to_string_lossy());
+            let prefix = format!(
+                "{}.reset-",
+                directory.file_name().ok_or("STORE")?.to_string_lossy()
+            );
             match std::fs::read_dir(parent) {
                 Ok(entries) => {
                     for entry in entries {
-                        if entry.map_err(|_| "STORE")?.file_name().to_string_lossy().starts_with(&prefix) {
+                        if entry
+                            .map_err(|_| "STORE")?
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with(&prefix)
+                        {
                             return Err("NEW_DEVICE_REQUIRED");
                         }
                     }
