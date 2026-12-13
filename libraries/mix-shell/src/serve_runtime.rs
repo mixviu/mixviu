@@ -701,8 +701,9 @@ mod tests {
                 let tungstenite::Message::Text(text) = frame else {
                     continue;
                 };
-                let request = ::bus::parse(&text)
-                    .unwrap_or_else(|error| panic!("invalid broker request: {error}; frame: {text}"));
+                let request = ::bus::parse(&text).unwrap_or_else(|error| {
+                    panic!("invalid broker request: {error}; frame: {text}")
+                });
                 if request.command_name() == Some("noded.commands.set") {
                     let names: Vec<String> = serde_json::from_str(&request.body)
                         .unwrap_or_else(|error| panic!("invalid manifest: {error}; frame: {text}"));
@@ -714,7 +715,12 @@ mod tests {
                     .with_header("type", "response")
                     .with_header("from", "noded")
                     .with_header("to", "scene-chat")
-                    .with_header("id", request.get("id").unwrap_or_else(|| panic!("broker request has no id; frame: {text}")))
+                    .with_header(
+                        "id",
+                        request
+                            .get("id")
+                            .unwrap_or_else(|| panic!("broker request has no id; frame: {text}")),
+                    )
                     .with_header("rc", "0");
                 if ws
                     .send(tungstenite::Message::Text(response.to_wire().into()))
