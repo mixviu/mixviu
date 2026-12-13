@@ -12,6 +12,18 @@ use std::{
 };
 
 const COMP: &str = "comp-headless";
+#[path = "focus_overlap.rs"]
+mod overlap;
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, viu, mix and mixd"]
+fn placement_focus_14_device_motion_focuses_overlapped_term_without_raising() {
+    if as_session_user("placement_focus_14_device_motion_focuses_overlapped_term_without_raising") {
+        return;
+    }
+    overlap::run();
+}
+
 /// The capture lane may run as root, which is deliberately not Human authority.
 /// Re-enter just this proof with an isolated, real session uid, not an admission bypass.
 fn as_session_user(name: &str) -> bool {

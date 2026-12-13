@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- CBC-only native focus proofs. No review, ship, merge or deployment.
 $test_env = {}
-$options=getopt(args(),{all:{},"negative-control":{},from:{arg:true},only:{arg:true}})
-if len($options.errors)>0 or len($options.rest)>0 or ($options.opts.from!=nil and $options.opts.only!=nil) then raise("USAGE","focus_policy_check.mix [--all [--from PACKAGE | --only a,b]] [--negative-control]") end
+$options=getopt(args(),{all:{},"negative-control":{},from:{arg:true},only:{arg:true},proof:{arg:true}})
+if len($options.errors)>0 or len($options.rest)>0 or ($options.opts.from!=nil and $options.opts.only!=nil) then raise("USAGE","focus_policy_check.mix [--all [--from PACKAGE | --only a,b]] [--proof NAME] [--negative-control]") end
 function checked($argv)
   global $test_env
   print(join($argv," "))
@@ -75,7 +75,12 @@ for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"])
     push($proofs,substr($line,0,length($line)-6))
   end
 end
-if length($proofs)!=13 then raise("FOCUS_PROOFS","expected all thirteen proofs in the capture target") end
+if $options.opts.proof!=nil then
+  $selected="focus_policy::"..$options.opts.proof
+  if not contains($proofs,$selected) then raise("FOCUS_PROOFS","missing proof "..$selected) end
+  $proofs=[$selected]
+elif length($proofs)!=14 then raise("FOCUS_PROOFS","expected all fourteen proofs in the capture target")
+end
 $failed=[]
 for $proof in sort($proofs)
   print($proof)
@@ -83,7 +88,7 @@ for $proof in sort($proofs)
   if not $result.ok then push($failed,$proof) end
 end
 if length($failed)>0 then raise("FOCUS_PROOFS","failed: "..join($failed,", ")) end
-print("FOCUS_PROOFS=13")
+print("FOCUS_PROOFS="..to_string(length($proofs)))
 if contains(args(),"--negative-control") then
   $path="engines/viud/crates/seat/src/pointer/input.rs"
   $original=read_file($path)

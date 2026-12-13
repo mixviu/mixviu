@@ -75,6 +75,18 @@ impl Bus {
     }
 
     pub fn request(&self, service: &str, command: &str, args: Value) -> Value {
+        let mut reply = self.request_raw(service, command, args);
+        // A service still registering returns an error string. Keep it for
+        // readiness callers, which inspect rc and retry.
+        if reply["rc"] == 0
+            && let Some(body) = reply["body"].as_str()
+        {
+            reply["body"] = serde_json::from_str(body).unwrap();
+        }
+        reply
+    }
+
+    pub fn request_raw(&self, service: &str, command: &str, args: Value) -> Value {
         let output = helper(
             "call",
             &self.root,
@@ -83,17 +95,7 @@ impl Bus {
         );
         check(&output);
         let text = String::from_utf8_lossy(&output.stdout);
-        let mut reply: Value =
-            serde_json::from_str(text.lines().last().expect("Bus reply")).unwrap();
-        // A service still registering returns an error string. Keep it for
-        // readiness callers, which inspect rc and retry; only success has a
-        // JSON response body.
-        if reply["rc"] == 0
-            && let Some(body) = reply["body"].as_str()
-        {
-            reply["body"] = serde_json::from_str(body).unwrap();
-        }
-        reply
+        serde_json::from_str(text.lines().last().expect("Bus reply")).unwrap()
     }
 
     pub fn call(&self, service: &str, command: &str, args: Value) -> Value {
