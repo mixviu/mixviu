@@ -40,6 +40,10 @@ if $state.lost or not deep_eq($before.values,$state.values) then raise("TEST","r
 $appearance=$s.session_appearance($state.values,"dopus")
 if $appearance.mode!="light" or $appearance.contrast!="high" then raise("TEST","appearance overlay") end
 if $appearance.style!="mixviu" then raise("TEST","default house form") end
+for $scheme in ["mix","mixos"]
+  $appearance=$s.session_appearance(merge($state.values,{"appearance.scheme":$scheme}),"dopus")
+  if $appearance.scheme!="mono" then raise("TEST","retired scheme: "..$scheme) end
+end
 $form=$s.session_appearance(merge($state.values,{"appearance.form":"mixviu","appearance.style":"classic"}),"dopus")
 if $form.style!="mixviu" then raise("TEST","house form ignores retired style") end
 $form=$s.session_appearance(merge($state.values,{"appearance.form":"future-form"}),"dopus")
