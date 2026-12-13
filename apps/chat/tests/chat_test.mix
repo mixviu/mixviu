@@ -152,7 +152,7 @@ end
   $matrix = $root .. "/services/matrix"
   write_file($tmp .. "/transport.mix", read_file($matrix .. "/tests/fixtures/homeserver.mix"))
   $entry = read_file($matrix .. "/scripts/matrix.mix")
-  for $lib in ["client", "config", "actions"]
+  for $lib in ["client", "config", "actions", "e2ee"]
     $entry = replace($entry, "lib/" .. $lib .. ".mix", $matrix .. "/scripts/lib/" .. $lib .. ".mix")
   end
   $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
