@@ -356,7 +356,9 @@ fn stage_delta($mix)
   if contains($pkgs, "mix") then
     run_step(concat(concat([$mix, "tools/ci/test_pool.mix"], $pool_options), ["--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"]), $test_env)
   end
-  $rest = filter($pkgs, fn($p) = $p != "mix" and $p != "portald")
+  -- portald stays in: the test stage runs its default features in the
+  -- workspace pool and --no-default-features below, so delta does both.
+  $rest = filter($pkgs, fn($p) = $p != "mix")
   if len($rest) > 0 then
     $argv = concat([$mix, "tools/ci/test_pool.mix"], concat($pool_options, ["--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked"]))
     for $p in $rest
