@@ -719,11 +719,11 @@ mod tests {
         let scratch = Scratch::new();
         let outside = Scratch::new();
         for i in 0..5000 {
-            std::fs::create_dir_all(outside.0.join(format!("large/{i}/nested"))).unwrap();
+            std::fs::create_dir_all(outside.path().join(format!("large/{i}/nested"))).unwrap();
         }
         scratch.write("icons/Fixture/32x32/apps/icon.svg", "svg");
-        let link = scratch.0.join("icons/external");
-        std::os::unix::fs::symlink(&outside.0, &link).unwrap();
+        let link = scratch.path().join("icons/external");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         let inventory = resolver.stamps.lock().unwrap();
         assert!(!inventory.complete, "external trees use timed freshness");
@@ -743,7 +743,7 @@ mod tests {
     fn inventory_limit_retains_caches_until_the_one_second_refresh() {
         let scratch = Scratch::new();
         for i in 0..INVENTORY_LIMIT + 1 {
-            std::fs::create_dir_all(scratch.0.join(format!("icons/{i}"))).unwrap();
+            std::fs::create_dir_all(scratch.path().join(format!("icons/{i}"))).unwrap();
         }
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         let inventory = resolver.stamps.lock().unwrap();
@@ -776,7 +776,7 @@ mod tests {
         for i in 0..1000 {
             scratch.write(&format!("icons/Fixture/32x32/apps/unused-{i}.svg"), "svg");
         }
-        let root = scratch.0.join("icons");
+        let root = scratch.path().join("icons");
         let mut stamps = Stamps::new();
         let mut visited = BTreeSet::new();
         let mut work = 0;
@@ -800,7 +800,7 @@ mod tests {
         let scratch = Scratch::new();
         scratch.write("icons/Fixture/32x32/apps/named.svg", "svg");
         let resolver = Resolver::new(scratch.lookup("Fixture"));
-        let path = scratch.0.join("icons/Fixture/32x32/apps/named.svg");
+        let path = scratch.path().join("icons/Fixture/32x32/apps/named.svg");
         assert_eq!(
             resolver.resolve_in_generation("  named  ", 32, 1, None),
             Some(path.clone())
@@ -839,8 +839,8 @@ mod tests {
     fn a_broken_icon_symlink_is_invalidated_when_its_target_appears() {
         let scratch = Scratch::new();
         scratch.write("icons/Fixture/32x32/apps/existing.svg", "svg");
-        let target = scratch.0.join("external.svg");
-        let link = scratch.0.join("icons/Fixture/32x32/apps/linked.svg");
+        let target = scratch.path().join("external.svg");
+        let link = scratch.path().join("icons/Fixture/32x32/apps/linked.svg");
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let resolver = Resolver::new(scratch.lookup("Fixture"));
         assert!(resolver.resolve("linked", 32, None).is_none());
@@ -864,7 +864,7 @@ mod tests {
         assert!(resolver.generation() > generation);
         assert_eq!(
             resolver.resolve("later", 20, None),
-            Some(scratch.0.join("icons/Fixture/32x32/status/later.svg"))
+            Some(scratch.path().join("icons/Fixture/32x32/status/later.svg"))
         );
         for i in 0..crate::cache::CAPACITY + 5 {
             resolver.resolve_in_generation(&format!("missing-{i}"), 20, 1, None);
@@ -895,7 +895,7 @@ mod tests {
             let lookup = scratch.lookup("hicolor");
             assert_eq!(
                 lookup.find(&format!("{new}-symbolic"), 24),
-                Some(scratch.0.join(&old_icon))
+                Some(scratch.path().join(&old_icon))
             );
             assert_eq!(
                 lookup.application_icon(&new).as_deref(),
@@ -909,7 +909,7 @@ mod tests {
             for reference in [old, new.as_str()] {
                 assert_eq!(
                     lookup.find(&format!("{reference}-symbolic"), 24),
-                    Some(scratch.0.join(&new_icon))
+                    Some(scratch.path().join(&new_icon))
                 );
                 assert_eq!(
                     lookup.application_icon(reference).as_deref(),
@@ -922,11 +922,11 @@ mod tests {
                     Some("current-icon")
                 );
             }
-            std::fs::remove_file(scratch.0.join(old_icon)).unwrap();
-            std::fs::remove_file(scratch.0.join(format!("applications/{old}.desktop"))).unwrap();
+            std::fs::remove_file(scratch.path().join(old_icon)).unwrap();
+            std::fs::remove_file(scratch.path().join(format!("applications/{old}.desktop"))).unwrap();
             assert_eq!(
                 lookup.find(&format!("{old}-symbolic"), 24),
-                Some(scratch.0.join(new_icon))
+                Some(scratch.path().join(new_icon))
             );
             assert_eq!(
                 lookup.application_icon(old).as_deref(),
@@ -956,7 +956,7 @@ mod tests {
                 lookup.find(id, 24),
                 Some(
                     scratch
-                        .0
+                        .path()
                         .join("icons/hicolor/scalable/apps/dev.mixos.prefs.svg")
                 )
             );
@@ -995,14 +995,18 @@ mod tests {
             Self(tempfile::TempDir::new().expect("create temporary test directory"))
         }
 
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+
         fn write(&self, path: &str, data: &str) {
-            let path = self.0.path().join(path);
+            let path = self.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, data).unwrap();
         }
 
         fn lookup(&self, theme: &str) -> Lookup {
-            Lookup::in_data_dirs(theme, [self.0.path().to_path_buf()])
+            Lookup::in_data_dirs(theme, [self.path().to_path_buf()])
         }
     }
 
@@ -1031,7 +1035,7 @@ mod tests {
         ] {
             assert_eq!(
                 lookup.find(name, 20),
-                Some(scratch.0.join(format!(
+                Some(scratch.path().join(format!(
                     "icons/Adwaita/symbolic/status/{expected}-symbolic.svg"
                 ))),
                 "{name}"
@@ -1039,7 +1043,7 @@ mod tests {
         }
         assert_eq!(
             lookup.find("plain-symbolic", 20),
-            Some(scratch.0.join("icons/Adwaita/scalable/apps/plain.svg"))
+            Some(scratch.path().join("icons/Adwaita/scalable/apps/plain.svg"))
         );
         assert!(is_svg(Path::new("icon.SVG")));
         assert!(!is_svg(Path::new("icon.png")));
@@ -1048,7 +1052,7 @@ mod tests {
     #[test]
     fn themed_lookup_inherits_and_chooses_scalable_or_nearest_sized_icons() {
         let scratch = Scratch::new();
-        let root = &scratch.0;
+        let root = scratch.path();
         scratch.write(
             "icons/Custom/index.theme",
             "[Icon Theme]\nInherits=hicolor\nDirectories=32x32/apps,64x64/apps\n[32x32/apps]\nSize=32\nType=Fixed\n[64x64/apps]\nSize=64\nType=Fixed\n",
@@ -1083,7 +1087,7 @@ mod tests {
     #[test]
     fn launcher_recovers_missing_desktop_icons_across_theme_layouts() {
         let scratch = Scratch::new();
-        let root = &scratch.0;
+        let root = scratch.path();
         // Selected theme missing; a real index can omit package-added sizes.
         scratch.write(
             "icons/hicolor/index.theme",
@@ -1166,7 +1170,7 @@ mod tests {
     #[test]
     fn pixmaps_absolute_paths_and_nested_desktop_ids_are_recovered() {
         let scratch = Scratch::new();
-        let root = std::fs::canonicalize(&scratch.0).unwrap();
+        let root = std::fs::canonicalize(scratch.path()).unwrap();
         scratch.write("pixmaps/pixmap-app.png", "png");
         scratch.write("private/absolute.svg", "svg");
         scratch.write(
@@ -1230,7 +1234,7 @@ mod tests {
         );
         let lookup = scratch.lookup("Adwaita");
         let expected = scratch
-            .0
+            .path()
             .join("icons/Adwaita/symbolic/categories/applications-multimedia-symbolic.svg");
         assert_eq!(
             lookup.resolve("", 32, Some("org.example.player.desktop")),
@@ -1242,7 +1246,7 @@ mod tests {
             lookup.resolve("", 32, Some("org.example.player.desktop")),
             Some(
                 scratch
-                    .0
+                    .path()
                     .join("icons/hicolor/scalable/apps/org.example.player.svg")
             )
         );
@@ -1255,7 +1259,7 @@ mod tests {
             lookup.resolve("nothing", 32, None),
             Some(
                 scratch
-                    .0
+                    .path()
                     .join("icons/hicolor/scalable/apps/application-x-executable.svg")
             )
         );
