@@ -29,7 +29,7 @@
 --   bin/<app>, share/applications/<id>.desktop   one per app with a desktop entry
 --   share/applications/mixviu-mimeapps.list     the desktop's default handlers
 --   share/scenes/, share/viud/scripts/
---   lib/{clipd,notifyd,exportd,dlnad}/   the Mix services
+--   lib/<owner>/                     every desk service's tracked scripts
 --   share/icons/, share/assets/, share/wallpapers/, share/layout/, share/daylight/
 --   env.mx                               setting defaults (tools/env_mx.mix), 0644
 $g = getopt(args(), {mix: {arg: true}, assets: {arg: true}})
@@ -136,11 +136,9 @@ for $f in tracked("share/scenes/lib")
 end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
--- Mix services: their scripts install at <prefix>/lib/<service>/.
-for $svc in ["sound", "clipd", "notifyd", "matrix", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
-  $base = "services/" .. $svc .. "/scripts/"
-  for $f in tracked($base) place($stage, $f, "lib/" .. $svc .. "/" .. substr($f, len($base))) end
-end
+-- Mix services follow the unit catalogue's host-only marker and component profiles.
+$service_bundle = require("bundle_services.mix")
+$service_bundle.install($stage, tracked("services"), ".")
 place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/tools_registry.mix")
 -- Every unit template the engines, their personalities, the Mix services and
 -- the apps carry (desk-specific drop-ins and session targets are the desk image's).

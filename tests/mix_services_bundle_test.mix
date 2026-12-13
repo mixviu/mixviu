@@ -1,11 +1,66 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- A bundled manifest must render after its repository sources are gone.
 $layout = require("../share/layout/files.mix")
+$services = require("../tools/bundle_services.mix")
 $tmp = env("TMPDIR", "/tmp") .. "/mix-service-bundle-" .. uuid()
 $repo = dirname(dirname(script_path()))
 $roots = {prefix: "/srv/fixture", lib: "/srv/fixture/lib", etc: "/srv/fixture/etc", var: "/srv/fixture/var",
   run: "/srv/fixture/run", cache: "/srv/fixture/cache", share: "/srv/fixture/share"}
 try
+  -- A new tracked owner needs no bundler edit. Use the production installer
+  -- against a tiny git tree; untracked scripts and host/server owners stay out.
+  $fixture = $tmp .. "/repo"
+  mkdir($fixture, {parents: true})
+  run_argv_must(["git", "init", "-q", $fixture])
+  for $owner in ["new-session", "new-system", "host-only", "server-only", "no-unit", "mixed"]
+    $base = $fixture .. "/services/" .. $owner
+    mkdir($base .. "/scripts/lib", {parents: true})
+    mkdir($base .. "/units", {parents: true})
+    write_file($base .. "/scripts/main.mix", "-- runtime\n")
+    write_file($base .. "/scripts/lib/nested.mix", "-- nested\n")
+    chmod($base .. "/scripts/main.mix", 0o755)
+    if $owner != "no-unit" then
+      $marker = if contains(["host-only", "mixed"], $owner) then "# mixviu-install: host-only\n" else "" end
+      write_file($base .. "/units/main.service", $marker .. "[Service]\nExecStart=fixture\n")
+    end
+    if $owner == "mixed" then write_file($base .. "/units/session@.service", "[Service]\nExecStart=fixture\n") end
+    if $owner == "server-only" then write_file($base .. "/component.mx", "{profiles: [\"server\"]}\n") end
+    if $owner == "new-system" then write_file($base .. "/component.mx", "{profiles: [\"server\", \"desktop\"]}\n") end
+  end
+  run_argv_must(["git", "-C", $fixture, "add", "."])
+  write_file($fixture .. "/services/new-session/scripts/untracked.mix", "-- not tracked\n")
+  $paths = lines(trim(run_argv_must(["git", "-C", $fixture, "ls-files", "services"])))
+  $stage = $tmp .. "/scripts"
+  $services.install($stage, $paths, $fixture)
+  $expected = []
+  for $owner in ["new-session", "new-system", "mixed"]
+    for $name in ["main.mix", "lib/nested.mix"]
+      $rel = "lib/" .. $owner .. "/" .. $name
+      push($expected, $stage .. "/" .. $rel)
+      if not is_file($stage .. "/" .. $rel) or stat($stage .. "/" .. $rel).perm != 0o644 then raise("BUNDLE", "missing or wrong mode: " .. $rel) end
+    end
+  end
+  if not deep_eq(sort(walk($stage)), sort($expected)) then raise("BUNDLE", "unexpected service scripts") end
+  -- Exercise apps_bundle's actual manifest and archive code on this stage.
+  mkdir($stage .. "/share/mixviu", {parents: true})
+  mkdir($stage .. "/bin", {parents: true})
+  write_file($stage .. "/env.mx", "{}\n")
+  $source = read_file($repo .. "/tools/apps_bundle.mix")
+  $manifest_code = split(split($source, "-- Manifest of everything packed, then the tar (owner 0, commit time, sorted).\n")[1], "run_argv_must([$mix, \"tools/scene_bundle_check.mix\"")[0]
+  $archive = $tmp .. "/scripts.tar"
+  write_file($tmp .. "/manifest.mix", '$stage = ' .. json_encode($stage) .. "\n$out = " .. json_encode($archive) .. "\n$sha = \"fixture\"\n$when = \"0\"\n$apps = []\n" .. $manifest_code)
+  run_argv_must([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/manifest.mix"], {timeout: 5})
+  $manifest = load_data($stage .. "/share/mixviu/BUNDLE.conf.mix")
+  for $path in $expected
+    $rel = substr($path, len($stage) + 1)
+    $rows = filter($manifest.files, fn($row) = $row.path == $rel)
+    if len($rows) != 1 or $rows[0].sha256 != hash_file($path, "sha256") then raise("BUNDLE", "manifest missing " .. $rel) end
+  end
+  $listing = run_argv_must(["tar", "--numeric-owner", "-tvf", $archive])
+  for $line in lines($listing)
+    if contains($line, "lib/") and not starts_with($line, "d") and not starts_with($line, "-rw-r--r-- 0/0 ") then raise("BUNDLE", "service archive ownership or mode: " .. $line) end
+  end
+  print("PASS discovered service scripts, exclusions, manifest paths and root-owned 0644 archive")
   mkdir($tmp .. "/source", {parents: true})
   $entries = []
   for $svc in ["agentd", "peersd", "releasesd", "daylight"]
