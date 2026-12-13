@@ -50,6 +50,8 @@ try
     for $op in ["quit","list","get","put"]
       if not measured("baseline-sftp-"..$op,["sftp","-q","-F",$root.."/ssh.conf","-b",$root.."/"..$op..".batch","fixture"]) then $failures=$failures+1 end
     end
+    checked(["cmp",$root.."/payload",$root.."/baseline-download"])
+    checked(["cmp",$root.."/payload",$root.."/baseline-upload"])
     for $mode in ["ftp","explicit","implicit"]
       $port=if $mode=="implicit" then "32220" else "32221" end
       $scheme=if $mode=="implicit" then "ftps" else "ftp" end
@@ -59,9 +61,21 @@ try
       for $op in ["list","get","put"]
         $opargs=if $op=="put" then ["-T",$root.."/payload",$url.."baseline-upload"] else ["-o",$root.."/curl-output",$url..(if $op=="list" then "entries/" else "payload" end)] end
         if not measured("baseline-curl-"..$mode.."-"..$op,concat($args,$opargs)) then $failures=$failures+1 end
+        if $op=="get" then checked(["cmp",$root.."/payload",$root.."/curl-output"]) end
+        if $op=="put" then checked(["cmp",$root.."/payload",$root.."/baseline-upload"]) end
       end
     end
   end
+  $known=read_file($root.."/known_hosts")
+  for $keycase in ["unknown","changed"]
+    write_file($root.."/known_hosts",if $keycase=="unknown" then "" else "[127.0.0.1]:32222 "..read_file($root.."/user.pub") end)
+    for $argv in [[$base.."a",$root.."/ssh.conf",$root,$root.."/rejected"],[$base.."b","32222",$root.."/known_hosts",$root.."/user",$user,$root,$root.."/rejected"]]
+      $r=run_argv($argv,{timeout:10})
+      print({negative:$keycase,client:basename($argv[0]),result:$r})
+      if $r.ok then $failures=$failures+1 end
+    end
+  end
+  write_file($root.."/known_hosts",$known)
   -- Untrusted CA must fail before credentials; this is deliberately no trust file.
   for $mode in ["explicit","implicit"]
     $port=if $mode=="implicit" then "32220" else "32221" end
