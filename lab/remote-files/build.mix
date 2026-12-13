@@ -14,7 +14,8 @@ for $feature in ["", "b", "c", "fixture"]
   $policy=load_data("tools/foreign.conf.mix").foreign
   for $p in $m.packages
     $node=filter($m.resolve.nodes,fn($n)=$n.id==$p.id)[0]
-    $helpers=map(filter($node.deps,fn($d)=contains(["cc","cmake","bindgen","pkg-config","system-deps","vcpkg","nasm-rs"],$names[$d.pkg]) and any($d.dep_kinds,fn($k)=$k.kind=="build")),fn($d)=$names[$d.pkg])
+    $deps=if $node==nil then [] else $node.deps end
+    $helpers=map(filter($deps,fn($d)=contains(["cc","cmake","bindgen","pkg-config","system-deps","vcpkg","nasm-rs"],$names[$d.pkg]) and any($d.dep_kinds,fn($k)=$k.kind=="build")),fn($d)=$names[$d.pkg])
     print(json_encode({package:$p.name,version:$p.version,license:$p.license,build:any($p.targets,fn($t)=contains($t.kind,"custom-build")),foreign_helpers:$helpers,policy:if len($helpers)==0 then "pure/no foreign helper" elif $policy.allow[$p.name]!=nil then "allow" elif $policy.debt[$p.name]!=nil then "debt" elif $policy.admitted[$p.name]!=nil then "admitted" else "UNLISTED" end}))
   end
   print("AUDIT END " .. $feature)

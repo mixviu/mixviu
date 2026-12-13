@@ -1,0 +1,5 @@
+for $script in ["build.mix","run.mix"]
+  $r=run_argv(["mix","lab/remote-files/"..$script],{timeout:2400,max_output:6000000})
+  print($r.stdout);print($r.stderr)
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end
