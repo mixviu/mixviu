@@ -39,6 +39,7 @@ try
   for $v in ["161.0", "162.0"]
     $result = $r.install_tarball($ctx,$app,$v,dirname(script_path()) .. "/fixtures/mozilla/layout.tar.xz",{proofs:["fixture"]})
     check($r.current_version($ctx,$app) == $v, "current " .. $v)
+    check(not $r.row($ctx,$app).system, "own desktop entry remains managed " .. $v)
     check(json_parse(read_file($ctx.opt_dir .. "/firefox/current/distribution/policies.json")).policies.DisableAppUpdate, "fixed update policy " .. $v)
     $desktop = read_file($ctx.share_dir .. "/applications/firefox.desktop")
     check(contains($desktop, "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "absolute wrapped desktop " .. $v)

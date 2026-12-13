@@ -35,6 +35,7 @@ try
   $assets = [{name:"release-signing-key.asc",url:$base .. "/KEY"},{name:"SHA256SUMS.asc",url:$base .. "/SHA256SUMS.asc"}]
   -- The fixture is genuinely signed, but by a different primary key.
   $app = {name:"firefox",signer:"14F26682D0916CDD81E37B6D61B7B526D98F0353"}
+  check(len($r.verify_signer(merge($app,{signer:"BE4CCC306B11FEFDCB4DDE64EBB293F85B9DE8BD"}),$assets,$tmp,$tar,$tmp .. "/payload",{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))==1,"fixture signature is valid for its own primary key")
   refuses("SIGNATURE", fn() = $r.verify_signer($app,$assets,$tmp,$tar,$tmp .. "/payload",{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))
   write_file($tmp .. "/payload","changed")
   refuses("DIGEST", fn() = $r.verify($tmp .. "/payload",$tar,{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))
