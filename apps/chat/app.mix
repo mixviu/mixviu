@@ -104,6 +104,9 @@ fn refreshed($work,$out)
     apply_snapshot($status,$rooms,$versions)
     if $m.after!=nil and $m.after.selection==$state.selection and $rooms.ok then
       select_room($m.after.room,$work.token)
+    elif $m.after!=nil then
+      $_=display()
+      finish($work.token,$r.failure("superseded","The room list or selection changed while this request was pending"))
     else
       if $state.pending!=nil and $rooms.ok then
         $target=$state.pending;$state.pending=nil;open_target($target)
@@ -182,7 +185,7 @@ fn paged($work,$out)
     $state.before=$out.value.before;$state.note=""
     if not $work.meta.earlier then scroll_latest() end
   end
-  if $state.pending!=nil and $state.pending.room==$state.room then
+  if $state.pending!=nil then
     $target=$state.pending;$state.pending=nil;open_target($target)
   end
   $_=display()
@@ -255,6 +258,7 @@ on chat.refresh
   refresh(receipt($event,"chat.refresh"));reply(0,"{}")
 end
 on chat.pick
+  $state.pending=nil
   select_room($r.item_id($event),receipt($event,"chat.pick"));reply(0,"{}")
 end
 on chat.earlier
@@ -274,6 +278,7 @@ end
 on chat.dm
   $user=$event.args.value
   if type($user)!="string" or trim($user)=="" then $r.respond($r.failure("no_user","Enter a Matrix user ID"));return end
+  $state.pending=nil
   $state.selection=$state.selection+1
   start_job("dm",{user:$user},{selection:$state.selection},receipt($event,"chat.dm"));reply(0,"{}")
 end
