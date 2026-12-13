@@ -25,11 +25,11 @@ pub mod composition;
 mod cuboids;
 
 pub mod debug;
-mod dialog_form;
 mod debug_recent;
 pub mod design_admission;
 mod design_style;
 mod design_validation;
+mod dialog_form;
 pub mod documents;
 pub mod editor;
 pub mod elide;

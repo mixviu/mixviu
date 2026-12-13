@@ -58,7 +58,12 @@ impl Dialogs {
 }
 
 fn close(ctx: &Context, key: Id) {
-    if let Some(draft) = ctx.data_mut(|d| d.remove_temp::<Draft>(key)) {
+    let draft = ctx.data_mut(|d| {
+        let draft = d.get_temp::<Draft>(key);
+        d.remove::<Draft>(key);
+        draft
+    });
+    if let Some(draft) = draft {
         Dialog::reset(ctx, draft.dialog);
         // A replacement dialog may already have taken focus this pass.
         let focused = ctx.memory(|m| m.focused());
