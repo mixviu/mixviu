@@ -224,7 +224,7 @@ fn application_entries($apps, $releases, $prefix, $running = [])
       sub: ($kind == "craft" ? "Craft app · " : "") .. ($system ? "installed · system" : ($installed ? ($row.installed ?? "installed") : ($row.latest != nil ? "latest " .. $row.latest : ($row.repo ?? "Available to install")))),
       icon: $e != nil ? ($e.icon ?? "") : "icon:package",
       badge: $system ? "" : ($installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : ""))),
-      installed: $installed, launch_id: $installed ? $e.id : nil, app: $row.app, update: $update, libs: $row.missing_libs ?? [], notes: $row.notes})
+      installed: $installed, launch_id: $installed ? $e.id : re_replace(($row.desktop_ids ?? [])[0] ?? $row.app, "\\.desktop$", ""), app: $row.app, update: $update, libs: $row.missing_libs ?? [], notes: $row.notes})
   end
   for $a in $apps
     $native = starts_with($a.path ?? "", $prefix .. "/share/applications/")

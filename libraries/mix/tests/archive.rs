@@ -17,38 +17,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tar::{Builder, Header};
 
-#[tokio::test]
-async fn xz_checked_stream_and_tail() {
-    let d = tmpdir("xz-stream");
-    let path = d.join("fixture.tar.xz");
-    let bytes = include_bytes!("fixtures/plain.tar.xz");
-    fs::write(&path, bytes).unwrap();
-    let dest = d.join("out");
-    run_ok(&format!(
-        "tar_unpack({:?}, {:?}, {{codec:\"xz\"}})",
-        path, dest
-    ))
-    .await;
-    assert_eq!(
-        fs::read(dest.join("hello")).unwrap(),
-        b"Mozilla xz fixture\n"
-    );
-    for bad in [
-        bytes[..bytes.len() - 1].to_vec(),
-        [bytes.as_slice(), b"tail"].concat(),
-    ] {
-        fs::write(&path, bad).unwrap();
-        let out = d.join("refused");
-        run_err(&format!(
-            "tar_unpack({:?}, {:?}, {{codec:\"xz\"}})",
-            path, out
-        ))
-        .await;
-        assert!(!out.exists());
-    }
-    fs::remove_dir_all(d).unwrap();
-}
-
 /// Run `source` and return the program's result value rendered briefly.
 async fn run_ok(source: &str) -> Value {
     match mix::run(source).await {

@@ -12,7 +12,7 @@ head_t: {"bold":true,"color":"panel.foreground","size":18,"text":"Applications",
 head_fill: {"widget":"spacer"}
 head_n: {"color":"panel.muted","size":11,"text":"= $model.count","widget":"text"}
 search: {"on_change":"filter","on_submit":"launch_first","placeholder":"Search…","value":"= $model.query","widget":"field","width":380}
-status: {"color":"panel.muted","elide":true,"hidden":"= $model.status == \"\"","size":11,"text":"= $model.status","widget":"text"}
+status: {"color":"panel.muted","wrap":true,"hidden":"= $model.status == \"\"","size":11,"text":"= $model.status","widget":"text"}
 details: {"background":"panel.raised","children":["d_head","d_libs","d_actions"],"gap":8,"hidden":"= $model.sel.hidden","padding":12,"radius":10,"widget":"column"}
 d_head: {"align":"center","children":["d_icon","d_col"],"gap":12,"widget":"row"}
 d_icon: {"h":40,"src":"= $model.sel.icon","w":40,"widget":"image"}

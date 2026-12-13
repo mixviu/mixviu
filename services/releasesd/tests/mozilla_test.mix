@@ -36,6 +36,10 @@ try
   check($r.row($ctx,$app).system and $r.row($ctx,$app).installed == "system", "system copy row")
   refuses("SYSTEM_COPY", fn() = $r.install($ctx,$app,nil))
   remove($tmp .. "/system/applications/firefox.desktop")
+  $fixture = dirname(script_path()) .. "/fixtures/mozilla/layout.tar.xz"
+  write_file($tmp .. "/truncated.tar.xz", slice(read_file_bytes($fixture), 0, 64))
+  refuses("LAYOUT", fn() = $r.install_tarball($ctx,$app,"160.0",$tmp .. "/truncated.tar.xz",{}))
+  check($r.current_version($ctx,$app) == nil, "truncated xz leaves nothing active")
   for $v in ["161.0", "162.0"]
     $result = $r.install_tarball($ctx,$app,$v,dirname(script_path()) .. "/fixtures/mozilla/layout.tar.xz",{proofs:["fixture"]})
     check($r.current_version($ctx,$app) == $v, "current " .. $v)
@@ -45,6 +49,33 @@ try
     check(contains($desktop, "Exec=/usr/bin/env -- MOZ_LEGACY_PROFILES=1 " .. $ctx.view_opt .. "/firefox/current/firefox %U"), "absolute wrapped desktop " .. $v)
   end
   check(read_link($ctx.opt_dir .. "/firefox/current") == "162.0", "N-1 to N activation")
+  -- Real ELF fixture from the host, with one same-length DT_NEEDED name
+  -- changed. No compiler, network or installed fixture library required.
+  $source = $tmp .. "/elf-source"
+  mkdir($source .. "/firefox")
+  mkdir($source .. "/firefox/browser/chrome/icons/default")
+  write_file($source .. "/firefox/browser/chrome/icons/default/default128.png", "fixture icon")
+  $elf = read_file_bytes(which("true"))
+  $at = bytes_find($elf, "libc.so.6")
+  check($at >= 0, "glibc ELF fixture")
+  write_file($source .. "/firefox/firefox", buffer([slice($elf,0,$at), "libX.so.6", slice($elf,$at+9)]))
+  chmod($source .. "/firefox/firefox", 0o755)
+  tar_pack($source, $tmp .. "/missing.tar", {codec:"none"})
+  run_argv_must(["xz", "--keep", $tmp .. "/missing.tar"])
+  $message = ""
+  try
+    $r.install_tarball($ctx,$app,"163.0",$tmp .. "/missing.tar.xz",{})
+  catch $m, $e
+    check($e.code == "MISSING_LIBRARIES", "missing dependency refuses install")
+    $message = $m
+  end
+  check(contains($message,"libX.so.6") and contains($message,"install them, then retry"), "missing soname and recovery named")
+  check($r.current_version($ctx,$app) == "162.0" and not is_dir($ctx.opt_dir .. "/firefox/163.0"), "missing dependency preserves active version")
+  copy(which("true"), $source .. "/firefox/firefox")
+  tar_pack($source, $tmp .. "/satisfied.tar", {codec:"none"})
+  run_argv_must(["xz", "--keep", $tmp .. "/satisfied.tar"])
+  $r.install_tarball($ctx,$app,"163.0",$tmp .. "/satisfied.tar.xz",{})
+  check($r.current_version($ctx,$app) == "163.0", "satisfied ELF fixture activates")
   check(monotonic() - $started < 5, "standalone budget under five seconds")
 finally
   remove_dir($tmp)

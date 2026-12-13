@@ -831,6 +831,40 @@ end
 
 -- Unpack a verified tarball as <version>, check it, flip `current`, prune
 -- and relink. Split from install() so it can be tested without a network.
+fn mozilla_runtime($app, $top)
+  if which("ldd") == nil then raise("UNVERIFIABLE", "Mozilla runtime check requires the desktop edge tool ldd") end
+  $packages = {"libgtk-3.so.0":"gtk3", "libgdk-3.so.0":"gtk3", "libasound.so.2":"alsa-lib",
+    "libdbus-1.so.3":"dbus", "libsystemd.so.0":"systemd-libs", "libudev.so.1":"systemd-libs",
+    "libsqlite3.so.0":"sqlite", "libc.so.6":"glibc", "libm.so.6":"glibc",
+    "libX11.so.6":"libx11", "libXcomposite.so.1":"libxcomposite", "libXdamage.so.1":"libxdamage",
+    "libXext.so.6":"libxext", "libXfixes.so.3":"libxfixes", "libXrandr.so.2":"libxrandr",
+    "libxcb.so.1":"libxcb", "libpango-1.0.so.0":"pango", "libcairo.so.2":"cairo",
+    "libgobject-2.0.so.0":"glib2", "libglib-2.0.so.0":"glib2", "libgio-2.0.so.0":"glib2",
+    "libstdc++.so.6":"gcc-libs", "libgcc_s.so.1":"gcc-libs"}
+  $missing = []
+  $hints = []
+  $files = filter(walk($top), fn($p) = is_file($p) and (contains(basename($p), ".so") or ends_with($p, "-bin") or basename($p) == $app.product))
+  for $file in $files
+    $out = run_argv(["ldd", $file], {timeout:5, env:{LD_LIBRARY_PATH:$top .. (env("LD_LIBRARY_PATH", "") == "" ? "" : ":" .. env("LD_LIBRARY_PATH"))}})
+    $text = ($out.stdout ?? "") .. ($out.stderr ?? "")
+    for $line in lines($text)
+      if contains($line, "=> not found") then
+        $soname = fields($line)[0]
+        if not contains($missing, $soname) then push($missing, $soname) end
+        $hint = $packages[$soname] ?? $soname
+        if not contains($hints, $hint) then push($hints, $hint) end
+      end
+    end
+    if not $out.ok and not contains($text, "not a dynamic executable") and not contains($text, "statically linked") then
+      raise("UNVERIFIABLE", "Cannot check Mozilla runtime: " .. basename($file) .. ": " .. $text)
+    end
+  end
+  if len($missing) > 0 then
+    raise("MISSING_LIBRARIES", "Missing libraries: " .. join($missing, ", ") .. "; needs system packages: " .. join($hints, ", ") .. " (install them, then retry). Automatic system package installation is planned after Solstice.")
+  end
+  return true
+end
+
 fn install_tarball($ctx, $app, $version, $tar_path, $proof)
   _not_root("install")
   if not valid_version($version) then raise("USAGE", "not a usable version: " .. to_string($version)) end
@@ -847,11 +881,23 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
   -- tar_unpack trusts its dest's parent only when no one else can write it.
   chmod($stage, 0o700)
   try
+    $codec = "gzip"
+    $unpack = $tar_path
+    if $app.source == "mozilla" then
+      if which("xz") == nil then raise("UNVERIFIABLE", "Mozilla installation requires the desktop edge tool xz") end
+      -- install() has verified the signed exact-path hash before reaching here.
+      $payload = $stage .. "/payload.tar.xz"
+      copy($tar_path, $payload)
+      $xz = run_argv(["xz", "--decompress", "--keep", "--memlimit-decompress=256MiB", $payload], {timeout:120})
+      if not $xz.ok then raise("LAYOUT", "Mozilla xz decompression failed: " .. $xz.stderr) end
+      $unpack = $stage .. "/payload.tar"
+      $codec = "none"
+    end
     -- tar_unpack refuses absolute, .. and device members and escaping
     -- symlinks, keeps no special bits or xattrs, and (numeric_owner false)
     -- no archive owner or group. Its dest must not exist yet.
     try
-      $_ = tar_unpack($tar_path, $stage .. "/prefix", {codec: if $app.source == "mozilla" then "xz" else "gzip" end, xattrs: false, numeric_owner: false})
+      $_ = tar_unpack($unpack, $stage .. "/prefix", {codec: $codec, xattrs: false, numeric_owner: false})
     catch $m
       raise("LAYOUT", basename($tar_path) .. ": " .. $m)
     end
@@ -867,6 +913,7 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
       if not deep_eq(map(glob($top .. "/*"), fn($p) = basename($p)), [$app.product]) then raise("LAYOUT", "expected one Mozilla product directory") end
       $top = $top .. "/" .. $app.product
       validate_prefix($top)
+      mozilla_runtime($app, $top)
       mozilla_prefix($app, $top)
     end
     if not is_dir($top .. "/bin") then

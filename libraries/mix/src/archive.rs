@@ -77,7 +77,6 @@ fn runtime(msg: String) -> MixError {
 enum Codec {
     Zstd,
     Gzip,
-    Xz,
     None,
 }
 
@@ -86,7 +85,6 @@ impl Codec {
         match self {
             Codec::Zstd => "zstd",
             Codec::Gzip => "gzip",
-            Codec::Xz => "xz",
             Codec::None => "none",
         }
     }
@@ -97,12 +95,11 @@ fn parse_codec(caller: &str, v: Option<&Value>) -> Result<Codec, MixError> {
         None | Some(Value::Nil) => Ok(Codec::Zstd),
         Some(Value::String(s)) if s == "zstd" => Ok(Codec::Zstd),
         Some(Value::String(s)) if s == "gzip" => Ok(Codec::Gzip),
-        Some(Value::String(s)) if s == "xz" => Ok(Codec::Xz),
         Some(Value::String(s)) if s == "none" => Ok(Codec::None),
         other => Err(opt_invalid(
             caller,
             format!(
-                "codec must be \"zstd\" (default), \"gzip\", \"xz\" or \"none\", got {}",
+                "codec must be \"zstd\" (default), \"gzip\" or \"none\", got {}",
                 other.map(Value::type_name).unwrap_or("nil")
             ),
         )),
@@ -356,9 +353,6 @@ impl<R: Read> Read for TarRead<R> {
 }
 
 enum VerifiedDecode {
-    Xz {
-        dec: Box<lzma_rust2::XzReader<BufReader<File>>>,
-    },
     Zstd {
         dec: Box<
             structured_zstd::decoding::StreamingDecoder<
@@ -409,9 +403,6 @@ impl VerifiedDecode {
             .map_err(|e| runtime(format!("{caller}: open '{}': {e}", path.display())))?;
         let br = BufReader::with_capacity(1 << 20, file);
         Ok(match codec {
-            Codec::Xz => VerifiedDecode::Xz {
-                dec: Box::new(lzma_rust2::XzReader::new_mem_limit(br, false, 262144)),
-            },
             Codec::Zstd => VerifiedDecode::Zstd {
                 dec: Box::new(
                     // The decoder's default (EmitOnly) computes the content
@@ -445,7 +436,6 @@ impl VerifiedDecode {
             std::io::Error::new(e.kind(), CodecFailure(e.to_string()))
         }
         match self {
-            VerifiedDecode::Xz { dec } => dec.read(buf).map_err(codec),
             VerifiedDecode::Zstd { dec } => dec.read(buf).map_err(codec),
             VerifiedDecode::Gzip { dec } => dec.read(buf).map_err(codec),
             VerifiedDecode::None { src } => src.read(buf),
@@ -457,7 +447,6 @@ impl VerifiedDecode {
     /// reads to EOF) anything after the last member.
     fn verify_raw_end(&mut self, caller: &str) -> MixResult<()> {
         let reader = match self {
-            VerifiedDecode::Xz { dec } => dec.inner_mut(),
             VerifiedDecode::Zstd { dec } => dec.get_mut(),
             VerifiedDecode::Gzip { dec } => dec.get_mut(),
             VerifiedDecode::None { src } => src,
@@ -2002,7 +1991,6 @@ fn pack_stream(
             buf,
             flate2::Compression::new(opts.level.min(9) as u32),
         ))),
-        Codec::Xz => return Err(runtime("tar_pack: xz is decode-only".into())),
         Codec::None => PackSink::None(buf),
     };
     walk_and_append(source, sink, opts, output, caller)

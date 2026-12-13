@@ -96,7 +96,7 @@ ws = ["dep:tungstenite", "dep:rustls", "dep:webpki-roots", "dep:socket2", "tokio
 # codec in the shipped binary; the zstd encoder-window profile contract
 # (<= decoder 128 MiB ceiling, no dictionaries, single frame) is documented
 # in `mix man tar`.
-archive = ["dep:tar", "dep:structured-zstd", "dep:flate2", "dep:lzma-rust2"]
+archive = ["dep:tar", "dep:structured-zstd", "dep:flate2"]
 # `dns_query()` (0.117.0): one question to a chosen server, the whole answer
 # back (rcode, aa/ra/tc, every section with TTLs). hickory-proto encodes and
 # parses the wire format; the transport is std UDP/TCP. The version is the
@@ -186,7 +186,6 @@ rusqlite = { workspace = true, optional = true, features = ["backup"] }
 tar = { version = "0.4.46", optional = true }
 structured-zstd = { version = "0.4.1", optional = true }
 flate2 = { version = "1.1", default-features = true, optional = true }
-lzma-rust2 = { version = "=0.24.0", default-features = false, features = ["std", "xz"], optional = true }
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 # `dkim` feature only — keygen path. Pinned to the same 0.11 line as
