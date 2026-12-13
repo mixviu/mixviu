@@ -36,7 +36,7 @@ impl Citizen {
         } else if reset { return Err("NOT_OPEN"); }
         store::private_directory(&self.root, self.uid)?;
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
-        let directory = store::account_dir(&self.root, &user);
+        let directory = store::account_dir(&self.root, user.as_str());
         if reset {
             self.machine = None;
             self.pending.clear();
@@ -125,7 +125,7 @@ impl Citizen {
         let requests = self.drain().await?;
         if !requests.is_empty() { return Ok(json!({"requests": requests})); }
         if let Some((id, request)) = self.machine()?.get_missing_sessions(users.iter().map(|u| u.as_ref())).await.map_err(|_| "STORE")? {
-            let wire = requests::wire(&id, request)?;
+            let wire = requests::wire(id.as_str(), request)?;
             self.pending.insert(id.to_string(), (Kind::Claim, wire.clone()));
             return Ok(json!({"requests":[wire]}));
         }

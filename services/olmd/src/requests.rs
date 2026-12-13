@@ -27,14 +27,14 @@ pub fn outgoing(id: &str, request: &AnyOutgoingRequest) -> Result<(Kind, Value),
     }
 }
 pub fn device(r: &matrix_sdk_crypto::types::requests::ToDeviceRequest) -> Result<Value, &'static str> {
-    let mut req = send_event_to_device::v3::Request::new(r.event_type.clone(), r.txn_id.clone()); req.messages = r.messages.clone();
+    let mut req = send_event_to_device::v3::Request::new_raw(r.event_type.clone(), r.txn_id.clone(), r.messages.clone());
     wire(r.txn_id.as_str(), req)
 }
 pub async fn sent(machine: &OlmMachine, kind: Kind, id: &str, status: u16, body: &Value) -> Result<(), &'static str> {
     if !(200..300).contains(&status) { return Err("HTTP_STATUS"); }
     let bytes = serde_json::to_vec(body).map_err(|_| "RESPONSE")?;
-    let response = http::Response::builder().status(status).body(bytes).map_err(|_| "RESPONSE")?;
-    let id = ruma::TransactionId::parse(id.to_owned()).map_err(|_| "ARGUMENT")?;
+    let response = http::Response::builder().status(status).body(bytes.as_slice()).map_err(|_| "RESPONSE")?;
+    let id: &ruma::TransactionId = id.into();
     macro_rules! acknowledge { ($t:ty) => {{
         let decoded = <$t>::try_from_http_response(response).map_err(|_| "RESPONSE")?;
         machine.mark_request_as_sent(&id, &decoded).await.map_err(|_| "RESPONSE")

@@ -47,7 +47,7 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     }
     let (claim_id,_) = a.get_missing_sessions([bob].into_iter()).await.unwrap().unwrap();
     let first = bk["one_time_keys"].as_object().unwrap().iter().next().unwrap();
-    requests::sent(&a,Kind::Claim,&claim_id,200,&json!({"one_time_keys":{bob.as_str():{"B":{first.0:first.1}}}})).await.unwrap();
+    requests::sent(&a,Kind::Claim,claim_id.as_str(),200,&json!({"one_time_keys":{bob.as_str():{"B":{first.0:first.1}}}})).await.unwrap();
     let encryption = EncryptionSettings { rotation_period_msgs: 1, ..Default::default() };
     let shares = a.share_room_key(room,[alice,bob].into_iter(),encryption.clone()).await.unwrap();
     for r in &shares { requests::sent(&a,Kind::Device,r.txn_id.as_str(),200,&json!({})).await.unwrap(); }
@@ -56,7 +56,7 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     let encrypted = Raw::from_json_string(json!({"type":"m.room.encrypted","event_id":"$late","sender":alice,"origin_server_ts":1,"content":content}).to_string()).unwrap();
     let decryption = DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
     assert!(b.decrypt_room_event(&encrypted,room,&decryption).await.is_err());
-    deliver(&b,&shares,alice).await;
+    deliver(&b,&shares,alice.as_str()).await;
     let result = b.decrypt_room_event(&encrypted,room,&decryption).await.unwrap();
     let decoded: Value = serde_json::from_str(result.event.json().get()).unwrap();
     assert_eq!(decoded["content"]["body"],"synthetic late-key message");
@@ -69,7 +69,7 @@ async fn memory_machines_exchange_rotate_and_decrypt_a_late_key_without_network(
     assert_ne!(old["session_id"],new["session_id"]);
     let next = Raw::from_json_string(json!({"type":"m.room.encrypted","event_id":"$rotated","sender":alice,"origin_server_ts":2,"content":next}).to_string()).unwrap();
     assert!(b.decrypt_room_event(&next,room,&decryption).await.is_err());
-    deliver(&b,&rotated,alice).await;
+    deliver(&b,&rotated,alice.as_str()).await;
     assert!(b.decrypt_room_event(&next,room,&decryption).await.is_ok());
     assert!(b.decrypt_room_event(&encrypted,room,&decryption).await.is_ok());
 }
