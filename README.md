@@ -14,7 +14,8 @@
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/bus-contract.md">Bus contract</a> ·
   <a href="docs/mix/README.md">The Mix language</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA">Videos</a>
 </p>
 
 ---
@@ -29,6 +30,11 @@ button is.
 It is built in the open by one human maintainer working with several AI
 agents. Application behaviour is written in Mix, MixViu's own shell language.
 Rust holds the native foundations.
+
+To see it running, watch the
+[MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA):
+a short Changelog episode each day shows what changed, with live demos on a
+real MixViu desktop.
 
 ## The four engines
 
