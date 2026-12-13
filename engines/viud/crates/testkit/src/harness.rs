@@ -898,6 +898,7 @@ fn isolate_config() {
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+    use smithay::wayland::seat::WaylandFocus;
     #[test]
     fn agent_delivery_records_neither_credit_nor_revocation() {
         use surfaces::{SeatKind, SurfaceRole};
