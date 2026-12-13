@@ -237,7 +237,6 @@ widgets today. The ordinary app renderer has a separate implementation.
 | button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:202` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
-
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
@@ -253,6 +252,7 @@ Hidden templates take no space; gaps separate the remaining rows. The list
 expands to its content (ignoring `max_rows`) and an enclosing scrolling column
 owns scrolling. Scrolling and horizontal lists retain their existing row
 sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
+
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
 raster store. Display dimensions are 1..16384 logical pixels. File paths are
