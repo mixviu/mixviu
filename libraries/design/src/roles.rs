@@ -401,10 +401,16 @@ fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) {
         if !seen.insert(pair.foreground) {
             continue;
         }
-        let requirements: Vec<_> = PAIRS.iter().filter(|p| p.foreground == pair.foreground).collect();
+        let requirements: Vec<_> = PAIRS
+            .iter()
+            .filter(|p| p.foreground == pair.foreground)
+            .collect();
         let source = values[pair.foreground].colour;
         let repaired = repair_lightness(source, |colour| {
-            requirements.iter().map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast)).fold(f64::INFINITY, f64::min)
+            requirements
+                .iter()
+                .map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast))
+                .fold(f64::INFINITY, f64::min)
         });
         if repaired != source {
             values.insert(pair.foreground, fixed(repaired));

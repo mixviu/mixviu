@@ -44,7 +44,8 @@ fn shipped_roles_golden() {
                     let d = compiled.candidate.dictionary();
                     let accent = crate::resolved_accent_of(d).unwrap().to_linear();
                     for strength in crate::scale::STRENGTHS {
-                        let mut roles = Roles::resolve(d, mode, contrast, strength, accent).unwrap();
+                        let mut roles =
+                            Roles::resolve(d, mode, contrast, strength, accent).unwrap();
                         let before = roles.values.clone();
                         for (name, role) in &before {
                             original_digest.update(name.as_bytes());
@@ -55,7 +56,9 @@ fn shipped_roles_golden() {
                             let old = before[name].colour.to_srgba8();
                             let new = role.colour.to_srgba8();
                             if old != new {
-                                println!("PAIR_REPAIR {scheme:?}/{mode:?}/{contrast:?} desktop={desktop} strength={strength} {name} {old:?} -> {new:?}");
+                                println!(
+                                    "PAIR_REPAIR {scheme:?}/{mode:?}/{contrast:?} desktop={desktop} strength={strength} {name} {old:?} -> {new:?}"
+                                );
                             }
                         }
                         for (name, role) in &roles.values {
