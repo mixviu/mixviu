@@ -1143,11 +1143,12 @@ impl SceneView {
             || id.to_owned(),
             |(_, _, item)| format!("{}#{id}", item["id"].as_str().unwrap_or("")),
         );
+        let mut accessibility_id = None;
         let mut response = ui
             .push_id(&key, |ui| {
                 // The scene scope is the stable automation address; its
                 // descendants retain their native accessibility actions.
-                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| node.set_author_id(key.clone()));
+                accessibility_id = Some(ui.unique_id());
                 if node.ports.get("motion") == Some(&Value::Bool(false)) { ui.style_mut().animation_time = 0.0; }
                 let _surface_policy=toolkit::scene_motion::policy(ui);
                 if node.ports.get("enabled") == Some(&Value::Bool(false)) { ui.disable(); if node.family == "dock" { paint_outline(ui,node,allocated); } }
@@ -1885,6 +1886,17 @@ impl SceneView {
         }
         if node.family != "dock" {
             paint_outline(ui, node, response.rect);
+        }
+        if let Some(accessibility_id) = accessibility_id {
+            ui.ctx().accesskit_node_builder(accessibility_id, |node| {
+                node.set_author_id(key.clone());
+                node.set_bounds(egui::accesskit::Rect {
+                    x0: response.rect.left() as f64,
+                    y0: response.rect.top() as f64,
+                    x1: response.rect.right() as f64,
+                    y1: response.rect.bottom() as f64,
+                });
+            });
         }
         if node.family != "control" {
             self.geometry.insert(
