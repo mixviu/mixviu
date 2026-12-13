@@ -9,20 +9,36 @@ fn scene_key_survives_layout_change_and_drives_the_scene_button() {
     let mut view = SceneView::new(source).unwrap();
     let mut picked = false;
     for frame in 0..12 {
-        ctx.run_ui(egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(if frame < 3 {400.0} else {600.0}, 300.0))),
-            time: Some(frame as f64 * 0.02),
-            ..Default::default()
-        }, |ui| {
-            picked |= view.show(ui).iter().any(|event| event.command == "pick");
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(if frame < 3 { 400.0 } else { 600.0 }, 300.0),
+                )),
+                time: Some(frame as f64 * 0.02),
+                ..Default::default()
+            },
+            |ui| {
+                picked |= view.show(ui).iter().any(|event| event.command == "pick");
+            },
+        )
+        .drop_without_applying_deltas();
         if frame == 2 {
             let tree = toolkit::drive::request(&ctx, 1, "ui.tree", &json!({})).unwrap();
-            assert!(tree.body["nodes"].as_array().unwrap().iter().any(|n| n["key"] == "pick"));
+            assert!(
+                tree.body["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["key"] == "pick")
+            );
             assert!(toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick"})).is_none());
         }
     }
-    assert!(picked, "stable scene key must produce the native button event");
+    assert!(
+        picked,
+        "stable scene key must produce the native button event"
+    );
 }
 
 #[test]
