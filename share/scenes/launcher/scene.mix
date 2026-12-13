@@ -41,7 +41,7 @@ tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.col
 app_running: {"align":"center","children":["app_running_i"],"hidden":"= $item.cells[9] != \"yes\"","tooltip":{"title":"Running"},"widget":"row"}
 app_running_i: {"color":"panel.accent","h":16,"src":"icon:dot","w":16,"widget":"image"}
 app_badge_i: {"color":"panel.foreground","h":16,"src":"= if $item.cells[3] == \"download\" then \"icon:download\" elif $item.cells[3] == \"installed\" then \"icon:check\" else \"icon:arrow-up\" end","w":16,"widget":"image"}
-app_progress: {"background":"panel.raised","children":["app_phase"],"hidden":"= $item.cells[8] == \"\"","padding":4,"radius":4,"widget":"row"}
-app_phase: {"color":"panel.foreground","size":11,"text":"= $item.cells[8]","widget":"text"}
-b_remove_text: {"color":"panel.link","size":11,"text":"Remove app","widget":"text"}
+app_progress: {"background":"panel.raised","children":["app_phase"],"hidden":"= $item.cells[8] == \"\"","padding":"design.space_sm","radius":"design.radius_sm","widget":"row"}
+app_phase: {"color":"panel.foreground","text":"= $item.cells[8]","widget":"text"}
+b_remove_text: {"color":"panel.link","text":"Remove app","widget":"text"}
 ```

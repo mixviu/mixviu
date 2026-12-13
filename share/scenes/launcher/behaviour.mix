@@ -190,9 +190,17 @@ on launcher.style
   $r.respond(publish_view())
 end
 on row_action async
-  $state.selected = $r.item_id($event)
-  $e = selected_entry()
-  if $e == nil or $e.kind != "craft" then $r.respond($r.failure("no_selection", "Select a Craft app first")); return end
+  $id = $r.item_id($event)
+  $e = nil
+  for $candidate in $state.entries
+    if $candidate.key == $id and $p.application_matches($candidate, $state.tab, $state.query) then $e = $candidate; break end
+  end
+  if $e == nil then $r.respond($r.failure("no_selection", "No current application result")); return end
+  if $e.installed and $e.update == nil then
+    $state.selected = $id
+    $r.respond(primary())
+    return
+  end
   if not $e.installed then $r.respond(releases_op("install", $e.app))
   elif $e.update != nil then $r.respond(releases_op("update", $e.app))
   else $r.respond(publish_view()) end

@@ -28,7 +28,9 @@ check($calls.rows[0].command=="releases.remove" and $calls.rows[0].args.app=="ph
 $calls.rows=[]
 ui_pick({args:{item:{id:"craft:vectorcraft"}}})
 check(len($calls.rows)==0 and model().sel.primary_hidden,"available row does not install until icon click")
+$state.selected=""
 ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
+check(model().sel.hidden,"icon installation keeps Details closed")
 check(deep_eq($calls.rows[0],{target:"fixture-releases",command:"releases.install",args:{app:"vectorcraft"}}),"install routed to releases.install")
 check(any($calls.models,fn($m)=any($m.rows,fn($row)=$row.cells[8]=="extracting…")),"release progress rendered during install")
 check(model().status=="Installed vectorcraft","completion survives refresh")
