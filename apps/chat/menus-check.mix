@@ -13,3 +13,6 @@ checked([$mix,"tools/ci/scene_literals.mix","--check"])
 checked([$mix,"tools/ci/unrun_tests.mix","--check"])
 for $p in ["apps/chat/rooms-test.mix","services/matrix/tests/delivery_test.mix","services/matrix/tests/rooms_metadata_test.mix","services/matrix/tests/service_test.mix","apps/chat/client-test.mix"] checked([$mix,$p],{env:$env,timeout:15}) end
 checked([$mix,"tools/ci/test_pool.mix","--jobs","8","--","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:merge($env,{MIX_TEST_VIU_APP_SCRIPT:realpath("apps/chat/client-test.mix"),CHAT_TEST_POOL:"1"})})
+-- Draw and validate the real scene/menus/dialogs, then run the same integration
+-- with native Jobs and reply receipts. No window or desk is opened.
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"],{env:$env})

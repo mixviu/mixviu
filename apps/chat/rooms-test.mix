@@ -35,4 +35,7 @@ expect($menus[2].children[2].checked,"view state shown")
 $s.dialog={id:"account.logout",serial:1,title:"Sign out",body:"Ends this desk session"}
 $d=$o.dialog($s)[0].definition.initial
 expect($d.choices[1].cancel and $d.choices[1].default,"destructive dialogs default to cancel")
+$s.dialog={id:"room.join",serial:2,title:"Join",field:"Room ID or alias",value:"#test:example.org"}
+$d=$o.dialog($s)[0].definition.initial
+expect($d.field=="#test:example.org" and $d.hint=="" and $d.field_label=="Room ID or alias" and $d.fields==nil,"gold one-field dialogs use the scalar contract with a hint")
 expect($o.message_row({event_id:"$t",sender:"@u:example.org",ts:1000,text:"Test"},{timestamps:false}).cells[1]=="","timestamps can be hidden")
