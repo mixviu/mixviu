@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Builder-only release notice inventory. Reports manifest attribution for
+-- new crates whose package omits a licence text; never guesses an author.
+$graph = require("third_party_graph.mix")
+$root = dirname(dirname(realpath($0)))
+$known = load_data($root .. "/tools/third-party.conf.mix").fallback
+for $package in $graph.closure($root)
+  if len($graph.texts($package)) == 0 and not any($known, fn($e) = $e.crate == $package.name and $e.version == $package.version) then
+    print(json_encode({crate: $package.name, version: $package.version, spdx: $package.license, authors: $package.authors, repository: $package.repository}))
+  end
+end
