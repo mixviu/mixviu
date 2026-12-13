@@ -117,9 +117,17 @@ citizen: gallery
 "motion-list-label": {"text":"{cells[0]}","widget":"text"}
 
 -- Colours
-"colours-page": {"children":["colours-heading","colours-status","colours-list"],"fill":true,"gap":8,"hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Colours'","widget":"column"}
+"colours-page": {"children":["colours-heading","colours-status","colours-tint-note","colours-tint-controls","colours-write-status","colours-list"],"fill":true,"gap":8,"hidden":"= ($model.values['motion-pages'] ?? 'Widgets') != 'Colours'","widget":"column"}
 "colours-heading": {"bold":true,"text":"Colours · canonical roles","widget":"text"}
 "colours-status": {"text":"= $model.colours.status ?? 'Open Colours to read the live palette.'","widget":"text","wrap":true}
+"colours-tint-note": {"text":"0 keeps today's tint; 1 requests maximum chroma (C ≤ 0.10, capped by the base). HELD marks contrast or gamut limits.","widget":"text","wrap":true}
+"colours-tint-controls": {"children":["colours-ink-wrap","colours-border-wrap","colours-reset"],"fill":true,"gap":"design.space_lg","widget":"row"}
+"colours-ink-wrap": {"children":["colours-ink"],"fill":true,"widget":"column"}
+"colours-ink": {"definition":{"id":"colours-ink","initial":0,"kind":"slider","label":"Ink tint","properties":{"max":1,"min":0,"step":0.01}},"on_intent":"gallery.tint","widget":"control"}
+"colours-border-wrap": {"children":["colours-border"],"fill":true,"widget":"column"}
+"colours-border": {"definition":{"id":"colours-border","initial":0,"kind":"slider","label":"Border tint","properties":{"max":1,"min":0,"step":0.01}},"on_intent":"gallery.tint","widget":"control"}
+"colours-reset": {"label":"Reset to default","on_click":"gallery.tint","widget":"button"}
+"colours-write-status": {"text":"= $model.colours.tint.status ?? ''","widget":"text","wrap":true}
 "colours-list": {"fill":true,"max_rows":6,"row":"colours-row","row_height":148,"rows":"= $model.colours.rows ?? []","scroll":false,"widget":"list"}
 "colours-row": {"children":["colours-swatch","colours-value"],"fill":true,"gap":12,"widget":"row"}
 "colours-swatch": {"background":"= $item.hex","children":[],"height":32,"max_width":32,"min_width":32,"widget":"column"}

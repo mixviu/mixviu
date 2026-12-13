@@ -185,11 +185,23 @@ The existing `viu.theme.changed` event stores the effective theme and requests
 one fresh detail read while Colours is visible. Changes during a read are
 coalesced; stale replies are discarded. Local Light/Dark/Follow session choices
 use the same path. Reads run in a native job, keeping the controller responsive.
-There are no polling timers, sliders or settings writes. Errors stay visible.
+Two unit sliders write `appearance.ink_tint` and `appearance.border_tint`
+through settingsd. Zero retains today's look; one requests the recipe's
+maximum chroma at the base hue. Reset removes both explicit keys. A fixed
+100 ms window coalesces continuous drags, with one write in flight and the
+latest queued value retained per control. Each native job reads the current
+identity then calls `settings.apply`; uncertain writes are shown and never
+automatically retried. There is no palette polling. Errors stay visible.
+
+`HELD` badges identify roles whose requested tint needed a lightness move or
+less chroma to satisfy contrast/gamut limits. Pair badges keep their real
+floors. Mono stays achromatic.
 
 `mix apps/gallery/colours-test.mix` checks grouping, values, failed badges,
 event state, Follow mode, stale replies and empty/error replies without a live
 settings service. The same test runs with host bindings under lib-viu app_mix.
+`mix apps/gallery/tint-test.mix` checks drag coalescing, edits during writes,
+reset ordering, refusal, uncertain outcomes and held badges without sleeps.
 The app renderer test uses a 33-row crimson specimen and every current role
 through the real Mix row projection. It checks mixed row heights, increasing
 row tops, contained text and fully painted headings, names, LCH values and

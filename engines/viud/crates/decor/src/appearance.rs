@@ -317,6 +317,47 @@ mod tests {
                 assert!(!chrome.clip_floating);
             }
         }
+        snapshot
+            .values
+            .insert("appearance.scheme".into(), "crimson".into());
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let before_tint = build(&snapshot).unwrap();
+        snapshot
+            .values
+            .insert("appearance.ink_tint".into(), 0.8.into());
+        snapshot
+            .values
+            .insert("appearance.border_tint".into(), 0.8.into());
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let after_tint = build(&snapshot).unwrap();
+        for style in ChromeStyle::ALL {
+            let before = before_tint.chrome(style);
+            let after = after_tint.chrome(style);
+            assert_ne!(
+                before.deco.colors.title_text_focused,
+                after.deco.colors.title_text_focused
+            );
+            assert_ne!(
+                before.palette.outline_focused,
+                after.palette.outline_focused
+            );
+            if before.deco.colors.border_focused.a > 0.0 {
+                assert_ne!(
+                    before.deco.colors.border_focused,
+                    after.deco.colors.border_focused
+                );
+            } else {
+                assert_eq!(after.deco.colors.border_focused.a, 0.0);
+            }
+            assert_eq!(
+                after.deco.colors.title_text_focused,
+                after.palette.base.foreground
+            );
+        }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
             snapshot.interpretation_revision = revision;
             assert_eq!(

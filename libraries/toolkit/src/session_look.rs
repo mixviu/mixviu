@@ -37,6 +37,7 @@ pub fn theme(appearance: &Appearance) -> Option<Theme> {
         Some(name) => Some(Style::from_name(name)?),
     };
     let context = DesignContext {
+        role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)?,
         scheme: Scheme::from_name(&appearance.scheme)?,
         mode: Mode::from_name(&appearance.mode)?,
         contrast: Contrast::from_name(&appearance.contrast)?,
@@ -387,6 +388,8 @@ mod tests {
     #[test]
     fn every_axis_reaches_the_theme() {
         let a = Appearance {
+            ink_tint: 0.0,
+            border_tint: 0.0,
             scheme: "forest".into(),
             style: Some("pro".into()),
             mode: "light".into(),

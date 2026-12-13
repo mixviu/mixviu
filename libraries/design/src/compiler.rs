@@ -143,6 +143,7 @@ fn compile_selected_using(
             DesignContext {
                 accent: crate::AccentChoice::Auto,
                 tints: crate::Tints::default(),
+                role_tints: crate::role_tint::Controls::ZERO,
                 ..reachable
             }
         };
@@ -417,6 +418,7 @@ fn compile_flat_source_at(
         });
     let compatibility_diagnostics = crate::compat::diagnostics(&defaulted);
 
+    let role_tint = crate::role_tint::Recipe::for_context(source, &context, &colours.value);
     let mapping =
         match crate::mapping::compile_button_mapping_artifacts(source, &colours.value, context) {
             Ok(success) => success,
@@ -449,6 +451,7 @@ fn compile_flat_source_at(
                 button: mapping.value.table,
             },
             ResolvedDictionary {
+                role_tint,
                 defaulted,
                 terminal,
                 colours: colours.value,
@@ -1759,6 +1762,7 @@ mod tests {
             app: None,
             accent: crate::AccentChoice::Auto,
             tints: crate::Tints::default(),
+            role_tints: crate::role_tint::Controls::ZERO,
         };
         let flattened = flatten_source(&document.v1, context.clone());
         let colours = compile_colour_tokens(&flattened.source, context.clone())
@@ -1849,6 +1853,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let flattened = flatten_source(&document.v1, context.clone());
                 let result = compile_flat_source(&document.identity, &flattened, context);
@@ -3380,6 +3385,7 @@ mod tests {
                         app: None,
                         accent: crate::AccentChoice::Auto,
                         tints: crate::Tints::default(),
+                        role_tints: crate::role_tint::Controls::ZERO,
                     };
                     for axis in [
                         ModifierAxis::Scheme,
@@ -3531,6 +3537,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 },
             );
             let DesignCompileResult::Success(success) = result else {
@@ -3600,6 +3607,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let original_result = compile_design(&original, context.clone());
                 let reordered_result = compile_design(&reordered, context);
@@ -3884,6 +3892,7 @@ mod tests {
                     app: None,
                     accent: crate::AccentChoice::Auto,
                     tints: crate::Tints::default(),
+                    role_tints: crate::role_tint::Controls::ZERO,
                 };
                 let result = compile_design(&document, context);
                 let DesignCompileResult::Success(success) = result else {

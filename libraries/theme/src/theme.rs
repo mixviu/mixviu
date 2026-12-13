@@ -284,6 +284,7 @@ impl Theme {
             app: None,
             accent: design::AccentChoice::Auto,
             tints: design::Tints::default(),
+            role_tints: design::role_tint::Controls::ZERO,
         };
         // Selection files use today's embedded source; historical full
         // documents preserve their authored axes and sealed identities.

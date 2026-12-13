@@ -83,6 +83,8 @@ pub enum PairOverrideDisposition<'a> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResolvedDictionary {
+    /// Absent at the defaults so historical dictionaries remain exact.
+    pub role_tint: Option<crate::role_tint::Recipe>,
     /// Compatibility-filled names and the immutable version that supplied them.
     pub defaulted: BTreeMap<String, String>,
     pub terminal: Option<crate::compat::Terminal>,
