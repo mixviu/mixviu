@@ -198,7 +198,7 @@ fn field(
         if options["code_editor"] == true {
             edit = edit.code_editor();
         }
-        if let Some(rows) = options["rows"].as_u64() {
+        if let Some(rows) = crate::widgets::whole(&options["rows"]) {
             edit = edit.desired_rows(rows as usize);
         }
         let response = ui
@@ -643,7 +643,11 @@ pub(crate) fn draw(
             }
         }
     }
-    focus.apply(ui.ctx(), &mut draft);
+    if ui.is_enabled() {
+        focus.apply(ui.ctx(), &mut draft);
+    } else {
+        draft.owned = focus.owned;
+    }
     let default = || {
         choices
             .iter()

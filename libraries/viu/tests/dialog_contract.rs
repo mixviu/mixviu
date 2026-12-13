@@ -115,6 +115,21 @@ fn focus_ladder_prefers_default_then_first_safe_control() {
 }
 
 #[test]
+fn a_suspended_dialog_defers_its_opening_focus_until_enabled() {
+    let mut h = fixture("gold", "", json!("seed"), choices());
+    h.state_mut().widget.initial["open"] = json!(false);
+    h.run_steps(2);
+    h.state_mut().widget.properties["enabled"] = json!(false);
+    h.state_mut().widget.initial["instance"] = json!(2);
+    h.state_mut().widget.initial["open"] = json!(true);
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+    h.state_mut().widget.properties["enabled"] = json!(true);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+}
+
+#[test]
 fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
     let mut h = fixture("gold", "form", json!(""), choices());
     h.state_mut().widget.properties["required"] = json!(true);
