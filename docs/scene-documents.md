@@ -268,7 +268,7 @@ Additional ports (no defaults unless shown):
 | Applies to | Ports | Evidence |
 |---|---|---|
 | Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:388` |
-| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:346` |
+| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:347`, `libraries/scene/src/schema.rs:362` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:428` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:431` |
 
