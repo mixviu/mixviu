@@ -1009,6 +1009,11 @@ fn placement_focus_11_map_keeps_input_and_draw_stacks_in_sync() {
 
     f.a.allow_resize();
     f.a.fullscreen(true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while f.a.state.size != (1280, 720) {
+        assert!(Instant::now() < deadline, "fullscreen configure");
+        f.pump_for(10);
+    }
     f.a.commit_configured_size();
     f.pump_for(50);
     f.motion("human", "c", 50, 80);
