@@ -840,11 +840,24 @@ pub(crate) fn token() -> mix::evaluator::ExtFn {
 
 pub(crate) fn settings_values() -> mix::evaluator::ExtFn {
     mix::sync_ext(move |args| {
-        let fail = || MixError::RuntimeError {
-            msg: "viu_settings expects default/path or apply|admit/values/changes/reset".into(),
+        let fail = || {
+            MixError::RuntimeError {
+            msg: "viu_settings expects describe, default/path, gaps/values or apply|admit/values/changes/reset".into(),
             span: None,
+        }
         };
         match args.as_slice() {
+            [Value::String(op), values] if op == "gaps" => {
+                use settings::view::View;
+                let values =
+                    serde_json::from_value(crate::runtime::to_json(values)?).map_err(|_| fail())?;
+                let window = settings::view::Window::of(&values);
+                let panels = settings::view::Panels::of(&values);
+                crate::runtime::from_json(serde_json::json!({
+                    "window": window.gaps, "panel": panels.bottom.gap,
+                    "panel_px": panels.bottom.gap_px,
+                }))
+            }
             [Value::String(op)] if op == "describe" => {
                 crate::runtime::from_json(settings::registry::describe(None))
             }
