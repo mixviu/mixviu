@@ -159,7 +159,10 @@ fn run_on_output(size: &str, scale: f64) {
     assert!(!contains(&term_row["id"], 1100.0, f64::from(title_y)));
     raise_term(&f);
     let at_title = device_move(&f, 1100, title_y);
-    assert_eq!(at_title["pointer_focus"]["id"], dopus_row["id"], "{at_title}");
+    assert_eq!(
+        at_title["pointer_focus"]["id"], dopus_row["id"],
+        "{at_title}"
+    );
     f.click("human");
     assert_term_hover(&mut f, &term_row, &dopus_row, ["j", "q", "x"], "CSD press");
 
@@ -191,11 +194,19 @@ fn assert_term_hover(f: &mut Fixture, term: &Value, dopus: &Value, keys: [&str; 
     assert_eq!(order[0], dopus["id"], "{case}: {order}");
     assert_eq!(order[1], term["id"], "{case}: {order}");
     let crossing = device_move(f, 110, 240);
-    assert_eq!(crossing["pointer_focus"]["id"], term["id"], "{case}: {crossing}");
+    assert_eq!(
+        crossing["pointer_focus"]["id"], term["id"],
+        "{case}: {crossing}"
+    );
     f.pump_for(400);
-    let seats = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    let seats = f
+        .bus
+        .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(seats["human"]["pointer"], crossing["pointer"], "{case}");
-    assert_eq!(seats["human"]["keyboard_focus"]["id"], term["id"], "{case}: {seats}");
+    assert_eq!(
+        seats["human"]["keyboard_focus"]["id"], term["id"],
+        "{case}: {seats}"
+    );
     assert_eq!(stack(f), order, "{case}: hover raised the back window");
 
     let snapshot = |f: &Fixture| f.bus.request_raw("term", "term.snapshot", json!({}));
