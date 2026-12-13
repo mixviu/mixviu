@@ -75,7 +75,7 @@ for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"])
     push($proofs,substr($line,0,length($line)-6))
   end
 end
-if length($proofs)!=11 then raise("FOCUS_PROOFS","expected all eleven proofs in the capture target") end
+if length($proofs)!=13 then raise("FOCUS_PROOFS","expected all thirteen proofs in the capture target") end
 $failed=[]
 for $proof in sort($proofs)
   print($proof)
@@ -83,7 +83,7 @@ for $proof in sort($proofs)
   if not $result.ok then push($failed,$proof) end
 end
 if length($failed)>0 then raise("FOCUS_PROOFS","failed: "..join($failed,", ")) end
-print("FOCUS_PROOFS=11")
+print("FOCUS_PROOFS=13")
 if contains(args(),"--negative-control") then
   $path="engines/viud/crates/seat/src/pointer/input.rs"
   $original=read_file($path)
