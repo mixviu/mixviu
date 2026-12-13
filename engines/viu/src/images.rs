@@ -216,9 +216,10 @@ pub(crate) fn prepare(
     {
         #[cfg(test)]
         if let Some(prepared) = TEST_EMBEDDED.with(|cache| {
-            cache.borrow().as_ref().map(|cache| {
-                prepare_with(tree, lists, cache, stroke, |_, _, _| None)
-            })
+            cache
+                .borrow()
+                .as_ref()
+                .map(|cache| prepare_with(tree, lists, cache, stroke, |_, _, _| None))
         }) {
             return prepared;
         }
