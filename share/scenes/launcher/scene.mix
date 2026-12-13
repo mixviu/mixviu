@@ -30,7 +30,7 @@ app_icon: {"h":32,"src":"= $item.cells[2]","w":32,"widget":"image"}
 app_col: {"children":["app_name","app_sub"],"fill":true,"gap":1,"widget":"column"}
 app_name: {"color":"= $item.cells[5]","elide":true,"size":14,"text":"= $item.cells[0]","widget":"text"}
 app_sub: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[1]","widget":"text"}
-app_badge: {"color":"panel.muted","h":16,"hidden":"= $item.cells[3] == \"\" or $item.cells[3] == \"running\"","src":"= if $item.cells[3] == \"download\" then \"icon:download\" else \"icon:arrow-up\" end","tooltip":"= {title: $item.cells[6]}","w":16,"widget":"image"}
+app_badge: {"align":"center","children":["app_badge_i"],"hidden":"= $item.cells[3] == \"\" or $item.cells[3] == \"running\"","tooltip":"= {title: $item.cells[6]}","widget":"row"}
 empty: {"color":"panel.muted","hidden":"= not $model.empty","text":"= $model.empty_text","widget":"text"}
 tabs: {"align":"center","children":["tab_mixviu","tab_craft","tab_other"],"gap":6,"widget":"row","wrap":false}
 tab_mixviu: {"align":"center","background":"= $model.tabs.mixviu.background","children":["tab_mixviu_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
@@ -39,5 +39,7 @@ tab_craft: {"align":"center","background":"= $model.tabs.craft.background","chil
 tab_craft_t: {"bold":"= $model.tabs.craft.bold","color":"= $model.tabs.craft.color","size":12,"text":"Craft","widget":"text"}
 tab_other: {"align":"center","background":"= $model.tabs.other.background","children":["tab_other_t"],"height":28,"hover":"panel.hover","justify":"center","on_click":"tab","padding":10,"radius":14,"widget":"row"}
 tab_other_t: {"bold":"= $model.tabs.other.bold","color":"= $model.tabs.other.color","size":12,"text":"Other","widget":"text"}
-app_running: {"color":"panel.accent","h":16,"hidden":"= $item.cells[3] != \"running\"","src":"icon:dot","tooltip":{"title":"Running"},"w":16,"widget":"image"}
+app_running: {"align":"center","children":["app_running_i"],"hidden":"= $item.cells[3] != \"running\"","tooltip":{"title":"Running"},"widget":"row"}
+app_running_i: {"color":"panel.accent","h":16,"src":"icon:dot","w":16,"widget":"image"}
+app_badge_i: {"color":"panel.muted","h":16,"src":"= if $item.cells[3] == \"download\" then \"icon:download\" else \"icon:arrow-up\" end","w":16,"widget":"image"}
 ```

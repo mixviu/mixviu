@@ -11,8 +11,8 @@ check(deep_eq($nodes.tabs.children,["tab_mixviu","tab_craft","tab_other"]) and $
 check(not has_key($nodes,"cats1") and not has_key($nodes,"cat_pinned"),"category chip rows retired")
 check($nodes.list.on_click=="pick" and $nodes.list.on_context=="details","row click launches; right-click opens Craft Details")
 check(not has_key($nodes,"views") and not has_key($header,"view"),"one list without view state")
-check($nodes.app_badge.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
-check($nodes.app_running.src=="icon:dot" and $nodes.app_running.color=="panel.accent" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
+check($nodes.app_badge_i.widget=="image" and not has_key($nodes.app_badge,"text"),"no text badges")
+check($nodes.app_running_i.src=="icon:dot" and $nodes.app_running_i.color=="panel.accent" and $nodes.app_running.tooltip.title=="Running","quiet running dot")
 $got = collect()
 check($got.ok, "fixture registry and releases reply collected")
 $state.entries = $got.value.entries
