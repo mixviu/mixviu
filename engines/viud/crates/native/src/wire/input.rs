@@ -208,7 +208,7 @@ pub fn register(
     );
     event_loop
         .insert_source(libinput_source, move |event, _, state| {
-            let _input = world::comp::panels::input::Scope::device(&mut state.inner.comp, &event);
+            let _input = world::comp::panels::input::Scope::device(&mut state.inner.comp, &event, surfaces::SeatKind::Human);
             inventory::observe(&event);
             let lifecycle = matches!(
                 &event,

@@ -234,4 +234,3 @@ pub fn dispatch_on(
         world::comp::fullscreen::reveal::service(_loop);
     }
 }
-

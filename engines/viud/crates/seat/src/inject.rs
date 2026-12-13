@@ -322,4 +322,3 @@ pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: b
         seat,
     );
 }
-

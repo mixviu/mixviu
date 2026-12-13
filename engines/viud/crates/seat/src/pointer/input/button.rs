@@ -306,4 +306,3 @@ fn agent_button<I: InputBackend>(
     );
     pointer.frame(&mut lp.state);
 }
-

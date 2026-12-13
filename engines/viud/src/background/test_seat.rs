@@ -172,12 +172,12 @@ pub fn install(
                     let saved_input = state.inner.comp.panels.latest_input.clone();
                     let saved_authority = state.inner.comp.panels.input_authority.clone();
                     {
-                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator);
+                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator, surfaces::SeatKind::Human);
                         panels::note_input(&mut state.inner.comp, &panel, panels::input::serial());
                     }
                     assert!(panels::input_is_current(&panel, &state.inner.comp, None));
                     {
-                        let _event = Scope::begin(&mut state.inner.comp, Kind::Revoke);
+                        let _event = Scope::begin(&mut state.inner.comp, Kind::Revoke, surfaces::SeatKind::Human);
                         let serial = panels::input::serial();
                         panels::note_delivery(&mut state.inner.comp, &elsewhere, serial);
                         panels::note_delivery(&mut state.inner.comp, &panel, serial);
@@ -200,7 +200,7 @@ pub fn install(
                     let SurfaceHandle::Wl(object) = state.inner.comp.registry.get(id).unwrap().handle() else { panic!("layer handle") };
                     let surface = WlSurface::from_id(&state.state.output.display_handle, object.clone()).unwrap();
                     {
-                        let _input = world::comp::panels::input::Scope::begin(&mut state.inner.comp, world::comp::panels::input::Kind::Operator);
+                        let _input = world::comp::panels::input::Scope::begin(&mut state.inner.comp, world::comp::panels::input::Kind::Operator, surfaces::SeatKind::Human);
                         world::comp::panels::note_input(&mut state.inner.comp, &surface, world::comp::panels::input::serial());
                     }
                     state.inner.comp.panels.holders.get_mut(&key).unwrap().mode = "pinned".into();
@@ -519,4 +519,3 @@ pub fn install(
     )?;
     Ok(())
 }
-

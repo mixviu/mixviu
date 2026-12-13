@@ -939,18 +939,18 @@ mod delivery_tests {
                 .unwrap();
             comp.registry.set_mapped(id, true).unwrap();
             {
-                let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+                let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate, surfaces::SeatKind::Human);
                 note_input(&mut comp, &panel, input::serial());
             }
             assert!(input_is_current(&panel, &comp, None));
-            let _event = input::Scope::begin(&mut comp, input::Kind::Revoke);
+            let _event = input::Scope::begin(&mut comp, input::Kind::Revoke, surfaces::SeatKind::Human);
             let serial = input::serial();
             if let Some(other) = elsewhere {
                 note_delivery(&mut comp, other, serial);
             } else {
                 note_protocol_input(&mut comp, serial);
             }
-            let _nested = input::Scope::begin(&mut comp, input::Kind::Motion);
+            let _nested = input::Scope::begin(&mut comp, input::Kind::Motion, surfaces::SeatKind::Human);
             note_delivery(&mut comp, &panel, serial);
             assert!(
                 !input_is_current(&panel, &comp, None),
@@ -1008,7 +1008,7 @@ mod delivery_tests {
             .unwrap();
         comp.registry.set_mapped(id, true).unwrap();
         {
-            let _event = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+            let _event = input::Scope::begin(&mut comp, input::Kind::Deliberate, surfaces::SeatKind::Human);
             let serial = input::serial();
             if grant_first {
                 note_input(&mut comp, &panel, serial);
@@ -1021,7 +1021,7 @@ mod delivery_tests {
             assert!(!input_is_current(&panel, &comp, None));
         }
         {
-            let _motion = input::Scope::begin(&mut comp, input::Kind::Motion);
+            let _motion = input::Scope::begin(&mut comp, input::Kind::Motion, surfaces::SeatKind::Human);
             note_delivery(&mut comp, &panel, input::serial());
             assert!(
                 !input_is_current(&panel, &comp, None),
