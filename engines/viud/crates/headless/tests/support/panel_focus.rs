@@ -131,6 +131,8 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     let mut process = process::spawn_agent_transitions("panel-corner-focus", &bus.url);
     let mut prior = Pattern::named(connect(&mut process), "corner-prior", false);
     prior.wait_callback(0);
+    let mut owner = Pattern::named(connect(&mut process), "corner-owner", false);
+    owner.wait_callback(0);
     bus.ready();
     let control = process.control.as_ref().unwrap();
     control.send(b"A").unwrap();
@@ -150,11 +152,11 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
     // Report the pin before there is even a layer to receive input.
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"human"})), 0);
-    let mut owner = Pattern::named(connect(&mut process), "corner-owner", false);
+    let enters = owner.state.keyboard_enters;
     let (surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     surface.commit();
-    wait_keyboard_return(&mut [&mut owner, &mut prior], 0);
+    wait_keyboard_return(&mut [&mut owner, &mut prior], enters);
     assert_eq!(owner.state.keyboard_focus.as_ref(), Some(&surface));
 
     let enters = prior.state.keyboard_enters;
