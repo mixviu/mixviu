@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Manual network probe, excluded from the offline *_test.mix suite.
+-- mix services/releasesd/tests/mozilla-probe.mix --network
+if not deep_eq(args(), ["--network"]) then raise("USAGE", "pass --network for the manual Mozilla probe") end
+$r = require("../scripts/lib/releases.mix")
+$tmp = "/tmp/mozilla-live." .. uuid()
+mkdir($tmp)
+$ctx = $r.new_context({root:$tmp .. "/root",state:$tmp .. "/state",offline:true})
+$ctx.desktop_dirs = []
+$app = $r.load_catalogue(dirname(script_path()) .. "/../scripts/catalogues/other.mx")[0]
+print("scratch: " .. $tmp)
+for $v in ["161.0", "162.0"]
+  print($r.install($ctx,$app,$v))
+  $prefix = $ctx.opt_dir .. "/firefox/current"
+  print($r.validate_prefix($prefix))
+  $r.check_entries($app,$prefix)
+  $out = run_argv(["/usr/bin/env", "MOZ_LEGACY_PROFILES=1", "HOME=" .. $tmp .. "/home", "XDG_CONFIG_HOME=" .. $tmp .. "/config", "XDG_CACHE_HOME=" .. $tmp .. "/cache", $prefix .. "/firefox", "--headless", "--screenshot", $tmp .. "/" .. $v .. ".png", "about:blank"], {timeout:30})
+  print($out)
+  if not $out.ok then raise("PROBE", "Firefox headless startup failed; scratch retained") end
+  $profiles = $tmp .. "/home/.mozilla/firefox/profiles.ini"
+  $text = read_file($profiles)
+  print($text)
+  if $v == "161.0" then write_file($tmp .. "/profiles-before.ini", $text)
+  elif read_file($tmp .. "/profiles-before.ini") != $text then raise("PROBE", "default profile changed across the update") end
+end
+print("PASS real Firefox profile survives N-1 to N; scratch retained: " .. $tmp)

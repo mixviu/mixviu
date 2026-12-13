@@ -831,6 +831,7 @@ fn install_tarball($ctx, $app, $version, $tar_path, $proof)
   $appdir = $ctx.opt_dir .. "/" .. $app.name
   $dest = $appdir .. "/" .. $version
   $previous = current_version($ctx, $app)
+  if $app.source == "mozilla" then mozilla_version($version, $previous) end
   if exists($dest, {follow_symlinks: false}) and not contains(_managed_versions($appdir), $version) then
     raise("LAYOUT", $dest .. " exists and is not managed here; move it away first")
   end

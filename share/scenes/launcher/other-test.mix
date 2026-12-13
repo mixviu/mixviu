@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$p = require("../lib/data.mix")
+fn check($ok, $name)
+  if not $ok then raise("TEST", $name) end
+  print("PASS " .. $name)
+end
+$rows = [{app:"firefox",title:"Firefox",category:"other",desktop_ids:["firefox.desktop"],system:false,status:"unchecked"},
+  {app:"thunderbird",title:"Thunderbird",category:"other",desktop_ids:["org.mozilla.Thunderbird.desktop"],system:true,installed:"system",status:"installed · system"}]
+$apps = [{id:"org.mozilla.Thunderbird",name:"Thunderbird",exec:"/opt/thunderbird/thunderbird"}]
+$entries = $p.application_entries($apps,$rows,"/opt/mix")
+check(len($entries)==2,"Other has no duplicate system row")
+check(all($entries,fn($e)=$p.application_matches($e,"other","")),"catalogue rows are under Other")
+$ff = filter($entries,fn($e)=$e.app=="firefox")[0]
+check(not $ff.installed and $ff.badge=="download","catalogue row installs in place")
+$tb = filter($entries,fn($e)=$e.app=="thunderbird")[0]
+check($tb.installed and $tb.system and $tb.badge=="" and $tb.launch_id=="org.mozilla.Thunderbird","system row launches without a badge")
