@@ -129,5 +129,8 @@ fn dialog_typing_emits_no_bus_messages() {
         println!("20 characters: app edit events={edits}; scene noded metadata rows={messages}");
         assert_eq!(edits, 0);
         assert_eq!(messages, 0);
+        let accepted = frame(&ctx, &mut widgets, &widget, key(egui::Key::Enter));
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].value["value"], "x".repeat(20), "the measured keystrokes must actually edit the field");
     });
 }

@@ -216,16 +216,14 @@ fn field(
         // incorrectly focus a footer button instead.
         if options["enabled"] != false && focus.field.is_none() {
             focus.field = Some(response.id);
-            if opening
-                && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
-            {
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(buffer.chars().count()),
-                        )));
-                    state.store(ui.ctx(), response.id);
+            if opening && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(buffer.chars().count()),
+                    )));
+                state.store(ui.ctx(), response.id);
             }
         }
         let submit = (response.has_focus() || response.lost_focus())
