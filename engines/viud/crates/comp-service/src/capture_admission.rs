@@ -124,7 +124,10 @@ pub fn admit_input(
     use comp_model::request::InputOp;
     use surfaces::SeatKind;
     match op {
-        InputOp::OnSeat { seat: SeatKind::Agent, .. }
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            ..
+        }
         | InputOp::ReleaseAll => Ok(()),
         _ => operator,
     }
@@ -217,7 +220,11 @@ mod tests {
             use comp_model::request::parse_input_op;
             let operator = admit_operator(caller, protected, 1000);
             for (seat, verdict) in [("human", expected), ("agent", Ok(()))] {
-                let op = parse_input_op("comp.input.key", &serde_json::json!({"seat":seat,"key":"a"})).unwrap();
+                let op = parse_input_op(
+                    "comp.input.key",
+                    &serde_json::json!({"seat":seat,"key":"a"}),
+                )
+                .unwrap();
                 assert_eq!(admit_input(&op, operator), verdict, "{label}: {seat}");
             }
         }
@@ -228,21 +235,31 @@ mod tests {
         use comp_model::request::{parse_input_op, parse_sequence};
         use serde_json::json;
         let refused = Err(Refusal::CallerUnverified);
-        for (args, expected) in [(json!({}), Ok(())), (json!({"seat":"agent"}), Ok(())),
-            (json!({"seat":"human"}), refused)] {
+        for (args, expected) in [
+            (json!({}), Ok(())),
+            (json!({"seat":"agent"}), Ok(())),
+            (json!({"seat":"human"}), refused),
+        ] {
             let op = parse_input_op("comp.input.release_all", &args).unwrap();
             assert_eq!(admit_input(&op, refused), expected);
         }
         let seq = parse_sequence(&json!({"seat":"human","steps":[
             {"command":"comp.input.release_all","args":{"seat":"agent"}},
             {"command":"comp.input.release_all"}
-        ]})).unwrap();
+        ]}))
+        .unwrap();
         assert_eq!(admit_long(&seq, refused), refused);
         assert_eq!(admit_long(&seq, Ok(())), Ok(()));
         // Former Input-class admission was open: this control must differ.
         let op = parse_input_op("comp.input.key", &json!({"seat":"human","key":"a"})).unwrap();
-        assert_ne!(admit_input(&op, refused), admit(Some(CommandClass::Input), None, false, 1000));
-        assert_eq!(admit_operator(Some(&principal(0, Assurance::LocalUnix)), true, 0), Err(Refusal::CallerUid));
+        assert_ne!(
+            admit_input(&op, refused),
+            admit(Some(CommandClass::Input), None, false, 1000)
+        );
+        assert_eq!(
+            admit_operator(Some(&principal(0, Assurance::LocalUnix)), true, 0),
+            Err(Refusal::CallerUid)
+        );
     }
 
     #[test]

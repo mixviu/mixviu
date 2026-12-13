@@ -1683,19 +1683,23 @@ fn dispatch_incoming(
         }
         Request::Long(op) => {
             if let Err(refusal) = crate::capture_admission::admit_long(&op, operator) {
-                queue_reply(reply_sender, reply_timeouts,
-                    PendingReply::new(command, error(refusal.as_str())));
+                queue_reply(
+                    reply_sender,
+                    reply_timeouts,
+                    PendingReply::new(command, error(refusal.as_str())),
+                );
                 return;
             }
             spawn_long_command(
-            ingress,
-            responders,
-            long_permits,
-            reply_sender,
-            reply_timeouts,
-            command,
-            op,
-        )},
+                ingress,
+                responders,
+                long_permits,
+                reply_sender,
+                reply_timeouts,
+                command,
+                op,
+            )
+        }
         Request::Read {
             command: command_name,
             scope,
@@ -1748,12 +1752,15 @@ fn dispatch_incoming(
                 Request::Window(op) => ingress.request_window(op),
                 Request::Input(op) => {
                     if let Err(refusal) = crate::capture_admission::admit_input(&op, operator) {
-                        queue_reply(reply_sender, reply_timeouts,
-                            PendingReply::new(command, error(refusal.as_str())));
+                        queue_reply(
+                            reply_sender,
+                            reply_timeouts,
+                            PendingReply::new(command, error(refusal.as_str())),
+                        );
                         return;
                     }
                     ingress.request_input(op)
-                },
+                }
                 Request::Panel(mut op) => {
                     // Only the broker's stamp names the holder service.
                     op.sender.clone_from(&command.from);

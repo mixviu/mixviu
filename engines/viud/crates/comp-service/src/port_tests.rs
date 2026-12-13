@@ -1376,7 +1376,7 @@ async fn registry_diffs_reach_the_compositor_as_the_live_set() {
             &reply_timeouts,
             "comp-nested",
             delivery,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::ServicesLive(live)) = source.try_recv() else {
@@ -1427,7 +1427,7 @@ async fn panel_commands_dispatch_by_literal_command_under_a_non_default_service(
             &reply_timeouts,
             "comp-nested",
             incoming,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     // The service-prefixed spelling is not a command, and a typo names its field.
@@ -1499,7 +1499,7 @@ async fn window_wait_and_forced_close_take_the_long_pool() {
             &reply_timeouts,
             "comp-nested",
             incoming,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     let Ok(PortCommand::Long(wait)) = source.try_recv() else {
@@ -1656,7 +1656,7 @@ async fn input_commands_cross_ingress_in_order_and_long_commands_release_their_s
             &reply_timeouts,
             "comp-nested",
             incoming,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     };
     dispatch("comp.input.pointer.move", 1, json!({"x": 1, "y": 2}));
@@ -1977,7 +1977,7 @@ async fn mesh_origin_noded_claims_do_not_steer_the_broker_state() {
             &reply_timeouts,
             "comp-nested",
             forged,
-        Err(crate::capture_admission::Refusal::CallerUnverified),
+            Err(crate::capture_admission::Refusal::CallerUnverified),
         );
     }
     assert!(
@@ -3220,7 +3220,10 @@ async fn viud_truth_is_admitted_as_a_control_and_near_misses_stay_unknown() {
 }
 #[tokio::test]
 async fn human_input_refusal_never_reaches_compositor_ingress() {
-    for operator in [Err(crate::capture_admission::Refusal::CallerUnverified), Ok(())] {
+    for operator in [
+        Err(crate::capture_admission::Refusal::CallerUnverified),
+        Ok(()),
+    ] {
         let (ingress, source, depth) = test_ingress();
         let mut responders = JoinSet::new();
         let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
@@ -3228,18 +3231,33 @@ async fn human_input_refusal_never_reaches_compositor_ingress() {
         let (reply_sender, mut replies) = tokio_mpsc::channel(8);
         let reply_timeouts = Arc::new(AtomicU64::new(0));
         for (name, args) in [
-            ("comp.input.pointer.move", json!({"seat":"human","x":17,"y":23})),
-            ("comp.input.sequence", json!({"seat":"human","steps":[
-                {"command":"comp.input.key","args":{"seat":"agent","key":"a","action":"press"}},
-                {"command":"comp.input.pointer.move","args":{"x":31,"y":41}}
-            ]})),
+            (
+                "comp.input.pointer.move",
+                json!({"seat":"human","x":17,"y":23}),
+            ),
+            (
+                "comp.input.sequence",
+                json!({"seat":"human","steps":[
+                    {"command":"comp.input.key","args":{"seat":"agent","key":"a","action":"press"}},
+                    {"command":"comp.input.pointer.move","args":{"x":31,"y":41}}
+                ]}),
+            ),
             ("comp.input.release_all", json!({"seat":"human"})),
         ] {
             let mut incoming = command(name, 1);
             incoming.body = args.to_string();
             incoming.args = args;
-            dispatch_incoming(&ingress, &mut responders, &permits, &long_permits,
-                &reply_sender, &reply_timeouts, "comp", incoming, operator);
+            dispatch_incoming(
+                &ingress,
+                &mut responders,
+                &permits,
+                &long_permits,
+                &reply_sender,
+                &reply_timeouts,
+                "comp",
+                incoming,
+                operator,
+            );
         }
         if operator.is_err() {
             // No Input or Long request can run: no holds, pointer changes,
@@ -3260,4 +3278,3 @@ async fn human_input_refusal_never_reaches_compositor_ingress() {
         }
     }
 }
-

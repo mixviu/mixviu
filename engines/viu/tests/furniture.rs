@@ -22,8 +22,12 @@ struct Owned {
 fn operator_options(endpoint: &std::path::Path) -> bus::native_client::UnixConnectOptions {
     // The fixture broker and caller run under the same non-root test account.
     let mut options = bus::client_helpers::unix_connect_options(unsafe {
-        bus::native_client::BrokerAccount { uid: libc::geteuid(), gid: libc::getegid() }
-    }).unwrap();
+        bus::native_client::BrokerAccount {
+            uid: libc::geteuid(),
+            gid: libc::getegid(),
+        }
+    })
+    .unwrap();
     options.endpoint = Some(endpoint.to_owned());
     options.endpoint_only = true;
     options.discover_by_ping = false;
@@ -44,7 +48,7 @@ async fn furniture_theme_captures() {
         let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
         let _comp = spawn(root.path(), &binary, false, &url, None);
         let client = bus::SupervisedClient::connect_options("furniture-capture", &url)
-        .verified_unix(operator_options(&broker.endpoint))
+            .verified_unix(operator_options(&broker.endpoint))
             .connect()
             .await
             .unwrap();
