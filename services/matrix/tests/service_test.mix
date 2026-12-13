@@ -102,7 +102,7 @@ try
   chmod($tmp .. "/token", 0o600)
   write_file($tmp .. "/transport.mix", read_file($here .. "/fixtures/homeserver.mix"))
   $entry = read_file($here .. "/../scripts/matrix.mix")
-  for $lib in ["client", "config", "actions"]
+  for $lib in ["client", "config", "actions", "e2ee"]
     $entry = replace($entry, "lib/" .. $lib .. ".mix", realpath($here .. "/../scripts/lib/" .. $lib .. ".mix"))
   end
   $entry = replace($entry, "lib/transport.mix", $tmp .. "/transport.mix")
