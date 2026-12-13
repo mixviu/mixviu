@@ -49,7 +49,9 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
-    let _ = prepare_focus_arbitration(lp);
+    if request.seat.as_deref() != Some("agent") {
+        let _ = prepare_focus_arbitration(lp);
+    }
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
     {

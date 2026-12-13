@@ -157,7 +157,7 @@ fn agent_scope_is_inert_even_inside_human_input() {
     let before = format!("{:?}", comp.panels);
     for kind in [Kind::Motion, Kind::Deliberate, Kind::Operator, Kind::Revoke] {
         let _agent = Scope::begin(&mut comp, kind, Agent);
-        assert_eq!(seat(), Agent);
+        assert_eq!(seat(), Agent, "Agent scope carried Human provenance");
         assert_eq!(preceding(), None);
         super::note_routed_input(&mut comp, serial());
         super::note_protocol_input(&mut comp, serial());

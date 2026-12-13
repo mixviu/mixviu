@@ -121,6 +121,7 @@ fn two_seat_panel_proof(case: u8) {
     control.recv(&mut ack).unwrap();
     assert_eq!(ack, *b"A");
     let row = bus.window_for("focus-prior", &mut [&mut prior, &mut owner]);
+    let agent_row = bus.window_for("focus-owner", &mut [&mut prior, &mut owner]);
     bus.call(
         "comp.window.focus",
         place_args(&row, json!({"raise":false})),
@@ -142,7 +143,7 @@ fn two_seat_panel_proof(case: u8) {
                 json!({"seat":"agent","output":"headless-0","x":200,"y":700}),
             );
         } else {
-            bus.call("comp.input.pointer.move", json!({"seat":"agent","window":{"id":row["id"],"generation":row["generation"]},"x":10,"y":10,"require_hit":true}));
+            bus.call("comp.input.pointer.move", json!({"seat":"agent","window":{"id":agent_row["id"],"generation":agent_row["generation"]},"x":10,"y":10,"require_hit":true}));
         }
     };
     if case == 1 {
