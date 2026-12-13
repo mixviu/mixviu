@@ -1,6 +1,185 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
+#[test]
+fn app_list_uses_its_viewport_and_targets_loaded_rows() {
+    let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,stick_to_bottom:true,scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
+    let mut rows: Vec<_> = (0..20)
+        .map(|i| json!({"id":i.to_string(),"cells":[]}))
+        .collect();
+    let ctx = egui::Context::default();
+    let mut view =
+        SceneView::with_model(source, json!({"rows":rows,"target":{"id":"19","serial":1}}))
+            .unwrap();
+    let paint = |view: &mut SceneView| {
+        for _ in 0..5 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(400., 600.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+    };
+    paint(&mut view);
+    assert!(view.scroll_layouts.last().unwrap().1.height() > 550.);
+    assert!(view.scroll_layouts.last().unwrap().3 > 1000.);
+    view.apply_model(json!({"rows":rows,"target":{"id":"0","serial":2}}))
+        .unwrap();
+    paint(&mut view);
+    assert!(view.scroll_layouts.last().unwrap().3 < 1.);
+    paint(&mut view);
+    assert!(view.scroll_layouts.last().unwrap().3 < 1.);
+    rows.push(json!({"id":"20","cells":[]}));
+    view.apply_model(json!({"rows":rows,"target":{"id":"0","serial":2}}))
+        .unwrap();
+    paint(&mut view);
+    assert!(
+        view.scroll_layouts.last().unwrap().3 < 1.,
+        "append must preserve the older-event jump"
+    );
+    view.apply_model(json!({"rows":rows,"target":{"id":"20","serial":3}}))
+        .unwrap();
+    paint(&mut view);
+    let bottom = view.scroll_layouts.last().unwrap().3;
+    rows.push(json!({"id":"21","cells":[]}));
+    view.apply_model(json!({"rows":rows,"target":{"id":"20","serial":3}}))
+        .unwrap();
+    paint(&mut view);
+    assert!(
+        view.scroll_layouts.last().unwrap().3 > bottom + 90.,
+        "append must follow while at bottom"
+    );
+}
+
+#[test]
+fn plain_short_list_keeps_content_height() {
+    let source = "---\nscene: 1\nname: short-list\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"items\",\"sibling\"],gap:0},items:{widget:\"list\",row:\"item\",row_height:100,rows:[{id:\"one\",cells:[]}]},item:{widget:\"column\",height:100,children:[]},sibling:{widget:\"column\",height:20,children:[]}}\n```\n";
+    let mut view = SceneView::new(source).unwrap();
+    layout(&mut view);
+    // ScrollAreaOutput.inner_rect is the pre-shrink viewport in egui 0.37.
+    // Scene geometry records the actual allocated response after shrinking.
+    let list = view.geometry["items"];
+    assert!((list.height() - 100.).abs() < 1., "{list:?}");
+    assert!(view.geometry["sibling"].top() < 110.);
+}
+
+#[test]
+fn chat_app_keeps_composer_below_timeline_and_rooms_beside_it() {
+    let rows: Vec<_> = (0..30).map(|i| json!({"id":i.to_string(),"cells":["Sender","12:00","A message"],"color":"design.text"})).collect();
+    let model = json!({"room_ratio":0.28,"room":"!room:example.org","rooms":[],"rows":rows,"title":"Room","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":true,"scroll_to":{"id":"29","serial":1}});
+    let mut view =
+        SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
+    layout(&mut view);
+    assert!(view.geometry["rooms"].right() < view.geometry["timeline"].left());
+    assert!(view.geometry["timeline"].bottom() <= view.geometry["compose"].top() + 1.);
+    assert!(view.geometry["compose"].bottom() > 550.);
+}
+
+#[test]
+fn chat_room_headers_align_and_unread_stays_inside_a_narrow_row() {
+    for width in [400., 960.] {
+        let room = json!({"id":"room","selected":true,"cells":["A very long room name that must yield to the unread count","","123"],"badge":"123","has_unread":true,"subtitle":"#development:example.org","background":"design.row_selected","color":"design.accent_text","muted":"design.accent_text"});
+        let model = json!({"room_ratio":0.28,"room":"room","rooms":[room],"rows":[],"title":"Development","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":false,"scroll_to":null});
+        let mut view =
+            SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
+        let ctx = egui::Context::default();
+        crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+        for _ in 0..4 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 680.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let heading = view.geometry["rooms_label"];
+        let name = view.geometry["room#room_name"];
+        let badge = view.geometry["room#unread"];
+        let row = view.geometry["room#room_row"];
+        assert!(
+            (heading.left() - name.left()).abs() < 1.,
+            "heading {heading:?}, row name {name:?}"
+        );
+        assert!(
+            (view.geometry["title"].left()
+                - view.geometry["right"].left()
+                - (heading.left() - view.geometry["left"].left()))
+            .abs()
+                < 1.
+        );
+        assert!(
+            badge.width() > 0. && badge.right() <= row.right() && badge.left() >= name.right(),
+            "badge {badge:?}, name {name:?}, row {row:?}"
+        );
+        let prepared = crate::templates::validate_templates(&view.tree).unwrap();
+        let nodes = &prepared["rooms"].instances["room"];
+        assert_eq!(nodes["room_row"].ports["background"], "design.row_selected");
+        assert_eq!(nodes["room_row"].ports["hover"], "design.row_selected");
+        assert_eq!(nodes["room_name"].ports["bold"], true);
+        assert_eq!(nodes["unread"].ports["text"], "123");
+        assert_ne!(
+            crate::appearance::colour(&ctx, "row_selected"),
+            crate::appearance::colour(&ctx, "hover")
+        );
+    }
+}
+
+#[test]
+fn clickable_scene_row_keeps_a_separate_keyboard_focus_ring() {
+    let source = "---\nscene: 1\nname: focus-row\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"row\"]},row:{widget:\"row\",height:40,fill:true,on_click:\"pick\",background:\"design.row_selected\",hover:\"design.hover\",children:[\"label\"]},label:{widget:\"text\",text:\"Room\"}}\n```\n";
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    for tab in [false, true, false] {
+        let events = if tab {
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        } else {
+            vec![]
+        };
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 200.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        if !tab && ctx.memory(|m| m.focused()).is_some() {
+            let stroke = ctx.global_style().visuals.selection.stroke;
+            assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r) if r.stroke==stroke && r.rect==view.geometry["row"])));
+            return;
+        }
+        output.drop_without_applying_deltas();
+    }
+    panic!("row never received native keyboard focus");
+}
+
 fn layout(view: &mut SceneView) {
     let ctx = egui::Context::default();
     for frame in 0..3 {

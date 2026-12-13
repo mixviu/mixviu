@@ -62,6 +62,20 @@ pub(super) struct Outcome {
 }
 
 impl Outcome {
+    pub(super) fn interrupted(current: String, explicit: bool, started: Instant) -> Self {
+        Self {
+            response: None,
+            failure: Some(Failure::new(
+                "HTTP_INTERRUPTED",
+                "HTTP request interrupted by serve shutdown",
+            )),
+            location: None,
+            current,
+            explicit,
+            invalid_method: false,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
     /// Called only after the worker wait has reacquired dispatch admission.
     pub fn into_value(self) -> Value {
         let mut map = indexmap::IndexMap::new();

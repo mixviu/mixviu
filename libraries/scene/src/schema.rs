@@ -227,7 +227,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 11] = [
+    static LIST: [Port; 14] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
         pn("row_height", true, Some(0.0)),
@@ -242,6 +242,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         // renderer's vertical list.
         p("flow", "string", false, None),
         p("align", "string", false, None),
+        p("viewport", "bool", false, None),
+        p("stick_to_bottom", "bool", false, None),
+        p("scroll_to", "object", false, None),
     ];
     static IMAGE: [Port; 4] = [
         p("src", "string", true, None),

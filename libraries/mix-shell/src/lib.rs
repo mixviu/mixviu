@@ -1792,7 +1792,7 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
     // pump body therefore MUST execute inside a `LocalSet`; otherwise
     // the first async-handler arrival panics at the spawn site.
     let local = tokio::task::LocalSet::new();
-    rt.block_on(local.run_until(async {
+    let exit_code = rt.block_on(local.run_until(async {
         let stmts = {
             let mut lexer = mix::lexer::Lexer::new(&source);
             let tokens = match lexer.tokenize() {
@@ -2233,6 +2233,11 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             }
         };
 
+        // Long-poll HTTP is cancellable process work, not a reason to spend
+        // the reply-drain grace waiting for a remote server. Leave the
+        // evaluator interruption flag alone so handler cleanup/replies work.
+        eval.cancel_http_for_shutdown();
+
         // Fence ordinary outbound work and reconnect publication, then remove
         // the registration while retaining the delivery-generation transport.
         // The bounded reply drain below completes before explicit socket close.
@@ -2372,7 +2377,14 @@ fn run_serve(script_path: &str, service_name: &str, no_prelude: bool) -> i32 {
             stats_io::flush_batch(stats);
         }
         exit_code
-    }))
+    }));
+    drop(local);
+    // ureq workers own Rust records only and cannot be aborted mid-syscall.
+    // Their evaluator waits are cancelled above; joining the blocking pool
+    // here would keep a cleanly stopped citizen alive until HTTP timeout.
+    // run_serve returns directly to process exit, which closes their sockets.
+    rt.shutdown_background();
+    exit_code
 }
 
 fn check_syntax(source: &str, filename: &str) -> i32 {

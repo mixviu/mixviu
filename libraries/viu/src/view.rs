@@ -83,7 +83,7 @@ pub struct SceneView {
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
-    scroll_layouts: Vec<(String, egui::Rect, egui::Vec2)>,
+    scroll_layouts: Vec<(String, egui::Rect, egui::Vec2, f32)>,
 }
 
 impl SceneView {
@@ -1359,7 +1359,9 @@ impl SceneView {
                         let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
-                            let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
+                        let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
+                        let elided=node.ports.get("elide")==Some(&Value::Bool(true)) && !wrapped;
+                            let cache=natural_size_key(node).with(("paint",if wrapped || elided {width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
                         let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
                             record_measurement_work();
@@ -1369,7 +1371,8 @@ impl SceneView {
                             let mut job=crate::spans::job(ui,spans,num(node,"size").unwrap_or(13.),node.ports.get("mono")==Some(&Value::Bool(true)),node.ports.get("bold")==Some(&Value::Bool(true)),colour,family);
                             job.halign=match text(node,"align"){ "center"=>egui::Align::Center,"right"=>egui::Align::Max,_=>egui::Align::Min};
                             for section in &mut job.sections{section.format.extra_letter_spacing=num(node,"letter_spacing").unwrap_or(0.);section.format.line_height=num(node,"line_height").map(|v|v.clamp(0.1,4096.));}
-                            job.justify=false;job.wrap.max_width=if node.ports.get("wrap")==Some(&Value::Bool(true)){width}else{f32::INFINITY};
+                            job.justify=false;job.wrap.max_width=if wrapped || elided {width}else{f32::INFINITY};
+                            if elided {job.wrap.max_rows=1;job.wrap.break_anywhere=true;job.wrap.overflow_character=Some('…');}
                             let galley=ui.fonts_mut(|f|f.layout_job(job));self.painted.put(paint_id,cache,galley.clone());galley
                         });
                         let label=egui::Label::new(galley);
@@ -1416,6 +1419,12 @@ impl SceneView {
                         let wrapping = text(node, "flow") == "wrap";
                         let lists=self.measurement_nodes.as_ref().unwrap().2.clone();let empty=crate::templates::ListData::default();let data=lists.get(id).unwrap_or(&empty);
                         let list_rows = rows(node);
+                        let scroll_request = node.ports.get("scroll_to").cloned().unwrap_or(Value::Null);
+                        let request_key = ui.scope_id().with((&key, "scroll-request"));
+                        let scroll_target = if ui.ctx().data(|d| d.get_temp::<Value>(request_key)).as_ref() != Some(&scroll_request) {
+                            ui.ctx().data_mut(|d| d.insert_temp(request_key, scroll_request.clone()));
+                            scroll_request["id"].as_str().map(str::to_owned)
+                        } else { None };
                         let mut draw = |ui: &mut egui::Ui| {
                             for item in list_rows {
                                 if let Some(instance) =
@@ -1430,6 +1439,7 @@ impl SceneView {
                                             self.node(ui, template, instance, Some((id, node, item)), depth + 1, events);
                                         });
                                     } else {
+                                        let top = ui.cursor().min;
                                         self.node(
                                             ui,
                                             text(node, "row"),
@@ -1438,6 +1448,9 @@ impl SceneView {
                                             depth + 1,
                                             events,
                                         );
+                                        if item["id"].as_str() == scroll_target.as_deref() && scroll_target.is_some() {
+                                            ui.scroll_to_rect_animation(egui::Rect::from_min_max(top, egui::pos2(ui.max_rect().right(), ui.cursor().min.y)), Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                                        }
                                     }
                                 }
                             }
@@ -1453,12 +1466,15 @@ impl SceneView {
                         } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
                             draw(ui);
                         } else {
+                            let viewport=node.ports.get("viewport")==Some(&Value::Bool(true));
                             let shown=egui::ScrollArea::vertical()
-                                .max_height(280.0)
+                                .max_height(if viewport {ui.available_height()} else {280.0})
+                                .auto_shrink(if viewport {[false, false]} else {[true, true]})
+                                .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
                             #[cfg(test)]
-                            self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                            self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                             let _=shown;
                         }
                     }
@@ -1758,7 +1774,7 @@ impl SceneView {
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
                                     let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(ui.available_height()).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
-                                    self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                                    self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     let _=shown;
 
 
@@ -1801,6 +1817,9 @@ impl SceneView {
                             || node.ports.contains_key("on_leave")
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            if hit.has_focus() {
+                                ui.painter().rect_stroke(response.rect, ui.visuals().widgets.inactive.corner_radius, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+                            }
                             if hit.hovered() && !ui.input(|i| i.pointer.any_down())
                                 && let Some(hover) = color(text(node,"hover")).or_else(||text(node,"hover").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
                                 ui.painter().set(radial_shape,egui::Shape::rect_filled(response.rect,num(node,"radius").unwrap_or(0.),hover));

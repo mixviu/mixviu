@@ -6,7 +6,7 @@ and third-party caption buttons. It holds:
 - `manifest.conf.mix`: the finite catalogue, strict data loaded with `load_data`
   and never executed. Schema 1, family `lucide`, release `1.54.0`, stroke width
   `1.5` on the 24-unit canvas.
-- `lucide/*.svg`: the 36 upstream SVGs, copied byte for byte. Each is pinned by
+- `lucide/*.svg`: the 40 upstream SVGs, copied byte for byte. Each is pinned by
   its SHA-256 in the manifest.
 - `scalable/actions/window-{minimize,maximize,restore,close}-symbolic.svg`:
   four original MixViu caption glyphs, under MIT OR Apache-2.0. The manifest's

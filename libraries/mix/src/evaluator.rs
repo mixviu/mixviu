@@ -5388,6 +5388,10 @@ pub(crate) struct EvaluatorGlobals {
     /// slice lets C.5 wrap `globals` without a follow-up reshape on
     /// `serve_runtime` if a future runtime command gains an async leg.
     serve_runtime: Option<Rc<dyn ServeRuntime>>,
+    /// One-way process shutdown, separate from reload and Ctrl-C evaluation
+    /// interrupts. HTTP invocations share this across activation records.
+    #[cfg(feature = "http")]
+    http_shutdown: tokio::sync::watch::Sender<bool>,
     native_events: crate::native_events::NativeEvents,
     /// The entry script's provenance — what `script_version()` returns.
     /// Lives in `globals`, so a `require`d module (same evaluator) and every
@@ -5549,6 +5553,8 @@ impl EvaluatorGlobals {
             bus_call_handler: None,
             shell_handler: None,
             serve_runtime: None,
+            #[cfg(feature = "http")]
+            http_shutdown: tokio::sync::watch::channel(false).0,
             native_events: crate::native_events::NativeEvents::default(),
             script_provenance: None,
             entry_script: None,
@@ -6280,6 +6286,20 @@ impl Evaluator {
     /// shadowed by design (DECIDED §7-Q4: runtime wins).
     pub fn set_serve_runtime(&mut self, runtime: Rc<dyn ServeRuntime>) {
         self.globals.borrow_mut().serve_runtime = Some(runtime);
+    }
+
+    /// Stop HTTP waits before draining a terminating citizen. Does not affect
+    /// reload candidates or ordinary evaluator interruption/cleanup policy.
+    #[cfg(feature = "http")]
+    pub fn cancel_http_for_shutdown(&self) {
+        self.globals.borrow().http_shutdown.send_replace(true);
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn serve_http_shutdown(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let globals = self.globals.borrow();
+        globals.serve_runtime.as_ref()?;
+        Some(globals.http_shutdown.subscribe())
     }
 
     /// Mark this evaluator as a hot-reload candidate while its init body

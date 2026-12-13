@@ -166,6 +166,12 @@ fn client_env($bus)
     MIX_ETC: $bus.dir .. "/etc", MIX_VAR: $bus.dir .. "/var"}
 end
 
+-- Desk-like local transport: noded stamps Unix peers local, TCP peers mesh.
+-- Keep client_env's TCP default for tests that exercise mesh provenance.
+fn client_env_unix($bus)
+  return merge(client_env($bus), {MIX_NODED_URL: "unix://" .. $bus.dir .. "/run/noded/bus.sock"})
+end
+
 -- One noded.info through this process's client: "yes" (this broker), "no"
 -- (no answer yet) or "foreign" (someone else answered, or a malformed reply).
 fn _owned($name, $pid)
