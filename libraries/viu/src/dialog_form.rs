@@ -74,7 +74,7 @@ fn text<'a>(value: &'a Value, name: &str) -> &'a str { value[name].as_str().unwr
 fn field_reason(text: &str, options: &Value) -> Option<String> {
     if options["required"] == true && text.trim().is_empty() {
         Some("A value is required.".into())
-    } else if let Some(max) = options["max_len"].as_u64().filter(|max| text.chars().count() as u64 > *max) {
+    } else if let Some(max) = crate::widgets::whole(&options["max_len"]).filter(|max| text.chars().count() as u64 > *max) {
         Some(format!("Use at most {max} characters."))
     } else {
         options["field_error"].as_str().filter(|s| !s.is_empty()).map(str::to_owned)
@@ -83,7 +83,7 @@ fn field_reason(text: &str, options: &Value) -> Option<String> {
 
 pub(crate) fn validate_options(options: &Value) -> Result<(), String> {
     if options.get("required").is_some_and(|v| !v.is_boolean())
-        || options.get("max_len").is_some_and(|v| v.as_u64().is_none())
+        || options.get("max_len").is_some_and(|v| crate::widgets::whole(v).is_none())
         || options.get("field_error").is_some_and(|v| !v.is_null() && !v.is_string()) {
         return Err("dialog field requires boolean required, integer max_len and text field_error".into());
     }
@@ -132,6 +132,7 @@ struct FieldResponse { changed: bool, submit: bool }
 
 /// Every single-line, title, multiline and multi-row dialog field comes here.
 fn field(ui: &mut Ui, id: Id, buffer: &mut String, name: &str, options: &Value, opening: bool, focus: &mut Focus) -> (Response, FieldResponse) {
+    ui.vertical(|ui| {
     let multiline = options["multiline"] == true;
     let mut edit = if multiline { egui::TextEdit::multiline(buffer) } else { egui::TextEdit::singleline(buffer) };
     if options["code_editor"] == true { edit = edit.code_editor(); }
@@ -161,6 +162,7 @@ fn field(ui: &mut Ui, id: Id, buffer: &mut String, name: &str, options: &Value, 
     if let Some(reason) = reason { ui.colored_label(ui.visuals().error_fg_color, reason); }
     let result = FieldResponse {changed: response.changed(), submit};
     (response, result)
+    }).inner
 }
 
 fn choice(value: &Value) -> Choice {
@@ -233,6 +235,7 @@ pub(crate) fn draw(ui: &mut Ui, widget: &Widget, value: &Value, geometry: &mut B
         .enabled(ui.is_enabled())
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
+            egui::ScrollArea::vertical().id_salt(draft.dialog.with("body")).max_height(body_height(ui)).show(ui, |ui| {
             if draft.field.is_none() || widget.properties["presentation"] == "form" {
                 if !text(value,"body").is_empty() { ui.add(egui::Label::new(text(value,"body")).wrap()); }
             }
@@ -270,9 +273,12 @@ pub(crate) fn draw(ui: &mut Ui, widget: &Widget, value: &Value, geometry: &mut B
                 ui.horizontal_wrapped(|ui| {
                     for row in value[group].as_array().into_iter().flatten() {
                         let item = choice(row);
-                        let response = item.show(ui,ui.spacing().interact_size.x);
+                        let enter = ui.input(|i|i.key_pressed(Key::Enter));
+                        let response = if group=="picks" {
+                            ui.add_enabled_ui(item.enabled,|ui|toolkit::selectable(ui,row["selected"]==true,&item.label)).inner
+                        } else { item.show(ui,ui.spacing().interact_size.x) };
                         focus.control(&response,false,item.destructive);
-                        if item.activated(ui,&response) { picked = Some((row["id"].clone(),row["cancel"]==true)); }
+                        if item.activated(ui,&response) && !(item.destructive && enter) { picked = Some((row["id"].clone(),row["cancel"]==true)); }
                     }
                 });
             }
@@ -325,6 +331,7 @@ pub(crate) fn draw(ui: &mut Ui, widget: &Widget, value: &Value, geometry: &mut B
                     }
                 });
             } else {footer.clone_from_slice(&choices);}
+            });
         });
     for (index,rect) in &shown.buttons {
         geometry.insert(format!("{}.choice.{}",widget.id,text(&value["choices"][*index],"id")),*rect);
@@ -365,6 +372,7 @@ mod tests {
     fn local_reasons_count_unicode_and_accept_app_refusals() {
         assert!(field_reason(" \t",&json!({"required":true})).is_some());
         assert!(field_reason("é🦀",&json!({"max_len":2})).is_none());
+        assert!(field_reason("é🦀",&json!({"max_len":2.0})).is_none());
         assert!(field_reason("é🦀x",&json!({"max_len":2})).is_some());
         assert_eq!(field_reason("name",&json!({"field_error":"Already used"})).as_deref(),Some("Already used"));
     }

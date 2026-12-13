@@ -154,14 +154,16 @@ fn multi_field_drafts_are_local_and_live_edits_require_opt_in() {
     let mut h=fixture("gold","",Value::Null,choices());
     h.state_mut().widget.initial["instance"]=json!(2);
     h.state_mut().widget.initial["fields"]=json!([
-        {"id":"name","label":"Full name","value":"seed","hint":"","enabled":true},
+        {"id":"name","label":"Full name","value":"","hint":"","enabled":true,"required":true},
         {"id":"email","label":"Email address","value":"seed@example.test","hint":"","enabled":true}
     ]);
     h.run_steps(3);
     assert!(h.get_by_label("Full name").is_focused());
+    assert!(h.get_by_label("Save").accesskit_node().is_disabled());
     h.event(Event::Text("Typed".into()));
     h.run_steps(2);
     assert!(h.state().events.is_empty());
+    assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
     h.get_by_label("Save").click();
     h.run_steps(2);
     assert_eq!(h.state().events[0].value["fields"]["name"],"Typed");

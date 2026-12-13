@@ -91,9 +91,11 @@ impl Choice {
             Role::Cancel | Role::Other => PushButton::secondary(&self.label),
         };
         let response = ui.add_enabled(self.enabled, button.min_width(min_width));
-        ui.ctx().data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
         if let Some(reason) = &self.disabled_reason {
-            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
             response.on_disabled_hover_text(reason)
         } else {
             response
@@ -101,7 +103,12 @@ impl Choice {
     }
 
     pub fn activated(&self, ui: &Ui, response: &egui::Response) -> bool {
-        response.clicked() && !(self.destructive && ui.ctx().data(|d| d.get_temp::<bool>(response.id.with("destructive-enter"))).unwrap_or(false))
+        response.clicked()
+            && !(self.destructive
+                && ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(response.id.with("destructive-enter")))
+                    .unwrap_or(false))
     }
 }
 
@@ -203,7 +210,11 @@ impl Dialog {
 
     /// The body may update choice validity after editing a local draft and
     /// before the footer is drawn in this same pass.
-    pub fn show_with_choices<R>(self, ctx: &Context, body: impl FnOnce(&mut Ui, &mut [Choice]) -> R) -> DialogResponse<R> {
+    pub fn show_with_choices<R>(
+        self,
+        ctx: &Context,
+        body: impl FnOnce(&mut Ui, &mut [Choice]) -> R,
+    ) -> DialogResponse<R> {
         let Self {
             id,
             title,
@@ -348,7 +359,11 @@ impl Dialog {
 
         let mut dismissed = false;
         if enabled && chosen.is_none() && modal.is_top_modal && !modal.any_popup_open {
-            let find = |role: Role| choices.iter().position(|c| c.role == role && c.enabled && (role != Role::Default || !c.destructive));
+            let find = |role: Role| {
+                choices.iter().position(|c| {
+                    c.role == role && c.enabled && (role != Role::Default || !c.destructive)
+                })
+            };
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 chosen = find(Role::Cancel);
                 dismissed = chosen.is_none();
