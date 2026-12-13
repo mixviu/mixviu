@@ -1359,7 +1359,9 @@ impl SceneView {
                         let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
-                            let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
+                        let wrapped=node.ports.get("wrap")==Some(&Value::Bool(true));
+                        let elided=node.ports.get("elide")==Some(&Value::Bool(true)) && !wrapped;
+                            let cache=natural_size_key(node).with(("paint",if wrapped || elided {width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
                         let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
                             record_measurement_work();
@@ -1369,7 +1371,8 @@ impl SceneView {
                             let mut job=crate::spans::job(ui,spans,num(node,"size").unwrap_or(13.),node.ports.get("mono")==Some(&Value::Bool(true)),node.ports.get("bold")==Some(&Value::Bool(true)),colour,family);
                             job.halign=match text(node,"align"){ "center"=>egui::Align::Center,"right"=>egui::Align::Max,_=>egui::Align::Min};
                             for section in &mut job.sections{section.format.extra_letter_spacing=num(node,"letter_spacing").unwrap_or(0.);section.format.line_height=num(node,"line_height").map(|v|v.clamp(0.1,4096.));}
-                            job.justify=false;job.wrap.max_width=if node.ports.get("wrap")==Some(&Value::Bool(true)){width}else{f32::INFINITY};
+                            job.justify=false;job.wrap.max_width=if wrapped || elided {width}else{f32::INFINITY};
+                            if elided {job.wrap.max_rows=1;job.wrap.break_anywhere=true;job.wrap.overflow_character=Some('…');}
                             let galley=ui.fonts_mut(|f|f.layout_job(job));self.painted.put(paint_id,cache,galley.clone());galley
                         });
                         let label=egui::Label::new(galley);

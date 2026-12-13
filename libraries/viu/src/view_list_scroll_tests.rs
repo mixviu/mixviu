@@ -86,7 +86,7 @@ fn chat_app_keeps_composer_below_timeline_and_rooms_beside_it() {
 #[test]
 fn chat_room_headers_align_and_unread_stays_inside_a_narrow_row() {
     for width in [400., 960.] {
-        let room = json!({"id":"room","cells":["A very long room name that must yield to the unread count","","123"],"badge":"123","has_unread":true,"subtitle":"#development:example.org","background":"design.row_selected","color":"design.accent_text","muted":"design.accent_text"});
+        let room = json!({"id":"room","selected":true,"cells":["A very long room name that must yield to the unread count","","123"],"badge":"123","has_unread":true,"subtitle":"#development:example.org","background":"design.row_selected","color":"design.accent_text","muted":"design.accent_text"});
         let model = json!({"room_ratio":0.28,"room":"room","rooms":[room],"rows":[],"title":"Development","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":false,"scroll_to":null});
         let mut view =
             SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
@@ -129,6 +129,7 @@ fn chat_room_headers_align_and_unread_stays_inside_a_narrow_row() {
         let prepared = crate::templates::validate_templates(&view.tree).unwrap();
         let nodes = &prepared["rooms"].instances["room"];
         assert_eq!(nodes["room_row"].ports["background"], "design.row_selected");
+        assert_eq!(nodes["room_row"].ports["hover"], "design.row_selected");
         assert_eq!(nodes["room_name"].ports["bold"], true);
         assert_eq!(nodes["unread"].ports["text"], "123");
         assert_ne!(
