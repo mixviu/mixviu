@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn tiles()
+  $out=[]
+  for $scheme in ["ocean","crimson","stone","forest","sunset","mono"]
+    for $mode in ["light","dark"]
+      for $strength in [0,0.035,0.07]
+        push($out,{scheme:$scheme,mode:$mode,strength:$strength,label:$scheme.." / "..$mode.." / tint "..to_string($strength)})
+      end
+    end
+  end
+  return $out
+end
+fn tile($index)
+  if type($index)!="number" or $index!=floor($index) or $index<0 or $index>=36 then raise("ARGUMENT","tile must be an integer from 0 to 35") end
+  return tiles()[$index]
+end
+fn destination($path)
+  if type($path)!="string" or not starts_with($path,"/") or not ends_with($path,".png") then raise("ARGUMENT","path must be an absolute PNG path") end
+  if exists($path,{follow_symlinks:false}) then raise("ARGUMENT","destination already exists") end
+  if not is_dir(dirname($path)) then raise("ARGUMENT","destination parent must exist") end
+  return $path
+end

@@ -3,4 +3,9 @@
 $scene=json_parse(split(split(read_file(path_join(dirname(script_path()),"scene.mix")),"```mix\n")[1],"```")[0])
 if $scene["source-body"].hidden!='= $model.preview_mode == "preview"' then raise("SCENE_TEST","Preview must hide the source column") end
 if $scene.preview.hidden!='= $model.preview_mode == "source"' then raise("SCENE_TEST","Source mode must hide preview") end
-print("Ced preview visibility scene contracts PASS")
+if $scene.body.widget!="split" or not deep_eq($scene.body.children,["source-body","preview"]) then raise("SCENE_TEST","Body must retain the two panes") end
+if $scene.body.minimum!=0 or $scene.body.maximum!=1 then raise("SCENE_TEST","Single-pane modes must allow the full width") end
+-- Exact expressions: under app_mix /proc/self/exe is the Rust test host, not mix, so no `-c` subprocess.
+if $scene.body.ratio!='= if $model.preview_mode == "preview" then 0 elif $model.preview_mode == "source" then 1 else 0.5 end' then raise("SCENE_TEST","Ratio must be 1 for source, 0 for preview, 0.5 for split") end
+if $scene.body.divider!='= if $model.preview_mode == "split" then 1 else 0 end' then raise("SCENE_TEST","Divider must show only in split mode") end
+print("Ced source, full-width preview and split scene contracts PASS")

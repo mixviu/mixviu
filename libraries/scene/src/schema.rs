@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The widget families and their ports: names, types, defaults, enum
 //! values and minimums, plus the value checks every port goes through.
 
@@ -195,10 +195,11 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("hidden", "bool", false, Some("false")),
         pe("align", "\"left\"", &["left", "center", "right"]),
     ];
-    static FIELD: [Port; 6] = [
+    static FIELD: [Port; 7] = [
         p("value", "string", true, None),
         p("placeholder", "string", false, None),
         pn("width", false, None),
+        p("fill", "bool", false, Some("false")),
         p("password", "bool", false, Some("false")),
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
@@ -226,10 +227,12 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 11] = [
+    static LIST: [Port; 15] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
         pn("row_height", true, Some(0.0)),
+        // Absence preserves existing resolved documents and fixed rows.
+        p("row_fit", "bool", false, None),
         pnd("gap", "0", None),
         pn("max_rows", false, Some(1.0)),
         p("fill", "bool", false, Some("false")),
@@ -241,6 +244,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         // renderer's vertical list.
         p("flow", "string", false, None),
         p("align", "string", false, None),
+        p("viewport", "bool", false, None),
+        p("stick_to_bottom", "bool", false, None),
+        p("scroll_to", "object", false, None),
     ];
     static IMAGE: [Port; 4] = [
         p("src", "string", true, None),
@@ -255,7 +261,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
     ];
     static GRID: [Port; 6] = [
         p("children", "list", true, None),
-        pn("columns", true, Some(1.0)),
+        Port {
+            name: "columns",
+            ty: "number|string",
+            required: true,
+            default: None,
+            enum_values: &["auto"],
+            min: Some(1.0),
+        },
         p("identity", "string", false, None),
         pnd("column_gap", "12", None),
         pnd("row_gap", "3", None),
@@ -367,7 +380,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .iter_mut()
             .find(|p| p.name == "flow")
             .unwrap()
-            .enum_values = &["vertical", "horizontal"];
+            .enum_values = &["vertical", "horizontal", "wrap"];
         ports
             .iter_mut()
             .find(|p| p.name == "align")
@@ -450,7 +463,66 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             pn("padding_left", false, None),
         ]);
     }
+    for port in &mut ports {
+        if port.ty == "number" && is_length_port(port.name) {
+            port.ty = "length";
+        }
+    }
     Some(ports)
+}
+
+/// Scalar geometry ports, in logical pixels. Counts, ratios and times are
+/// deliberately excluded. Keep schema typing and host resolution on this list.
+pub fn is_length_port(name: &str) -> bool {
+    matches!(
+        name,
+        "height"
+            | "width"
+            | "w"
+            | "h"
+            | "padding"
+            | "gap"
+            | "radius"
+            | "size"
+            | "max_width"
+            | "min_width"
+            | "icon_size"
+            | "spacing"
+            | "margin"
+            | "min_height"
+            | "max_height"
+            | "row_height"
+            | "padding_x"
+            | "padding_y"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "margin_x"
+            | "margin_y"
+            | "margin_top"
+            | "margin_right"
+            | "margin_bottom"
+            | "margin_left"
+            | "column_gap"
+            | "row_gap"
+            | "min_column_width"
+            | "outline_width"
+            | "basis"
+            | "reserve_height"
+            | "divider"
+            | "compact_below"
+            | "narrow_below"
+            | "clip_below"
+            | "letter_spacing"
+            | "line_height"
+    )
+}
+
+pub(crate) fn length_token(value: &JsonValue) -> bool {
+    value
+        .as_str()
+        .is_some_and(|s| s.strip_prefix("design.").is_some_and(|s| !s.is_empty()))
 }
 
 /// The ports of family `f` for an editor or an agent, or `None` for an
@@ -471,7 +543,17 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                     .and_then(|x| serde_json::from_str(x).ok())
                     .map(normalize_number),
                 min: p.min,
-                max: None,
+                max: matches!(
+                    p.name,
+                    "padding"
+                        | "padding_top"
+                        | "padding_right"
+                        | "padding_bottom"
+                        | "padding_left"
+                        | "padding_x"
+                        | "padding_y"
+                )
+                .then_some(1024.0),
             })
             .collect()
     })
@@ -489,6 +571,25 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if matches!(
+        k,
+        "padding"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "padding_x"
+            | "padding_y"
+    ) && v
+        .as_f64()
+        .is_some_and(|n| !n.is_finite() || !(0.0..=1024.0).contains(&n))
+    {
+        out.push(Diagnostic::error(
+            "padding-range",
+            line,
+            format!("port {k} on {id} must be between 0 and 1024 logical pixels"),
+        ));
+    }
     if k == "sample_time" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 3600.) {
         out.push(Diagnostic::error(
             "motion-value",
@@ -517,7 +618,10 @@ pub(crate) fn check_port_value(
             ));
         }
     }
-    if k == "letter_spacing" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.) {
+    if k == "letter_spacing"
+        && !length_token(v)
+        && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 100.)
+    {
         out.push(Diagnostic::error(
             "port-range",
             line,
@@ -773,15 +877,8 @@ fn type_matches(v: &JsonValue, t: &str) -> bool {
     match t {
         "string" => v.is_string(),
         "number" => v.is_number(),
-        "length" => {
-            v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
-                || v.as_str().is_some_and(|s| {
-                    matches!(
-                        s,
-                        "design.bar_inset" | "design.bar_padding_y" | "design.tool_margin"
-                    )
-                })
-        }
+        "length" => v.as_f64().is_some_and(f64::is_finite) || length_token(v),
+        "number|string" => v.is_number() || v.is_string(),
         "bool" => v.is_boolean(),
         "list" => v.is_array(),
         "object" => v.is_object(),
@@ -819,6 +916,54 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
                     line,
                     "each row must contain string id and string cells",
                 ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::*;
+
+    #[test]
+    fn padding_range_diagnostic_names_node_and_port() {
+        for port in [
+            "padding",
+            "padding_x",
+            "padding_y",
+            "padding_top",
+            "padding_right",
+            "padding_bottom",
+            "padding_left",
+        ] {
+            for value in [-1., 1024.5, 1025.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                let text = format!("{diagnostics:?}");
+                assert!(
+                    text.contains("padding-range")
+                        && text.contains("padded-node")
+                        && text.contains(port)
+                        && text.contains("1024"),
+                    "{text}"
+                );
+            }
+            for value in [0., 138., 138.5, 1024.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
         }
     }

@@ -142,12 +142,12 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
         (s.cells[2].fg, s.cells[2].bg),
         ([78, 90, 123], [12, 34, 56])
     );
-    // Gold brightens bold foregrounds by 40, even for truecolour, rather
-    // than synthesising a heavier face. Keep that captured-cell contract.
+    // Bold retains application truecolour exactly. Only unset ANSI defaults
+    // use the documented bright-slot mapping.
     assert!(s.cells[3].bold);
     assert_eq!(
         (s.cells[3].fg, s.cells[3].bg),
-        ([52, 74, 96], [78, 90, 123])
+        ([12, 34, 56], [78, 90, 123])
     );
     assert!(!s.cells[4].bold);
     assert_eq!(

@@ -130,6 +130,7 @@ impl Drop for Cleanup {
 }
 
 struct State {
+    launches: Vec<std::thread::JoinHandle<()>>,
     next: u64,
     sessions: BTreeMap<String, Arc<Mutex<Terminal>>>,
     placements: BTreeMap<String, Placement>,
@@ -141,6 +142,12 @@ struct State {
 }
 impl Drop for State {
     fn drop(&mut self) {
+        for terminal in self.sessions.values() {
+            terminal.lock().unwrap_or_else(|e| e.into_inner()).retire();
+        }
+        for worker in self.launches.drain(..) {
+            let _ = worker.join();
+        }
         if self.sessions.is_empty() {
             return;
         }
@@ -167,6 +174,7 @@ struct NativeOwner {
 
 #[derive(Clone)]
 pub struct Sessions {
+    clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
     state: Arc<Mutex<State>>,
     wake: crate::runtime::Wake,
     issuer: Option<Arc<dyn super::native_session::SessionIssuer>>,
@@ -184,6 +192,12 @@ impl Default for Sessions {
 }
 
 impl Sessions {
+    #[cfg(test)]
+    pub(crate) fn install_test_supervisor(&self, supervisor: super::session_actor::Supervisor) {
+        let mut native = self.native.lock().unwrap();
+        native.supervisor = Some(supervisor);
+        native.attempted = true;
+    }
     #[cfg(test)]
     pub(super) fn fixture() -> Self {
         let sessions = Self::default();
@@ -203,7 +217,9 @@ impl Sessions {
         issuer: Option<Arc<dyn super::native_session::SessionIssuer>>,
     ) -> Self {
         Self {
+            clock: Arc::new(std::time::Instant::now),
             state: Arc::new(Mutex::new(State {
+                launches: Vec::new(),
                 next: 0,
                 sessions: BTreeMap::new(),
                 placements: BTreeMap::new(),
@@ -257,6 +273,10 @@ impl Sessions {
                 .cleanup
                 .submit(terminal);
         }
+        let launches = std::mem::take(&mut self.state.lock().unwrap().launches);
+        for worker in launches {
+            let _ = worker.join();
+        }
         let worker = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.cleanup.sender.take();
@@ -282,9 +302,6 @@ impl Sessions {
                         native.error = Some(error);
                     }
                 }
-            }
-            if let Some(supervisor) = native.supervisor.as_mut() {
-                supervisor.wait_startup();
             }
         }
         let handle = native.supervisor.as_ref().map(|s| s.handle.clone());
@@ -317,8 +334,8 @@ impl Sessions {
     }
 
     pub(crate) fn activity(&self) {
-        if let Some(supervisor) = &self.native.lock().unwrap().supervisor {
-            supervisor.handle.activity();
+        if let Some(native) = self.native_handle() {
+            native.activity();
         }
     }
 
@@ -501,6 +518,7 @@ impl Sessions {
             return Ok(json!({"instance":instance,"pid":std::process::id()}));
         }
         if op == "create" {
+            let created = (self.clock)();
             let term = a["term"].as_str().unwrap_or("xterm-256color");
             if term.is_empty() || term.len() > 128 || term.chars().any(char::is_control) {
                 return Err("invalid TERM".into());
@@ -517,6 +535,9 @@ impl Sessions {
             } else {
                 Some(a["cwd"].as_str().ok_or("cwd must be text")?.to_owned())
             };
+            if let Some(cwd) = &cwd {
+                super::model::validate_cwd(cwd)?;
+            }
             let (id, pane_id) = {
                 let mut state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
                 if state.closing {
@@ -548,11 +569,168 @@ impl Sessions {
                 (id, pane_id)
             };
             let native = self.native_handle();
-            let issuer = self.issuer.as_deref().or_else(|| {
-                native
-                    .as_ref()
-                    .map(|h| h as &dyn super::native_session::SessionIssuer)
-            });
+            if let Some(native) = native {
+                // Reserve before returning. The actor's single look-ahead
+                // slot stays on the oldest live reservation until resolved.
+                use super::session_actor::LaunchSource;
+                let source = match a["source"].as_str() {
+                    Some("startup") => LaunchSource::Startup,
+                    Some("user") => LaunchSource::User,
+                    _ => LaunchSource::Bus,
+                };
+                native.reserve_from(pane_id, created, source);
+                let mut terminal = Terminal::empty(80, 24, scrollback);
+                terminal.hold_launch();
+                terminal.launch_created = Some(created);
+                terminal.pending_owner = Some((native.clone(), pane_id));
+                let immediate = native.poll_launch(pane_id, created).and_then(Result::err);
+                if let Some(reason) = immediate {
+                    terminal.launch_notice = Some(reason);
+                    if let Err(error) = terminal.launch_in(
+                        Settings {
+                            config: Config {
+                                scrollback,
+                                ..Default::default()
+                            },
+                            term: term.into(),
+                        },
+                        None,
+                        pane_id,
+                        cwd.clone(),
+                    ) {
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .pane_ids
+                            .remove(&format!("vt-{id}"));
+                        return Err(error);
+                    }
+                }
+                let answer = if terminal.launching() {
+                    json!({"handle":format!("vt-{id}"),"binding":"pending","native_id":pane_id})
+                } else {
+                    json!({"handle":format!("vt-{id}"),"binding":"graphics-only","native_id":pane_id,"pid":terminal.pid})
+                };
+                terminal.set_osc52_read(self.osc52_read.load(Ordering::Acquire));
+                let handle = format!("vt-{id}");
+                let changed = self.changed.clone();
+                let wake = self.wake.clone();
+                let owner = handle.clone();
+                terminal.set_wake(Arc::new(move || {
+                    changed.lock().unwrap().insert(owner.clone());
+                    wake();
+                }));
+                let terminal = Arc::new(Mutex::new(terminal));
+                let pending = terminal.clone();
+                let clock = self.clock.clone();
+                let term = term.to_owned();
+                let worker = std::thread::Builder::new()
+                    .name("term-pending-launch".into())
+                    .spawn(move || {
+                        let mut notified = false;
+                        let mut created = created;
+                        loop {
+                            let mut terminal = pending.lock().unwrap_or_else(|e| e.into_inner());
+                            if terminal.listener.quit.load(Ordering::Acquire) {
+                                native.revoke_pane(pane_id);
+                                return;
+                            }
+                            let now = clock();
+                            if terminal.rebind_requested {
+                                native.rebind_status(pane_id, "rebind starting");
+                                if let Err(error) = terminal.reset_for_rebind(scrollback) {
+                                    native
+                                        .rebind_status(pane_id, &format!("rebind failed: {error}"));
+                                    terminal.launch_notice =
+                                        Some(format!("rebind failed: {error}"));
+                                    terminal.failed_launch();
+                                    terminal.listener.wake();
+                                    return;
+                                }
+                                created = clock();
+                                terminal.launch_created = Some(created);
+                                terminal.pending_owner = Some((native.clone(), pane_id));
+                                native.reserve_from(pane_id, created, LaunchSource::User);
+                                native.rebind_status(pane_id, "rebind pending");
+                                notified = false;
+                            }
+                            if !terminal.launching() {
+                                if terminal.rebind_attempted
+                                    || terminal.launch_notice.as_deref()
+                                        != Some("no user presence at launch")
+                                    || !native.never_minted(pane_id)
+                                {
+                                    return;
+                                }
+                                terminal.arm_rebind_wake();
+                                drop(terminal);
+                                std::thread::park();
+                                continue;
+                            }
+                            if let Some(result) = native.poll_launch(pane_id, now) {
+                                let issuer = if result.is_ok() {
+                                    Some(&native as &dyn super::native_session::SessionIssuer)
+                                } else {
+                                    None
+                                };
+                                terminal.launch_notice = result.err();
+                                let settings = Settings {
+                                    config: Config {
+                                        scrollback,
+                                        ..Default::default()
+                                    },
+                                    term: term.clone(),
+                                };
+                                if let Err(error) =
+                                    terminal.launch_in(settings, issuer, pane_id, cwd.clone())
+                                {
+                                    native.revoke_pane(pane_id);
+                                    terminal.launch_notice =
+                                        Some(format!("launch failed: {error}"));
+                                    terminal.failed_launch();
+                                    terminal.listener.quit.store(true, Ordering::Release);
+                                } else if !native.launched(pane_id)
+                                    && terminal.launch_notice.is_none()
+                                {
+                                    terminal.launch_notice =
+                                        Some("grant withdrawn before spawn".into());
+                                }
+                                if terminal.rebind_attempted {
+                                    native.rebind_status(
+                                        pane_id,
+                                        if terminal.launch_notice.is_none() {
+                                            "rebind granted; awaiting child enrolment"
+                                        } else {
+                                            "rebind failed; no Bus session"
+                                        },
+                                    );
+                                }
+                                terminal.listener.wake();
+                                drop(terminal);
+                                continue;
+                            }
+                            if !notified
+                                && now.saturating_duration_since(created)
+                                    >= std::time::Duration::from_millis(300)
+                            {
+                                terminal.listener.wake();
+                                notified = true;
+                            }
+                            drop(terminal);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    })
+                    .map_err(|e| {
+                        self.state.lock().unwrap().pane_ids.remove(&handle);
+                        format!("pending launch worker: {e}")
+                    })?;
+                let mut state = self.state.lock().unwrap();
+                state.sessions.insert(handle.clone(), terminal);
+                state.launches.retain(|worker| !worker.is_finished());
+                state.launches.push(worker);
+                return Ok(answer);
+            }
+            let issuer = self.issuer.as_deref();
             let started = Terminal::start_session_in(
                 Settings {
                     config: Config {
@@ -584,13 +762,7 @@ impl Sessions {
                 changed.lock().unwrap().insert(owner.clone());
                 wake();
             }));
-            let binding = native.as_ref().map_or("unavailable", |n| {
-                if n.launched(pane_id) {
-                    "granted"
-                } else {
-                    "graphics-only"
-                }
-            });
+            let binding = "unavailable";
             let answer = json!({"handle":handle,"pid":t.pid,"binding":binding,"native_id":pane_id});
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             t.set_osc52_read(self.osc52_read.load(Ordering::Acquire));
@@ -638,7 +810,11 @@ impl Sessions {
                         state.pane_ids.get(handle).copied(),
                     )
                 };
-                let binding =
+                let binding = if t.launching() {
+                    "pending"
+                } else if t.pid == 0 && t.listener.quit.load(Ordering::Acquire) {
+                    "failed"
+                } else {
                     self.native
                         .lock()
                         .unwrap()
@@ -650,11 +826,12 @@ impl Sessions {
                             } else {
                                 "graphics-only"
                             }
-                        });
+                        })
+                };
                 let g = placement.map_or([0.0; 4], |p| p.rect);
                 let w = placement.map_or([0.0; 4], |p| p.window_rect);
                 Ok(
-                    json!({"pid":t.pid,"title":t.listener.title(),"cols":cols,"rows":rows,
+                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
                     "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
                     "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
                     "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),
@@ -748,6 +925,163 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stalled_rebind_deadline_is_final_and_close_shutdown_join() {
+        for mode in ["deadline", "close", "shutdown"] {
+            let broker = test_broker::Broker::start();
+            let supervisor = super::super::session_actor::Supervisor::with_options(
+                broker.options(),
+                broker.url.clone(),
+            )
+            .unwrap();
+            let mut sessions = Sessions::with_native(Arc::new(|| {}));
+            sessions.native.lock().unwrap().supervisor = Some(supervisor);
+            let offset = Arc::new(AtomicUsize::new(0));
+            let advance = offset.clone();
+            sessions.clock = Arc::new(move || {
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64)
+            });
+            let created = sessions.call("create", "", json!({"pane_id":1})).unwrap();
+            assert_eq!(created["binding"], "graphics-only");
+            let handle = created["handle"].as_str().unwrap();
+            let pane = sessions.get(handle).unwrap();
+            let paused = broker.pause();
+            sessions.activity();
+            {
+                let mut terminal = pane.lock().unwrap();
+                terminal.physical_launch_input();
+                assert!(terminal.rebind_requested);
+                terminal
+                    .listener
+                    .key(super::super::Key::Char('x'), std::time::Instant::now())
+                    .unwrap();
+            }
+            let start = std::time::Instant::now();
+            loop {
+                let terminal = pane.lock().unwrap();
+                if terminal.rebind_attempted && !terminal.rebind_requested {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(2));
+                drop(terminal);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if mode == "deadline" {
+                offset.store(3000, Ordering::Release);
+                loop {
+                    let mut terminal = pane.lock().unwrap();
+                    if !terminal.launching() {
+                        assert!(terminal.launch_notice.is_some());
+                        let pid = terminal.pid;
+                        terminal.physical_launch_input();
+                        assert!(!terminal.rebind_requested);
+                        assert_eq!(terminal.pid, pid);
+                        break;
+                    }
+                    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+                    drop(terminal);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            } else if mode == "close" {
+                sessions.call("close", handle, json!({})).unwrap();
+            }
+            drop(paused);
+            sessions.shutdown();
+        }
+    }
+    #[test]
+    fn removed_cwd_reports_failed_launch_without_a_pending_pid() {
+        let broker = test_broker::Broker::start();
+        let paused = broker.pause();
+        let supervisor = super::super::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let sessions = Sessions::with_native(Arc::new(|| {}));
+        {
+            let mut owner = sessions.native.lock().unwrap();
+            owner.supervisor = Some(supervisor);
+            owner.attempted = true;
+        }
+        let cwd = tempfile::tempdir().unwrap();
+        let created = sessions
+            .call(
+                "create",
+                "",
+                json!({"source":"startup","pane_id":1,"cwd":cwd.path()}),
+            )
+            .unwrap();
+        let handle = created["handle"].as_str().unwrap();
+        assert_eq!(
+            sessions.call("state", handle, json!({})).unwrap()["binding"],
+            "pending"
+        );
+        cwd.close().unwrap();
+        sessions.activity();
+        drop(paused);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            let state = sessions.call("state", handle, json!({})).unwrap();
+            if state["binding"] != "pending" {
+                assert_eq!(state["binding"], "failed");
+                assert!(state["pid"].is_null());
+                assert!(
+                    state["binding_reason"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("launch failed:")
+                );
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        sessions.shutdown();
+    }
+
+    #[test]
+    fn pending_create_never_waits_and_close_or_shutdown_spawns_nothing() {
+        let broker = test_broker::Broker::start();
+        let paused = broker.pause();
+        let supervisor = super::super::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let native = supervisor.handle.clone();
+        native.activity(); // Physical input fixture before stalled create.
+        let sessions = Sessions::with_native(Arc::new(|| {}));
+        {
+            let mut owner = sessions.native.lock().unwrap();
+            owner.supervisor = Some(supervisor);
+            owner.attempted = true;
+        }
+        let start = std::time::Instant::now();
+        let created = sessions.call("create", "", json!({"pane_id":41})).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(created["binding"], "pending");
+        assert!(created.get("pid").is_none());
+        let pane = sessions.get("vt-1").unwrap();
+        sessions
+            .call("paste", "vt-1", json!({"text":"queued"}))
+            .unwrap();
+        assert!(
+            sessions
+                .call("type", "vt-1", json!({"text":"agent"}))
+                .unwrap_err()
+                .contains("pending")
+        );
+        sessions.call("close", "vt-1", json!({})).unwrap();
+        assert_eq!(pane.lock().unwrap().pid, 0);
+        assert!(!native.launched(41));
+        let created = sessions.call("create", "", json!({"pane_id":42})).unwrap();
+        let pane = sessions.get(created["handle"].as_str().unwrap()).unwrap();
+        sessions.shutdown();
+        assert_eq!(pane.lock().unwrap().pid, 0);
+        drop(paused);
+    }
     #[test]
     fn startup_config_and_font_parse_never_open_a_session_or_start_the_native_owner() {
         let sessions = Sessions::with_native(Arc::new(|| {}));
@@ -872,7 +1206,7 @@ mod tests {
             // The embedded broker runs as this test's user, unlike the installed
             // noded account. Isolate its configuration in a subprocess; neither
             // the test runner nor the real PTY launcher changes global env.
-            for mode in ["close", "exit", "burst", "delay"] {
+            for mode in ["close", "exit", "burst", "delay", "three", "rebind"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -909,13 +1243,72 @@ mod tests {
             }
             return;
         }
-        let sessions = Sessions::with_native(Arc::new(|| {}));
+        let mut sessions = Sessions::with_native(Arc::new(|| {}));
+        let rebind = std::env::var(CHILD).unwrap() == "rebind";
+        let offset = Arc::new(AtomicUsize::new(0));
+        let advance = offset.clone();
+        sessions.clock = Arc::new(move || {
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64)
+        });
         assert!(!sessions.native.lock().unwrap().attempted);
         let home = tempfile::tempdir().unwrap();
         let created = sessions
-            .call("create", "", json!({"pane_id":1,"cwd":home.path()}))
+            .call(
+                "create",
+                "",
+                json!({"source":"startup","pane_id":1,"cwd":home.path()}),
+            )
             .unwrap();
-        assert_eq!(created["binding"], "granted");
+        assert_eq!(created["binding"], "pending");
+        assert!(created.get("pid").is_none());
+        let three = std::env::var(CHILD).unwrap() == "three";
+        let mut old_pid = None;
+        if rebind {
+            offset.store(3000, Ordering::Release);
+            let start = std::time::Instant::now();
+            let pane = sessions.get(created["handle"].as_str().unwrap()).unwrap();
+            loop {
+                let terminal = pane.lock().unwrap();
+                if !terminal.launching() {
+                    assert_eq!(
+                        terminal.launch_notice.as_deref(),
+                        Some("no user presence at launch")
+                    );
+                    old_pid = Some(terminal.pid);
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(2));
+                drop(terminal);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            sessions.activity();
+            let mut terminal = pane.lock().unwrap();
+            terminal.physical_launch_input();
+            assert!(terminal.rebind_requested);
+            terminal
+                .listener
+                .key(super::super::Key::Char('p'), std::time::Instant::now())
+                .unwrap();
+            terminal.paste("rint(\"REBIND_\" .. \"INPUT\")\n").unwrap();
+        }
+        // Startup create must survive until the first physical input arrives.
+        sessions.activity();
+        if three {
+            for id in 2..=3 {
+                let created = sessions
+                    .call("create", "", json!({"pane_id":id,"cwd":home.path()}))
+                    .unwrap();
+                assert_eq!(created["binding"], "pending");
+                sessions
+                    .call(
+                        "paste",
+                        created["handle"].as_str().unwrap(),
+                        json!({"text":"print(\"QUEUED_\" .. \"INPUT\")\n"}),
+                    )
+                    .unwrap();
+            }
+        }
         let native = sessions.native_handle().unwrap();
         let handle = created["handle"].as_str().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -936,12 +1329,63 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        if rebind {
+            assert_eq!(unsafe { libc::kill(old_pid.unwrap(), 0) }, -1);
+            let start = std::time::Instant::now();
+            loop {
+                let screen = sessions.call("snapshot", handle, json!({})).unwrap();
+                if screen.as_str().unwrap().contains("REBIND_INPUT") {
+                    assert_eq!(screen.as_str().unwrap().matches("REBIND_INPUT").count(), 1);
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "{screen}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(
+                sessions.call("state", handle, json!({})).unwrap()["rebind"],
+                "granted"
+            );
+            assert_eq!(native.creates_for_test(1), 1);
+            sessions.shutdown();
+            return;
+        }
+        if three {
+            let start = std::time::Instant::now();
+            for id in 1..=3 {
+                loop {
+                    let attached = native
+                        .pane_generation(id)
+                        .and_then(|generation| native.child_binding(id, generation));
+                    let screen = sessions
+                        .call("snapshot", &format!("vt-{id}"), json!({}))
+                        .unwrap();
+                    if attached.is_some()
+                        && (id == 1 || screen.as_str().unwrap().contains("QUEUED_INPUT"))
+                    {
+                        eprintln!("pane {id} Attached in {:?}", start.elapsed());
+                        break;
+                    }
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(5),
+                        "three-pane enrolment: {}",
+                        native.status()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            sessions.shutdown();
+            return;
+        }
         sessions.call("metadata","",json!({"tabs":[{"id":17,"title":"Mix metadata","active":true,"selected":1,"panes":[1]}]})).unwrap();
         assert_native_controls(&sessions, &bound);
         if std::env::var(CHILD).unwrap() == "burst" {
             assert_native_read_burst(&sessions, &bound);
         }
         assert!(sessions.native.lock().unwrap().attempted);
+        let pid = sessions.get(handle).unwrap().lock().unwrap().pid;
         let natural_exit = std::env::var(CHILD).unwrap() == "exit";
         if natural_exit {
             sessions
@@ -997,7 +1441,6 @@ mod tests {
         if natural_exit {
             sessions.call("close", handle, json!({})).unwrap();
         }
-        let pid = created["pid"].as_i64().unwrap() as libc::pid_t;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while unsafe { libc::kill(pid, 0) } == 0 {
             assert!(

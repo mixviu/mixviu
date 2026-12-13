@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Work streams in Workshop. A stream is one worktree + branch + agent
+-- session + farm builds, owned by streamd (Bus service "stream"). Workshop
+-- only shows and drives streams; every decision stays in streamd.
+$work=require("work.mix");$counter=require("counter.mix")
+fn svc() return "stream" end
+fn initial()
+  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check"}
+end
+fn enqueue($s,$command,$body,$reply,$acting)
+  $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
+  $s=$work.enqueue($s,{owner:"streams",op:"stream",node:"@local",service:svc(),command:svc().."."..$command,body:$body,timeout:120,ticket:$ticket,reply:$reply,acting:$acting,lane:"streams"})
+  return {state:$s,ticket:$ticket}
+end
+fn refresh($s)
+  if $s.streams.list_ticket!=nil then $s.streams.list_again=true;return $s end
+  $r=enqueue($s,"list",{},nil,false);$s=$r.state;$s.streams.list_ticket=$r.ticket
+  return $work.launch($s)
+end
+fn read_events($s)
+  if $s.streams.selected==nil or $s.streams.read_ticket!=nil then return $s end
+  $r=enqueue($s,"read",{stream:$s.streams.selected,since:$s.streams.seq},nil,false);$s=$r.state;$s.streams.read_ticket=$r.ticket
+  $r=enqueue($s,"status",{stream:$s.streams.selected},nil,false);$s=$r.state;$s.streams.status_ticket=$r.ticket
+  return $work.launch($s)
+end
+fn pick($s,$id)
+  if $s.streams.selected==$id then return read_events($s) end
+  $s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
+  return read_events($s)
+end
+fn row($s,$id) $m=filter($s.streams.rows,fn($r)=$r.id==$id);return if len($m)>0 then $m[0] else nil end end
+-- The one word a stream row shows: what needs attention first.
+fn badge($r)
+  if $r.state=="closed" then return "closed" end
+  if $r.state=="closing" then return "closing" end
+  $b=$r.build
+  if $b!=nil and $b.ended==nil then return "building" end
+  if $b!=nil and $b.state=="done" and $b.rc==0 then return "green" end
+  if $b!=nil and $b.state=="cancelled" then return "cancelled" end
+  if $b!=nil then return "red " .. to_string($b.rc ?? $b.state) end
+  return if $r.session!=nil then "agent" else "open" end
+end
+fn make_row($s,$key,$kind,$label,$children)
+  return {key:$key,kind:$kind,label:$label,children:$children,expanded:contains($s.expanded,$key),selected:$s.row_key==$key}
+end
+fn match_text($s)
+  $q=lower($s.filter)
+  return $q=="" or any($s.streams.rows,fn($r)=contains(lower($r.title.." "..$r.branch),$q))
+end
+fn tree($s)
+  $leaves=[];$closed=[]
+  if $s.streams.available==true then push($leaves,make_row($s,"streams:new","streams_new","New stream…",[])) end
+  if $s.streams.error!=nil then push($leaves,make_row($s,"streams:error","streams_error",svc()..": "..$s.streams.error,[])) end
+  for $r in $s.streams.rows
+    if lower($s.filter)!="" and not contains(lower($r.title.." "..$r.branch),lower($s.filter)) then continue end
+    $x=make_row($s,"stream:"..$r.id,"stream",$r.title,[]);$x.stream=$r.id;$x.badge=badge($r)
+    if $r.state=="closed" then push($closed,$x) else push($leaves,$x) end
+  end
+  if len($closed)>0 then push($leaves,make_row($s,"streams:closed","streams_closed","Closed ("..to_string(len($closed))..")",$closed)) end
+  if $s.streams.available==false then push($leaves,make_row($s,"streams:down","streams_down",svc().." is not running on this node",[])) end
+  return make_row($s,"streams","streams","Streams",$leaves)
+end
+fn received($s,$task,$d)
+  $transport=nil;$code=10;$body=nil
+  if $d.rc!=0 then $transport=$d.body.transport_error ?? json_encode($d.body)
+  else
+    $code=$d.body.rc
+    try $body=$counter.decode($d.body.body) catch $why $body=nil end
+  end
+  $data=if type($body)=="map" then $body else {} end
+  -- A refusal from the broker (no such service) is plain text, not JSON.
+  if $data.message==nil and $transport==nil and $code!=0 then $data.message=$d.body.error ?? to_string($d.body.body ?? "") end
+  if $task.acting then
+    if $transport!=nil then $data={error_code:"UNAVAILABLE",message:$transport};$code=10 end
+    $s.streams.error=if $code!=0 then ($data.error_code ?? "").. ": "..($data.message ?? to_string($body)) else nil end
+    $work.answer($task.reply,$code,$data)
+    if $code==0 and $task.command==svc()..".new" and type($data.stream)=="string" then
+      if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
+      $s.row_key="stream:"..$data.stream;$s.streams.new_title="";$s=pick($s,$data.stream)
+    end
+    return refresh($s)
+  end
+  if $task.command==svc()..".list" then
+    if $task.ticket!=$s.streams.list_ticket then return $s end
+    $s.streams.list_ticket=nil;$again=$s.streams.list_again;$s.streams.list_again=false
+    if $transport!=nil or $code!=0 then
+      $s.streams.error=$transport ?? $data.message
+      if $code==10 and contains(to_string($s.streams.error),"not found") then $s.streams.available=false;$s.streams.error=nil;$s.streams.rows=[] end
+    else
+      $s.streams.available=true;$s.streams.error=nil;$s.streams.rows=$data.streams ?? []
+      if not contains($s.expanded,"streams") then $s.expanded=push($s.expanded,"streams") end
+    end
+    return if $again then refresh($s) else $s end
+  elif $task.command==svc()..".read" then
+    if $task.ticket!=$s.streams.read_ticket then return $s end
+    $s.streams.read_ticket=nil
+    if $transport!=nil or $code!=0 then $s.streams.error=$transport ?? $data.message;return $s end
+    for $e in $data.events ?? []
+      if $e.seq>$s.streams.seq then $s.streams.events=push($s.streams.events,$e);$s.streams.seq=$e.seq end
+    end
+    -- Read on while streamd has more, or a wake-up came in meanwhile.
+    if $data.more==true or $s.streams.read_again then
+      $s.streams.read_again=false
+      return read_events($s)
+    end
+    return $s
+  elif $task.command==svc()..".status" then
+    if $task.ticket!=$s.streams.status_ticket then return $s end
+    $s.streams.status_ticket=nil
+    if $code==0 and $transport==nil then $s.streams.status=$data end
+    return $s
+  end
+  return $s
+end
+-- stream.updated is only a wake-up: nothing in its body is shown. The list
+-- (badges) and the selected stream's events are read from streamd, which
+-- is the only one that says what happened. A wake-up during a read is kept
+-- and read once that read answers.
+fn topic($s,$body)
+  if type($body)!="map" or type($body.stream)!="string" then return $s end
+  $s=refresh($s)
+  if $s.streams.selected!=$body.stream then return $s end
+  if $s.streams.read_ticket!=nil then $s.streams.read_again=true;return $s end
+  return read_events($s)
+end
+-- Bus surface: workshop.streams[.select|.refresh|.new|.agent|.prompt|.build|.close].
+-- .build takes {stream?, command, kind?}; the rest mirror stream.*.
+-- Acting verbs forward to the stream service and answer with its reply.
+fn request($s,$event)
+  $args=if type($event.args)=="map" then $event.args else {} end
+  $op=strip_prefix(strip_prefix($event.command,"workshop.streams"),".")
+  if $op=="" then return {state:$s,rc:0,body:{available:$s.streams.available,error:$s.streams.error,selected:$s.streams.selected,streams:$s.streams.rows},deferred:false} end
+  if $op=="refresh" then return {state:refresh($s),rc:0,body:{refreshing:true},deferred:false} end
+  if $op=="select" then
+    if type($args.stream)!="string" or row($s,$args.stream)==nil then return {state:$s,rc:14,body:{error_code:"UNKNOWN_STREAM",message:"no such stream"},deferred:false} end
+    $s.row_key="stream:"..$args.stream;$s.selection=nil;$s.macro_selected=nil
+    return {state:pick($s,$args.stream),rc:0,body:{stream:$args.stream},deferred:false}
+  end
+  if not contains(["new","agent","prompt","build","close"],$op) then return {state:$s,rc:10,body:{error_code:"UNKNOWN_COMMAND",message:"unknown Workshop command"},deferred:false} end
+  $body=$args
+  if $op!="new" and $body.stream==nil then $body.stream=$s.streams.selected end
+  $id=$work.defer($event)
+  $r=enqueue($s,$op,$body,$id,true)
+  return {state:$work.launch($r.state),rc:0,body:nil,deferred:true}
+end
+fn act($s,$op,$body)
+  $r=enqueue($s,$op,$body,nil,true)
+  return $work.launch($r.state)
+end

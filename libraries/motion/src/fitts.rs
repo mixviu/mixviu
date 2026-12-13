@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Movement time from Fitts's law, Shannon form: `T = a + b·log2(D/W + 1)`.
 //! `a` and `b` are the caller's constants. The plan treats the published
 //! ranges as unverified, so they are parameters, not hard-coded.

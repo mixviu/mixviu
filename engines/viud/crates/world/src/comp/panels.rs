@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Quoin's panel holders on the viud host.
 //!
 //! policy `panel` is the per-edge state machine; this is what the host
@@ -27,15 +27,39 @@ use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::compositor::with_states;
-use surfaces::SurfaceId;
+use surfaces::{SeatKind, SurfaceId};
 
 /// One edge's holders, keyed `(output name, edge)`.
 pub type Holders = PanelHolders<ClientId, Serial>;
 
+pub type CornerFocus = BTreeMap<(String, String, SeatKind), CornerFocusClick>;
+
+#[derive(Debug)]
+pub struct CornerFocusClick {
+    pub serial: Serial,
+    pub reporter: String,
+    pub generation: Option<u64>,
+    pub surface: String,
+    pub owner: Option<ClientId>,
+    pub claimed: bool,
+}
+
+impl CornerFocusClick {
+    pub fn matches(&self, holder: &Holders) -> bool {
+        holder.reporter.as_ref() == Some(&self.reporter)
+            && holder.generation == self.generation
+            && holder.reported_surface.as_ref() == Some(&self.surface)
+            && (self.owner.is_none() || holder.owner == self.owner)
+            && !holder.stalled
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Panels {
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
-    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
+    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>, surfaces::SeatKind)>,
+    /// One-shot panel pin authority witnessed by the compositor at release.
+    pub corner_focus: CornerFocus,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.

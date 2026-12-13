@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Fast fixtures only; the Cargo test third_party_notices runs the full closure.
+$mix = env("MIX_TEST_MIX_EXE",which("mix"))
+$r = run_argv([$mix,"tools/third_party_paths_test.mix"],{timeout:5,env:{MIX_TEST_MIX_EXE:$mix}})
+print($r.stdout)
+if not $r.ok then eprint($r.stderr); exit($r.exit_code ?? 124) end
+$a = require("third_party_attribution.mix")
+fn assertion($ok,$name)
+  if not $ok then raise($name,"third-party notices fixture") end
+  print("PASS " .. $name)
+end
+$p = {authors:["Fixture Author"]}
+$e = {crate:"fixture",version:"1.0.0",copyright:"Copyright Fixture Author",attribution:{kind:"authors"}}
+$a.check($e,$p,".",{})
+$e.copyright = "Copyright Wrong Author"
+$rejected = false
+try $a.check($e,$p,".",{})
+catch $m,$error $rejected = $error.code == "ATTRIBUTION_MISMATCH" end
+assertion($rejected,"ATTRIBUTION_MISMATCH")
+$e = {crate:"fixture",version:"1.0.0",copyright:"none stated upstream",attribution:{kind:"none"},texts:[{path:"share/licenses/upstream/fixture/LICENSE"}]}
+$a.check($e,{authors:[]},".",{})
+$e.texts = [{path:"share/licenses/spdx/MIT.txt"}]
+$rejected = false
+try $a.check($e,{authors:[]},".",{})
+catch $m,$error $rejected = $error.code == "ATTRIBUTION_MISMATCH" end
+assertion($rejected,"UPSTREAM_TEXT_REQUIRED")

@@ -1,0 +1,29 @@
+#!/usr/bin/env mix
+-- version: 0.1.0
+$p = require("capture_plan.mix")
+fn assert($ok, $message)
+  if not $ok then raise("CAPTURE_TEST", $message) end
+end
+$names = $p.inventory("z: test\na: test\nhelper: benchmark\n", "review_one: test\nbenchmark_alone: test\nplacement_two: test\nmoved_window_clip_three: test\n")
+assert(deep_eq($names, ["a", "moved_window_clip_three", "placement_two", "review_one", "z"]), "legacy selection includes exactly the same ignored filters")
+for $n in [1, 2, 3, 8]
+  $bins = $p.assign($names, $n, {z: 10000, a: 1000})
+  $union = []
+  for $bin in $bins $union = concat($union, $bin) end
+  assert(deep_eq(sort($union), $names), "every fixture once, including empty shards")
+  assert(deep_eq($bins, $p.assign(reverse($names), $n, {a: 1000, z: 10000})), "assignment depends on names and weights, never discovery/map order")
+end
+assert(deep_eq($p.assign(["long", "medium", "short"], 2, {long: 10000, medium: 6000, short: 4000}), [["long"], ["medium", "short"]]), "measured weights balance the load")
+assert(deep_eq($p.assign(["a", "b", "c", "d", "e"], 2, {a: 1004, b: 10435, c: 1104, d: 37063, e: 853}), [["d"], ["a", "b", "c", "e"]]), "durations sort numerically across different digit widths")
+assert(deep_eq($p.assign(["b", "a"], 2, {b: 10, a: 10}), [["a"], ["b"]]), "equal durations use lexical name order")
+$before = $p.assign(["known", "new"], 3, {known: 6000, removed: 4000})
+$after = $p.assign(["extra", "known", "new"], 3, {known: 6000, removed: 4000})
+for $i = 0 to 2
+  assert(deep_eq($before[$i], filter($after[$i], fn($name) = $name != "extra")), "adding a fixture never moves an existing name")
+end
+for $invalid in ["0/2", "3/2", "1/0", "1", "1.5/2", "1/2/3"]
+  $refused = false
+  try $p.shard($invalid) catch $message $refused = true end
+  assert($refused, "invalid shard rejected: " .. $invalid)
+end
+print("capture plan: selection, weighted assignment, disjoint union and invalid shards passed")

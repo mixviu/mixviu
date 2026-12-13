@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Application defaults, one-shot startup placement and X11 settings.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
@@ -37,6 +37,9 @@ pub(super) const KEYS: &[K] = &[
     )
     .on("applications/startup", &[System])
     .applied("apps-startup"),
+    K::new("apps_startup.restore", Bool, D::Bool(true))
+        .on("applications/startup", &[System])
+        .applied("apps-startup"),
     K::new("apps_startup.place.<desktop_id>", StartupPlacement, D::Null)
         .on("applications/startup", &[System])
         .applied("apps-startup"),

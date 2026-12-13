@@ -109,6 +109,28 @@ portald owns the portal frontend name itself. It is not an
 `org.freedesktop.impl.portal.*` backend for a second xdg-desktop-portal
 frontend, and it does not provide sandbox document export or access grants.
 
+## Opening URIs
+
+`org.freedesktop.portal.OpenURI` version 5 shares portald's existing native
+Bus client. `SchemeSupported` forwards the unparsed scheme to `apps.handler`:
+rc 0 means true, application refusal means false, and an unavailable Bus or
+apps provider returns `org.freedesktop.portal.Error.Failed`.
+
+`OpenURI` exports a Request, honouring `handle_token`, and forwards the URI
+unparsed to `apps.open` with the supplied `activation_token`. URI strings over
+8192 bytes fail without forwarding. Response 0 means apps returned rc 0
+(spawned), and Response 2 means refusal or failure, including apps being down.
+Only apps validates URI content, tokens and handler policy; see
+[application control](../app-control.md). `ask`, `writable` and `parent_window`
+are ignored. Replies precede destination-addressed Response signals.
+
+`OpenFile` and `OpenDirectory` are stage 2: each logs a WARN and returns a
+Request with Response 2. There is no fd resolution or launch in portald.
+
+`tests/openuri.rs` uses a private D-Bus and real noded with fake apps to check
+version, supported/refused schemes, provider and Bus loss, successful/refused
+opens, byte limits, exact URI/token forwarding, handle tokens and both stubs.
+
 ## Screen sharing
 
 Interface `org.freedesktop.portal.ScreenCast`, version 5, on the same object.
@@ -308,9 +330,16 @@ with no compositor: properties, the request and session paths, the Responses,
 refused source types and cursor modes, ownership, `Start` answering 2 with
 nothing to capture, `Close`, and sessions retired when their owner leaves.
 Capture itself needs viud and PipeWire. On a desktop session,
-`cargo run -p portald --example screencast_probe` drives one session and holds
-it so a consumer can attach, for example
-`gst-launch-1.0 pipewiresrc target-object=<serial> ! videoconvert ! autovideosink`.
+`cargo run -p portald --example screencast_probe -- --frames 30` drives one
+session and consumes 30 BGRx video buffers through the returned PipeWire remote.
+It prints one JSON line with width, height, format, frames, elapsed seconds and
+content (whether any frame's colour samples are not all one value). Padding and
+the unused x channel do not count as content. It exits non-zero on a stream
+error or if fewer than 30 valid frames arrive within 60 seconds. Portal
+responses also have a 60-second deadline. Diagnostics go to stderr.
+Without `--frames`, it holds the session for 20 seconds (or the positional
+duration). The example's unit test checks synthetic buffers, offsets, stride,
+padding and truncation; CBC's contract fixture has no compositor to cast.
 
 Native tests embed the real noded via [test-broker](../test-broker/README.md)
 and run the production settingsd loop. They cover initial fetch, live
@@ -332,3 +361,21 @@ dependencies.
 The contract, with its status, is in [docs/docs/spec/portal](../docs/spec/portal/README.md).
 
 When the export gate removes accent-color, SettingChanged sends (-1, -1, -1), the portal specification\u0027s out-of-range unset sentinel. A returning accent sends its actual RGB tuple.
+
+## Notifications
+
+On the same session connection, portald owns `org.freedesktop.Notifications`
+and serves `/org/freedesktop/Notifications` (specification 1.2), forwarding
+Notify and CloseNotification to notifyd through the native `notify` citizen.
+An existing notification owner is logged and the portal continues.
+Capabilities are `actions` and `body`: body text passes through as given.
+The first four action pairs are retained; empty labels use the key. Positive
+timeouts are capped at 24 hours; zero and -1 use notifyd defaults.
+
+IDs are private to portald and replacement and close require the creating
+D-Bus sender. ActionInvoked and NotificationClosed are unicast to that sender.
+Mappings are removed on settlement or sender disconnect, with limits of 256
+per sender and 1024 total. notifyd failures return errors naming notifyd.
+Summary and body text are never logged. Sender departures are handled by
+`NameOwnerChanged`; native Bus lifecycle events retire stale mappings.
+Notification state follows events without periodic reads.

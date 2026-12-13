@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The pure migration from format 4 to key space v2 (design §4.1, §4.2).
 //!
 //! [`migrate`] turns the format-4 [`Desktop`] record, with its terminal,
@@ -39,6 +39,21 @@ pub const BOTTOM_ABSENT: &str = "bottom_absent";
 pub const EMBEDDED_BINDING: &str = "embedded_binding";
 pub const REPLACED: &str = "replaced";
 pub const CLEARED: &str = "cleared";
+
+/// Registry 6: consume the legacy Term override once. An authored shared
+/// value wins; the old key remains readable, but no longer owns app sizing.
+pub fn shared_mono_size(values: &mut Values) -> Option<(Value, Value)> {
+    let old = values.remove("terminal.font.size")?;
+    let key = "appearance.mono_size";
+    if !values.contains_key(key) && registry::effective(&Values::new(), key).as_ref() != Some(&old)
+    {
+        values.insert(key.into(), old.clone());
+    }
+    Some((
+        old,
+        registry::effective(values, key).expect("mono size default"),
+    ))
+}
 
 /// A value the migration did not carry over as it was, or at all.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -186,14 +201,25 @@ pub fn migrate(desktop: &Desktop) -> Result<Migrated, Failed> {
     domain(&mut b, "terminal", &desktop.terminal);
     domain(&mut b, "email", &desktop.email);
     domain(&mut b, "ced", &desktop.ced);
+    if let Some((old, _)) = shared_mono_size(&mut b.values) {
+        b.changed(
+            "terminal.font.size",
+            old,
+            Some("appearance.mono_size"),
+            REPLACED,
+            "Term and Ced now share the monospace text size",
+        );
+    }
     b.finish()
 }
 
 fn appearance(b: &mut Builder, appearance: &Appearance) {
     b.set("appearance.scheme", json!(appearance.scheme));
-    b.set("appearance.style", json!(appearance.style));
+    // The legacy style is consumed below for roundness before it is retired.
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
+    b.set("appearance.ink_tint", json!(appearance.ink_tint));
+    b.set("appearance.border_tint", json!(appearance.border_tint));
     // Radii now come from roundness: a named style maps by its own name, a
     // null style by the scheme's own (F2).
     let style = appearance
@@ -232,7 +258,7 @@ fn appearance(b: &mut Builder, appearance: &Appearance) {
 
 /// The style a scheme draws in when the profile names none: the design's
 /// `style.schemes` binding (checked against it in the tests). Format 4 cannot
-/// name `mixos`, so it has no arm here.
+/// name `mix`, so it has no arm here.
 fn scheme_style(scheme: &str) -> Option<&'static str> {
     Some(match scheme {
         "ocean" | "crimson" | "stone" | "forest" | "sunset" | "mono" => "plain",

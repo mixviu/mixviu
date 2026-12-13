@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! MCP identity and provenance over the shared native agent client.
 
 pub(crate) use bus::agent_client::{AGENT_SESSION_ENV, Client, broker_name};

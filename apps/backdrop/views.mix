@@ -8,13 +8,14 @@ end
 fn requirements($state)
   return [{name:"wallpaper",needs:[]},{name:"train",needs:[$state.train_service,$state.buildd_service]}]
 end
-fn availability($state)
+fn availability($state,$presence=nil)
   $out=[]
   for $view in requirements($state)
     $missing=[]
     for $service in $view.needs
       $present=false
-      try $present=port_exists($service) catch $message $present=false end
+      if $presence!=nil then $present=$presence[$service]==true
+      else try $present=port_exists($service) catch $message $present=false end end
       if not $present and not contains($missing,$service) then push($missing,$service) end
     end
     $entry={name:$view.name,available:len($missing)==0,needs:$missing}
@@ -66,4 +67,8 @@ fn cycle($selected,$body)
   if type($body)!="map" then raise("ARGUMENT","expected an object") end
   if type($body)!="map" or len(keys($body))!=1 or not contains(["next","prev"],$body.dir) then raise("ARGUMENT","dir must be next or prev") end
   return if $selected=="train" then "wallpaper" else "train" end
+end
+
+fn offered($available)
+  return filter($available,fn($v)=$v.available)
 end

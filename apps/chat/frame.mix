@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$frame = require("../../libraries/viu/mix/gold-frame.mix")
+$actions = json_parse(read_file(path_join(dirname(script_path()), "actions.json")))
+fn target($args)
+  if type($args) != "map" then raise("INVALID_ARGUMENT", "Expected a notification target") end
+  if type($args.room) != "string" or len($args.room) > 255 or not re_match($args.room, "^![^\\s:]+(:[^\\s]+)?$") then
+    raise("INVALID_ARGUMENT", "room must be a Matrix room ID (at most 255 characters)")
+  end
+  $out = {room: $args.room}
+  for $key in ["event_id", "thread", "service"]
+    if $args[$key] == nil then continue end
+    $v = $args[$key]
+    if type($v) != "string" or len($v) == 0 or len($v) > (if $key == "service" then 80 else 255 end) or re_match($v, "\\s") then
+      raise("INVALID_ARGUMENT", $key .. " must be bounded, non-empty text without whitespace")
+    end
+    if $key == "service" and not re_match($v, "^[A-Za-z0-9._-]+$") then raise("INVALID_ARGUMENT", "Invalid service") end
+    if $key != "service" and not starts_with($v, "$") then raise("INVALID_ARGUMENT", "Invalid event ID") end
+    $out[$key] = $v
+  end
+  return $out
+end
+fn apply($model, $s)
+  $model.window_close = $s.closed
+  $model.room_ratio = $s.ratio ?? 0.28
+  $model.scroll_to = {id: $s.scroll_target, serial: $s.scroll_serial}
+  return $frame.apply($model, {icon: "message-square", title: "Chat", native_title: "Chat",
+    menus: [], toolbar: [], status: nil})
+end

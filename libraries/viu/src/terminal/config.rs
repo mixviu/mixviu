@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The settings a pane starts with. The frontend fills them from the
 //! desktop profile's `terminal.*` preferences (settingsd), and from these
 //! defaults while there is none.
@@ -32,7 +32,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             // The size every toolkit app uses (the Ui role), not the Terminal role.
-            font_px: design::default_typography(design::TypographyRole::Ui).font_size as f32,
+            font_px: design::text_pane::profile().size as f32,
             // Preserve the history limit previously passed to Crosswords::new.
             scrollback: 1000,
             cursor: Cursor::Underline,
@@ -111,7 +111,7 @@ mod tests {
     fn default_font_size_is_the_ui_design_role() {
         assert_eq!(
             Config::default().font_px,
-            design::default_typography(design::TypographyRole::Ui).font_size as f32
+            design::text_pane::profile().size as f32
         );
         assert!(valid_font(Config::default().font_px));
         assert!(valid_font(6.0) && valid_font(48.0));

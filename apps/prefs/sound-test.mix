@@ -29,3 +29,10 @@ check($sound.request("sound.test",nil).id=="test","test sound action")
 $s.sound_task=2
 check($sound.completed($s,{tag:{owner:1},body:{state:{ok:false}}}).sound.ok,"stale jobs fenced")
 print("PASS shared volume view/model, input/output/stream intents and preference records")
+
+$s.sound_read_task=3;$s.sound_serial=3;$s.sound_task=nil
+check($sound.sections($s)[0].rows[0].blocked==nil,"reads do not block controls")
+$s=$sound.completed($s,{tag:{id:"prefs-sound-read",owner:3},body:{state:{ok:true,sinks:[],sources:[],streams:[]}}})
+check($sound.volume_model($s).status=="No audio devices","explicit empty state")
+$s.sound_read_task=4;$s.sound_serial=5;$s.sound_task=5
+check($sound.completed($s,{tag:{id:"prefs-sound-read",owner:4},body:{state:{ok:false}}}).sound.ok,"read cannot overwrite newer write")

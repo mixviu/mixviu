@@ -56,11 +56,49 @@ impl Drop for RepaintLease {
 /// A live renderer reference still consumes the budget after handle release.
 pub struct Pixels {
     pub decoded: Decoded,
+    pub animation: Option<Animation>,
+    pub svg: Option<Arc<crate::svg_image::Svg>>,
+    bytes: u64,
     used: Arc<AtomicU64>,
+}
+#[derive(Debug)]
+pub struct Animation {
+    pub frames: Vec<image::RgbaImage>,
+    pub delays: Vec<std::time::Duration>,
+}
+fn animation(bytes: &[u8], size: [u32; 2]) -> Result<Option<Animation>, String> {
+    use image::{AnimationDecoder, ImageDecoder};
+    if image::guess_format(bytes).ok() != Some(image::ImageFormat::Gif) {
+        return Ok(None);
+    }
+    let frame_bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+        .map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    decoder.set_limits(limits).map_err(|e| e.to_string())?;
+    let mut frames = Vec::new();
+    let mut delays = Vec::new();
+    for frame in decoder.into_frames() {
+        if delays.len() >= 256 || frame_bytes * (delays.len() as u64 + 1) > 64 * 1024 * 1024 {
+            return Err("GIF animation exceeds 256 frames or 64 MiB decoded pixels".into());
+        }
+        let frame = frame.map_err(|e| e.to_string())?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        delays.push(std::time::Duration::from_secs_f64(if n == 0 {
+            0.1
+        } else {
+            f64::from(n) / f64::from(d) / 1000.0
+        }));
+        if delays.len() > 1 {
+            frames.push(frame.into_buffer());
+        }
+    }
+    Ok(Some(Animation { frames, delays }))
 }
 impl Drop for Pixels {
     fn drop(&mut self) {
-        self.used.fetch_sub(self.decoded.bytes(), Ordering::AcqRel);
+        self.used.fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 #[derive(Default)]
@@ -146,6 +184,23 @@ impl Rasters {
         state.owners.remove(handle);
     }
     fn insert(&self, decoded: Decoded, scope: Option<&str>) -> Result<Value, String> {
+        self.insert_animated(decoded, scope, None)
+    }
+    fn insert_animated(
+        &self,
+        decoded: Decoded,
+        scope: Option<&str>,
+        animation: Option<Animation>,
+    ) -> Result<Value, String> {
+        self.insert_svg(decoded, scope, animation, None)
+    }
+    fn insert_svg(
+        &self,
+        decoded: Decoded,
+        scope: Option<&str>,
+        animation: Option<Animation>,
+        svg: Option<Arc<crate::svg_image::Svg>>,
+    ) -> Result<Value, String> {
         let mut state = self.state.lock().map_err(|_| "raster owner poisoned")?;
         if scope.is_some_and(|scope| !state.scopes.contains(scope)) {
             return Err("raster scope closed".into());
@@ -153,7 +208,13 @@ impl Rasters {
         if state.entries.len() >= 64 {
             return Err("raster handle capacity exceeded".into());
         }
-        let bytes = decoded.bytes();
+        let bytes = decoded.bytes()
+            + animation.as_ref().map_or(0, |a| {
+                a.frames
+                    .iter()
+                    .map(|f| u64::from(f.width()) * u64::from(f.height()) * 4)
+                    .sum::<u64>()
+            });
         self.used
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
@@ -162,7 +223,7 @@ impl Rasters {
             .map_err(|_| "resident raster budget exceeded")?;
         state.serial += 1;
         let handle = format!("raster:{}", state.serial);
-        let result = json!({"handle":handle,"size":decoded.size,"original_size":decoded.original_size,"bytes":bytes});
+        let result = json!({"handle":handle,"size":decoded.size,"original_size":decoded.original_size,"bytes":bytes,"frames":animation.as_ref().map_or(1,|a|a.delays.len())});
         if let Some(scope) = scope {
             state.owners.insert(handle.clone(), scope.into());
         }
@@ -170,6 +231,9 @@ impl Rasters {
             handle,
             Arc::new(Pixels {
                 decoded,
+                animation,
+                svg,
+                bytes,
                 used: self.used.clone(),
             }),
         );
@@ -196,7 +260,21 @@ impl Rasters {
         }) {
             return Err("raster scope closed".into());
         }
-        self.insert(raster_decode::load(path)?, scope)
+        let bytes = raster_decode::read_bounded(path)?;
+        if crate::svg_image::looks_like(&bytes) {
+            let svg = Arc::new(crate::svg_image::Svg::parse(&bytes)?);
+            let decoded = Decoded {
+                size: svg.size,
+                original_size: svg.size,
+                rgba: svg.render(svg.size)?,
+            };
+            self.insert_svg(decoded, scope, None, Some(svg))
+        } else {
+            self.insert(
+                raster_decode::decode_bytes(&bytes, &path.display().to_string())?,
+                scope,
+            )
+        }
     }
     pub fn binding(&self) -> mix::evaluator::ExtFn {
         let rasters = self.clone();
@@ -213,6 +291,41 @@ impl Rasters {
                 ));
             };
             let result = match op.as_str() {
+                "load-original" => {
+                    if !Path::new(value).is_absolute() || !rest.is_empty() {
+                        return Err(fail("load-original expects one absolute path".into()));
+                    }
+                    let _lane = rasters
+                        .lane
+                        .lock()
+                        .map_err(|_| fail("decode lane poisoned".into()))?;
+                    let bytes = raster_decode::read_bounded(Path::new(value)).map_err(fail)?;
+                    let decoded = raster_decode::decode_original(&bytes, value).map_err(fail)?;
+                    let svg = if crate::svg_image::looks_like(&bytes) {
+                        Some(Arc::new(
+                            crate::svg_image::Svg::parse(&bytes).map_err(fail)?,
+                        ))
+                    } else {
+                        None
+                    };
+                    let text = svg.as_ref().is_some_and(|s| s.text);
+                    let format = if svg.is_some() {
+                        "SVG".to_owned()
+                    } else {
+                        format!(
+                            "{:?}",
+                            image::guess_format(&bytes).map_err(|e| fail(e.to_string()))?
+                        )
+                    };
+                    let animation = animation(&bytes, decoded.original_size).map_err(fail)?;
+                    let mut result = rasters
+                        .insert_svg(decoded, None, animation, svg)
+                        .map_err(fail)?;
+                    result["text_not_rendered"] = json!(text);
+                    result["file_bytes"] = json!(bytes.len());
+                    result["format"] = json!(format);
+                    result
+                }
                 "deck" => {
                     let [
                         mix::value::Value::String(deck),
@@ -266,6 +379,43 @@ impl Rasters {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gif_timing_and_frame_budget_are_retained_without_new_decoders() {
+        let encode = |count: usize| {
+            let mut bytes = Vec::new();
+            {
+                let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+                for n in 0..count {
+                    encoder
+                        .encode_frame(image::Frame::from_parts(
+                            image::RgbaImage::from_pixel(2, 2, image::Rgba([n as u8, 0, 0, 255])),
+                            0,
+                            0,
+                            image::Delay::from_numer_denom_ms(20 + n as u32 * 10, 1),
+                        ))
+                        .unwrap();
+                }
+            }
+            bytes
+        };
+        let bytes = encode(2);
+        let first = raster_decode::decode_original(&bytes, "GIF fixture").unwrap();
+        assert_eq!(first.size, [2, 2]);
+        let a = animation(&bytes, [2, 2]).unwrap().unwrap();
+        assert_eq!(a.frames.len(), 1);
+        assert_eq!(
+            a.delays,
+            vec![
+                std::time::Duration::from_millis(20),
+                std::time::Duration::from_millis(30)
+            ]
+        );
+        assert!(
+            animation(&encode(257), [2, 2])
+                .unwrap_err()
+                .contains("256 frames")
+        );
+    }
     #[test]
     fn closed_scope_fences_late_decodes_and_detached_active_handles_survive() {
         let store = Rasters::default();

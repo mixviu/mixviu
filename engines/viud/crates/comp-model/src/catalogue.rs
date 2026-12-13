@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The `comp.*` catalogue: 56 commands in three families and 14 topics.
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+//! The `comp.*` catalogue: 63 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -33,7 +33,7 @@ pub const READ_COMMANDS: &[&str] = &[
     "comp.workspaces.list",
 ];
 
-/// Audit classes only. Step 1 makes no admission decision from these values.
+/// Caller audit classes. Capture also requires verified same-uid admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandClass {
     Read,
@@ -65,6 +65,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.props.get"
         | "comp.props.list"
         | "comp.props.describe"
+        | "comp.windows.remembered"
         | "comp.windows.list"
         | "comp.workspaces.list"
         | "comp.tiles.get"
@@ -95,6 +96,8 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.panel.focus"
         | "comp.panel.hold"
         | "comp.panel.mode"
+        | "comp.windows.snapshot"
+        | "comp.windows.forget"
         | "comp.window.expect"
         | "comp.window.place_as"
         | "comp.window.tile_key"
@@ -107,6 +110,9 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.restore"
         | "comp.window.focus"
         | "comp.window.raise"
+        | "comp.window.placement_menu"
+        | "comp.window.keep_above"
+        | "comp.window.all_workspaces"
         | "comp.window.close"
         | "comp.window.menu"
         | "comp.window.action"
@@ -178,6 +184,9 @@ pub const DIRECT_COMMANDS: &[&str] = &[
 /// workspace switch, count and rename).
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
+    "comp.windows.snapshot",
+    "comp.windows.remembered",
+    "comp.windows.forget",
     "comp.window.expect",
     "comp.window.place_as",
     "comp.window.tile_key",
@@ -190,6 +199,9 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.restore",
     "comp.window.focus",
     "comp.window.raise",
+    "comp.window.placement_menu",
+    "comp.window.keep_above",
+    "comp.window.all_workspaces",
     "comp.window.close",
     "comp.window.menu",
     "comp.window.action",
@@ -225,6 +237,18 @@ pub fn actions() -> serde_json::Value {
         "class": if read_only(name) { "query" } else if command_class(name) == Some(CommandClass::Input) { "input" } else { "intent" },
         "schema": if name == "comp.input.pointer.off" {
             serde_json::to_value(schemars::schema_for!(crate::request::PointerOffArgs)).expect("JSON schema")
+        } else if matches!(name, "comp.window.keep_above" | "comp.window.all_workspaces") {
+            json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"integer","minimum":1},"on":{"type":"boolean"}},
+                "description": if name == "comp.window.keep_above" {
+                    "Keep this window above ordinary windows; omit on to toggle. Returns both placement flags."
+                } else {
+                    "Show this window on all workspaces of its output; omit on to toggle. A workspace move clears it. Returns both placement flags."
+                }})
+        } else if name == "comp.window.placement_menu" {
+            json!({"type":"object","additionalProperties":false,"required":["id"],
+                "properties":{"id":{"type":"integer","minimum":1}},
+                "description":"Request the Mix placement menu for this window through window.placement_requested."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }
@@ -275,8 +299,8 @@ mod tests {
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
-                ("read", 18),
-                ("window", 28),
+                ("read", 19),
+                ("window", 33),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -286,12 +310,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_58_commands_and_14_base_topics() {
+    fn the_surface_is_64_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 28);
-        assert_eq!(WINDOW_COMMANDS.len(), 24);
+        assert_eq!(WINDOW_COMMANDS.len(), 30);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 58, "no command is in two families");
+        assert_eq!(commands.len(), 64, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS

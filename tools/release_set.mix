@@ -1,4 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+fn targets($release)
+  $targets = $release.targets ?? []
+  if type($targets) != "list" or len($targets) == 0 then raise("RELEASE_TARGET","release set must name shipped targets") end
+  for $target in $targets
+    if not contains(["x86_64-unknown-linux-gnu"],$target) then raise("RELEASE_TARGET","unsupported shipped target: " .. to_string($target)) end
+  end
+  return sort(unique($targets))
+end
 fn binaries()
   return load_data("tools/release-set.conf.mix").binaries
 end

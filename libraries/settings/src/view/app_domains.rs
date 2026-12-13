@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The MixViu app domains kept from today's model (§2.16): `terminal.*`,
 //! `email.*`, `ced.*`, each decoded into its module's own record, so Term,
 //! Email and Ced read exactly the types they read today.
@@ -38,6 +38,10 @@ impl View for AppDomains {
                 "ced" => content::set_ced(&mut view.ced, def.path, &field, Some(value)),
                 _ => Ok(()),
             };
+        }
+        if let Some(size) = r.authored("appearance.mono_size").and_then(|v| v.as_f64()) {
+            view.terminal.font.size = size;
+            view.ced.editor.font.size = size;
         }
         view
     }

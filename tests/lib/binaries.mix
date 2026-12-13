@@ -14,7 +14,10 @@ fn binary($name)
     if is_file($root .. "/Cargo.toml") and contains(read_file($root .. "/Cargo.toml"), "[workspace]") then break end
     $root = dirname($root)
   end
-  $path = $root .. "/target/debug/" .. $name
+  $target = env("CARGO_TARGET_DIR")
+  if $target == "" then $target = $root .. "/target" end
+  if not starts_with($target, "/") then $target = cwd() .. "/" .. $target end
+  $path = $target .. "/debug/" .. $name
   if not is_file($path) or not access($path, "x") then
     raise("TEST_BINARY", "build the tree's " .. $name .. " first: cargo build -p " .. $name .. ", or set " .. $variable)
   end

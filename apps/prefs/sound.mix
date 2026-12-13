@@ -5,7 +5,9 @@ $v=require("../../share/scenes/lib/volume-view.mix")
 $m=require("../../share/scenes/lib/models.mix")
 $view_source=$v.scene_source()
 fn volume_model($s)
-  return $v.model($s.sound,{selected:$s.sound_selected ?? nil,note:$s.sound_message ?? ""})
+  $view=$v.model($s.sound,{selected:$s.sound_selected ?? nil,note:$s.sound_message ?? ""})
+  if ($s.sound ?? {}).ok==true and len($s.sound.sinks ?? [])==0 and len($s.sound.sources ?? [])==0 then $view.status="No audio devices" end
+  return $view
 end
 fn setting_keys()
   return ["sound.preferred_output","sound.test_enabled","sound.alerts_enabled","sound.test_sound"]
@@ -64,8 +66,15 @@ fn request($row,$value)
   raise("ARGUMENT","Unknown sound control")
 end
 fn completed($s,$d)
-  if ($s.sound_task ?? nil)!=$d.tag.owner then return $s end
-  $s.sound_task=nil;$s.sound_read_at=monotonic()
+  if $d.tag.id=="prefs-sound-read" then
+    if ($s.sound_read_task ?? nil)!=$d.tag.owner then return $s end
+    $s.sound_read_task=nil
+    if $s.sound_serial!=$d.tag.owner then return $s end
+  else
+    if ($s.sound_task ?? nil)!=$d.tag.owner then return $s end
+    $s.sound_task=nil
+  end
+  $s.sound_read_at=monotonic()
   $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
   $s.sound_message=$d.body.message ?? ""
   return $s

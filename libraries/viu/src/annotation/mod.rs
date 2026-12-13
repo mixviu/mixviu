@@ -54,7 +54,10 @@ impl Documents {
             "annotate" => {
                 let shape: Shape =
                     serde_json::from_value(args["shape"].clone()).map_err(|e| e.to_string())?;
-                result["id"] = json!(doc.add(shape)?);
+                let id = doc.add(shape)?;
+                result["id"] = json!(id);
+                result["fitted_box"] =
+                    json!(doc.object(id).ok_or("missing annotation")?.shape.points);
             }
             "move" => doc.move_object(
                 number(args, "id")?,
@@ -103,8 +106,7 @@ impl Documents {
                 } else {
                     vec![args["path"].as_str().ok_or("expected path")?]
                 };
-                let face =
-                    paint::Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))?;
+                let face = paint::Face::new(::fonts::inter_face(400).1)?;
                 for path in paths {
                     // The document publishes with no-replace semantics. A raced
                     // candidate may be retried; every other error is final.

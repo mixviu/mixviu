@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Quoin's panel holders: the engine half.
 //!
 //! policy `panel` decides per edge; this feeds it what the engine sees
@@ -34,7 +34,7 @@ use policy::panel::{
     Claim, ENFORCE_GRACE, Membership, PROBE_TIMEOUT, PanelOp, PointerHold, PopupRestore, Probe,
     apply_panel_request, panel_claim, resolve_panel_surface,
 };
-use surfaces::{SurfaceId, SurfaceRole};
+use surfaces::{SeatKind, SurfaceId, SurfaceRole};
 use world::comp::panels::set_concealed;
 use world::state::Loop;
 
@@ -121,6 +121,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     }
     let bound = !foreign_report && claim.as_ref().is_some_and(Claim::binds);
     let id = id.filter(|_| bound);
+    let focus_guarded = keyboard_guarded(lp);
     let panels = &mut lp.inner.comp.panels;
     let recorded = panels
         .holders
@@ -213,12 +214,34 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
             reveal,
         ));
     }
-    if focus {
-        panels
-            .focus_owed
-            .insert(key.clone(), (request.sender.clone(), request.generation));
+    panels.corner_focus.retain(|(output, edge, _), click| {
+        output != &key.0 || edge != &key.1
+            || (!focus_guarded && panels.holders.get(&key).is_some_and(|panel| click.matches(panel)))
+    });
+    if focus && !focus_guarded {
+        let human = (key.0.clone(), key.1.clone(), SeatKind::Human);
+        let agent = (key.0.clone(), key.1.clone(), SeatKind::Agent);
+        let human_clicked = panels.corner_focus.get(&human).is_some_and(|click| {
+            lp.state.keyboard_focus_serial.is_none_or(|last| click.serial > last)
+        });
+        let agent_clicked = panels.corner_focus.get(&agent).is_some_and(|click| {
+            lp.state.agent_keyboard_focus_serial.is_none_or(|last| click.serial > last)
+        });
+        let seat_key = if agent_clicked && (!human_clicked || request.seat.as_deref() == Some("agent")) {
+            agent
+        } else {
+            human
+        };
+        if let Some(click) = panels.corner_focus.get_mut(&seat_key) {
+            click.claimed = true;
+        }
+        panels.focus_owed.insert(
+            key.clone(),
+            (request.sender.clone(), request.generation, seat_key.2),
+        );
     } else if reporting && request.mode.as_deref() != Some("pinned") {
         panels.focus_owed.remove(&key);
+        panels.corner_focus.retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
     }
     ControlReply::Body(json!({"accepted": true, "surface": request.surface}))
 }
@@ -228,6 +251,10 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
     // Every arbitration (RPC grant/release or owed grant) first applies all
     // surface events, then processes focus changes in arrival order, then decides.
     lp.flush_surface_events();
+    if keyboard_guarded(lp) {
+        lp.inner.comp.panels.focus_owed.clear();
+        lp.inner.comp.panels.corner_focus.clear();
+    }
     let changes = std::mem::take(&mut lp.inner.comp.panels.focus_changes);
     let current = lp
         .state
@@ -354,6 +381,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
     }
     if lp.inner.comp.panels.holders.is_empty() {
         lp.inner.comp.panels.focus_owed.clear();
+        lp.inner.comp.panels.corner_focus.clear();
         apply_enforcement(lp);
         service_popup_restores(lp);
         return None;
@@ -431,11 +459,16 @@ fn service_panel_focus(lp: &mut Loop) {
     use smithay::wayland::input_method::InputMethodSeat as _;
     let _ = prepare_focus_arbitration(lp);
     if keyboard_guarded(lp) {
-        lp.inner.comp.panels.focus_owed.clear();
         return;
     }
-    let requests = std::mem::take(&mut lp.inner.comp.panels.focus_owed);
+    let panels = &mut lp.inner.comp.panels;
+    panels.corner_focus.retain(|(output, edge, _), click| {
+        panels.holders.get(&(output.clone(), edge.clone())).is_some_and(|panel| click.matches(panel))
+    });
+    let requests = std::mem::take(&mut panels.focus_owed);
     for (key, claim) in requests {
+        let corner_key = (key.0.clone(), key.1.clone(), claim.2);
+        let click = lp.inner.comp.panels.corner_focus.remove(&corner_key);
         let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
             continue;
         };
@@ -446,42 +479,48 @@ fn service_panel_focus(lp: &mut Loop) {
         {
             continue;
         }
-        let surface = panel.id.and_then(|id| {
+        let human = claim.2 == SeatKind::Human;
+        if !human && lp.inner.comp.injection.agent_pointer.is_none() {
+            continue;
+        }
+        let Some(seat) = world::comp::injection::seat(lp, claim.2) else {
+            continue;
+        };
+        let Some(keyboard) = seat.get_keyboard() else {
+            continue;
+        };
+        if keyboard.is_grabbed() || seat.input_method().keyboard_grabbed() {
+            continue;
+        }
+        let mapped = panel.id.and_then(|id| {
             lp.inner
                 .comp
                 .registry
                 .get(id)
                 .filter(|r| r.mapped())
                 .and_then(|_| surface_of(lp, id))
+                .map(|surface| (id, surface))
         });
-        let Some(surface) = surface else {
+        let Some((id, surface)) = mapped else {
             lp.inner.comp.panels.focus_owed.insert(key, claim);
+            if let Some(click) = click {
+                lp.inner.comp.panels.corner_focus.insert(corner_key, click);
+            }
             continue;
         };
+        let last_focus = if human { lp.state.keyboard_focus_serial } else { lp.state.agent_keyboard_focus_serial };
+        let corner_is_current = click.is_some_and(|click| click.claimed && last_focus.is_none_or(|last| click.serial > last));
         if world::comp::panels::concealed(&surface)
-            || world::comp::latch::active(lp)
-            || !world::comp::panels::input_is_current(
-                &surface,
-                &lp.inner.comp,
-                lp.state.keyboard_focus_serial,
-            )
+            || !(corner_is_current
+                || (human && world::comp::panels::input_is_current(&surface, &lp.inner.comp, last_focus)))
         {
             continue;
         }
-        if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-            if keyboard.is_grabbed() || lp.state.seat.seat.input_method().keyboard_grabbed() {
-                continue;
-            }
-            if let Some(id) = panel.id {
-                remember_keyboard(lp, id);
-                world::comp::panels::consume_grant(&mut lp.inner.comp, id);
-            }
-            lp.state.focus_keyboard(
-                &keyboard,
-                Some(surface),
-                smithay::utils::SERIAL_COUNTER.next_serial(),
-            );
+        if human {
+            remember_keyboard(lp, id);
+            world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         }
+        lp.state.focus_keyboard(&keyboard, Some(surface), smithay::utils::SERIAL_COUNTER.next_serial());
     }
 }
 
@@ -517,6 +556,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     };
     if request.acquire == Some(false) {
         lp.inner.comp.panels.focus_owed.remove(&key);
+        lp.inner.comp.panels.corner_focus.retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
         if keyboard_guarded(lp) {
             lp.inner.comp.panels.released_returns.insert(id);
@@ -763,6 +803,15 @@ fn restore_target(lp: &mut Loop, prior: Option<SurfaceId>) {
 /// verdicts that changed, run the stalled-owner checks and return the
 /// earliest deadline.
 fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    let agent = lp.state.seat.agent.as_ref();
+    let agent_pointer = agent
+        .and_then(|seat| seat.get_pointer())
+        .and_then(|pointer| pointer.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
+    let agent_keyboard = agent
+        .and_then(|seat| seat.get_keyboard())
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     let pointer = lp
         .state
         .seat
@@ -789,6 +838,16 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 corners.engaged() == Some(corner),
             )
         });
+    let agent = lp
+        .inner
+        .comp
+        .corners
+        .for_seat_mut(surfaces::SeatKind::Agent);
+    let agent_corner = agent
+        .output()
+        .zip(agent.contact())
+        .map(|(output, corner)| (output.to_string(), corner, agent.engaged() == Some(corner)));
+    let corners: Vec<_> = corner.into_iter().chain(agent_corner).collect();
     // Every layer the holder state names, looked up once: `None` once gone.
     let ids: BTreeSet<SurfaceId> = lp
         .inner
@@ -850,20 +909,23 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
             panel.probe = None;
             panel.stall();
         }
-        let on_hotspot = corner.as_ref().filter(|(corner_output, corner, _)| {
-            corner.summoned_edge() == edge.as_str() && corner_output == output
-        });
+        let on_hotspot: Vec<_> = corners
+            .iter()
+            .filter(|(corner_output, corner, _)| {
+                corner.summoned_edge() == edge.as_str() && corner_output == output
+            })
+            .collect();
         let over = |target: Option<SurfaceId>| {
             target.is_some_and(|target| {
                 panel.id == Some(target) || panel.held.values().any(|(_, id)| *id == target)
             })
         };
         let seen = Membership {
-            dwelled: on_hotspot.is_some_and(|(_, _, engaged)| *engaged),
-            hotspot: on_hotspot.is_some(),
-            surface: over(pointer),
+            dwelled: on_hotspot.iter().any(|(_, _, engaged)| *engaged),
+            hotspot: !on_hotspot.is_empty(),
+            surface: over(pointer) || over(agent_pointer),
             // A stopped owner's keyboard focus is about to be taken away.
-            focused: !panel.stalled && over(keyboard),
+            focused: !panel.stalled && (over(keyboard) || over(agent_keyboard)),
         };
         panel.observe(seen, now);
         panel.expire(now);

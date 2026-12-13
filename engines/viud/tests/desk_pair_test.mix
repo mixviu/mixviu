@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$pair=require("../scripts/lib/desk_pair.mix")
+$calls=[];$launches=[];$fail=false
+$term={id:1,generation:3,app_id:"mixviu.term",pid:11,focused:true,workspace:2,output:"example-output"}
+$ced={id:2,generation:4,app_id:"mixviu.ced",pid:22,focused:false,workspace:1,output:"example-output"}
+$windows=[$term,$ced]
+fn check($ok,$why) if not $ok then raise("TEST",$why) end end
+fn rpc($cmd,$body)
+  global $calls
+  push($calls,{command:$cmd,body:$body})
+  if $cmd=="comp.windows.list" then return {windows:$windows} end
+  if $cmd=="comp.workspaces.list" then return {current:1} end
+  if $fail and $cmd=="comp.window.place_as" then raise("REFUSED","placement refused") end
+  return {}
+end
+fn launch($request)
+  global $launches,$windows
+  push($launches,$request);push($windows,$ced)
+  return {rc:0,body:{pid:22}}
+end
+$r=$pair.pair(fn($c,$b)=rpc($c,$b),fn($q)=launch($q))
+check(len($launches)==0,"reuse both running apps")
+$tiles=filter($calls,fn($c)=$c.command=="comp.window.place_as")
+check($tiles[0].body.slot=="left" and $tiles[1].body.slot=="right","tile Term left and Ced right")
+check($tiles[0].body.output=="example-output" and $r.workspace==2,"retain focused output and workspace")
+check($calls[len($calls)-1].command=="comp.window.focus" and $calls[len($calls)-1].body.id==2,"Ced receives focus")
+check(any($calls,fn($c)=$c.command=="comp.window.send_to_workspace" and $c.body.index==2),"move reused Ced to current workspace")
+$windows=[$term];$calls=[]
+$r=$pair.pair(fn($c,$b)=rpc($c,$b),fn($q)=launch($q))
+check(len($launches)==1 and $launches[0].id=="mixviu.ced","launch only missing Ced")
+check(any($calls,fn($c)=$c.command=="comp.window.wait" and $c.body.match.pid==22),"await launched instance registration")
+$fail=true;$refused=false
+try $r=$pair.pair(fn($c,$b)=rpc($c,$b),fn($q)=launch($q)) catch $why $refused=true end
+check($refused,"partial placement failure propagates to visible apps notification")
+print("desk.pair reuse, launch, registration, placement, focus and refusal PASS")

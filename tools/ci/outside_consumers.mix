@@ -1,0 +1,29 @@
+-- Validate consumer names without Cargo or a build. Parse TOML, not Rust crate
+-- directory names: package names and directories need not agree.
+fn workspace_names($root = ".")
+  $workspace = toml_parse(read_file(path_join($root, "Cargo.toml"))).workspace
+  $excluded = []
+  for $pattern in $workspace.exclude ?? []
+    $excluded = concat($excluded, glob(path_join($root, $pattern)))
+  end
+  $names = []
+  for $pattern in $workspace.members
+    $members = glob(path_join($root, $pattern))
+    if len($members) == 0 then raise("POLICY", "workspace member pattern matches nothing: " .. $pattern) end
+    for $dir in $members
+      if contains($excluded, $dir) then continue end
+      $name = toml_parse(read_file(path_join($dir, "Cargo.toml"))).package.name
+      if type($name) != "string" or $name == "" then raise("POLICY", "missing package name: " .. $dir) end
+      push($names, $name)
+    end
+  end
+  return $names
+end
+fn validate_entries($entries, $names)
+  for $entry in $entries
+    for $name in $entry.packages
+      if not contains($names, $name) then raise("POLICY", "outside consumer " .. $entry.prefix .. ": unknown workspace package " .. $name) end
+    end
+  end
+end
+{workspace_names: workspace_names, validate_entries: validate_entries}

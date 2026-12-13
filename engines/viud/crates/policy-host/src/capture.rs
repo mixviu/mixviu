@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Agent-first frame capture: no input-authority or active-VT gate.
 
 use comp_model::capture::CaptureFrameSpec;
@@ -60,6 +60,19 @@ fn thumbnail_permit_at(
 }
 
 pub fn start(
+    lp: &mut Loop,
+    spec: CaptureFrameSpec,
+    admitted: Instant,
+    answer: impl FnOnce(ControlReply) + 'static,
+) {
+    if world::comp::session_lock::active(lp) {
+        answer(ControlReply::refused("locked", json!({})));
+        return;
+    }
+    record_frame(lp, spec, admitted, answer);
+}
+
+pub(super) fn record_frame(
     lp: &mut Loop,
     spec: CaptureFrameSpec,
     admitted: Instant,

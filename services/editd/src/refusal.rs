@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Refusal rendering: `rc = 10`, body = `edit::wire::Refusal`
 //! (`{"error_code","message","reason","buffer","rev",…context}`).
 //!
-//! `mixos-lib-bus` renders `{error_code, message}` as `"CODE: message"` for
+//! `mix-lib-bus` renders `{error_code, message}` as `"CODE: message"` for
 //! Rust callers; Mix callers read `$reply.error_code` (broker route only —
 //! editd opens no native Unix port).
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The shell's look, prepared on the Bus worker from an accepted settings
 //! snapshot and activated as one value after the session fence: the MixViu
 //! theme the desktop profile describes (`toolkit::theme::Theme`, the one the
@@ -27,8 +27,8 @@ use crate::{
     layout::{ChromeStyle, DecoFontFamily, DecoFontWeight},
 };
 use design::{
-    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme, Style,
-    TypographyGeneric, TypographyRole,
+    CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations, Scheme, TypographyGeneric,
+    TypographyRole,
 };
 use settings::{Diagnostic, Snapshot};
 use std::sync::Arc;
@@ -39,13 +39,7 @@ pub(crate) const CONTEXT: &str = "desktop";
 
 /// The proportional size used to measure and paint shell menus and cards.
 pub(crate) fn ui_size(theme: &Theme, text_scale: f32) -> f32 {
-    let record = design::active_typography(Some(theme.typography()), TypographyRole::Ui);
-    let size = if record.font_size > 0.0 {
-        record.font_size as f32
-    } else {
-        14.0
-    };
-    size * theme.interface_size_scale() * text_scale
+    theme::fonts::resolve(theme, theme::fonts::Role::Body, text_scale).size
 }
 
 #[derive(Clone, Debug)]
@@ -81,13 +75,11 @@ fn theme_of(snapshot: &Snapshot, profile: &Profile) -> Result<Theme, Diagnostic>
     let decorations = RequestedDecorations::from_name(&framing.decorations)
         .ok_or_else(|| unsupported("window.decorations", "Unknown decorations"))?;
     let captions = CaptionSide::resolve(&framing.caption_side);
-    let style = match &profile.appearance.style {
-        None => None,
-        Some(name) => Some(
-            Style::from_name(name)
-                .ok_or_else(|| unsupported("appearance.style", "Unknown style"))?,
-        ),
-    };
+    let style = Some(
+        design::form::Form::from_name(&profile.appearance.form)
+            .ok_or_else(|| unsupported("appearance.form", "Unknown form"))?
+            .style(),
+    );
     let context = DesignContext {
         scheme: Scheme::from_name(&effective.scheme)
             .ok_or_else(|| unsupported("appearance.scheme", "Unknown scheme"))?,
@@ -151,12 +143,7 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let window_style = ChromeStyle::resolve(&profile.window.framing.style);
     let text_scale = (profile.accessibility.text_scale as f32).clamp(0.5, 3.0);
     let title = design::active_typography(Some(theme.typography()), TypographyRole::UiDisplay);
-    let title_weight = if theme.overlay().weight.is_some() {
-        theme::fonts::weights(&theme).1
-    } else {
-        title.weight
-    };
-    let size_ratio = theme.interface_size_scale();
+    let resolved = theme::fonts::resolve(&theme, theme::fonts::Role::Title, text_scale);
     // settingsd seals runtime geometry inputs into each effective context.
     // Its values view (followed by toolkit) resolves this same authored key.
     let roundness = snapshot
@@ -175,9 +162,10 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             let mut chrome = ChromeTheme::from_read(
                 style,
                 theme.dictionary(),
+                &crate::theme::roles(&theme),
                 family.clone(),
-                DecoFontWeight(title_weight),
-                title.font_size as f32 * size_ratio * text_scale,
+                DecoFontWeight(resolved.weight),
+                resolved.size,
             );
             chrome.menu_style = theme.menu_style();
             chrome.menu_side = theme.menu_side();
@@ -219,15 +207,8 @@ impl Look {
 
 /// [`Look::palette`] for any theme.
 pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
-    let mut palette = Palette::from_dictionary(theme.dictionary());
-    if !dialog {
-        palette.base = palette.secondary;
-    }
-    let (_, background, foreground) =
-        design::surface::shared(&theme.dictionary().colours, theme.mode());
-    palette.base.surface = crate::theme::srgba(background);
-    palette.base.foreground = crate::theme::srgba(foreground);
-    palette
+    let _ = dialog;
+    Palette::from_roles(&crate::theme::roles(theme))
 }
 
 #[cfg(test)]
@@ -265,14 +246,12 @@ mod tests {
             look.theme.accent(),
             Theme::for_context(look.theme.context().clone()).accent()
         );
-        let design_accent = look.theme.accent().map(|a| a.to_hex());
-        for accent in ["#e04080", "#40b080", "auto"] {
-            if accent == "auto" {
-                snapshot.values.remove("appearance.accent");
-            } else {
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            snapshot.values.remove("appearance.scheme");
+            if scheme != "mono" {
                 snapshot
                     .values
-                    .insert("appearance.accent".into(), accent.into());
+                    .insert("appearance.scheme".into(), scheme.into());
             }
             snapshot.effective = settings::resolve::values::resolve(
                 &snapshot.values,
@@ -280,12 +259,33 @@ mod tests {
             )
             .unwrap();
             let updated = build(&snapshot).unwrap();
-            let expected = if accent == "auto" {
-                design_accent.clone()
-            } else {
-                Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
+            // The seal retains the authored interpretation; live tinting
+            // takes the corrected live family seed rather than the sealed hue.
+            let document = design::parse_design_source(
+                design::SourceIdentity::new("family-accent-input"),
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let design::DesignCompileResult::Success(authored) = design::compile_design_context(
+                &document,
+                DesignContext {
+                    scheme: Scheme::from_name(scheme).unwrap(),
+                    mode: Mode::Light,
+                    ..Default::default()
+                },
+            ) else {
+                panic!("authored family")
             };
-            assert_eq!(updated.theme.accent().map(|a| a.to_hex()), expected);
+            assert_eq!(updated.theme.scheme().name(), scheme);
+            assert_eq!(
+                updated.theme.accent().unwrap().to_srgba8(),
+                design::desktop_palette::family_colour(
+                    Scheme::from_name(scheme).unwrap(),
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"],
+                    false,
+                )
+                .to_srgba8()
+            );
         }
         for style in ChromeStyle::ALL {
             let chrome = look.chrome(style);
@@ -316,6 +316,47 @@ mod tests {
                 );
                 assert!(!chrome.clip_floating);
             }
+        }
+        snapshot
+            .values
+            .insert("appearance.scheme".into(), "crimson".into());
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let before_tint = build(&snapshot).unwrap();
+        snapshot
+            .values
+            .insert("appearance.ink_tint".into(), 0.8.into());
+        snapshot
+            .values
+            .insert("appearance.border_tint".into(), 0.8.into());
+        snapshot.effective =
+            settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        let after_tint = build(&snapshot).unwrap();
+        for style in ChromeStyle::ALL {
+            let before = before_tint.chrome(style);
+            let after = after_tint.chrome(style);
+            assert_ne!(
+                before.deco.colors.title_text_focused,
+                after.deco.colors.title_text_focused
+            );
+            assert_ne!(
+                before.palette.outline_focused,
+                after.palette.outline_focused
+            );
+            if before.deco.colors.border_focused.a > 0.0 {
+                assert_ne!(
+                    before.deco.colors.border_focused,
+                    after.deco.colors.border_focused
+                );
+            } else {
+                assert_eq!(after.deco.colors.border_focused.a, 0.0);
+            }
+            assert_eq!(
+                after.deco.colors.title_text_focused,
+                after.palette.base.foreground
+            );
         }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
             snapshot.interpretation_revision = revision;

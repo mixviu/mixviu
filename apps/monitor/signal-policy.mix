@@ -55,7 +55,7 @@ fn admission($s,$pid)
   if $s.node!="" then return disabled("End task and Kill act only on this node") end
   try
     if protected($pid) then
-      return {error_code:"PROTECTED",message:if $session==nil then "Session number is unknown; all session-unit main processes are protected" else "Session infrastructure is protected" end,recovery:"Use the host's hostd desk.restart {desk: <desk name>}; for a non-container session, restart the unit from another VT with sudo systemctl restart <unit>@N.service. See docs/ports/monitor.md#protected-session-processes"}
+      return {error_code:"PROTECTED",message:if $session==nil then "Session number is unknown; all session-unit main processes are protected" else "Session infrastructure is protected" end,recovery:"Restart via hostd or another VT; see monitor docs."}
     end
     if $s.dialog!=nil or $s.quitting then return disabled("Close the dialog before ending a task") end
     if $pid!=$s.selected or not any($s.processes,fn($p)=$p.pid==$pid) then return disabled("Select a process in the table") end

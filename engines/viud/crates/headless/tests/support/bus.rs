@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Private Bus helper using the checkout's binaries or explicit test overrides.
 #[path = "owned_bus.rs"]
 mod owned_bus;
@@ -62,7 +62,7 @@ impl Bus {
         let owner = owned_bus::OwnedBus::start(label);
         Self {
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }

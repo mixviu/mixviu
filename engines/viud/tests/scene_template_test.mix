@@ -33,6 +33,64 @@ end
 fn check($ok, $message)
   if not $ok then raise("SCENE_TEMPLATE_TEST", $message) end
 end
+-- Execute the topbar's real lifecycle and icon lookup policy. Notifications
+-- can precede seating, repeat, or arrive after a manual hide; only a new
+-- host incarnation should restore the default. Failed pins remain retryable.
+$topbar_source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
+$lifecycle = "fn restore_default($snapshot, $call)" .. before(after($topbar_source, "fn restore_default($snapshot, $call)"), "fn restore_initial()")
+$icon_lookup = "fn icon_path($name)" .. before(after($topbar_source, "fn icon_path($name)"), "-- The launcher mark")
+$button = "fn button($label, $icon, $tip)" .. before(after($topbar_source, "fn button($label, $icon, $tip)"), "-- Whole seconds")
+$probe = trim(run_argv_must(["mktemp", "/tmp/topbar-lifetime.XXXXXXXX.mix"]))
+try
+  write_file($probe, '$state={hosts:{},icons:{}}
+$ctx={name:"topbar",host:"shell"}
+$calls={rows:[],ok:true,icons:0}
+fn check($ok)
+  if not $ok then raise("TOPBAR_TEST","lifecycle or icon policy failed") end
+end
+fn rpc($t,$c,$a)
+  $calls.rows=concat($calls.rows,[{target:$t,command:$c,args:$a}])
+  return {ok:$calls.ok,value:{}}
+end
+fn apps_icon($name,$size)
+  $calls.icons=$calls.icons+1
+  return ""
+end
+' .. $lifecycle .. $icon_lookup .. $button .. '
+$rpc=fn($t,$c,$a)=rpc($t,$c,$a)
+$snap={output:"screen",generation:"host1",panels:{top:{page:nil,mode:"hidden"}}}
+restore_default({},$rpc)
+restore_default($snap,$rpc)
+check(len($calls.rows)==0)
+$snap.panels.top.page="scene-topbar"
+restore_default($snap,$rpc)
+check(deep_eq($calls.rows,[{target:"shell",command:"shell.panel.pin",args:{edge:"top",output:"screen"}}]))
+restore_default($snap,$rpc)
+check(len($calls.rows)==1) -- repeated notice and manual hide do not repin
+$snap.output="other"
+restore_default($snap,$rpc)
+check(len($calls.rows)==2)
+$snap.generation="host2"
+$calls.ok=false
+restore_default($snap,$rpc)
+check($state.hosts.other=="host1")
+$calls.ok=true
+restore_default($snap,$rpc)
+check($state.hosts.other=="host2" and len($calls.rows)==4)
+$snap.generation="host3"
+$snap.panels.top.mode="docked"
+restore_default($snap,$rpc)
+check($state.hosts.other=="host3" and len($calls.rows)==4)
+$term=button("Term","icon:file-terminal","Term")
+check($term.has_icon and $term.icon=="icon:file-terminal" and $calls.icons==0)
+$missing=button("Missing","not-an-installed-icon","Missing")
+check(not $missing.has_icon and $missing.label=="Missing" and $calls.icons==1)
+print("PASS topbar host incarnations, manual hide, seating, failed pin and icon fallback")
+')
+  print(run_argv_must([$test_bins.binary("mix"), $probe], {timeout:4}))
+finally
+  run_argv_must(["rm", "--", $probe])
+end
 -- Real identity reader and power handler, with the hostd boundary recorded.
 $tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
 try
@@ -184,12 +242,17 @@ end
 if $record then write_file($fixtures .. "/cases.json", json_encode($manifest) .. "\n") end
 check(length($models.launcher($apps, "", "", {}).rows) == 500, "launcher cap")
 $data = require($root .. "/share/scenes/lib/data.mix")
-$kept = $data.pinned([{id: "dev.mixos.email"}, {id: "firefox"}, {id: "org.mozilla.Thunderbird"}, {id: "xterm"}, {id: "dev.mixosx"}, {}])
-check(deep_eq(map($kept, fn($a) = $a.id), ["dev.mixos.email", "firefox", "org.mozilla.Thunderbird"]), "pinned keeps MixViu apps, Firefox and Thunderbird only")
+$kept = $data.pinned([{id: "dev.mix.email"}, {id: "firefox"}, {id: "org.mozilla.Thunderbird"}, {id: "xterm"}, {id: "dev.mixx"}, {}])
+check(deep_eq(map($kept, fn($a) = $a.id), ["dev.mix.email", "firefox", "org.mozilla.Thunderbird"]), "pinned keeps MixViu apps, Firefox and Thunderbird only")
 check($data.category_from_node("cat_pinned") == "Pinned", "pinned chip node")
-check($models.launcher([], "", "Pinned", {}).chips.cat_pinned.bold, "pinned chip lights")
+-- The legacy model captures above stay as the extraction oracle; the live
+-- launcher now renders three tabs and no freedesktop category chip rows.
+$launcher_source = read_file($root .. "/share/scenes/launcher/scene.mix")
+$launcher_nodes = data_parse(before(after($launcher_source, "```mix\n"), "\n```"))
+check(deep_eq($launcher_nodes.tabs.children, ["tab_mixviu", "tab_craft", "tab_other"]) and $launcher_nodes.tabs.wrap == false, "launcher tabs occupy one row")
+check(not has_key($launcher_nodes, "cats1") and not has_key($launcher_nodes, "cat_pinned"), "launcher category chips removed; shared pinned policy retained")
 $note_model = $models.notes($notes)
-check(length($note_model.rows) == 50 and $note_model.rows[0].id == "55" and $note_model.rows[49].id == "6", "newest-first 50-row cap")
+check(length($note_model.rows) == 55 and $note_model.rows[0].id == "55" and $note_model.rows[54].id == "1", "all open notes newest first")
 check($note_model.rows[0].cells[0] == "Notification", "empty application fallback")
 check($models.notes([]).empty, "notification empty state")
 check($runtime.item_id({args: {item: {id: "app@with:punctuation"}}}) == "app@with:punctuation", "item payload is not parsed from a generated node")
@@ -435,8 +498,10 @@ if $record then write_file($fixtures .. "/panel-cases.json", json_encode($panel_
 -- The template's default model evaluates every binding (no nil access) and
 -- renders an empty, clockless panel until the behaviour's first model.
 $default = resolve_template($panel_source, json_parse(header($panel_source, "model")), $tmp)
+$header_model = json_parse(header($panel_source, "model"))
+check($header_model.volume.shown and $header_model.volume.icon == "icon:ellipsis" and $header_model.network.icon == "icon:ellipsis", "default model: both status chips visible and loading")
 $empty = visible("root", $default.nodes, $default.values, "", nil)
-check(length($empty.children) == 8 and length($empty.children[2].children) == 0 and length($empty.children[4].children) == 0, "default model: no pager/task instances and no tray")
+check(length($empty.children) == 6 and length($empty.children[1].children) == 0 and length($empty.children[2].children) == 0, "default model: no pager/task instances and no tray")
 check(deep_eq(sort(keys(json_parse(header($panel_source, "model")))), sort(keys($panel_models["panel-busy"]))), "default model declares every published key")
 
 -- Caps, fallbacks and stable IDs.
@@ -450,23 +515,23 @@ check($changed.tray[0].id == $busy.tray[1].id and $changed.tray[1].id == "tr_i3"
 check($changed.notes.icon == $partial.themed.notifications and $changed.volume.icon == $partial.themed["audio-card"] and not $changed.network.has_icon, "status icon fallback name, then text stand-in")
 check($changed.launcher.icon == $partial.themed["start-here"], "launcher icon fallback name")
 
--- The launcher mark on both bars: the brand dev.mixos when resolved, else the
+-- The launcher mark on both bars: the brand dev.mix when resolved, else the
 -- start-here fallbacks; the top bar's apps button takes it from the same map.
-$brand = "/usr/share/icons/example/dev.mixos.svg"
+$brand = "/usr/share/icons/example/dev.mix.svg"
 $with_brand = themed_all()
-$with_brand["dev.mixos"] = $brand
+$with_brand["dev.mix"] = $brand
 $brand_snap = {windows: [], ws_count: 1, ws_current: 1, tray: [], notes_count: 0, net: {up: false, wireless: false}, vol: {ok: false, level: 0, muted: false}, open: {}}
 $brand_panel = $models.panel($brand_snap, {themed: $with_brand, plain: {}, windows: {}}, 0)
-check($brand_panel.launcher.icon == $brand and $brand_panel.launcher.has_icon, "panel launcher prefers dev.mixos over start-here")
+check($brand_panel.launcher.icon == $brand and $brand_panel.launcher.has_icon, "panel launcher prefers dev.mix over start-here")
 $brand_top = $models.topbar_apps($with_brand)
-check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Apps", "top bar apps button shows dev.mixos and keeps its label")
+check($brand_top.icon == $brand and $brand_top.has_icon and $brand_top.label == "Launch", "top bar apps button shows dev.mix and keeps its label")
 $no_brand = themed_all()
-$no_brand["dev.mixos"] = ""
+$no_brand["dev.mix"] = ""
 check($models.panel($brand_snap, {themed: $no_brand, plain: {}, windows: {}}, 0).launcher.icon == $no_brand["start-here-kde"], "panel launcher falls back to start-here-kde")
 check($models.topbar_apps($no_brand).icon == $no_brand["start-here-kde"], "top bar apps button falls back like the panel")
 check($models.topbar_apps({"start-here": $partial.themed["start-here"]}).icon == $partial.themed["start-here"], "top bar apps button falls back to start-here")
 $bare = $models.topbar_apps({})
-check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Apps", "top bar apps button without any icon shows its label")
+check(not $bare.has_icon and $bare.icon == "" and $bare.label == "Launch", "top bar apps button without any icon shows its label")
 check(deep_eq(sort(keys($bare)), sort(keys(json_parse(header(read_file($root .. "/share/scenes/topbar/scene.mix"), "model")).apps))), "top bar apps model has the keys its scene declares")
 
 -- Top bar power: the countdown and a refusal show on the bar, not only in the tip.
@@ -535,7 +600,7 @@ check($taskbar.task_action_at($focused_away, {window: 20, generation: 1}, 2).com
 check($taskbar.task_action($focused_away, {window: 20, generation: 1}).command == "comp.window.minimize" and $taskbar.task_action($fresh, $busy.tasks[0]).workspace == nil, "the two-argument task_action user copies call is unchanged")
 -- Bring here: the lost terminal case (other workspace, off screen).
 $usable = {x: 0, y: 36, width: 1536, height: 776}
-$lost = window_row(79, 110, 2, "Terminal", "dev.mixos.term", false, false)
+$lost = window_row(79, 110, 2, "Terminal", "dev.mix.term", false, false)
 $lost.output = "o_x"
 $lost.window_x = -286
 $lost.window_y = 825
@@ -585,10 +650,8 @@ check($taskbar.workspace_index({index: 0}) == nil and $taskbar.workspace_index({
 check($taskbar.tray_key($runtime.event_args(click("tray", $changed.tray[1])).item) == "i3", "tray click resolves the adapter key")
 check($taskbar.tray_key({key: ""}) == nil, "empty tray key refused")
 remove_dir($tmp)
--- Stage B settings.appearance. The snapshot/model fixtures are shared with
--- Quoin's Rust test (settings.rs), which checks shell.settings.get and the
--- built-in fallback model against the same two files, so this Mix model
--- builder and the fallback cannot drift apart.
+-- Native settings.appearance. Keep the pinned input snapshot readable while
+-- checking the current model, direct settingsd writes and deferred controls.
 $directory = $root .. "/share/scenes/settings"
 $metadata = data_parse(read_file($directory .. "/template.conf.mix"))
 check($metadata.name == "quoin-settings" and $metadata.behaviour == "behaviour.mix", "strict metadata: settings")
@@ -599,7 +662,7 @@ $window = json_parse(before(after($header, "\nwindow: "), "\n"))
 check($window.panel == "settings.appearance" and $window.edge == "right", "settings keeps its declared page")
 $default_model = json_parse(after($header, "\nmodel: "))
 $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
-check($nodes.root.widget == "column" and length(keys($nodes)) == 64, "strict static settings document")
+check($nodes.root.widget == "column" and length(keys($nodes)) == 55, "strict static settings document")
 $snapshot = json_parse(read_file($fixtures .. "/settings-forest-fade.snapshot.json"))
 $expected = json_parse(read_file($fixtures .. "/settings-forest-fade.model.json"))
 check($models.settings_valid($snapshot), "fixture snapshot is valid")
@@ -622,14 +685,58 @@ for each $id, $node in $nodes
   end
 end
 -- The fallback's click routing is the template's: every control names a settings command.
-for each $id in ["scheme_ocean", "scheme_mono", "motion_slide", "size_top_minus", "size_right_plus"]
+for each $id in ["scheme_ocean", "scheme_mono", "size_top_minus", "size_right_plus"]
   check(starts_with($nodes[$id].on_click, "shell.settings."), "control routes to a settings command: " .. $id)
 end
-check($nodes.motion_fade.on_click == nil, "fade stays unselectable")
+check($nodes.motion_fade == nil and $nodes.motion_slide == nil and $model.motion == nil, "DCS motion controls are deferred")
 $bad = $snapshot
 $bad.sizes = {top: 1}
 check(not $models.settings_valid($bad), "partial sizes refused")
 check(not $models.settings_valid(nil) and not $models.settings_valid({scheme: "ocean"}), "malformed snapshot refused")
+$settings_state = require($directory .. "/state.mix")
+$read = {values: {"appearance.scheme": "forest", "shell.panels.top.thickness": 40,
+  "shell.panels.bottom.thickness": 56, "shell.panels.left.width_pct": 23, "shell.panels.right.width_pct": 23}}
+for $name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
+  check(deep_eq($settings_state.changes($read, "scheme_" .. $name), {"appearance.scheme": $name}), "tile writes Preferences' setting: " .. $name)
+  check($model.schemes[$name].background == "panel.accent." .. $name and $model.schemes[$name].ink == "panel.accent-ink." .. $name, "own preview and paired ink: " .. $name)
+end
+check($settings_state.changes($read, "size_top_plus")["shell.panels.top.thickness"] == 56, "horizontal panel takes registry steps")
+check($settings_state.changes($read, "size_right_plus")["shell.panels.right.width_pct"] == 24, "side panel uses registry percent")
+check(deep_eq($settings_state.changes($read, "motion_slide"), {}), "retired motion command cannot write")
+check($models.settings($settings_state.snapshot($read)).sizes.right == "23 %", "side panel displays its actual unit")
+-- Exercise the shipped reader with real reply shapes, including a successful
+-- reply with no error context and the first-read binding retarget.
+$settings_source = read_file($directory .. "/behaviour.mix")
+$reader = "fn read_settings()" .. before(after($settings_source, "fn read_settings()"), "fn refresh()")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/settings-reader.XXXXXXXX"]))
+try
+  $probe = '
+$state = {binding:{instance:"desktop",profile:"default"},read:nil}
+$calls = {retarget:false,count:0}
+fn call_fixture($target,$command,$args)
+  $calls.count=$calls.count+1
+  if $calls.retarget and $args.binding.instance=="desktop" then
+    return {ok:false,value:{context:{reply:{status:"wrong_target",binding:{instance:"example",profile:"default"}}}}}
+  end
+  return {ok:true,value:{binding:$args.binding,incarnation:"fixture",revision:"7",values:{"appearance.scheme":"forest"}}}
+end
+$r={call:fn($t,$c,$a)=call_fixture($t,$c,$a)}
+' .. $reader .. '
+for $retarget in [false,true]
+  $state.binding={instance:"desktop",profile:"default"};$state.read=nil
+  $calls.retarget=$retarget;$calls.count=0
+  $out=read_settings()
+  if not $out.ok or $state.read.revision!="7" or $calls.count!=($retarget ? 2 : 1) then raise("SETTINGS_READER","Successful reads and retargets must populate state without error-context access") end
+end
+print("PASS native settings reader success and binding retarget")
+'
+  write_file($tmp .. "/probe.mix",$probe)
+  $out=run_argv([$test_bins.binary("mix"),$tmp .. "/probe.mix"],{timeout:5})
+  print($out.stdout .. $out.stderr)
+  check($out.ok,"native settings reader boundary")
+finally
+  remove_dir($tmp)
+end
 -- Hover tips (the `tooltip` port). The pager shows numbers; a workspace's
 -- name, its windows and whether it is current are in its tip.
 $wins = [window_row(1, 1, 2, "Inbox - Mail", "example.mail", false, false),
@@ -992,15 +1099,18 @@ $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
 check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
 check(fence($panel_source).st_settings.on_click == "settings", "Settings button dispatches settings")
-check(fence($panel_source).status.children[3] == "st_settings", "Settings is the last status applet")
+check(fence($panel_source).status.children[3] == "st_settings" and len(fence($panel_source).status.children)==4, "Settings closes the status applets")
+check(not has_key(fence($panel_source), "st_apps"), "grid button removed")
 check($models.panel({open:{settings:true}}, {}, 0).settings.background == "panel.selected" and $models.panel({}, {}, 0).settings.background == nil, "Settings tints only while open")
 check($models.panel({}, {}, 0).settings.icon == "icon:settings" and $models.panel({}, {}, 0).settings.tip.title == "Settings", "Settings has an embedded icon and tooltip")
 check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Settings handler uses the loader")
 
 -- pactl -f json, trimmed: two sinks (one muted above 100 %), a monitor and
 -- two inputs, two streams (one named only by node.name).
-$pj = json_parse(read_file($fixtures .. "/volume-pactl.json"))
-$vs = $audio.from_pactl($pj.info, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$pw = require($root .. "/share/scenes/lib/pipewire.mix")
+$graph = json_parse(read_file($fixtures .. "/volume-pw-dump.json"))
+$pj = $pw.lists($graph)
+$vs = $audio.from_graph($graph)
 check($vs.ok and length($vs.sinks) == 2 and length($vs.sources) == 2 and length($vs.streams) == 2, "pactl JSON: sinks, sources without the monitor, streams")
 check(deep_eq($vs.sinks[0], {index: 56, name: "alsa_output.usb-Example_Interface-00.pro-output-0", description: "Example Interface Pro", level: 70, muted: false, default: true}), "a sink: the loudest channel's level, the default marked")
 check($vs.sinks[1].level == 125 and $vs.sinks[1].muted and not $vs.sinks[1].default, "a muted sink above 100 %")
@@ -1012,7 +1122,7 @@ check($audio.percent(104, 100) == "100%" and $audio.percent(-5, 100) == "0%" and
 $vm = $models.volume($vs)
 check($vm.status == "Example Interface Pro" and $vm.has_out and $vm.has_in and $vm.has_streams and not $vm.has_note, "a full snapshot: the default sink names the popup")
 check($vm.out.name == "Example Interface Pro" and $vm.out.level_text == "70%" and $vm.out.mute_label == "Mute", "the output card is the default sink")
-check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.selected" and $vm.out.bar[14].background == "panel.raised" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
+check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.accent" and $vm.out.bar[14].background == "panel.background" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
 check(deep_eq(map($vm.outputs, function ($r) = [$r.id, $r.mark, $r.sub]), [["sink_56", "●", "Default"], ["sink_58", "○", ""]]) and $vm.has_outputs, "the output list marks the default device")
 check($vm.inp.name == "Example Interface Pro" and $vm.inp.level_text == "100%" and $vm.inputs[0].id == "source_59" and $vm.has_inputs, "the input card is the default source")
 check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "panel.accent-soft" and $vm.streams[1].background == "panel.raised", "with no stream chosen, the first gets the controls")
@@ -1021,14 +1131,14 @@ check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted"
 check($vm2.has_note and $vm2.note == "Change failed: example", "a failed write shows one plain line")
 check($models.volume($vs, {selected: 999}).stream.name == "Example Browser", "a chosen stream that stopped falls back to the first")
 $loud = $models.vol_control($vs.sinks[1], "x")
-check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.raised", "above 100 %: the bar runs to 150 %")
+check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.background", "above 100 %: the bar runs to 150 %")
 -- No default in the read: no device stands in. The cards are hidden and
 -- the status says so.
-$vs_nodef = $audio.from_pactl({}, $pj.sinks, $pj.sources, [])
+$vs_nodef = $audio.from_devices({}, $pj.sinks, $pj.sources, [])
 $vm_nodef = $models.volume($vs_nodef)
 check($models.vol_default($vs_nodef.sinks) == nil and not $vm_nodef.has_out and not $vm_nodef.has_in and not $vm_nodef.has_streams, "no default sink or source: no control card")
 check($vm_nodef.status == "Default output not found · Default input not found", "no default: the status says so: " .. $vm_nodef.status)
-check(not $models.volume($audio.from_pactl({}, [$pj.sinks[0]], [], [])).out.shown, "one sink, not the default: no card")
+check(not $models.volume($audio.from_devices({}, [$pj.sinks[0]], [], [])).out.shown, "one sink, not the default: no card")
 -- More devices than the cap, the default past the cut: the default is kept
 -- and is the control target.
 $many_sinks = []
@@ -1039,47 +1149,47 @@ $many_sources = [$pj.sources[0]]
 for $i = 1 to 20
   push($many_sources, merge($pj.sources[1], {index: 200 + $i, name: "input_" .. to_string($i), description: "Input " .. to_string($i)}))
 end
-$vs_many = $audio.from_pactl({default_sink_name: "output_18", default_source_name: "input_20"}, $many_sinks, $many_sources, [])
+$vs_many = $audio.from_devices({default_sink_name: "output_18", default_source_name: "input_20"}, $many_sinks, $many_sources, [])
 check(length($vs_many.sinks) == 17 and $vs_many.sinks[16].name == "output_18" and $vs_many.sinks[16].default and $vs_many.sinks[15].name == "output_16", "the default past the cap is kept after 16 others: " .. json_encode(map($vs_many.sinks, function ($d) = $d.name)))
 check($models.vol_default($vs_many.sinks).name == "output_18" and $models.vol_default($vs_many.sources).name == "input_20", "the control target is the default, not the first device")
 check($models.volume($vs_many).out.name == "Output 18" and $models.volume($vs_many).inp.name == "Input 20", "the cards show the defaults past the cut")
-check(deep_eq(map($audio.from_pactl({default_sink_name: "output_3"}, $many_sinks, [], []).sinks, function ($d) = $d.name), map(slice($many_sinks, 0, 17), function ($d) = $d.name)), "the cap counts the other devices: a default inside it, 16 others beside it")
-check(length($audio.from_pactl({}, $many_sinks, [], []).sinks) == 16 and $models.vol_default($audio.from_pactl({default_sink_name: "gone"}, $many_sinks, [], []).sinks) == nil, "no default in the read: 16 rows, no control target")
+check(deep_eq(map($audio.from_devices({default_sink_name: "output_3"}, $many_sinks, [], []).sinks, function ($d) = $d.name), map(slice($many_sinks, 0, 17), function ($d) = $d.name)), "the cap counts the other devices: a default inside it, 16 others beside it")
+check(length($audio.from_devices({}, $many_sinks, [], []).sinks) == 16 and $models.vol_default($audio.from_devices({default_sink_name: "gone"}, $many_sinks, [], []).sinks) == nil, "no default in the read: 16 rows, no control target")
 -- The one write guard, from the raw read: either default missing locks
 -- every control (no card, no target); a filter cannot hide a missing one.
 check($models.vol_writes_allowed($vs) and $models.vol_stream_target($vs, 4600).index == 4600, "both defaults present: writes allowed, the chosen stream is the target")
-$vs_nodef_streams = $audio.from_pactl({}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nodef_streams = $audio.from_devices({}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 check(not $models.vol_writes_allowed($vs_nodef_streams) and not $models.volume($vs_nodef_streams).stream.shown and $models.vol_stream_target($vs_nodef_streams, nil) == nil and $models.volume($vs_nodef_streams).has_streams, "no defaults: the streams are listed, none gets controls")
-$vs_nosink = $audio.from_pactl({default_sink_name: "gone", default_source_name: $pj.info.default_source_name}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nosink = $audio.from_devices({default_sink_name: "gone", default_source_name: $pj.info.default_source_name}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosink = $models.volume($vs_nosink)
 check(not $models.vol_writes_allowed($vs_nosink) and not $vm_nosink.has_out and not $vm_nosink.has_in and not $vm_nosink.stream.shown and $vm_nosink.status == "Default output not found", "only the default sink missing: every card hidden: " .. $vm_nosink.status)
-$vs_nosrc = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, $pj.sources, $pj.sink_inputs)
+$vs_nosrc = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, $pj.sources, $pj.sink_inputs)
 $vm_nosrc = $models.volume($vs_nosrc)
 check(not $models.vol_writes_allowed($vs_nosrc) and not $vm_nosrc.has_out and not $vm_nosrc.has_in and not $vm_nosrc.stream.shown and $vm_nosrc.status == "Example Interface Pro · Default input not found", "only the default source missing: every card hidden: " .. $vm_nosrc.status)
 -- The default source names an absent device and the only sources left are
 -- monitors: the filtered list is empty, but the raw read still locks writes.
-$vs_monly = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, [$pj.sources[0]], $pj.sink_inputs)
+$vs_monly = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: "gone"}, $pj.sinks, [$pj.sources[0]], $pj.sink_inputs)
 check(length($vs_monly.sources) == 0 and $vs_monly.raw_sources == 1 and not $models.vol_writes_allowed($vs_monly) and $models.vol_stream_target($vs_monly, 4514) == nil and not $models.volume($vs_monly).has_out, "a missing default behind filtered monitors still locks writes")
 -- No sources at all: the sink alone allows writes.
-check($models.vol_writes_allowed($audio.from_pactl({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])), "no sources: the default sink alone allows writes")
+check($models.vol_writes_allowed($audio.from_devices({default_sink_name: $pj.info.default_sink_name}, $pj.sinks, [], [])), "no sources: the default sink alone allows writes")
 -- Fail closed: no snapshot, a failed read, an unparseable list, a hand-built
 -- snapshot without the raw fields.
-check(not $models.vol_writes_allowed(nil) and not $models.vol_writes_allowed({ok: false}) and not $models.vol_writes_allowed($audio.from_pactl($pj.info, $pj.sinks, "x", [])) and not $models.vol_writes_allowed($audio.from_pactl($pj.info, "x", [], [])) and not $models.vol_writes_allowed({ok: true, sinks: $vs.sinks, sources: [], streams: []}), "the guard fails closed")
+check(not $models.vol_writes_allowed(nil) and not $models.vol_writes_allowed({ok: false}) and not $models.vol_writes_allowed($audio.from_devices($pj.info, $pj.sinks, "x", [])) and not $models.vol_writes_allowed($audio.from_devices($pj.info, "x", [], [])) and not $models.vol_writes_allowed({ok: true, sinks: $vs.sinks, sources: [], streams: []}), "the guard fails closed")
 -- A monitor as the default source is kept and gets the input card.
-$vs_mon = $audio.from_pactl({default_sink_name: $pj.info.default_sink_name, default_source_name: $pj.sources[0].name}, $pj.sinks, $pj.sources, [])
+$vs_mon = $audio.from_devices({default_sink_name: $pj.info.default_sink_name, default_source_name: $pj.sources[0].name}, $pj.sinks, $pj.sources, [])
 check(length($vs_mon.sources) == 3 and $vs_mon.sources[0].name == $pj.sources[0].name and $vs_mon.sources[0].default, "a default monitor source keeps its row: " .. json_encode(map($vs_mon.sources, function ($d) = $d.name)))
 check($models.volume($vs_mon).has_in and $models.volume($vs_mon).inp.name == "Monitor of Example Interface Pro", "a default monitor source gets the input card")
-check(length($audio.from_pactl($pj.info, $pj.sinks, $pj.sources, []).sources) == 2, "a monitor that is not the default stays out")
+check(length($audio.from_devices($pj.info, $pj.sinks, $pj.sources, []).sources) == 2, "a monitor that is not the default stays out")
 check($audio.percent(195, 200) == "150%" and $audio.percent(205, 200) == "150%" and $audio.percent(200, 1000) == "150%", "no write is ever above 150 %")
 -- One sink: no device list to choose from.
-check(not $models.volume($audio.from_pactl($pj.info, [$pj.sinks[0]], [], [])).has_outputs, "a single output shows no device list")
+check(not $models.volume($audio.from_devices($pj.info, [$pj.sinks[0]], [], [])).has_outputs, "a single output shows no device list")
 -- Empty sinks: PipeWire answers but has no device.
-$none = $models.volume($audio.from_pactl($pj.info, [], [], []))
+$none = $models.volume($audio.from_devices($pj.info, [], [], []))
 check($none.status == "No audio device" and not $none.has_out and not $none.has_in and not $none.has_streams, "no sinks: No audio device, every card hidden")
 -- No PipeWire: pactl missing or not answering.
 $down = $models.volume({ok: false, reason: "Connection failure: Connection refused"})
 check($down.status == "Audio service unavailable" and not $down.has_out and not $down.has_streams, "pactl not answering: Audio service unavailable")
-check($audio.from_pactl(nil, "x", nil, 7).ok and length($audio.from_pactl(nil, "x", nil, 7).sinks) == 0, "malformed pactl output is empty, not an error")
+check($audio.from_devices(nil, "x", nil, 7).ok and length($audio.from_devices(nil, "x", nil, 7).sinks) == 0, "malformed pactl output is empty, not an error")
 $fresh_vol = $models.volume(nil)
 check($fresh_vol.status == "" and not $fresh_vol.has_out, "before the first snapshot: nothing shown")
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The flex layout vocabulary: described ports, legacy conflicts and
 //! model-bound constraints.
 
@@ -11,6 +11,134 @@ fn document(body: &str) -> SceneDocument {
         "---\nscene: 1\nname: layout\ncitizen: test\n---\n```mix\n{body}\n```\n"
     ))
     .unwrap()
+}
+
+#[test]
+fn field_fill_is_optional_boolean_and_conflicts_with_explicit_width() {
+    let port = describe("field")
+        .unwrap()
+        .into_iter()
+        .find(|p| p.path == "fill")
+        .unwrap();
+    assert_eq!(port.ty, "bool");
+    assert_eq!(port.default, Some(json!(false)));
+    for fill in ["", ", fill: false", ", fill: true"] {
+        let doc = document(&format!(r#"root: {{widget: "field", value: ""{fill}}}"#));
+        assert!(!lint(&doc).iter().any(|d| d.severity == Severity::Error));
+        assert_eq!(
+            resolve(&doc).unwrap().nodes["root"].ports["fill"],
+            json!(fill.ends_with("true"))
+        );
+    }
+    for fill in ["false", "true"] {
+        for width in ["240", r#""= $model.w""#] {
+            let mut doc = document(&format!(
+                r#"root: {{widget: "field", value: "", fill: {fill}, width: {width}}}"#
+            ));
+            doc.model = Some(json!({"w": 240}));
+            assert!(doc.nodes["root"].ports.contains_key("width"));
+            assert!(lint(&doc).iter().any(|d| d.code == "layout-conflict"));
+            assert!(resolve(&doc).is_err());
+        }
+    }
+    let doc = document(r#"root: {widget: "field", value: "", fill: "true"}"#);
+    assert!(lint(&doc).iter().any(|d| d.code == "port-type"));
+}
+
+#[test]
+fn axis_padding_accepts_lengths_and_design_tokens_without_inserting_side_defaults() {
+    for family in ["row", "column"] {
+        for value in [
+            json!(10.5),
+            json!("design.tool_margin"),
+            json!("design.bar_inset"),
+            json!("design.bar_padding_y"),
+        ] {
+            let doc = document(&format!(
+                r#"root: {{widget: "{family}", padding: 2, padding_x: {value}, padding_y: {value}, padding_left: 0, children: []}}"#
+            ));
+            assert!(!lint(&doc).iter().any(|d| d.severity == Severity::Error));
+            let tree = resolve(&doc).unwrap();
+            let ports = &tree.nodes["root"].ports;
+            assert_eq!(ports["padding_x"], value);
+            assert_eq!(ports["padding_y"], value);
+            assert_eq!(ports["padding_left"], json!(0.));
+            assert!(!ports.contains_key("padding_right"));
+            assert!(!ports.contains_key("padding_top"));
+            assert!(!ports.contains_key("padding_bottom"));
+        }
+    }
+}
+
+#[test]
+fn grid_columns_accept_numbers_and_auto_in_literals_and_bindings() {
+    let columns = describe("grid")
+        .unwrap()
+        .into_iter()
+        .find(|p| p.path == "columns")
+        .unwrap();
+    assert_eq!(columns.ty, "number|string");
+    assert_eq!(columns.enum_values, Some(vec!["auto".into()]));
+    for value in [json!(1), json!(2), json!(16), json!("auto")] {
+        let doc = document(&format!(
+            r#"root: {{widget: "grid", columns: {value}, children: []}}"#
+        ));
+        assert!(
+            !lint(&doc).iter().any(|d| d.severity == Severity::Error),
+            "{value}"
+        );
+        resolve(&doc).unwrap();
+    }
+    for value in [
+        json!(0),
+        json!(17),
+        json!(1.5),
+        json!("AUTO"),
+        json!("2"),
+        json!("bogus"),
+        json!(true),
+        json!([]),
+    ] {
+        let doc = document(&format!(
+            r#"root: {{widget: "grid", columns: {value}, children: []}}"#
+        ));
+        assert!(
+            lint(&doc).iter().any(|d| d.severity == Severity::Error),
+            "{value}"
+        );
+        assert!(resolve(&doc).is_err(), "{value}");
+    }
+    let mut doc = document(r#"root: {widget: "grid", columns: "= $model.columns", children: []}"#);
+    doc.model = Some(json!({"columns":"auto"}));
+    let tree = resolve(&doc).unwrap();
+    assert_eq!(tree.nodes["root"].ports["columns"], json!("auto"));
+    let bindings = bindings::compile(&doc).unwrap();
+    let next = bindings::reevaluate(&tree, &bindings, "model.columns", &json!(2)).unwrap();
+    assert!(next.diagnostics.is_empty());
+    assert_eq!(next.tree.nodes["root"].ports["columns"], json!(2.));
+    let invalid =
+        bindings::reevaluate(&next.tree, &bindings, "model.columns", &json!("bogus")).unwrap();
+    assert!(invalid.diagnostics.iter().any(|d| d.code == "binding-type"));
+    assert_eq!(invalid.tree.nodes["root"].ports["columns"], json!(2.));
+}
+
+#[test]
+fn row_wrap_is_an_optional_boolean_defaulting_to_false() {
+    let doc = document(r#"root: {widget: "row", children: []}"#);
+    assert_eq!(
+        resolve(&doc).unwrap().nodes["root"].ports["wrap"],
+        json!(false)
+    );
+    resolve(&document(
+        r#"root: {widget: "row", wrap: true, row_gap: 7, children: []}"#,
+    ))
+    .unwrap();
+    assert!(
+        resolve(&document(
+            r#"root: {widget: "row", wrap: "true", children: []}"#
+        ))
+        .is_err()
+    );
 }
 
 #[test]

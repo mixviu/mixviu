@@ -3,7 +3,7 @@
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $m=require("model.mix");$tree=require("tree.mix");$work=require("work.mix");$discovery=require("discovery.mix");$text=require("text.mix");$actions=require("actions.mix");$theme=require("theme.mix")
 $macros=require("macro.mix")
-$agents=require("agents.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$counter=require("counter.mix")
+$agents=require("agents.mix");$streams=require("streams.mix");$traffic=require("traffic.mix");$mesh=require("mesh.mix");$mesh_flow=require("mesh-flow.mix");$counter=require("counter.mix")
 $saved=require("saved.mix")
 $projection=require("presentation.mix")
 fn result($s,$body) return {state:$s,rc:0,body:$body,deferred:false} end
@@ -49,6 +49,8 @@ fn select_row($s,$key)
   if $r.kind=="macro" then $s=$macros.enqueue($s,"macros.open",{app:$r.app,id:$r.macro_id},nil) end
   if $r.kind=="agent_session" then $s=$agents.select_session($s,$r.node,$r.session)
   elif $r.kind=="mesh_map" then $s=$mesh_flow.ensure($mesh_flow.refresh($s))
+  elif $r.kind=="stream" then $s=$streams.pick($s,$r.stream)
+  elif $r.kind=="streams" then $s=$streams.refresh($s)
   elif $r.kind=="agents" then $s=$agents.refresh($s)
   elif $r.kind=="agents_node" then $s=$agents.refresh_node($s,$r.node) end
   return result($s,{row_key:$s.row_key,selection:$s.selection})
@@ -107,6 +109,7 @@ fn request($s,$event)
     return {state:$s,rc:0,body:nil,deferred:true}
   end
   if $cmd=="workshop.agents" or starts_with($cmd,"workshop.agents.") then return $agents.request($s,$event) end
+  if $cmd=="workshop.streams" or starts_with($cmd,"workshop.streams.") then return $streams.request($s,$event) end
   if starts_with($cmd,"workshop.macros.") then
     $limit=if $cmd=="workshop.macros.put" then 1581056 else 8192 end
     if byte_length($event.body)>$limit then return refused($s,"INVALID_ARGUMENT","request exceeds "..to_string($limit).." bytes") end
@@ -209,6 +212,7 @@ fn received($s,$d)
   if $task.owner=="macros" then return $work.launch($macros.received($s,$task,$d)) end
   if $task.owner=="mesh" then return $mesh_flow.received($s,$task,$d) end
   if $task.owner=="agents" and $task.departed!=true then return $work.launch($agents.received($s,$task,$d)) end
+  if $task.owner=="streams" then return $work.launch($streams.received($s,$task,$d)) end
   if $task.owner=="activation" then
     $s.activations=filter($s.activations,fn($t)=$t!=$task.ticket);$work.answer($task.reply,$d.rc,$d.body);return $work.launch($s)
   end
@@ -239,10 +243,10 @@ fn notice($s,$event)
   else $s=$projection.changed($s,keys($s)) end
   if $cmd=="bus.connected" then
     $s.connected=true;$s.status="Connected"
-    for $topic in ["noded.props.changed","agent.session.updated","agent.session.ended","agent.permission.requested",viu_context().citizen..".macros.finished"]
+    for $topic in ["noded.props.changed","agent.session.updated","agent.session.ended","agent.permission.requested","stream.updated",viu_context().citizen..".macros.finished"]
       $s=$work.enqueue($s,{owner:"subscription",op:"subscribe",topic:$topic,lane:"subscription"})
     end
-    $s=$discovery.begin($s,nil);$s=$agents.refresh($s);$s=$macros.enqueue($s,"catalogues",{},nil);$s=$mesh_flow.refresh($s)
+    $s=$discovery.begin($s,nil);$s=$agents.refresh($s);$s=$streams.refresh($s);$s=$macros.enqueue($s,"catalogues",{},nil);$s=$mesh_flow.refresh($s)
     if $s.mesh.resume_observe or not $s.mesh.ever_connected then $s=$mesh_flow.ensure($s) end
     $s.mesh.ever_connected=true
     if $s.startup_macro!=nil then $s=$macros.enqueue($s,"macros.open",$s.startup_macro,nil);$s.startup_macro=nil end
@@ -250,6 +254,8 @@ fn notice($s,$event)
     $s.connected=false;$s.status="Disconnected — requests are never replayed";$s=$mesh_flow.disconnect($s)
   elif contains(["agent.session.updated","agent.session.ended","agent.permission.requested"],$cmd) then
     $a=$counter.decode($event.body).args;$s=$agents.topic($s,$cmd,$a)
+  elif $cmd=="stream.updated" then
+    $s=$streams.topic($s,$counter.decode($event.body).args)
   elif $cmd=="noded.props.changed" then
     if $a.path=="services.registered" then
       $entry=$s.agents.nodes[$agents.local_name($s)]

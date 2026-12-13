@@ -1,6 +1,8 @@
 # Shell panel modes
 
 `shell.panel.mode {edge:"right", mode:"docked"}` changes a panel immediately.
+Panels, launcher, topbar and other layer-shell scenes receive the independent
+agent seat without an executable opt-in. App windows retain their sharing setting.
 Managed bottom, left and right modes persist through settingsd under their owning record's ID.
 
 | Host mode | Stored `mode` | Stored `autohide` |
@@ -26,8 +28,19 @@ Bus callers can supply `expected_revision` to reject an outdated intent.
 
 Top commands apply live and reply `persisted:false`, reason `TOP_MODE_NOT_PERSISTED`.
 They log `top mode is not persisted` and send no settings transaction.
+
+The shipped topbar behaviour restores its visible default once per output and
+host generation, after its page is seated. Host restart therefore brings the
+bar back without provisioning or a settings write. A manual hide within that
+host lifetime is retained; other top-edge scenes do not inherit this policy.
 An edge whose record is disabled belongs to Quoin's own model: its mode commands
 also apply live and reply `persisted:false`, reason `PANEL_NOT_MANAGED`, with no
 settings transaction. The scenes loader relies on this to pin an edge for a popup.
 A legacy top record on another edge reaches settingsd's retirement fence:
 the caller receives `retired_key` in the diagnostics and the live mode reverts.
+
+### Transient panel holds
+
+`shell.panel.hold {edge, output?, owner, held, page?}` reveals an edge while held and blocks conceal. The optional page overrides the effective page without changing selection or mode. The reply includes the panel snapshot and its row, with `held` and `hold_owner`; readiness is `visible && held`.
+
+One owner holds an edge at a time. A different owner receives `PANEL_HELD` with `hold_owner`; repeating the same hold is idempotent. Release with `held:false`. Owner deregistration, output loss and host restart also drop holds. Holds never write settings or require a revision fence. User mode changes during a hold still apply and persist normally.

@@ -18,7 +18,8 @@ try
   end
   $document=$launch.override($document,$options)
   $s=$engine.fresh();$running=nil
-  $views=require("views.mix");$live=$views.fresh()
+  $views=require("views.mix");$live=$views.fresh();$live.train_available=false
+  $s.view_availability=$views.availability($live,{})
   $train=require("train.mix");$reader_module=require("reader.mix")
   $snapshot=$train.fresh();$reader=$reader_module.fresh();$train_busy=nil;$train_generation=0
   fn visible()
@@ -26,7 +27,7 @@ try
     return any(values($outputs),fn($output)=$output.visible==true)
   end
   fn train_poll($reader,$snapshot,$live,$busy,$selected,$hint=false)
-    if $views.refusal($views.availability($live),"train")!=nil then
+    if not ($live.train_available ?? false) then
       viu_timer("backdrop-train",nil,{})
       return {reader:$reader,busy:$busy}
     end
@@ -71,7 +72,9 @@ try
     send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   end
   fn refresh_views($s)
+    global $live
     $available=$views.availability($live)
+    $live.train_available=$views.refusal($available,"train")==nil
     $choice=$views.reconcile($s.view,$available)
     if $choice.reason!=nil then
       $previous=$s.view;$s.view=$choice.view
@@ -203,7 +206,7 @@ try
   end
   on backdrop.view.list
     if type($event.args)!="map" or len(keys($event.args))!=0 then reply(10,json_encode({error_code:"ARGUMENT",message:"expected {}"}))
-    else $s=refresh_views($s);reply(0,json_encode({views:$s.view_availability,selected:$s.view})) end
+    else reply(0,json_encode({views:$views.offered($s.view_availability),selected:$s.view})) end
   end
   on backdrop.view.set
     try
@@ -214,6 +217,7 @@ try
         $alerts=$snapshot.alerts;$snapshot=$train.fresh($candidate.hours);$snapshot.alerts=$alerts;$train_generation=$train_generation+1
       end
       $live=$candidate;$s.view=$event.args.view
+      $s=refresh_views($s)
       $view_reply={view:$s.view}
       publish($ctx.citizen..".action.executed",json_encode(viu_action_event("backdrop.view.set","bus",$event.args,$view_reply)))
       $poll=train_poll($reader,$snapshot,$live,$train_busy,$s.view,true);$reader=$poll.reader;$train_busy=$poll.busy
@@ -223,7 +227,6 @@ try
   on backdrop.view.cycle
     try
       $next=$views.cycle($s.view,$event.args)
-      $s=refresh_views($s)
       if $views.refusal($s.view_availability,$next)!=nil then $next="wallpaper" end
       $s.view=$next;$view_reply={view:$s.view}
       publish($ctx.citizen..".action.executed",json_encode(viu_action_event("backdrop.view.cycle","bus",$event.args,$view_reply)))
@@ -289,7 +292,9 @@ try
     end
   end
   on bus.disconnected
-    $s=refresh_views($s)
+    -- Transport loss says nothing about service departure. Keep selection.
+    $live.train_available=false
+    viu_timer("backdrop-train",nil,{})
   end
   on train.landed
     $reader.generation=$reader.generation+1

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Showing file thumbnails: a cached thumbnail (a small PNG a thumbnailer
 //! made, never the user's file) decoded under explicit limits on a
 //! [`Decoder`] thread, ready to upload as a texture. Making thumbnails is
@@ -19,6 +19,23 @@ const DECODE_MAX_ALLOC: u64 = 32 * 1024 * 1024;
 /// runs under explicit limits. `None` when it is anything but a small,
 /// whole PNG.
 pub fn decode(path: &Path) -> Option<egui::ColorImage> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+    {
+        let bytes = crate::raster_decode::read_bounded(path).ok()?;
+        let svg = crate::svg_image::Svg::parse(&bytes).ok()?;
+        let scale = (512.0 / svg.size[0] as f32).min(512.0 / svg.size[1] as f32);
+        let size = [
+            (svg.size[0] as f32 * scale).ceil() as u32,
+            (svg.size[1] as f32 * scale).ceil() as u32,
+        ];
+        let rgba = svg.render(size).ok()?;
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [size[0] as usize, size[1] as usize],
+            rgba.as_raw(),
+        ));
+    }
     let bytes = thumbs::cache::read_regular(path, thumbs::cache::MAX_ENTRY).ok()?;
     let (w, h) = thumbs::png::size(&bytes)?;
     let max = thumbs::Size::XXLarge.px();

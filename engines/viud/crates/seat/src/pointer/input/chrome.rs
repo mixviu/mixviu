@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Server-side chrome on the pointer path (decor step 4): hover on
 //! motion, press and release on the primary button, and the intents those
 //! produce, turned into exactly the SurfaceEvents a client's own requests make:
@@ -133,6 +133,11 @@ fn apply(lp: &mut Loop, window: &Window, intent: Intent) {
         Intent::Menu => {
             if !decor::window::open_menu(window) {
                 model::warn!("window menu Bus call was not queued");
+            }
+        }
+        Intent::PlacementMenu => {
+            if let Some(id) = lp.inner.comp.registry.id_for_handle(&handle) {
+                world::comp::placement_menu::request(lp, id);
             }
         }
     }

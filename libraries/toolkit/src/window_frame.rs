@@ -8,8 +8,10 @@ mod owner;
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
-        ctx.data(|d| d.get_temp::<bool>(owner::key(ctx)))
-            .unwrap_or(false)
+        // Resolve the viewport before holding Context's data read lock. A
+        // pending Bus repaint writer makes a nested Context read deadlock.
+        let key = owner::key(ctx);
+        ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -34,7 +36,8 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
     // state disables rounding here.
 }
 
-#[cfg(any(test, target_os = "linux"))]
+// Its only caller is the shadow module, compiled with the `shadow` feature.
+#[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
     if rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true) {
@@ -94,6 +97,47 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_outline_request_uses_panel_border_and_quarter_step_after_focus_changes() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = crate::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                })
+                .framed(design::Decorations::Client, design::CaptionSide::Auto);
+                let ctx = Context::default();
+                crate::install(&ctx, &theme);
+                install(&ctx);
+                let roles = crate::style::roles(&theme);
+                let border = roles.panel("border").unwrap();
+                for focused in [true, false, true] {
+                    let mut input = egui::RawInput::default();
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .focused = Some(focused);
+                    let output = ctx.run_ui(input, |_| {});
+                    output.drop_without_applying_deltas();
+                    let key = Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT));
+                    let request = ctx
+                        .data(|d| d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(key))
+                        .unwrap();
+                    let expected = if focused {
+                        border
+                    } else {
+                        design::roles::gamma(roles.colour("surface").unwrap(), border, 0.25)
+                    };
+                    assert_eq!(
+                        request.2.map(|v| (v * 255.0).round() as u8),
+                        expected.to_srgba8()
+                    );
+                }
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     #[test]
     fn independent_viewports_keep_independent_corner_owners() {

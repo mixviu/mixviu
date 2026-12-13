@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::camera::transform::translate::transform::Transform;
 use crate::state::{Orchestrator, StateDRMBinding};
 use crate::window::interface::record::data::{DiscardPlaceholder, WindowData};
@@ -417,6 +417,10 @@ impl WireTrait for Orchestrator {
     ) -> Option<Point<f64, Logical>> {
         crate::camera::transform::translate::map::surface_map(&self.host_space().state, surface)
             .map(|m| m.to_world(local))
+    }
+
+    fn apply_agent_pointer(&mut self, storage_point: Point<f64, Logical>) {
+        self.comp.injection.agent_pointer = Some((storage_point.x, storage_point.y));
     }
 
     fn apply_pointer(&mut self, storage_point: Point<f64, Logical>) {

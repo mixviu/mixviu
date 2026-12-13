@@ -34,9 +34,11 @@ pub mod editor;
 pub mod elide;
 pub mod file_data;
 pub mod fonts;
+pub mod furniture_palette;
 pub mod gold_frame;
 pub mod hosting;
 pub mod http;
+pub mod http_stream;
 pub mod icons;
 pub mod image_view;
 pub mod jobs;
@@ -56,7 +58,10 @@ pub mod raster_fill;
 pub mod raster_fit;
 #[cfg(test)]
 mod registry_tests;
+mod sse;
+pub mod svg_image;
 
+pub mod lengths;
 pub(crate) mod model_patch;
 pub mod rich;
 pub mod runtime;

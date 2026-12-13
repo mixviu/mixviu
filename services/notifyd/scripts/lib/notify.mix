@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- notify: the notification store behind notifyd, pure. A record is open until
 -- it gets exactly one outcome; the first outcome wins and later ones are
@@ -289,11 +289,11 @@ fn restore($text)
       raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed outcome")
     end
     for each $a in $r.actions
-      if has_key($a, "confirm") and type($a.confirm) != "bool" then
-        raise("STATE_INVALID", "record has a malformed action confirm")
-      end
       if type($a) != "map" or type($a.id) != "string" or type($a.label) != "string" then
         raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed action")
+      end
+      if has_key($a, "confirm") and type($a.confirm) != "bool" then
+        raise("STATE_INVALID", "record has a malformed action confirm")
       end
     end
     -- An id is never handed out twice, even from a hand-edited file.

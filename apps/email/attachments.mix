@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Attachment names and open policy from gold; byte transport stays generic.
 $protocol=require("protocol.mix");$arguments=require("arguments.mix");$ids=require("identity.mix")
@@ -58,7 +59,7 @@ fn save($e,$s,$a)
   if not viu_files("stat",{path:$dir}).is_dir then raise("UNAVAILABLE",$dir.." is not a directory") end
   $partial=path_join($dir,".email-"..$ids.mint()..".partial")
   try
-    $url=replace($s.raw.downloadUrl,"{blobId}",$p.blobId)
+    $url=$protocol.expand_url($s.raw.downloadUrl,{accountId:$s.account,blobId:$p.blobId,type:$p.type ?? "application/octet-stream",name:$p.name ?? $name})
     $request=$protocol.request($e,$url,"GET","",$s.token);$request.response_file=$partial;$request.max_response=67108864
     $r=viu_http($request)
     if $r.status!=200 then raise("UNAVAILABLE","Download HTTP "..to_string($r.status)) end

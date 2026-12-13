@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The window's bars (chrome specification §2.6, §3.9): the options bar
 //! under the title bar, the status bar, the tool bar and the icon rail, all
 //! in the `chrome` role, with their `separator` edges, and the dividers
@@ -264,10 +264,10 @@ mod tests {
             .metrics
             .bars
         };
-        let (pro, studio) = (sizes(Scheme::Pro), sizes(Scheme::Studio));
+        let (pro, studio) = (sizes(Scheme::Ocean), sizes(Scheme::Mono));
         assert_eq!(
             (pro.options, pro.status, pro.tool, pro.rail),
-            (36.0, 24.0, 40.0, 36.0)
+            (42.0, 30.0, 50.0, 44.0)
         );
         assert_eq!(
             (studio.options, studio.status, studio.tool, studio.rail),

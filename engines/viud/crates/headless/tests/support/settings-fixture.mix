@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Adapter fixture on an owned private Bus; this is not settingsd durability
 -- coverage. Every accepted power write is fenced and recorded on disk.
 $state = {incarnation: "headless-settings-fixture", revision: 1, binding: nil,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Which connector to drive. Policy: honor the highest-priority monitor preference
 //! whose monitor is currently connected. Exact qualified profiles win before
 //! legacy profiles; each pass preserves preference order. With no profile identities or

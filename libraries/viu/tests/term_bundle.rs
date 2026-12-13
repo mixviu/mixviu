@@ -376,7 +376,7 @@ fn term_bundle_child() {
                 "appearance":{"scheme":"studio","mode":"dark"},
                 "state":{"binding":{"instance":"example","profile":"default"},
                     "incarnation":"profile-fixture","revision":revision,
-                    "lost":lost,"error":null,"values":{"terminal.font.size":size}}
+                    "lost":lost,"error":null,"values":{"appearance.mono_size":size}}
             }),
         );
         if let Some(model) = changed.model {

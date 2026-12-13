@@ -3,18 +3,19 @@
 -- toast seat (shell.toast.show/hide), which never takes keyboard focus and
 -- never competes with a dialog. A question (a notification with buttons)
 -- stays until it has an outcome; the oldest open question shows first, with
--- "+N more" for the rest. A passive notification shows for FLASH_S seconds,
+-- "+N more" for the rest. A non-critical passive notice shows for FLASH_S seconds,
 -- then the toast hides (it stays on the Notifications page).
 -- A button answers through notify.action; × dismisses a question
--- (notify.dismiss, never an answer) and only hides a passive one.
+-- (notify.dismiss, never an answer) and only hides a non-critical passive one.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
+$p = require($LIB .. "/plain.mix")
 $ctx = $r.scene_context("toast")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
+  panel_visible: false, flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -33,7 +34,7 @@ end
 -- What to show from the open list: the oldest question, else the passive
 -- notification still within its flash. {note, more} or nil.
 fn pick($open, $flash, $now)
-  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0)
+  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then
     for each $n in $open
@@ -90,8 +91,30 @@ fn wrap_lines($text, $limit, $count)
   return $lines
 end
 
+-- Notification bodies may carry freedesktop body markup (<b>, <i>, <a>)
+-- and entities; mail clients also send one line per message. Strip the tags,
+-- decode the common entities, and keep newlines as hard breaks.
+
+-- Wrap each paragraph on its own so a newline never lands inside a line.
+fn wrap_paragraphs($text, $limit, $count)
+  $out = []
+  for each $para in split($text, "\n")
+    if trim($para) == "" then continue end
+    for each $l in wrap_lines($para, $limit, $count + 1)
+      push($out, $l)
+    end
+    if len($out) > $count then break end
+  end
+  if len($out) > $count then
+    $kept = slice($out, 0, $count)
+    $kept[$count - 1] = trim(slice($kept[$count - 1], 0, $limit - 1)) .. "…"
+    return $kept
+  end
+  return $out
+end
+
 fn wrap($text)
-  return wrap_lines($text, $LINE_CHARS, $LINES)
+  return wrap_paragraphs($text, $LINE_CHARS, $LINES)
 end
 
 fn model_of($note, $more)
@@ -105,9 +128,9 @@ fn model_of($note, $more)
     end
     $i = $i + 1
   end
-  $body = $note.body ?? ""
-  $summary = $note.summary ?? ""
-  $summary_wrapped = wrap_lines($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
+  $body = $p.plain($note.body ?? "")
+  $summary = $p.plain($note.summary ?? "")
+  $summary_wrapped = wrap_paragraphs($summary, $SUMMARY_LINE_CHARS, $SUMMARY_LINES)
   $summary_lines = ["", "", ""]
   $summary_shown = [false, false, false]
   $k = 0
@@ -151,7 +174,14 @@ fn refresh()
   if not $out.ok then return $out end
   if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
-  $choice = pick($out.value, $state.flash, time())
+  -- Events are hints only; make every decision from authoritative state.
+  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
+  $absorbed = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  if $absorbed then $state.flash = nil end
+  if $absorbed != $state.panel_visible then disarm() end
+  $state.panel_visible = $absorbed
+  $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
   if $choice == nil then
     disarm()
     $state.snapshot = ""
@@ -229,7 +259,7 @@ end
 -- A new passive notification flashes; the hide is a local timer task.
 on notification.created
   $a = $r.event_args($event)
-  if type($a.id) == "number" and len($a.actions ?? []) == 0 then
+  if type($a.id) == "number" and len($a.actions ?? []) == 0 and $a.urgency != "critical" then
     $state.flash = {id: $a.id, until: time() + $FLASH_S}
     task_start("toast.flash_end", json_encode({id: $a.id}))
   end
@@ -261,7 +291,7 @@ fn disarm()
 end
 
 fn forget_shown($id)
-  if $id == $state.shown_id then
+  if $id == $state.shown_id or ($state.armed != nil and $state.snapshot != "" and json_parse($state.snapshot).model.id == $id) then
     disarm()
     $state.shown_id = 0
     $state.snapshot = ""
@@ -269,14 +299,17 @@ fn forget_shown($id)
 end
 
 fn expire_arm($token, $now)
-  if $state.armed != nil and $state.arm_token == $token and $now >= $state.armed.until then
+  if $state.armed == nil or $state.arm_token != $token then return end
+  if $now < $state.armed.until then
+    task_start("toast.arm_end", json_encode({token: $token, delay: $state.armed.until - $now}))
+  else
     disarm()
     schedule()
   end
 end
 
 on toast.arm_end async
-  sleep(5)
+  sleep($r.event_args($event).delay ?? 5)
 end
 on toast.arm_end
   expire_arm($r.event_args($event).token, time())
@@ -300,14 +333,23 @@ fn press($index, $now = time())
     if $state.armed == nil or $now >= $state.armed.until then
       disarm()
       $state.armed = {index: $index, until: $now + 5}
+      -- Invalidate before the timer/refresh can yield: another press must
+      -- wait until the Confirm: model is on screen and has settled.
+      $state.settle_until = $now + 1
+      $state.shown_id = 0
       task_start("toast.arm_end", json_encode({token: $state.arm_token}))
       schedule()
       return {ok: true, rc: 0, value: {armed: $action.id}}
     end
   end
   disarm()
-  $out = $r.call($NOTIFY, "notify.action", {id: $state.shown_id, action: $state.actions[$index].id})
+  $id = $state.shown_id
+  -- No press may re-arm or answer these buttons while the RPC yields.
+  $state.shown_id = 0
+  $state.actions = []
+  $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
   schedule()
+  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
 end
 
@@ -327,7 +369,7 @@ end
 on toast.dismiss async
   disarm()
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
-  if len($state.actions) > 0 then
+  if len($state.actions) > 0 or $state.flash == nil or $state.flash.id != $state.shown_id then
     $out = $r.call($NOTIFY, "notify.dismiss", {id: $state.shown_id})
     schedule()
     $r.respond($out)
@@ -354,6 +396,10 @@ on bus.connected
   schedule()
 end
 
+on shell.panel.changed
+  schedule()
+end
+subscribe($ctx.host .. ".panel.changed")
 subscribe($NOTIFY .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)
