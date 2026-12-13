@@ -192,7 +192,9 @@ fn unauthored_base_hue_chroma_sweep_meets_every_role_pair() {
                     let accent = d.colours.primitives["palette.accent.default"];
                     let roles =
                         Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent)
-                            .unwrap_or_else(|error| panic!("h={hue} c={chroma} {mode:?} {contrast:?}: {error}"));
+                            .unwrap_or_else(|error| {
+                                panic!("h={hue} c={chroma} {mode:?} {contrast:?}: {error}")
+                            });
                     for pair in PAIRS {
                         let actual = pair.measure(
                             roles.values[pair.foreground].colour,

@@ -356,7 +356,7 @@ fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -
 }
 
 /// Normalised score: every required floor passes at one or above.
-fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> LinearRgba {
+pub(crate) fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> LinearRgba {
     use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
     if score(source) >= 1.0 {
         return source;
@@ -371,7 +371,9 @@ fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> Li
             // Opposing constraints can leave a legal interior band while
             // both extremes fail. Find a passing bracket before bisection.
             let Some(step) = (1..=256).find(|step| {
-                score(at(lightness + (target - lightness) * f64::from(*step) / 256.0)) >= 1.0
+                score(at(
+                    lightness + (target - lightness) * f64::from(*step) / 256.0
+                )) >= 1.0
             }) else {
                 continue;
             };
@@ -958,15 +960,24 @@ fn selection_with_policy(
     // their lightness continuously before rejecting the selection solve.
     if solution.is_none() {
         let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
-        for ink in [terminal(mode), terminal(if mode == Mode::Dark { Mode::Light } else { Mode::Dark })] {
+        for ink in [
+            terminal(mode),
+            terminal(if mode == Mode::Dark {
+                Mode::Light
+            } else {
+                Mode::Dark
+            }),
+        ] {
             let score = |fill| (ratio(surface, fill) / 1.2).min(ratio(ink.colour, fill) / floor);
             let fill = repair_lightness(scale.accent[2], score);
             if score(fill) < 1.0 {
                 continue;
             }
-            let over_score = |over| (ratio(fill, over) / 1.1)
-                .min(ratio(ink.colour, over) / floor)
-                .min(ratio(surface, over) / (ratio(surface, fill) + 1e-6));
+            let over_score = |over| {
+                (ratio(fill, over) / 1.1)
+                    .min(ratio(ink.colour, over) / floor)
+                    .min(ratio(surface, over) / (ratio(surface, fill) + 1e-6))
+            };
             let over = repair_lightness(scale.accent[3], over_score);
             if over_score(over) >= 1.0 {
                 solution = Some((fixed(fill), fixed(over), ink, false));
