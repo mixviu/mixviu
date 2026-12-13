@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bus wiring: supervised connect with provenance and the command manifest
-//! (template: `mixos-nspawnd/src/bus.rs` connect; NOT its Authorizer and NOT
+//! (template: `mix-nspawnd/src/bus.rs` connect; NOT its Authorizer and NOT
 //! its concurrent pump — commands route to the router and per-buffer actors).
-//! `HELP` is answered by mixos-lib-client from the manifest.
+//! `HELP` is answered by mix-lib-client from the manifest.
 
 use std::sync::Arc;
 use std::time::Duration;

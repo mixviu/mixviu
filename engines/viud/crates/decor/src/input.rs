@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Pointer presses on chrome, turned into the intents a client's own requests
 //! would produce:
 //!
@@ -35,6 +35,7 @@ pub enum Intent {
     ToggleMaximize,
     Minimize,
     Menu,
+    PlacementMenu,
     Action {
         revision: u64,
         index: usize,
@@ -113,6 +114,10 @@ impl<K: Clone + PartialEq> Clicks<K> {
     ) -> Option<Intent> {
         self.pressed = None;
         match part {
+            ChromePart::PlacementIcon => {
+                self.candidate = None;
+                Some(Intent::PlacementMenu)
+            }
             ChromePart::TitlebarDrag => {
                 let double = self.candidate.take().is_some_and(|c| {
                     let (dx, dy) = (position.x - c.position.x, position.y - c.position.y);

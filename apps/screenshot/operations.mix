@@ -9,7 +9,7 @@ fn refresh($s)
     if $rc!=0 then raise("FAILED",to_string($result)) end
     $s.windows=[]
     for $w in $reply.windows
-      if $w.app_id!="dev.mixos.screenshot" or $w.pid!=pid() then $s.windows=push($s.windows,{target:{id:$w.id,generation:$w.generation},title:$w.title,app_id:$w.app_id,focused:$w.focused,minimized:$w.minimized}) end
+      if $w.app_id!="dev.mix.screenshot" or $w.pid!=pid() then $s.windows=push($s.windows,{target:{id:$w.id,generation:$w.generation},title:$w.title,app_id:$w.app_id,focused:$w.focused,minimized:$w.minimized}) end
     end
     send $s.comp "comp.props.get" body={path:"outputs"} timeout=5
     if $rc!=0 then raise("FAILED",to_string($result)) end

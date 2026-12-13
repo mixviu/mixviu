@@ -1,0 +1,21 @@
+[
+  [
+    "Todo/set",
+    {
+      "accountId": "x",
+      "create": {
+        "k15": {
+          "title": "Warm up with scales"
+        }
+      },
+      "update": {
+        "a": {
+          "subTodoIds": [
+            "#k15"
+          ]
+        }
+      }
+    },
+    "0"
+  ]
+]

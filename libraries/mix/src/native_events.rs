@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Evaluator-generation-owned native sources. Only owned Rust data crosses threads.
 //! Notify is a readiness hint; records stay under the mutex until delivery commits.
 use crate::{
@@ -1223,7 +1223,7 @@ impl NativeEvents {
         }
     }
 
-    /// `audio_watch`: one managed `pactl subscribe` child per handle.
+    /// `audio_watch`: one managed `pw-dump --monitor` child per handle.
     pub fn audio_watch(&mut self, opts: crate::desktop_events::AudioOptions) -> MixResult<String> {
         self.source_watch("audio", "audio.changed", move |queue, h| {
             crate::desktop_events::AudioSource::new(queue, h, opts)

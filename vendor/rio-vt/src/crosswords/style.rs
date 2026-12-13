@@ -27,6 +27,8 @@ bitflags! {
     /// wrapline, presence bits).
     #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
     pub struct StyleFlags: u16 {
+        // MIXVIU-PATCH: prompt provenance survives scroll/reflow and SGR reset.
+        const PROMPT           = 1 << 11;
         const INVERSE          = 1 << 0;
         const BOLD             = 1 << 1;
         const ITALIC           = 1 << 2;

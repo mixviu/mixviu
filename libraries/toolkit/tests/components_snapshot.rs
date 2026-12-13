@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Offscreen snapshots (wgpu) of the chrome components in each chrome
 //! theme: a window with an options bar, tool bar, icon rail, status bar,
 //! document tabs, the canvas surround and scrollbars, and a dock of panel
@@ -208,6 +208,10 @@ fn gallery(ui: &mut Ui, s: &mut Gallery) {
 }
 
 fn window(scheme: Scheme, mode: Mode, dialog: bool) -> Harness<'static, Gallery> {
+    window_for(fixture::theme(scheme, mode), dialog)
+}
+
+fn window_for(theme: toolkit::Theme, dialog: bool) -> Harness<'static, Gallery> {
     let state = Gallery {
         dialog,
         ..Gallery::default()
@@ -216,7 +220,7 @@ fn window(scheme: Scheme, mode: Mode, dialog: bool) -> Harness<'static, Gallery>
         .with_size(vec2(960.0, 600.0))
         .wgpu()
         .build_ui_state(gallery, state);
-    toolkit::install(&h.ctx, &fixture::theme(scheme, mode));
+    toolkit::install(&h.ctx, &theme);
     h.run();
     h
 }
@@ -231,21 +235,26 @@ fn components_in_every_chrome_theme() {
 }
 
 #[test]
-fn components_in_the_pair_style() {
+fn components_in_the_house_form() {
     let mut results = egui_kittest::SnapshotResults::new();
-    for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
-        let mut h = window(Scheme::Ocean, mode, false);
+    for (id, mode) in [("house_light", Mode::Light), ("house_dark", Mode::Dark)] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
+        let mut h = window_for(theme, false);
         results.add(h.try_snapshot(format!("components_{id}")));
     }
 }
 
 #[test]
-fn dialogs_in_pro_medium_studio_and_classic() {
+fn dialogs_in_ocean_light_forest_and_mono() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("proMedium", Scheme::Pro, Mode::Light),
-        ("studio", Scheme::Studio, Mode::Dark),
-        ("classic", Scheme::Classic, Mode::Light),
+        ("oceanLight", Scheme::Ocean, Mode::Light),
+        ("forest", Scheme::Forest, Mode::Dark),
+        ("mono", Scheme::Mono, Mode::Light),
     ] {
         let mut h = window(scheme, mode, true);
         // Keyboard focus on the default button: its focus ring shows.
@@ -256,11 +265,11 @@ fn dialogs_in_pro_medium_studio_and_classic() {
 }
 
 #[test]
-fn an_open_combo_list_in_pro_medium_and_studio_light() {
+fn an_open_combo_list_in_ocean_light_and_forest_light() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, scheme, mode) in [
-        ("proMedium", Scheme::Pro, Mode::Light),
-        ("studioLight", Scheme::Studio, Mode::Light),
+        ("oceanLight", Scheme::Ocean, Mode::Light),
+        ("forestLight", Scheme::Forest, Mode::Light),
     ] {
         let mut h = window(scheme, mode, false);
         h.get_by_role(Role::ComboBox).click();
@@ -272,13 +281,13 @@ fn an_open_combo_list_in_pro_medium_and_studio_light() {
 }
 
 #[test]
-fn a_tooltip_with_its_shortcut_in_pro_dark() {
-    let mut h = window(Scheme::Pro, Mode::Dark, false);
+fn a_tooltip_with_its_shortcut_in_ocean_dark() {
+    let mut h = window(Scheme::Ocean, Mode::Dark, false);
     let at = h.get_by_label("Brush settings (Ctrl+B)").rect().center();
     h.hover_at(at);
     // Rest still past the 0.35 s delay.
     h.run_steps(40);
-    h.snapshot("tooltip_pro");
+    h.snapshot("tooltip_ocean");
 }
 
 #[path = "support/harness.rs"]

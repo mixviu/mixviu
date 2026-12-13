@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- notifyd_test: the notify.* commands over a real Bus. A private noded broker
 -- (tests/lib/private_bus.mix), notifyd as a serve citizen, and a listener
 -- citizen that records the notify.changed topic. Covers send, get, list,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Every row of the theme-model spec's §4.5 worked numbers, plus the
 //! fresh 1.10.0 dark background write.
 

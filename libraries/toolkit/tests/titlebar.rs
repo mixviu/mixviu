@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The client-side title bar's window behaviour: each caption button sends
 //! its viewport command, the free bar maximizes on double-click, and its
 //! menus come from the registry.
@@ -40,7 +40,7 @@ fn minimum_window_keeps_menu_tail_and_captions_disjoint() {
         "{FTL}macros = Macros\nsearch = Search\nkeys = Keys\nmode = Mode\n"
     ));
     let theme = Theme::for_context(design::DesignContext {
-        scheme: design::Scheme::Studio,
+        scheme: design::Scheme::Forest,
         mode: design::Mode::Dark,
         ..Default::default()
     })
@@ -617,9 +617,12 @@ fn compact_menu_titlebars_on_host() {
                     });
                 toolkit::install(
                     &h.ctx,
-                    &Theme::embedded()
-                        .framed(decorations, CaptionSide::Right)
-                        .with_menus(style, side),
+                    &Theme::for_context(design::DesignContext {
+                        scheme: design::Scheme::Forest,
+                        ..Default::default()
+                    })
+                    .framed(decorations, CaptionSide::Right)
+                    .with_menus(style, side),
                 );
                 toolkit::drive::install(&h.ctx, "demo");
                 toolkit::drive::set_service(&h.ctx, Some("demo"));
@@ -738,12 +741,15 @@ fn title_band_layouts_and_hosted_actions_on_host() {
         toolkit::drive::set_service(&h.ctx, service.then_some("demo"));
         toolkit::install(
             &h.ctx,
-            &Theme::embedded()
-                .framed(decorations, design::CaptionSide::resolve(captions))
-                .with_menus(design::MenuStyle::Titlebar, design::MenuSide::resolve(menu))
-                .with_band(design::title_band::Settings::from_names(
-                    title, actions, "titlebar", "mixos",
-                )),
+            &Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Forest,
+                ..Default::default()
+            })
+            .framed(decorations, design::CaptionSide::resolve(captions))
+            .with_menus(design::MenuStyle::Titlebar, design::MenuSide::resolve(menu))
+            .with_band(design::title_band::Settings::from_names(
+                title, actions, "titlebar", "mix",
+            )),
         );
         h.run();
         let hosted = decorations == design::Decorations::Server && service;
@@ -766,7 +772,7 @@ fn on_mix(operation: impl FnOnce()) {
         std::sync::Arc::new(design::decorations::Resolver::new(
             || design::decorations::SessionFacts {
                 wayland: true,
-                desktops: "MixOS".into(),
+                desktops: "Mix".into(),
                 decoration_global: Some(true),
             },
             || None,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use super::*;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
@@ -33,7 +33,11 @@ fn click(bus: &Bus, receiver: &mut Pattern, other: &mut Pattern) {
     assert_eq!(receiver.state.pointer_buttons, before + 2);
 }
 
-fn authority_fixture(process: &process::Process, app: &mut Pattern, request: Value) -> Value {
+pub(super) fn authority_fixture(
+    process: &process::Process,
+    app: &mut Pattern,
+    request: Value,
+) -> Value {
     let path = process
         .root
         .join(format!("fullscreen-gap-{}", process.child.id()));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! ACME provisioner — landed pieces: P2-C5a + P2-C5b + P2-C5d1 + P2-C5d2.
 //!
 //! This module accumulates the C5 subseries that lifts the Phase 2
@@ -704,7 +704,7 @@ impl AcmeProvisioner {
         // Mixed-provider configs (e.g. one staging vhost + one prod
         // vhost) share `acme_dir` for both account credential pairs.
         // lib-daemon's `scan_for_foreign_provider`
-        // (mixos-lib-daemon/src/acme.rs) refuses to create a second
+        // (mix-lib-daemon/src/acme.rs) refuses to create a second
         // provider's account file when a different provider's
         // `account.<provider>.meta.json` is already present in the
         // same directory; that turns a mixed config into a hard
@@ -3888,7 +3888,7 @@ fn parse_stamp(s: &str) -> Option<OffsetDateTime> {
 
 /// Open a directory and call `sync_all` on it — the
 /// rename(2)-durability primitive used by every helper above. Same
-/// pattern as `mixos-lib-daemon::acme::atomic_write_json` so the
+/// pattern as `mix-lib-daemon::acme::atomic_write_json` so the
 /// two crates agree on what "atomic" means for ACME state.
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir).and_then(|f| f.sync_all())
