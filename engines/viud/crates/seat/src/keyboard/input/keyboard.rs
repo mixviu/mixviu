@@ -379,7 +379,7 @@ fn input_event<I: InputBackend>(
         if let Some(surface) = exclusive_layer(_loop) {
             _loop
                 .state
-                .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
+                .focus_keyboard(&keyboard, Some(surface), world::comp::panels::input::serial());
         }
         !is_dark(_loop)
     } else {

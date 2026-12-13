@@ -299,14 +299,14 @@ fn agent_button<I: InputBackend>(
             seat,
             &hit,
             &keyboard,
-            SERIAL_COUNTER.next_serial(),
+            world::comp::panels::input::serial(),
             true,
         );
     }
     pointer.button(
         &mut lp.state,
         &ButtonEvent {
-            serial: SERIAL_COUNTER.next_serial(),
+            serial: world::comp::panels::input::serial(),
             time: event.time_msec(),
             button: event.button_code(),
             state: event.state(),
