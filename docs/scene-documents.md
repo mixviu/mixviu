@@ -213,7 +213,7 @@ Notation: `!` required; `?` optional with no default; `=v` default. Types:
 `s` string, `n` number, `b` bool, `l` list, `o` object. Numeric ports below
 are nonnegative unless noted; `row_height` is strictly positive. These are
 schema ports, including families used by ordinary app scenes. All nineteen
-families are selected at `libraries/scene/src/schema.rs:282`.
+families are selected at `libraries/scene/src/schema.rs:284`.
 
 The shell furniture renderer currently builds row, column, list, text, button,
 field, toggle, image and spacer. Window is metadata and draws nothing; other
@@ -236,14 +236,22 @@ widgets today. The ordinary app renderer has a separate implementation.
 | field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
 | button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:207` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:225` |
-| list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
-| image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:249` |
-| spacer | size:n? | `libraries/scene/src/schema.rs:255` |
-| control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:256` |
-| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:260` |
-| dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:275` |
-| band | children:l!, groups:o! | `libraries/scene/src/schema.rs:285` |
-| split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:289` |
+| list | rows:l!, row:s!, row_height:n!, row_fit:b=false, scroll:b=true, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:230` |
+| image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:251` |
+| spacer | size:n? | `libraries/scene/src/schema.rs:257` |
+| control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:258` |
+| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:262` |
+| dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:277` |
+| band | children:l!, groups:o! | `libraries/scene/src/schema.rs:287` |
+| split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:291` |
+
+For a vertical list with `scroll: false`, `row_fit: true` measures each row
+at its available width and uses `row_height` as a minimum. Wrapped text's
+`max_lines` caps its measured height and elides the last line with `…`.
+Hidden templates take no space; gaps separate the remaining rows. The list
+expands to its content (ignoring `max_rows`) and an enclosing scrolling column
+owns scrolling. Scrolling and horizontal lists retain their existing row
+sizing even when `row_fit` is true. Omit the key to retain fixed-height rows.
 
 The application SceneView accepts known `icon:` names, the bundled
 `brand:cyclops` SVG, and retained `raster:` handles supplied by its native
@@ -267,10 +275,10 @@ Additional ports (no defaults unless shown):
 
 | Applies to | Ports | Evidence |
 |---|---|---|
-| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:391` |
-| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:350`, `libraries/scene/src/schema.rs:365` |
-| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:431` |
-| row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:434` |
+| Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:393` |
+| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:352`, `libraries/scene/src/schema.rs:367` |
+| row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:433` |
+| row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:436` |
 
 SceneView rows with visible descendants outside the measurable families (text,
 image, drawing, spacer, field, button, control, row, column and grid) use native
@@ -317,8 +325,8 @@ nonnegative finite numbers or `design.bar_inset`, `design.bar_padding_y`,
 `design.tool_margin`. The schema appends duplicate scroll/clip declarations;
 do not interpret duplicates as separate ports. `describe` returns path, type,
 mutable, sensitive, description, enum/default/min/max; field.value is sensitive.
-(`libraries/scene/src/schema.rs:90`, `libraries/scene/src/schema.rs:320`,
-`libraries/scene/src/schema.rs:400`, `libraries/scene/src/schema.rs:508`.)
+(`libraries/scene/src/schema.rs:90`, `libraries/scene/src/schema.rs:322`,
+`libraries/scene/src/schema.rs:402`, `libraries/scene/src/schema.rs:510`.)
 
 Two current inconsistencies: bound length ports fail binding-type because
 the binding coercer does not handle length; a family-less host describe lists
@@ -341,7 +349,7 @@ is newly admitted and requires one sizing intent, without changing that text
 contract. Min width/height cannot exceed max; list max_rows
 cannot coexist with max_height. Rows are objects containing unique nonempty
 string id and string-list cells (additional fields can be read through item).
-(`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:528`.)
+(`libraries/scene/src/lib.rs:329`, `libraries/scene/src/schema.rs:530`.)
 
 ## Pure bindings and model patches
 
@@ -355,7 +363,7 @@ key label); `= ` still refuses as an empty expression.
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
 (`libraries/scene/src/bindings.rs:155`, `libraries/scene/src/bindings.rs:199`,
-`libraries/scene/src/bindings.rs:222`, `libraries/scene/src/schema.rs:282`.)
+`libraries/scene/src/bindings.rs:222`, `libraries/scene/src/schema.rs:284`.)
 
 Allowed: numbers, strings, booleans, nil, list/map literals, variables,
 field/index access, interpolation, unary minus/not/!, arithmetic, comparison,
@@ -421,7 +429,7 @@ submit. No bound handler means no event. (`engines/viu/src/view.rs:63`,
 Diagnostics are `{severity: Error|Warning, code:string, line:number,
 message:string}`. Core catalogue below comes from
 `libraries/scene/src/lib.rs:43`; **port-max** is also emitted by
-`libraries/scene/src/schema.rs:434` but is missing from that catalogue.
+`libraries/scene/src/schema.rs:436` but is missing from that catalogue.
 
 | Area | Codes |
 |---|---|

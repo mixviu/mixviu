@@ -2222,6 +2222,130 @@ fn gallery_colours_expands_every_real_role_into_the_page_scroll() {
     );
 }
 
+fn fit_rows_source() -> String {
+    format!(
+        r#"---
+scene: 1
+name: fit-rows
+citizen: test
+---
+```mix
+root: {{widget: "column", scroll: true, children: ["list"]}}
+list: {{widget: "list", scroll: false, row_fit: true, row_height: 24, gap: 5, max_rows: 1, row: "item", on_click: "choose", rows: [{{id: "short", cells: ["Short"]}}, {{id: "long", cells: ["{}"]}}, {{id: "hidden", cells: ["Hidden"]}}, {{id: "last", cells: ["Last"]}}]}}
+item: {{widget: "column", fill: true, padding: 4, hidden: '= $item.id == "hidden"', children: ["label"]}}
+label: {{widget: "text", text: "{{cells[0]}}", wrap: true, max_lines: 3, line_height: 18, fill: true}}
+```
+"#,
+        "Many words to wrap at the actual row width. ".repeat(20)
+    )
+}
+
+#[test]
+fn fit_rows_measure_content_and_scroll_and_hit_test_at_fractional_scale() {
+    for scale in [1.0, 2.5] {
+        let source = fit_rows_source();
+        let mut scene = SceneUi::new(content(&source, None, false));
+        let ctx = egui::Context::default();
+        scene.setup(&ctx);
+        ctx.set_pixels_per_point(scale);
+        let raw = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(180., 80.),
+            )),
+            events,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ctx.run_ui(raw(vec![]), |ui| scene.show(ui, &mut Vec::new()))
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(ctx.pixels_per_point(), scale);
+        let rows = &scene.layout.instances["list"];
+        let short = rows["short"];
+        let long = rows["long"];
+        let last = rows["last"];
+        assert!(!rows.contains_key("hidden"));
+        assert!((short.height() - 26.).abs() < 1.);
+        assert!((long.height() - 62.).abs() < 1., "{scale}: {long:?}");
+        assert_eq!(long.top(), short.bottom() + 5.);
+        assert_eq!(last.top(), long.bottom() + 5.);
+        assert_eq!(long.width(), 180.);
+        assert_eq!(scene.layout.nodes["list"].bottom(), last.bottom());
+        assert!(!scene.layout.lists.contains_key("list"));
+        assert_eq!(scene.layout.lists["root"].content_height, last.bottom());
+        let output = ctx.run_ui(raw(vec![]), |ui| scene.show(ui, &mut Vec::new()));
+        assert!(
+            output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text.ends_with('…'))
+            )
+        );
+        assert!(!ctx.tessellate(output.shapes, scale).is_empty());
+        ctx.run_ui(raw(wheel_at(egui::pos2(90., 50.), 100.)), |ui| {
+            scene.show(ui, &mut Vec::new())
+        })
+        .drop_without_applying_deltas();
+        assert!(scene.scrolled("root") > 0.);
+        let cell = scene
+            .layout
+            .placed
+            .iter()
+            .find(|p| {
+                p.cell
+                    && p.source
+                        == (flex::Source::Row {
+                            list: "list".into(),
+                            item: "last".into(),
+                        })
+            })
+            .unwrap();
+        let (rect, clip) = cell.scrolled(&scene.layout, &scene.scroll, ctx.content_rect());
+        let pos = rect.intersect(clip).center();
+        let mut messages = Vec::new();
+        for pressed in [true, false] {
+            ctx.run_ui(
+                raw(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    },
+                ]),
+                |ui| scene.show(ui, &mut messages),
+            )
+            .drop_without_applying_deltas();
+        }
+        let events: Vec<_> = messages.iter().filter_map(event_of).collect();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].1, "choose");
+        assert_eq!(events[0].2["item"]["id"], "last");
+    }
+}
+
+#[test]
+fn fit_rows_respect_minimum_and_resize_while_fixed_rows_stay_fixed() {
+    let source = fit_rows_source().replace("max_lines: 3", "max_lines: 6");
+    let narrow = runtime(&source, (180, 400));
+    let wide = runtime(&source, (4000, 400));
+    assert!(row_of(&narrow, "list", "long").height() > row_of(&wide, "list", "long").height());
+    let minimum = runtime(
+        &source.replace("row_height: 24", "row_height: 150"),
+        (180, 800),
+    );
+    assert_eq!(row_of(&minimum, "list", "short").height(), 150.);
+    for source in [
+        source.replace("row_fit: true, ", ""),
+        source.replace("row_fit: true", "row_fit: false"),
+        source.replace("scroll: false", "scroll: true"),
+    ] {
+        let rt = runtime(&source, (180, 400));
+        assert_eq!(row_of(&rt, "list", "short").height(), 24.);
+        assert_eq!(row_of(&rt, "list", "long").height(), 24.);
+    }
+}
+
 /// A scrolled list that shrinks keeps its surviving rows in view: the
 /// offset is clamped to the new content on the next pass, without a wheel.
 #[test]
