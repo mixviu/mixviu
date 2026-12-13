@@ -10,9 +10,21 @@ for $package in ["mix", "mixd", "noded"]
 end
 $mix = realpath("target/debug/mix")
 $env = {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded")}
+-- Discover the exact native test executable produced by this checkout.
+$built=run_argv(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--no-run","--message-format=json"],{timeout:1200,max_output:16000000})
+print($built.stderr)
+if not $built.ok then print($built.stdout);exit($built.exit_code ?? 124) end
+for $line in lines($built.stdout)
+  try
+    $artifact=json_parse($line)
+    if $artifact.reason=="compiler-artifact" and $artifact.target.name=="chat_host" and $artifact.executable!=nil then $env.MIX_TEST_CHAT_HOST_EXE=$artifact.executable end
+  catch $ignored end
+end
+if $env.MIX_TEST_CHAT_HOST_EXE==nil then raise("CHAT_CHECK","Native chat_host binary was not built") end
 checked([$mix, "services/matrix/tests/service_test.mix"], {timeout: 5, env: $env})
 checked([$mix, "apps/chat/tests/chat_test.mix"], {timeout: 5, env: $env})
-checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--all-targets", "--", "--nocapture"],
+checked([$mix, "apps/chat/tests/chat_test.mix"], {timeout: 5, env: merge($env,{CHAT_NATIVE_CHILD:"1"})})
+checked([$mix, "tools/ci/test_pool.mix", "--jobs", "8", "--", "--locked", "-p", "lib-viu", "--features","test-support", "--all-targets", "--", "--nocapture"],
   {env: $env})
 checked(["cargo", "test", "--locked", "-p", "scene", "--all-targets"])
-checked(["cargo", "clippy", "--locked", "-p", "scene", "-p", "lib-viu", "-p", "viu", "--all-targets"])
+checked(["cargo", "clippy", "--locked", "-p", "scene", "-p", "lib-viu", "-p", "viu", "--features","lib-viu/test-support", "--all-targets"])

@@ -7,12 +7,12 @@
     "frame": "gold",
     "native_ui": true,
     "tick_ms": 250,
-    "commands": ["chat.open", "chat.state", "chat.actions", "chat.execute", "chat.refresh", "chat.pick", "chat.earlier", "chat.edit", "chat.send", "chat.dm", "chat.split", "matrix.message", "matrix.invite", "props.changed", "viu.window.focused", "viu.frame.close", "viu.tick"],
+    "commands": ["chat.open", "chat.state", "chat.actions", "chat.execute", "chat.refresh", "chat.pick", "chat.earlier", "chat.edit", "chat.send", "chat.dm", "chat.split", "matrix.message", "matrix.invite", "props.changed", "viu.window.focused", "viu.frame.close", "viu.tick", "viu.job.completed"],
     "bus_surface": {
       "schema": "chat.v1",
       "commands": [
         {"name":"chat.open","description":"Select a room; target a loaded event, otherwise the newest. apps.activate owns launch and window focus. Unknown keys ignored.","args":{"room":"Matrix room ID","event_id":"optional event ID","thread":"optional event ID (opens the room)","service":"optional source service"},"read_only":false},
-        {"name":"chat.state","description":"Selected room, actual keyboard focus and timeline bottom state, plus the room/timeline model","args":{},"read_only":true},
+        {"name":"chat.state","description":"Room/timeline model, job count and most recent completed action. Focus and bottom state are after Solstice.","args":{},"read_only":true},
         {"name":"chat.actions","description":"List Chat actions","args":{},"read_only":true},
         {"name":"chat.execute","description":"Execute a Chat action","args":{"id":"open or state","params":"action arguments"},"read_only":false},
         {"name":"chat.refresh","description":"Refresh rooms from the Matrix citizen","args":{},"read_only":false},

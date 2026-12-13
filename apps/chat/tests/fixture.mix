@@ -1,28 +1,52 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Only the native app owner is fake. Matrix and Chat behaviour are real.
-$model = {}
-$models = 0
-$focused = false
-$bottom = true
+-- Service boundary for the small standalone run; native-host runs use Harness.
+$model={};$models=0;$focused=false
+$native=env("CHAT_NATIVE_CHILD","")=="1"
+$dir=env("CHAT_FIXTURE_DIR","")
 on scenes.model
-  $model = $event.args.value
-  $models = $models + 1
-  emit chat viu.tick
-  reply(0, "{}")
-end
-on native.window.state
-  reply(0, json_encode({focused: $focused, scroll: {context: $model.room, serial: $model.scroll_to.serial, last_id: ($model.rows[len($model.rows ?? [])-1] ?? {}).id, at_bottom: $bottom}}))
+  $model=$event.args.value;$models=$models+1
+  reply(0,"{}")
 end
 on fixture.state
-  reply(0, json_encode({model: $model, publications: $models}))
+  if $native then
+    $m=if is_file($dir.."/owner.json") then json_parse(read_file($dir.."/owner.json")) else {} end
+    reply(0,json_encode({model:$m,publications:$m.publications ?? 0}))
+  else reply(0,json_encode({model:$model,publications:$models})) end
 end
-on fixture.open
-  $focused = $event.args.open
-  $bottom = $event.args.bottom ?? true
-  emit chat viu.tick
-  reply(0, "{}")
+on fixture.window.state
+  reply(0,json_encode({focused:$focused,minimized:not $focused}))
+end
+on fixture.open async
+  $focused=$event.args.open
+  if $native then
+    $text=json_encode({focused:$focused})
+    write_file($dir.."/focus.json",$text)
+    for $i=0 to 200
+      if is_file($dir.."/focus-applied") and read_file($dir.."/focus-applied")==$text then break end
+      sleep(0.001)
+    end
+  end
+  if $focused then emit chat viu.window.focused end
+  reply(0,"{}")
+end
+on jobs.start async
+  $a=$event.args
+  reply(0,"{}")
+  $name="chat-job-"..slice(replace(uuid(),"-",""),0,8)
+  $p=spawn([env("MIX_TEST_MIX_EXE"),"--serve",$a.path,"--name",$name],{env:{MIX_NODED_URL:env("MIX_NODED_URL"),MIX_NODE_CONFIG:env("MIX_NODE_CONFIG"),MIX_BROKER_ACCOUNT:env("MIX_BROKER_ACCOUNT")},die_with_parent:true,stdout:{file:$dir.."/"..$name..".log"},stderr:"stdout"})
+  try
+    for $i=0 to 100
+      if port_exists($name) then break end
+      sleep(0.001)
+    end
+    send $name job.run body=$a.args timeout=2
+    $code=$rc;$answer=$reply
+    emit chat viu.job.completed body={tag:{owner:$a.owner},rc:$code,body:$answer}
+  finally
+    if process_alive($p) then kill($p,9) end
+  end
 end
 on fixture.timeline
-  send matrix matrix.timeline body={room: "!room:example.org"} timeout=0.5
-  reply($rc, type($result) == "string" ? $result : json_encode($result))
+  send matrix matrix.timeline body={room:"!room:example.org"} timeout=0.5
+  reply($rc,type($result)=="string" ? $result : json_encode($result))
 end

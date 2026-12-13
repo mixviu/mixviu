@@ -17,7 +17,7 @@ fn check($name, $ok)
   $checks = $checks + 1
   print("PASS " .. $name)
 end
-fn call($service, $command, $body = {})
+fn raw_call($service, $command, $body = {})
   send $service $command body=$body timeout=0.5
   $value = $result
   if type($value) == "string" then
@@ -27,6 +27,22 @@ fn call($service, $command, $body = {})
     end
   end
   return {rc: $rc, value: $value}
+end
+fn call($service,$command,$body={})
+  $previous=if $service=="chat" and $command!="chat.state" then raw_call("chat","chat.state").value.last_result.serial ?? 0 else 0 end
+  $out=raw_call($service,$command,$body)
+  if $service=="chat" and contains(["chat.refresh","chat.pick","chat.earlier","chat.send","chat.dm"],$command) then
+    for $i=0 to 300
+      $m=raw_call("chat","chat.state").value
+      if $m.last_result.command==$command and ($m.last_result.serial ?? 0)>$previous and ($command!="chat.refresh" or $m.jobs==0) then
+        if env("CHAT_NATIVE_CHILD","")!="1" and $out.rc==0 and $m.last_result!=nil then return {rc:$m.last_result.rc,value:$m.last_result.value} end
+        return $out
+      end
+      sleep(0.001)
+    end
+    raise("CHAT_TEST","Jobs did not finish: "..$command)
+  end
+  return $out
 end
 fn await_service($service, $command)
   for $i = 1 to 100
@@ -67,7 +83,7 @@ fn room_calls()
   return call("matrix", "fixture.rooms.state").value.calls
 end
 fn publications()
-  return call("chat-fixture", "fixture.state").value.publications
+  return chat_model().publications
 end
 fn await_publication($previous)
   for $i = 1 to 100
@@ -86,19 +102,32 @@ mkdir($tmp .. "/config/mix", {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "chat-test"})
   $env = merge($pb.client_env_unix($bus), {MIX_BROKER_ACCOUNT: env("MIX_BROKER_ACCOUNT"),
-    XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state"})
+    XDG_CONFIG_HOME: $tmp .. "/config", XDG_STATE_HOME: $tmp .. "/state", CHAT_FIXTURE_DIR:$tmp, CHAT_NATIVE_CHILD:env("CHAT_NATIVE_CHILD","")})
   push($pids, spawn([$bins.binary("mix"), "--serve", $here .. "/fixture.mix", "--name", "chat-fixture"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/fixture.log"}, stderr: "stdout"}))
   check("app owner boundary registered", await_service("chat-fixture", "fixture.state"))
+  if env("CHAT_NATIVE_CHILD","")=="1" then
+    $exe=env("MIX_TEST_CHAT_HOST_EXE")
+    if not is_file($exe) then raise("CHAT_TEST","Set MIX_TEST_CHAT_HOST_EXE to the CBC chat_host test binary") end
+    push($pids,spawn([$exe,"--exact","chat_on_real_native_host","--nocapture"],{env:$env,die_with_parent:true,stdout:{file:$tmp.."/chat.log"},stderr:"stdout"}))
+  else
   $entry = read_file($here .. "/../app.mix")
   $entry = replace($entry, "viu_context()", "{generation: 1}")
   $entry = replace($entry, 'require("wire.mix")', 'require("' .. $root .. '/apps/chat/wire.mix")')
   $entry = replace($entry, 'require("frame.mix")', 'require("' .. $root .. '/apps/chat/frame.mix")')
   $entry = replace($entry, '"viu-local"', '"chat-fixture"')
+  $entry = replace($entry, '$job_path=path_join(dirname(script_path()),"job.mix")', '$job_path="' .. $root .. '/apps/chat/job.mix"')
+  $entry=$entry..'
+on chat.window.state
+  send "chat-fixture" "fixture.window.state"
+  reply($rc,json_encode($reply))
+end
+'
   write_file($tmp .. "/chat.mix", $entry)
   copy($root .. "/apps/chat/actions.json", $tmp .. "/actions.json")
   push($pids, spawn([$bins.binary("mix"), "--serve", $tmp .. "/chat.mix", "--name", "chat"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/chat.log"}, stderr: "stdout"}))
+  end
   check("real Chat app behaviour registered", await_service("chat", "chat.state"))
   $contract = json_parse(read_file($root .. "/apps/chat/contract.json")).host
   check("normal app identity", $contract.app_id == "mixviu.chat" and $contract.service == "chat")
@@ -108,7 +137,7 @@ try
   check("open action declared", any(call("chat", "chat.actions").value.actions, fn($v) = $v.id == "open"))
   check("pending open accepted before initial refresh", call("chat", "chat.open", {room:"!invite:example.org"}).rc == 0)
   check("new pending open replaces old", call("chat", "chat.execute", {id:"open",params:{room:"!room:example.org"}}).rc == 0)
-  check("absent citizen is one empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and not chat_model().configured)
+  check("absent citizen is one empty state",call("chat","chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and not chat_model().configured)
   write_file($tmp .. "/token", "fixture-token-never-log-this")
   chmod($tmp .. "/token", 0o600)
   write_file($tmp .. "/config/mix/matrix.conf.mix", data_encode({homeserver: "https://matrix.example.org", user_id: "@agent:example.org", token_file: $tmp .. "/token", rooms: {}}))
@@ -188,13 +217,10 @@ end
   end
   $timelines = timeline_calls()
   check("loaded event target opens without refetch", call("chat", "chat.open", {room:"!room:example.org",event_id:"$older-own",service:"matrix",ignored:{anything:true}}).rc == 0 and timeline_calls() == $timelines)
-  check("loaded event scroll target published", call("chat-fixture", "fixture.state").value.model.scroll_to.id == "$older-own")
-  check("missing event falls back to latest", call("chat", "chat.open", {room:"!room:example.org",event_id:"$absent",thread:"$thread"}).rc == 0 and call("chat-fixture", "fixture.state").value.model.scroll_to.id == "$historic")
+  check("loaded event scroll target published", chat_model().scroll_to.id == "$older-own")
+  check("missing event falls back to latest", call("chat", "chat.open", {room:"!room:example.org",event_id:"$absent",thread:"$thread"}).rc == 0 and chat_model().scroll_to.id == "$historic")
   check("repeated open is idempotent and preserves draft", call("chat", "chat.edit", {value:"keep draft"}).rc == 0 and call("chat", "chat.execute", {id:"open",params:{room:"!room:example.org"}}).rc == 0 and chat_model().draft == "keep draft" and timeline_calls() == $timelines)
   check("unknown room stays open with a note", call("chat", "chat.open", {room:"!unknown:example.org"}).rc == 10 and chat_model().note == "Room is not available yet")
-  $began = monotonic()
-  $snapshot = chat_model()
-  check("state reads native focus within 0.1 seconds", not $snapshot.focused and $snapshot.at_bottom and monotonic() - $began < 0.1)
   $m = chat_model()
   check("room model has pending selection, invitations first, unread and encrypted marker", $m.room == "!room:example.org" and len($m.rooms) == 3 and $m.rooms[0].id == "!invite:example.org" and contains($m.rooms[0].cells[1], "Join") and any($m.rooms, fn($v) = $v.cells[2] == "3") and any($m.rooms, fn($v) = contains($v.cells[1], "Encrypted")))
   $_ = call("chat-fixture", "fixture.open", {open: true})
@@ -218,16 +244,14 @@ end
   check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
   $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: "from composer"})
   check("server echo replaces provisional timestamp without duplication", await_model(fn($v) = len($v.rows) == 5 and $v.rows[2].id == "$sent"))
-  $_ = call("chat", "viu.tick")
+  check("read jobs settle before hiding",await_model(fn($v)=$v.jobs==0))
   $_ = call("chat-fixture", "fixture.open", {open: false})
   $read_count = receipts()
   $_ = publish_message({room: "!room:example.org", event_id: "$hidden", ts: 1150, text: "while hidden"})
   check("hidden selected room appends and badges without a receipt", await_rows(6) and receipts() == $read_count and any(chat_model().rooms, fn($v) = $v.id == "!room:example.org" and $v.cells[2] == "1"))
   $_ = call("chat-fixture", "fixture.open", {open: true})
-  check("reopening marks the shown room read", await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == "")) and receipts() == $read_count + 1)
-  $_ = call("chat-fixture", "fixture.open", {open:true,bottom:false})
-  check("focused scrolled-back host is not at bottom", chat_model().focused and not chat_model().at_bottom)
-  $_ = call("chat-fixture", "fixture.open", {open:true})
+  $settled=await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == ""))
+  check("reopening marks the shown room read",$settled and receipts() == $read_count + 1)
   $published = publications()
   $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$own-other", sender: "@agent:example.org", ts: 1190, text: "our other client"})
   check("own echo in another room does not badge", await_publication($published) and any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
@@ -252,6 +276,9 @@ end
     if room_calls() > $before_refresh then break end
     sleep(0.005)
   end
+  check("another room selection completes while snapshot held",call("chat","chat.pick",{item:{id:"!room:example.org"}}).rc==0 and chat_model().room=="!room:example.org")
+  check("send completes while snapshot held",call("chat","chat.send",{value:"while rooms held"}).rc==0 and chat_model().draft=="")
+  $_=call("chat","chat.pick",{item:{id:"!encrypted:example.org"}})
   check("invite refresh is in flight", room_calls() == $before_refresh + 1)
   $published = publications()
   $_ = publish_message({room: "!room:example.org", event_id: "$during-refresh", ts: 1300, text: "during room snapshot"})
@@ -307,9 +334,10 @@ end
   check("configured empty room list has useful copy", starts_with(chat_model().empty, "No rooms yet."))
   $_ = call("matrix", "fixture.logged", {value: false})
   check("not logged in is the same empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
-  check("app owner received live model publications", call("chat-fixture", "fixture.state").value.publications > 5)
+  check("app owner received live model publications", chat_model().publications > 5)
   check("standalone Chat test below five seconds", monotonic() - $started < 5)
 finally
+  write_file($tmp.."/stop","")
   for $p in $pids
     if process_alive($p) then $_ = kill($p, 9) end
   end

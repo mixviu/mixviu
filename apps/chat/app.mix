@@ -1,14 +1,14 @@
 -- host: viu
--- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- In-memory view of the matrix citizen. No Matrix protocol or disk state.
-$r = require("wire.mix")
-$view = require("frame.mix")
-$ctx = viu_context()
-$state = {ready: true, pending: nil, scroll_serial: 0, scroll_target: nil, closed: false, queued: false, sequence: 0, selection: 0, configured: false,
-  user: nil, rooms: [], room: nil, rows: [], before: nil, encrypted: false,
-  seen: [], versions: {}, unknown: [], open: false, draft: "", dm: "", note: "", loading: false, sending: false}
-
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- The reviewed reducer, with Matrix RPC suspension points continued by native Jobs.
+$r=require("wire.mix");$view=require("frame.mix");$ctx=viu_context()
+$job_path=path_join(dirname(script_path()),"job.mix")
+$state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,selection:0,
+  configured:false,user:nil,rooms:[],room:nil,rows:[],before:nil,encrypted:false,
+  seen:[],versions:{},unknown:[],open:false,draft:"",dm:"",note:"",loading:false,sending:false,
+  refreshing:false,refresh_again:false,refresh_waiters:[],reading:false,last_read:nil,
+  last_result:{},jobs:{},waiting:[],running:0,serial:0,publications:0}
 fn model()
   $rooms = []
   for $room in sort_by($state.rooms, fn($v) = ($v.membership == "invite" ? "0" : "1") .. lower($v.name ?? $v.room))
@@ -32,23 +32,93 @@ fn model()
     can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
     earlier: $state.before != nil and len($state.rows) < 500 and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
 end
-fn display()
-  return $r.call("viu-local", "scenes.model", {generation: $ctx.generation, value: $view.apply(model(), $state)})
+fn merged_rows($rows)
+  $ids = []; $out = []
+  for $row in $rows
+    if contains($ids, $row.event_id) then continue end
+    push($ids, $row.event_id); push($out, $row)
+  end
+  return sort_by($out, fn($row) = $row.ts)
 end
-fn schedule()
-  $state.sequence = $state.sequence + 1
-  if $state.ready and not $state.queued then
-    $state.queued = true
-    emit "chat" chat.refresh
+fn display()
+  $state.publications=$state.publications+1
+  $m=$view.apply(model(),$state);$m.publications=$state.publications
+  return $r.call("viu-local","scenes.model",{generation:$ctx.generation,value:$m})
+end
+fn receipt($event,$command)
+  $token=$event.headers["viu-call"]
+  if $token!=nil and not viu_reply("hold",$token,{}) then raise("BUSY","Request receipt unavailable") end
+  $state.request_serial=($state.request_serial ?? 0)+1
+  return {handle:$token,command:$command,serial:$state.request_serial}
+end
+fn finish($token,$out)
+  if $token!=nil then
+    $state.last_result=merge($out,{command:$token.command,serial:$token.serial})
+    if $token.handle!=nil then viu_reply("finish",$token.handle,{rc:$out.rc,body:$out.value}) end
   end
 end
-fn refresh()
-  $sequence = $state.sequence
-  $versions = $state.versions
-  $status = $r.call("matrix", "matrix.status", {})
-  $rooms = {ok: false}
-  if $status.ok and $status.value.logged_in == true then $rooms = $r.call("matrix", "matrix.rooms", {}) end
-  if $sequence != $state.sequence then return $r.failure("superseded", "A newer room event replaced this snapshot") end
+fn accepted()
+  return {ok:true,rc:0,value:{accepted:true}}
+end
+fn start_job($kind,$args,$meta={},$token=nil)
+  $state.serial=$state.serial+1
+  $id="chat-"..to_string($state.serial)
+  $state.jobs[$id]={kind:$kind,args:$args,meta:$meta,token:$token}
+  $state.waiting=concat($state.waiting,[$id])
+  pump_jobs()
+end
+fn pump_jobs()
+  while $state.running<4 and len($state.waiting)>0
+    $id=$state.waiting[0];$work=$state.jobs[$id]
+    send "viu-local" "jobs.start" id=$id owner={id:$id} path=$job_path source=read_file($job_path) command="job.run" args={op:$work.kind,args:$work.args}
+    if $rc!=0 and $reply.error_code=="BUSY" then return end
+    $state.waiting=slice($state.waiting,1)
+    if $rc==0 then $state.running=$state.running+1
+    else
+      $state.jobs=delete($state.jobs,$id)
+      complete($work,$r.failure("worker_unavailable","Chat worker unavailable"))
+    end
+  end
+end
+fn schedule()
+  $state.sequence=$state.sequence+1
+  if $state.refreshing then $state.refresh_again=true else refresh() end
+end
+fn refresh($token=nil,$after=nil)
+  if $state.refreshing then
+    $state.refresh_waiters=concat($state.refresh_waiters,[{token:$token,after:$after}])
+    return
+  end
+  $state.refreshing=true
+  start_job("refresh",{}, {sequence:$state.sequence,versions:$state.versions,after:$after},$token)
+end
+fn refreshed($work,$out)
+  $state.refreshing=false
+  $m=$work.meta
+  if $m.sequence!=$state.sequence then
+    finish($work.token,$r.failure("superseded","A newer room event replaced this snapshot"))
+  else
+    $versions=$m.versions
+    $status=if $out.ok then $out.value.status else {ok:false} end
+    $rooms=if $out.ok then $out.value.rooms else {ok:false} end
+    apply_snapshot($status,$rooms,$versions)
+    if $m.after!=nil and $m.after.selection==$state.selection and $rooms.ok then
+      select_room($m.after.room,$work.token)
+    else
+      if $state.pending!=nil and $rooms.ok then
+        $target=$state.pending;$state.pending=nil;open_target($target)
+      end
+      $_=display();finish($work.token,if $out.ok then accepted() else $out end)
+    end
+  end
+  if $state.refresh_again or len($state.refresh_waiters)>0 then
+    $state.refresh_again=false
+    $next=$state.refresh_waiters[0] ?? {}
+    $state.refresh_waiters=slice($state.refresh_waiters,1)
+    refresh($next.token,$next.after)
+  end
+end
+fn apply_snapshot($status,$rooms,$versions)
   $state.configured = $status.ok and $status.value.logged_in == true
   if not $state.configured then
     $state.rooms = []; $state.room = nil; $state.rows = []; $state.before = nil
@@ -77,141 +147,173 @@ fn refresh()
     $state.unknown = []
     $state.note = "Could not load rooms"
   end
-  if $rooms.ok and $state.pending != nil then
-    $target = $state.pending; $state.pending = nil
-    $_ = open_target($target)
-  end
-  return display()
 end
-fn merged_rows($rows)
-  $ids = []; $out = []
-  for $row in $rows
-    if contains($ids, $row.event_id) then continue end
-    push($ids, $row.event_id); push($out, $row)
+fn select_room($room,$token=nil)
+  $matches=filter($state.rooms,fn($v)=$v.room==$room)
+  if len($matches)!=1 then
+    $state.note="Room is not available yet";$_=display()
+    finish($token,$r.failure("no_room","Unknown room"));return
   end
-  return sort_by($out, fn($row) = $row.ts)
+  $state.selection=$state.selection+1
+  if $matches[0].membership=="invite" then
+    start_job("join",{room:$room},{room:$room,selection:$state.selection},$token);return
+  end
+  $state.room=$room;$state.rows=[];$state.before=nil;$state.draft="";$state.last_read=nil
+  $state.encrypted=$matches[0].encrypted==true;$state.loading=false
+  if $state.encrypted then $state.note="";$_=display();finish($token,accepted());return end
+  load_page(false,$token)
 end
-fn mark_read()
-  if $state.reading == true then return end
-  $state.reading = true
-  try
-  $host = host_state(); $state.open = $host.focused and $host.at_bottom
-  if not $state.open or $state.room == nil or $state.encrypted or len($state.rows) == 0 then return end
-  $room = $state.room
-  $event_id = $state.rows[len($state.rows) - 1].event_id
-  if $state.last_read == $event_id then return end
-  $out = $r.call("matrix", "matrix.read", {room: $room, event: $event_id})
-  if $out.ok then
-    $state.last_read = $event_id
-    $state.versions[$room] = ($state.versions[$room] ?? 0) + 1
-    for $i = 0 to len($state.rooms) - 1
-      if $state.rooms[$i].room == $room then $state.rooms[$i].unread = 0 end
-    end
-  end
-  finally
-    $state.reading = false
-  end
+fn load_page($earlier,$token=nil)
+  if $state.room==nil or ($earlier and not model().earlier) then finish($token,$r.failure("no_room","Select a joined room with earlier messages"));return end
+  if $state.loading then finish($token,$r.failure("loading","A page is already loading"));return end
+  $params={room:$state.room}
+  if $earlier then $params.limit=min(30,500-len($state.rows));$params.before=$state.before end
+  $state.loading=true
+  start_job("timeline",$params,{room:$state.room,selection:$state.selection,earlier:$earlier},$token)
 end
-fn load_page($earlier)
-  $selection = $state.selection
-  $room = $state.room
-  if $room == nil or ($earlier and not model().earlier) then return $r.failure("no_room", "Select a joined room with earlier messages") end
-  if $state.loading then return $r.failure("loading", "A page is already loading") end
-  $params = {room: $room}
-  if $earlier then $params.limit = min(30, 500 - len($state.rows)) end
-  if $earlier then $params.before = $state.before end
-  $state.loading = true
-  $out = $r.call("matrix", "matrix.timeline", $params)
-  if $selection != $state.selection then return $r.failure("superseded", "A newer room selection replaced this page") end
-  $state.loading = false
-  if not $out.ok then
-    $state.note = "Could not load messages"
+fn paged($work,$out)
+  if $work.meta.selection!=$state.selection then finish($work.token,$r.failure("superseded","A newer room selection replaced this page"));return end
+  $state.loading=false
+  if not $out.ok then $state.note="Could not load messages"
   else
     -- A live encryption event can arrive while this page is in flight.
-    $state.encrypted = $state.encrypted or $out.value.encrypted == true
-    $state.rows = $state.encrypted ? [] : merged_rows(concat($out.value.rows, $state.rows))
-    $state.before = $out.value.before
-    $state.note = ""
-    if not $earlier then scroll_latest() end
+    $state.encrypted=$state.encrypted or $out.value.encrypted==true
+    $state.rows=if $state.encrypted then [] else merged_rows(concat($out.value.rows,$state.rows)) end
+    $state.before=$out.value.before;$state.note=""
+    if not $work.meta.earlier then scroll_latest() end
   end
-  $_ = display()
-  return $out
-end
-fn select_room($room)
-  $matches = filter($state.rooms, fn($v) = $v.room == $room)
-  if len($matches) != 1 then
-    $state.note = "Room is not available yet"; $_ = display()
-    return $r.failure("no_room", "Unknown room")
+  if $state.pending!=nil and $state.pending.room==$state.room then
+    $target=$state.pending;$state.pending=nil;open_target($target)
   end
-  if $matches[0].membership == "invite" then
-    $out = $r.call("matrix", "matrix.join", {room: $room})
-    if not $out.ok then $state.note = "Could not join room"; $_ = display(); return $out end
-    $state.sequence = $state.sequence + 1
-    $out = refresh()
-    if not $out.ok then return $out end
+  $_=display()
+  if not $work.meta.earlier and $out.ok then mark_read() end
+  finish($work.token,$out)
+end
+fn mark_read()
+  if $state.reading or $state.room==nil or $state.encrypted or len($state.rows)==0 then return end
+  $event_id=$state.rows[len($state.rows)-1].event_id
+  if $state.last_read==$event_id then return end
+  $state.reading=true
+  start_job("read",{room:$state.room,event:$event_id},{room:$state.room,event:$event_id,version:$state.versions[$state.room] ?? 0,selection:$state.selection})
+end
+fn complete($work,$out)
+  $kind=$work.kind;$m=$work.meta
+  if $kind=="refresh" then refreshed($work,$out);return end
+  if $kind=="timeline" then paged($work,$out);return end
+  if $kind=="read" then
+    $state.reading=false
+    if $out.ok then
+      $state.open=$out.value.visible==true
+      if $state.open then
+        if $m.selection==$state.selection then $state.last_read=$m.event end
+        if ($state.versions[$m.room] ?? 0)==$m.version then
+          $state.versions[$m.room]=$m.version+1
+          for $i=0 to len($state.rooms)-1
+            if $state.rooms[$i].room==$m.room then $state.rooms[$i].unread=0 end
+          end
+        end
+        if $m.selection==$state.selection and $m.event!=($state.rows[len($state.rows)-1] ?? {}).event_id then mark_read() end
+      end
+    end
+    $_=display();return
   end
-  $state.selection = $state.selection + 1
-  $state.last_read = nil
-  $state.scroll_target = nil
-  $state.room = $room; $state.rows = []; $state.before = nil; $state.draft = ""
-  $state.encrypted = $matches[0].encrypted == true
-  $state.loading = false
-  if $state.encrypted then $state.note = ""; return display() end
-  return load_page(false)
+  if $kind=="send" then
+    $state.sending=false
+    if $out.ok and $m.selection==$state.selection then
+      $state.rows=slice(merged_rows(concat($state.rows,[{event_id:$out.value.event_id,sender:$state.user,text:$m.text,ts:time()*1000,own:true}])), -500)
+      if $state.draft==$m.text then $state.draft="" end
+      $state.note=""
+      mark_read()
+    elif not $out.ok then $state.note="Message was not sent" end
+  elif $kind=="join" or $kind=="dm" then
+    if $out.ok and $m.selection==$state.selection then
+      if $kind=="dm" then $state.dm="" end
+      $state.sequence=$state.sequence+1
+      refresh($work.token,{room:if $kind=="dm" then $out.value.room else $m.room end,selection:$state.selection});return
+    elif $out.ok then $out=$r.failure("superseded","A newer room selection replaced this request")
+    else $state.note=if $kind=="join" then "Could not join room" else "Could not start a direct message" end end
+  end
+  $_=display();finish($work.token,$out)
 end
-
-on chat.refresh async
-  $state.queued = false
-  $r.respond($r.refresh_result(fn() = refresh()))
+fn scroll_latest()
+  $state.scroll_serial=$state.scroll_serial+1
+  $state.scroll_target=($state.rows[len($state.rows)-1] ?? {}).event_id
 end
-on chat.pick async
-  $r.respond(select_room($r.item_id($event)))
+fn open_target($target)
+  if not $state.configured or $state.loading then $state.pending=$target;if not $state.configured then schedule() end;return accepted() end
+  $state.pending=nil
+  if not any($state.rooms,fn($room)=$room.room==$target.room) then
+    $state.note="Room is not available yet";$_=display();return $r.failure("no_room","Unknown room")
+  end
+  if $state.room!=$target.room then $state.pending=$target;select_room($target.room);return accepted() end
+  scroll_latest()
+  if any($state.rows,fn($row)=$row.event_id==$target.event_id) then $state.scroll_target=$target.event_id end
+  $_=display()
+  return accepted()
 end
-on chat.earlier async
-  $r.respond(load_page(true))
+on chat.refresh
+  refresh(receipt($event,"chat.refresh"));reply(0,"{}")
+end
+on chat.pick
+  select_room($r.item_id($event),receipt($event,"chat.pick"));reply(0,"{}")
+end
+on chat.earlier
+  load_page(true,receipt($event,"chat.earlier"));reply(0,"{}")
 end
 on chat.edit
-  $value = $r.event_args($event).value
-  if type($value) == "string" then $state.draft = $value end
-  reply(0, "{}")
+  if type($event.args.value)=="string" then $state.draft=$event.args.value end
+  reply(0,"{}")
 end
-on chat.send async
-  $value = $r.event_args($event).value
-  if type($value) != "string" or trim($value) == "" or not model().can_send then
-    $r.respond($r.failure("no_message", "Select a plain-text room and enter a message")); return
-  end
-  $room = $state.room; $selection = $state.selection
-  $state.draft = $value; $state.sending = true
-  $out = $r.call("matrix", "matrix.send", {room: $room, text: $value})
-  $state.sending = false
-  if $out.ok and $selection == $state.selection then
-    $state.rows = slice(merged_rows(concat($state.rows, [{event_id: $out.value.event_id, sender: $state.user, text: $value, ts: time() * 1000, own: true}])), -500)
-    if $state.draft == $value then $state.draft = "" end
-    $state.note = ""
-  elif not $out.ok then
-    $state.note = "Message was not sent"
-  end
-  $_ = display()
-  $r.respond($out)
+on chat.send
+  $value=$event.args.value
+  if type($value)!="string" or trim($value)=="" or not model().can_send then $r.respond($r.failure("no_message","Select a plain-text room and enter a message"));return end
+  $state.draft=$value;$state.sending=true
+  start_job("send",{room:$state.room,text:$value},{selection:$state.selection,text:$value},receipt($event,"chat.send"))
+  reply(0,"{}")
 end
-on chat.dm async
-  $user = $r.event_args($event).value
-  if type($user) != "string" or trim($user) == "" then $r.respond($r.failure("no_user", "Enter a Matrix user ID")); return end
-  $out = $r.call("matrix", "matrix.dm", {user: $user})
-  if $out.ok then
-    $room = $out.value.room
-    $state.dm = ""
-    $state.sequence = $state.sequence + 1
-    $_ = refresh()
-    $out = select_room($room)
-  else
-    $state.note = "Could not start a direct message"
-    $_ = display()
-  end
-  $r.respond($out)
+on chat.dm
+  $user=$event.args.value
+  if type($user)!="string" or trim($user)=="" then $r.respond($r.failure("no_user","Enter a Matrix user ID"));return end
+  $state.selection=$state.selection+1
+  start_job("dm",{user:$user},{selection:$state.selection},receipt($event,"chat.dm"));reply(0,"{}")
 end
-on matrix.message async
-  $host = host_state(); $state.open = $host.focused and $host.at_bottom
+on matrix.invite schedule() end
+on viu.window.focused mark_read() end
+on viu.frame.close $state.closed=true;$_=display() end
+on chat.state
+  -- TODO after Solstice: focused and at_bottom for the notification route.
+  reply(0,json_encode(merge(model(),{publications:$state.publications,jobs:len(keys($state.jobs)),scroll_to:{id:$state.scroll_target,serial:$state.scroll_serial},last_result:$state.last_result})))
+end
+on chat.open
+  try $r.respond(open_target($view.target($event.args)))
+  catch $message $r.respond($r.failure("INVALID_ARGUMENT",$message)) end
+end
+on chat.actions reply(0,json_encode({actions:$view.actions})) end
+on chat.execute
+  if $event.args.id=="open" or $event.args.id=="chat.open" then
+    try $r.respond(open_target($view.target($event.args.params ?? {})))
+    catch $message $r.respond($r.failure("INVALID_ARGUMENT",$message)) end
+  elif $event.args.id=="state" or $event.args.id=="chat.state" then reply(0,json_encode(model()))
+  else $r.respond($r.failure("INVALID_ARGUMENT","Unknown Chat action")) end
+end
+on chat.split $state.ratio=$event.args.value.ratio;$_=display() end
+on bus.connected schedule() end
+on props.changed
+  $a=$r.event_args($event)
+  if $event.headers.from==env("MIX_NODED_SERVICE","noded") and $a.path=="services.registered" and (not $state.configured or not contains($a.new ?? [],"matrix")) then schedule() end
+end
+on viu.job.completed
+  $id=$event.args.tag.owner.id;$work=$state.jobs[$id]
+  if $work==nil then return end
+  $state.jobs=delete($state.jobs,$id);$state.running=$state.running-1
+  $out=if $event.args.rc==0 then $event.args.body else $r.failure("worker_failed","Chat worker failed") end
+  complete($work,$out);pump_jobs()
+end
+on viu.tick pump_jobs() end
+subscribe("matrix.message");subscribe("matrix.invite")
+subscribe(env("MIX_NODED_SERVICE","noded")..".props.changed")
+$_=display();schedule()
+on matrix.message
   $message = $r.event_args($event)
   if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
   $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
@@ -223,7 +325,7 @@ on matrix.message async
       $state.versions[$message.room] = ($state.versions[$message.room] ?? 0) + 1
       if $message.encrypted == true then $state.rooms[$i].encrypted = true end
       $state.rooms[$i].last_ts = $message.ts
-      if ($message.room != $state.room or not $state.open) and $message.sender != $state.user then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
+      if $message.sender != $state.user then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
     end
   end
   if not $known and not contains($state.unknown, $message.room) then
@@ -236,96 +338,8 @@ on matrix.message async
     elif not $state.encrypted and type($message.text) == "string" and type($message.ts) == "number" then
       -- Replace a provisional send echo with the server timestamp on arrival.
       $state.rows = slice(merged_rows(concat(filter($state.rows, fn($v) = $v.event_id != $message.event_id), [merge($message, {own: $message.sender == $state.user})])), -500)
-      -- The next native paint, observed by viu.tick, makes this event read.
+      mark_read()
     end
   end
   $_ = display()
-end
-on matrix.invite
-  schedule()
-end
-on viu.window.focused async
-  mark_read(); $_ = display()
-end
-on viu.frame.close
-  $state.closed = true; $_ = display()
-end
-on chat.state async
-  reply(0, json_encode(merge(model(), host_state())))
-end
-on chat.open async
-  try
-    $target = $view.target($event.args)
-    $r.respond(open_target($target))
-  catch $message
-    $r.respond($r.failure("INVALID_ARGUMENT", $message))
-  end
-end
-on chat.actions
-  reply(0, json_encode({actions: $view.actions}))
-end
-on chat.execute async
-  if $event.args.id == "open" or $event.args.id == "chat.open" then
-    try $r.respond(open_target($view.target($event.args.params ?? {})))
-    catch $message $r.respond($r.failure("INVALID_ARGUMENT", $message)) end
-  elif $event.args.id == "state" or $event.args.id == "chat.state" then
-    reply(0, json_encode(merge(model(), host_state())))
-  else $r.respond($r.failure("INVALID_ARGUMENT", "Unknown Chat action")) end
-end
-on chat.split
-  $state.ratio = $event.args.value.ratio; $_ = display()
-end
-on bus.connected
-  $state.ready = true
-  schedule()
-end
-on props.changed
-  $a = $r.event_args($event)
-  -- Unrelated one-shot citizens must not replace live unread counts with an
-  -- older sync snapshot. Registration only recovers the empty startup state.
-  if $event.headers.from == env("MIX_NODED_SERVICE", "noded") and $a.path == "services.registered" and (not $state.configured or not contains($a.new ?? [], "matrix")) then schedule() end
-end
-subscribe("matrix.message")
-subscribe("matrix.invite")
-subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
-$_ = display()
-schedule()
-
-fn host_state()
-  -- Native owner answers locally: never query Matrix or the compositor here.
-  $out = $r.call("viu-local", "native.window.state", {scroll: "timeline"}, 0.1)
-  return {focused: $out.ok and $out.value.focused == true,
-    at_bottom: $out.ok and $out.value.scroll.context == $state.room and
-      $out.value.scroll.serial == $state.scroll_serial and
-      $out.value.scroll.last_id == ($state.rows[len($state.rows)-1] ?? {}).event_id and
-      $out.value.scroll.at_bottom == true}
-end
-fn scroll_latest()
-  $state.scroll_serial = $state.scroll_serial + 1
-  $state.scroll_target = ($state.rows[len($state.rows) - 1] ?? {}).event_id
-end
-fn open_target($target)
-  -- apps.activate owns cold start and window focus. This verb only selects.
-  if not $state.configured then
-    $state.pending = $target; schedule()
-    return {ok: true, rc: 0, value: {pending: true, room: $target.room}}
-  end
-  $state.pending = nil
-  if $state.room != $target.room then
-    $out = select_room($target.room)
-    if not $out.ok then return $out end
-  end
-  scroll_latest()
-  if any($state.rows, fn($row) = $row.event_id == $target.event_id) then $state.scroll_target = $target.event_id end
-  $_ = display()
-  return {ok: true, rc: 0, value: {room: $state.room}}
-end
-
-on viu.tick async
-  -- A native paint and focus, rather than a click, determine what is read.
-  if $state.room != nil and $state.last_read != ($state.rows[len($state.rows)-1] ?? {}).event_id then
-    $previous = $state.last_read
-    mark_read()
-    if $previous != $state.last_read then $_ = display() end
-  end
 end
