@@ -2,6 +2,7 @@
 $p = require("data.mix")
 $t = require("taskbar.mix")
 $hd = require("hostd.mix")
+$plain = require("plain.mix")
 $C = {
   fg: "panel.foreground", dim: "panel.muted", faint: "panel.muted", panel_faint: "panel.muted", hover: "panel.hover",
   accent: "panel.selected", accent_bg: "panel.accent-soft", task_bg: "panel.raised", card: "panel.raised",
@@ -75,7 +76,7 @@ fn one_line($text)
 end
 
 -- Input is the service's oldest-first snapshot, as in the legacy builder.
-fn notes($notes)
+fn notes($notes, $armed = nil)
   $rows = []
   $history = []
   $count = 0
@@ -84,9 +85,7 @@ fn notes($notes)
     if $app == "" then $app = "Notification" end
     if $n.outcome == nil then
       $count = $count + 1
-      if length($rows) < 50 then
-        push($rows, {id: to_string($n.id), cells: [$p.short_title($app, 60), $p.short_title(one_line($n.summary), 120), $p.short_title(one_line($n.body), 240)]})
-      end
+      push($rows, note_row($n, $app, $armed))
     elif length($history) < 50 then
       $outcome = $n.outcome.kind
       if $outcome == "action" then
@@ -95,10 +94,27 @@ fn notes($notes)
           if $a.id == $n.outcome.action then $outcome = $a.label end
         end
       end
-      push($history, {id: to_string($n.id), cells: [$p.short_title($app, 60) .. " · " .. ($n.outcome.at ?? $n.created_at ?? ""), $p.short_title(one_line($n.summary), 120), $outcome]})
+      push($history, note_row($n, $app .. " · " .. $outcome, nil))
     end
   end
   return {rows: $rows, history: $history, count: $count, empty: length($rows) == 0, history_empty: length($history) == 0}
+end
+
+fn note_row($n, $app, $armed)
+  $labels = ["", "", "", ""]
+  $shown = [false, false, false, false]
+  if $n.outcome == nil then
+    $i = 0
+    for each $a in $n.actions ?? []
+      if $i >= 4 then break end
+      $labels[$i] = $a.label
+      if $armed != nil and $armed.id == to_string($n.id) and $armed.index == $i then $labels[$i] = "Confirm: " .. $labels[$i] end
+      $shown[$i] = true
+      $i = $i + 1
+    end
+  end
+  return {id: to_string($n.id), cells: [$app, $plain.plain($n.summary ?? ""), $plain.plain($n.body ?? "")],
+    labels: $labels, shown: $shown, question: $n.outcome == nil and length($n.actions ?? []) > 0, history: $n.outcome != nil}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither

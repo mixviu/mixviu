@@ -247,7 +247,7 @@ check(deep_eq(map($kept, fn($a) = $a.id), ["dev.mixos.email", "firefox", "org.mo
 check($data.category_from_node("cat_pinned") == "Pinned", "pinned chip node")
 check($models.launcher([], "", "Pinned", {}).chips.cat_pinned.bold, "pinned chip lights")
 $note_model = $models.notes($notes)
-check(length($note_model.rows) == 50 and $note_model.rows[0].id == "55" and $note_model.rows[49].id == "6", "newest-first 50-row cap")
+check(length($note_model.rows) == 55 and $note_model.rows[0].id == "55" and $note_model.rows[54].id == "1", "all open notes newest first")
 check($note_model.rows[0].cells[0] == "Notification", "empty application fallback")
 check($models.notes([]).empty, "notification empty state")
 check($runtime.item_id({args: {item: {id: "app@with:punctuation"}}}) == "app@with:punctuation", "item payload is not parsed from a generated node")

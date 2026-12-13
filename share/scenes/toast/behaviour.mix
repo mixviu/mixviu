@@ -181,7 +181,7 @@ fn refresh()
   if $absorbed then $state.flash = nil end
   if $absorbed != $state.panel_visible then disarm() end
   $state.panel_visible = $absorbed
-  $choice = pick($out.value, $state.flash, time())
+  $choice = $absorbed ? nil : pick($out.value, $state.flash, time())
   if $choice == nil then
     disarm()
     $state.snapshot = ""

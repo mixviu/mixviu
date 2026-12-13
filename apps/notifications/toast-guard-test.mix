@@ -134,7 +134,7 @@ check(not $state.visible, "absorbed flash does not return")
 $note = $critical
 $panel.visible = true
 refresh()
-check($state.visible, "critical still toasts before panel buttons")
+check(not $state.visible, "panel absorbs critical now cards have buttons")
 $panel.page = "other"
 $note = {id: 4, summary: "Other page", actions: []}
 $state.flash = {id: 4, until: $now + 6}
