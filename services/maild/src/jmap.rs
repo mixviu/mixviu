@@ -331,7 +331,10 @@ pub async fn api(
                 if (method.ends_with("/set") || method.ends_with("/import") || method == "ContactCard/copy")
                     && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
                 {
-                    let object_type = match method.split('/').next().unwrap_or("") {\n                        "Contact" => "ContactCard",\n                        kind => kind,\n                    };
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     if let Ok(new_state) =
                         db::changelog::current_state(&state.db.conn, account_id, object_type).await
                     {
@@ -346,11 +349,11 @@ pub async fn api(
                             db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
                                 .await
                     {
-                        let _ = state.state_tx.send(StateChange {
+                        let _ = state.state_tx.send(StateChange::single(
                             account_id,
-                            object_type: "ContactCard".into(),
+                            "ContactCard".into(),
                             new_state,
-                        });
+                        ));
                     }
                 }
                 responses.push(MethodResponse(method.clone(), value, call_id.clone()));
