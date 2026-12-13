@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 mod verify;
 // Disposable russh + russh-sftp specimen. Fixture keys only; strict verification.
 use std::{sync::Arc,time::Instant};

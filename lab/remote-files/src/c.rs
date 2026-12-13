@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 mod verify;
 // Disposable FTP/explicit FTPS/implicit FTPS client. Never disables verification.
 use std::{fs::File,io::{Read,Write,BufReader},sync::Arc,time::Instant};

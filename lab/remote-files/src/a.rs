@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 mod verify;
 // Disposable SFTP v3 wire client. No sftp CLI output parsing.
 use std::{io::{self,Read,Write},process::{Child,ChildStdin,ChildStdout,Command,Stdio},fs::File,time::Instant};

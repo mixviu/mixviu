@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Oracle verification is outside each timed transfer.
 pub fn same(a:impl AsRef<std::path::Path>,b:impl AsRef<std::path::Path>)->std::io::Result<()> {
  use std::io::Read;

@@ -1331,6 +1331,7 @@ dependencies = [
  "salsa20",
  "scrypt",
  "sec1",
+ "sha1",
  "sha2",
  "signature",
  "spki",

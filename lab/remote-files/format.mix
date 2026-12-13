@@ -1,0 +1,7 @@
+$r=run_argv(["cargo","fmt","--manifest-path","lab/remote-files/Cargo.toml"])
+print($r.stderr)
+if not $r.ok then exit($r.exit_code) end
+print("FORMAT DIFF BEGIN")
+print(run_argv(["git","diff","--","lab/remote-files"],{max_output:2000000}).stdout)
+print("FORMAT DIFF END")
+print(run_argv(["git","checkout","-q","--","lab/remote-files"]))

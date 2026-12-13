@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! 2ms sampled aggregate RSS of client and descendants, excludes fixture.
 use std::{fs,process::Command,time::{Duration,Instant}};
 fn rss(pid:u32)->u64 {let own=fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default().lines().find(|s|s.starts_with("VmRSS:")).and_then(|s|s.split_whitespace().nth(1)).and_then(|s|s.parse::<u64>().ok()).unwrap_or(0);let kids=fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();own+kids.split_whitespace().filter_map(|s|s.parse().ok()).map(rss).sum::<u64>()}

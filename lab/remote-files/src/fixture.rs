@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! Minimal job-only FTP oracle (not a production server). Localhost only.
 //! libunftp's inspected API lacks implicit TLS; this exercises both TLS modes.
 use std::{fs::{self,File},io::{self,Read,Write,BufReader},net::{TcpListener,TcpStream},path::{Path,PathBuf},sync::Arc};
