@@ -262,6 +262,9 @@ impl SupervisedConnectOptions {
     /// a correlated `rc 10` `BUSY` reply, so the caller can retry. Topic
     /// frames and frames without an id stay lossy and are reported as
     /// `Overflow` only.
+    /// On verified Unix the reader never waits or writes: if its refusal
+    /// queue also fills, a request is lost and counted in the contextual
+    /// overflow event instead of receiving a reply.
     ///
     /// In this mode, when the connection drops, the supervisor closes it
     /// best-effort, within 100 ms, and releases its handle before redialling.

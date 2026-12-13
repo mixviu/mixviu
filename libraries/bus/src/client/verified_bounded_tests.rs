@@ -101,6 +101,17 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
             false
         ))
     ));
+    for _ in 0..10 {
+        probe.client().send("target", "notice", serde_json::Value::Null).await.unwrap();
+    }
+    probe.client().call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+    connection.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
+    assert!(matches!(incoming.recv().await, Some((BoundedIncomingEvent::Overflow { dropped: 1 }, None, true, false))));
+    let ConnectionIncoming::Unix(VerifiedIncoming::Bounded { commands, refusals, gap, lost }) = &incoming else { panic!("bounded") };
+    assert_eq!(commands.len(), 2);
+    assert_eq!(refusals.len(), 0);
+    assert!(!gap.load(Ordering::Acquire));
+    assert_eq!(lost.load(Ordering::Relaxed), 0);
     connection.close().await;
     probe.client().close().await;
 }
@@ -143,6 +154,14 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
         receiver.recv().await,
         Some(BoundedDeliveryEvent::Overflow { dropped: 96 })
     ));
+    for _ in 0..4 {
+        let notice = IncomingCommand { generation: 0, from: "broker".into(), command: "notice".into(),
+            id: None, args: serde_json::Value::Null, body: String::new(), headers: Default::default() };
+        assert!(matches!(outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), None, true), ForwardOutcome::Sent));
+    }
+    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Overflow { dropped: 2 })));
+    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Command(_))));
+    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Command(_))));
 }
 
 #[tokio::test]

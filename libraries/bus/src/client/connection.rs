@@ -81,6 +81,9 @@ impl ConnectionIncoming {
                     }
                 };
                 delivery.map(|delivery| {
+                    if delivery.delivery() == Delivery::Gap {
+                        return (crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 }, None, true, false);
+                    }
                     let refuse = delivery.delivery() == Delivery::Refuse;
                     let (command, principal) = delivery.into_parts();
                     (

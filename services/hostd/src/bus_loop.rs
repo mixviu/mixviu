@@ -203,7 +203,7 @@ mod tests {
                 assert_eq!(rc, 10);
                 assert_eq!(
                     serde_json::from_str::<Value>(&body).unwrap()["status"],
-                    "not_authorised"
+                    "local_only"
                 );
             }
             caller.client().close().await;
