@@ -23,13 +23,13 @@ try
   write_file($root.."/sshd.conf","Port 32222\nListenAddress 127.0.0.1\nHostKey "..$root.."/host\nPidFile "..$root.."/sshd.pid\nAuthorizedKeysFile "..$root.."/user.pub\nStrictModes no\nPermitRootLogin yes\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nSubsystem sftp internal-sftp\n")
   write_file($root.."/known_hosts","[127.0.0.1]:32222 "..trim(read_file($root.."/host.pub")).."\n")
   write_file($root.."/ssh.conf","Host fixture\n HostName 127.0.0.1\n Port 32222\n User "..$user.."\n IdentityFile "..$root.."/user\n IdentitiesOnly yes\n UserKnownHostsFile "..$root.."/known_hosts\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n BatchMode yes\n")
-  push($children,spawn([which("sshd"),"-D","-e","-f",$root.."/sshd.conf"],{stderr:$root.."/sshd.log",die_with_parent:true}))
+  push($children,spawn([which("sshd"),"-D","-e","-f",$root.."/sshd.conf"],{stderr:{file:$root.."/sshd.log"},die_with_parent:true}))
   checked(["openssl","req","-x509","-newkey","ed25519","-nodes","-keyout",$root.."/ca.key","-out",$root.."/ca.pem","-days","1","-subj","/CN=Remote lab CA","-addext","basicConstraints=critical,CA:TRUE"])
   checked(["openssl","req","-new","-newkey","ed25519","-nodes","-keyout",$root.."/server.key","-out",$root.."/server.csr","-subj","/CN=localhost"])
   write_file($root.."/extensions","subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
   checked(["openssl","x509","-req","-in",$root.."/server.csr","-CA",$root.."/ca.pem","-CAkey",$root.."/ca.key","-CAcreateserial","-days","1","-extfile",$root.."/extensions","-out",$root.."/server.pem"])
   for $spec in [{port:"32221",mode:"explicit"},{port:"32220",mode:"implicit"}]
-    push($children,spawn([$base.."fixture",$root,"127.0.0.1:"..$spec.port,$root.."/server.pem",$root.."/server.key",$spec.mode],{stderr:$root.."/"..$spec.mode..".log",die_with_parent:true}))
+    push($children,spawn([$base.."fixture",$root,"127.0.0.1:"..$spec.port,$root.."/server.pem",$root.."/server.key",$spec.mode],{stderr:{file:$root.."/"..$spec.mode..".log"},die_with_parent:true}))
   end
   sleep(1)
   write_file($root.."/quit.batch","quit\n")
