@@ -104,6 +104,17 @@ check("response head", starts_with($H.response_head(206, [["Content-Length", 5]]
 check("HEAD has no body", not contains($H.small(200, "text/plain", "hello", [], "HEAD"), "hello"))
 
 -- SSDP
+for $ip in ["10.0.0.0", "10.255.255.255", "172.16.0.0", "172.31.255.255", "192.168.0.0", "192.168.255.255", "169.254.0.0", "169.254.255.255", "192.0.2.99"]
+  check("local SSDP source accepted: " .. $ip, $D.ssdp_source_ok($ip, "192.0.2.30", []))
+end
+for $ip in ["9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0", "169.253.255.255", "169.255.0.0", "192.0.3.1", "198.51.100.42"]
+  check("non-local SSDP source refused: " .. $ip, not $D.ssdp_source_ok($ip, "192.0.2.30", []))
+end
+check("listed public renderer accepted", $D.ssdp_source_ok("198.51.100.42", "192.0.2.30", ["198.51.100.42"]))
+for $ip in ["junk", "", "::1", "::ffff:10.0.0.1", "10.0.0.256", "10.0.0", "10.0.0.1:1900", "10.0.0.1\n", "010.0.0.1", "192.0.2.999"]
+  check("invalid SSDP source refused even if listed: " .. $ip, not $D.ssdp_source_ok($ip, "192.0.2.30", [$ip]))
+end
+check("non-string SSDP source refused", not $D.ssdp_source_ok(nil, "192.0.2.30", []))
 $u = "11111111-2222-3333-4444-555555555555"
 $n = $D.ssdp_notify($u, "upnp:rootdevice", "alive", "http://192.0.2.30:8200/description.xml", 1800)
 check("alive NOTIFY", contains($n, "NTS: ssdp:alive") and contains($n, "USN: uuid:" .. $u .. "::upnp:rootdevice") and contains($n, "max-age=1800") and ends_with($n, "\r\n\r\n"))

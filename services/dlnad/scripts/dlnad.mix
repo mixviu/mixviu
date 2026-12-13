@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixviu.ai>
--- version: 0.1.1
+-- version: 0.1.2
 -- dlnad: a DLNA / UPnP AV media server as a Bus citizen. It serves one media
 -- directory to TVs and other renderers on one LAN interface: SSDP discovery,
 -- the device and service descriptions, ContentDirectory Browse over SOAP, and
@@ -13,7 +13,8 @@
 --   listen      the LAN IPv4 renderers reach; HTTP binds it, SSDP joins on it (required)
 --   port        HTTP port (default 8200)
 --   name        friendly name base (default "MixViu Media")
---   ssdp        announce and answer M-SEARCH (default true; needs mix >= 0.118.0)
+--   ssdp        announce and answer local M-SEARCH (default true; mix >= 0.118.0)
+--               private, link-local, listen's /24 or listed renderers only
 --   renderers   IPv4s that also get every advert unicast (default []): for
 --               renderers that never join the SSDP multicast group
 --   announce_s  seconds between alive adverts (default 60)
@@ -102,7 +103,7 @@ $LOCATION = $BASE .. "/description.xml"
 -- All mutable state lives in $ST and is written by path ($ST.x = …): a
 -- whole-variable assignment inside a fn or handler would bind a local.
 $ST = {id: load_identity(state_dir(), $C.name), conns: {}, seen: {}, seen_order: 0, looping: false,
-  stats: {started: now_iso(), requests: 0, streams: 0, bytes_sent: 0, errors: 0, msearch: 0, adverts_failed: 0}}
+  stats: {started: now_iso(), requests: 0, streams: 0, bytes_sent: 0, errors: 0, msearch: 0, msearch_dropped: 0, adverts_failed: 0}}
 
 -- ---- HTTP -------------------------------------------------------------------
 
@@ -347,6 +348,10 @@ on dlnad.ssdp
   sweep()
   if $a.datagram == nil then
     if $a.closed != nil then eprint("dlnad: SSDP socket closed: " .. to_string($a.closed.reason)) end
+    return
+  end
+  if not $D.ssdp_source_ok($a.datagram.from_host, $C.listen, $C.renderers) then
+    $ST.stats.msearch_dropped = $ST.stats.msearch_dropped + 1
     return
   end
   $sts = $S.answer($SSDP, $a.datagram, $ST.id.uuid, $LOCATION, $C.max_age)
