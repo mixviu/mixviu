@@ -25,7 +25,7 @@ fn olm($verb, $value)
     if not $ack then return {requests: [{id: "share", method: "PUT", path: "/_matrix/client/v3/sendToDevice/m.room.encrypted/share", body: {messages: {}}}]} end
     return {content: {algorithm: "m.megolm.v1.aes-sha2", ciphertext: "synthetic"}}
   end
-  if $verb == "olm.decrypt" then return {events: [{event_id: "$history", type: "m.room.message", trust: "verified", content: {body: "history text"}}]} end
+  if $verb == "olm.decrypt" then return {events: [{event_id: '$history', type: "m.room.message", trust: "verified", content: {body: "history text"}}]} end
   raise("SCRIPT", "unexpected crypto verb")
 end
 fn http($method, $url, $body, $headers, $opts)
@@ -35,7 +35,7 @@ fn http($method, $url, $body, $headers, $opts)
   if contains($url, "/joined_members") then $result = {joined: {"@fixture:example.test": {}, "@peer:example.test": {}}}
   elif contains($url, "/send/") then $result = {event_id: "$sent"}
   elif contains($url, "/createRoom") then $result = {room_id: "!dm:example.test"}
-  elif contains($url, "/messages?") then $result = {chunk: [{type: "m.room.encrypted", event_id: "$history", sender: "@peer:example.test", origin_server_ts: 10, content: {}}]}
+  elif contains($url, "/messages?") then $result = {chunk: [{type: "m.room.encrypted", event_id: '$history', sender: "@peer:example.test", origin_server_ts: 10, content: {}}]}
   end
   return {status: 200, body: json_encode($result)}
 end
