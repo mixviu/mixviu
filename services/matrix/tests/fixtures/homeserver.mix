@@ -50,6 +50,8 @@ fn http($method, $url, $body, $headers, $opts)
     $data = {room_id: "!direct:example.org"}
   elif contains($path, "/account_data/m.direct") then
     $data = {}
+  elif $path == "/pushrules/" then
+    $data = {global:{override:[],room:[]}}
   elif contains($path, "/messages?dir=b&limit=100&from=gap-start&to=batch-1") then
     $data = {chunk: [
       {type: "m.room.message", sender: "@person:example.org", event_id: "$gap", content: {body: "recovered"}},
