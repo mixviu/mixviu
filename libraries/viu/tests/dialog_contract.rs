@@ -66,7 +66,10 @@ fn choices() -> Value {
 fn every_layout_names_the_field_keeps_local_edits_and_restores_the_opener() {
     for (style, presentation) in [("gold", ""), ("gold", "form"), ("", "")] {
         let mut h = fixture(style, presentation, json!("seed"), choices());
-        assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+        assert!(
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+                .is_focused()
+        );
         h.event(Event::Text("typed".into()));
         h.run_steps(2);
         assert!(h.state().events.is_empty());
@@ -89,13 +92,17 @@ fn initial_focus_is_once_per_instance_and_disappeared_overlays_restore_focus() {
     h.ctx.memory_mut(|m| m.surrender_focus(field));
     h.run_steps(3);
     assert!(
-        !h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused(),
+        !h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused(),
         "empty focus is not an opening"
     );
     h.state_mut().widget.initial["instance"] = json!(2);
     h.state_mut().widget.initial["field"] = json!("new seed");
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
     h.state_mut().visible = false;
     h.run_steps(2);
     assert!(h.get_by_label("Open dialog").is_focused());
@@ -123,10 +130,16 @@ fn a_suspended_dialog_defers_its_opening_focus_until_enabled() {
     h.state_mut().widget.initial["instance"] = json!(2);
     h.state_mut().widget.initial["open"] = json!(true);
     h.run_steps(3);
-    assert!(!h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+    assert!(
+        !h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
     h.state_mut().widget.properties["enabled"] = json!(true);
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").is_focused());
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
 }
 
 #[test]
@@ -254,7 +267,10 @@ fn multi_field_drafts_are_local_and_live_edits_require_opt_in() {
         {"id":"email","label":"Email address","value":"seed@example.test","hint":"","enabled":true}
     ]);
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Full name").is_focused());
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Full name")
+            .is_focused()
+    );
     assert!(h.get_by_label("Save").accesskit_node().is_disabled());
     h.event(Event::Text("Typed".into()));
     h.run_steps(2);
