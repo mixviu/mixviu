@@ -871,7 +871,9 @@ impl Pattern {
     pub fn commit_configured_size(&mut self) {
         let (width, height) = self.state.size;
         self.xdg.set_window_geometry(0, 0, width, height);
-        self.buffer = buffer(&self.shm, &self.queue.handle(), width, height, |_, _| 0xff336699);
+        self.buffer = buffer(&self.shm, &self.queue.handle(), width, height, |_, _| {
+            0xff336699
+        });
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
     }

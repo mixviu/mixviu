@@ -229,12 +229,17 @@ impl Fixture {
         let owner = TitlebarApp(child);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            let reply = self.bus.request("focus-osd-owner", "fixture.status", json!({}));
+            let reply = self
+                .bus
+                .request("focus-osd-owner", "fixture.status", json!({}));
             if reply["rc"] == 0 {
                 assert_eq!(reply["body"]["rc"], 0, "{reply}");
                 break;
             }
-            assert!(Instant::now() < deadline, "OSD owner did not start: {reply}");
+            assert!(
+                Instant::now() < deadline,
+                "OSD owner did not start: {reply}"
+            );
             thread::sleep(Duration::from_millis(10));
         }
         owner
@@ -502,8 +507,13 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     f.bus.call(COMP, "comp.window.place", resize);
     let deadline = Instant::now() + Duration::from_secs(5);
     while c.state.size != (350, 240) {
-        c.pump(); f.pump_for(10);
-        assert!(Instant::now() < deadline, "resize configure did not arrive: {:?}", c.state.size);
+        c.pump();
+        f.pump_for(10);
+        assert!(
+            Instant::now() < deadline,
+            "resize configure did not arrive: {:?}",
+            c.state.size
+        );
     }
     c.commit_configured_size();
     f.pump_for(100);
@@ -550,8 +560,17 @@ fn placement_focus_05_background_never_clears_keyboard() {
     let _owner = f.show_osd();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let surfaces = f.bus.call(COMP, "comp.props.get", json!({"path":"surfaces"}));
-        if surfaces.as_object().unwrap().values().any(|s| s["role"] == "layer" && s["mapped"] == true && s["visible"] == true) { break; }
+        let surfaces = f
+            .bus
+            .call(COMP, "comp.props.get", json!({"path":"surfaces"}));
+        if surfaces
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|s| s["role"] == "layer" && s["mapped"] == true && s["visible"] == true)
+        {
+            break;
+        }
         assert!(Instant::now() < deadline, "OSD did not map: {surfaces}");
         f.pump_for(20);
     }
