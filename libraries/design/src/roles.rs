@@ -356,7 +356,10 @@ fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -
 }
 
 /// Normalised score: every required floor passes at one or above.
-pub(crate) fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> LinearRgba {
+pub(crate) fn repair_lightness(
+    source: LinearRgba,
+    score: impl Fn(LinearRgba) -> f64,
+) -> LinearRgba {
     use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
     if score(source) >= 1.0 {
         return source;

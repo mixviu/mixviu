@@ -249,16 +249,25 @@ pub(crate) fn compile_colour_tokens_with_registry(
         // unauthored seeds can need lightness repair before admission, which
         // precedes the semantic-role pass. Explicit authored ring colours
         // retain their strict validation below.
-        if source.palette.is_some() && name == "ring" && token.value == "palette.accent.default" && value.opaque() {
-            let backgrounds: Vec<_> = token.adjacent.iter()
+        if source.palette.is_some()
+            && name == "ring"
+            && token.value == "palette.accent.default"
+            && value.opaque()
+        {
+            let backgrounds: Vec<_> = token
+                .adjacent
+                .iter()
                 .filter_map(|name| pairs.get(name).map(|pair| pair.rendered_surface))
                 .collect();
             value = crate::roles::repair_lightness(value, |colour| {
-                backgrounds.iter().map(|background| {
-                    contrast_ratio(colour, *background)
-                        .min(crate::roles::ratio(colour, *background))
-                        / crate::colour_model::NON_TEXT_CONTRAST
-                }).fold(f64::INFINITY, f64::min)
+                backgrounds
+                    .iter()
+                    .map(|background| {
+                        contrast_ratio(colour, *background)
+                            .min(crate::roles::ratio(colour, *background))
+                            / crate::colour_model::NON_TEXT_CONTRAST
+                    })
+                    .fold(f64::INFINITY, f64::min)
             });
         }
         let mut adjacent = BTreeSet::new();
