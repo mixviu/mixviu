@@ -2,7 +2,7 @@
 $source=read_file(path_join(dirname(script_path()),"ui.mix"))
 $source="fn ced_ui_intent("..after($source,"fn ced_ui_intent(")
 for $name in ["core","session","bus","actions","mail"]
-  $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then "{dialog_cancel:fn($s)=$s}" else "{}" end)
+  $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then "{dialog_cancel:fn($s)=$s}" elif $name=="core" then "{pump:fn($s)=$s}" else "{}" end)
 end
 $tmp=path_join(env("TMPDIR","/tmp"),"ced-dialog-"..uuid()..".mix")
 write_file($tmp,$source)
