@@ -228,7 +228,7 @@ pub fn input_received_on<I: InputBackend>(
     let Some(handle) = world::comp::injection::seat(_loop, seat) else { return; };
     let Some(keyboard) = handle.get_keyboard() else { return; };
     let before = keyboard.current_focus();
-    let guarded = (seat == surfaces::SeatKind::Human).then_some(_loop.state.guarded_focus);
+    let guarded = if seat == surfaces::SeatKind::Human { Some(_loop.state.guarded_focus) } else { None };
     if guarded.is_some() { _loop.state.guarded_focus |= keyboard.is_grabbed() || handle.input_method().keyboard_grabbed(); }
     input_event::<I>(event, _loop, seat, serial);
     if let Some(guarded) = guarded {
@@ -382,7 +382,7 @@ fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, s
         );
     }
     if forward {
-        if !keyboard.is_grabbed()
+        if seat == surfaces::SeatKind::Human && !keyboard.is_grabbed()
             && !_loop.state.seat.seat.input_method().keyboard_grabbed()
             && let Some(surface) = keyboard.current_focus()
         {

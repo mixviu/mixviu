@@ -1521,6 +1521,7 @@ fn agent_target(lp: &Loop, surface: &WlSurface) -> Option<AgentTarget> {
 // ── delivery ─────────────────────────────────────────────────────────────────
 
 fn inject_button(lp: &mut Loop, seat: SeatKind, button: u32, pressed: bool, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
     if swallow_blank(
         lp,
         seat,
@@ -1551,6 +1552,7 @@ fn inject_scroll(
     v120: (Option<i32>, Option<i32>),
     time: u32,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
     if swallow_blank(lp, seat, world::comp::blank::Edge::Other) {
         return;
     }
@@ -1668,6 +1670,7 @@ fn inject_key(
     pressed: bool,
     time: u32,
 ) -> (bool, Option<(u64, u64)>) {
+    let _input = world::comp::panels::input::Scope::begin(&mut lp.inner.comp, world::comp::panels::input::Kind::Operator, seat);
     if swallow_blank(
         lp,
         seat,
@@ -1760,6 +1763,7 @@ fn dismiss_agent_popups(lp: &mut Loop) {
 /// Release the given holds the seat still has pressed: keys newest code
 /// first, then buttons (policy `release_order`).
 fn release_holds(lp: &mut Loop, seat: SeatKind, holds: Vec<Hold>, time: u32) {
+    let _cleanup = world::comp::panels::input::Scope::repair();
     let Some(handle) = seat_of(lp, seat) else {
         return;
     };

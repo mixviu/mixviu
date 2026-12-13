@@ -281,7 +281,7 @@ impl Dispatch {
     ) {
         use smithay::wayland::input_method::InputMethodSeat as _;
         let human = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
-        let guarded = human.then_some(self.guarded_focus);
+        let guarded = if human { Some(self.guarded_focus) } else { None };
         if human { self.guarded_focus |=
             keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
         }

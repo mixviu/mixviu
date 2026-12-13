@@ -83,6 +83,124 @@ fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
     }
 }
 
+fn human_authority(process: &process::Process) -> Vec<u8> {
+    let control = process.control.as_ref().unwrap();
+    control.send(b"Q").unwrap();
+    let mut bytes = vec![0; 65536];
+    let n = control.recv(&mut bytes).unwrap();
+    bytes.truncate(n);
+    bytes
+}
+
+fn seat_focus(bus: &Bus, seat: &str) -> Value {
+    bus.call("comp.props.get", json!({"path":format!("input.seats.{seat}.keyboard_focus")}))
+}
+
+fn two_seat_panel_proof(case: u8) {
+    assert!(inactive_fixture_available(), "two-seat proofs require the native fixture");
+    let bus = Bus::start(&format!("panel-two-seat-{case}"));
+    let mut process = process::spawn_agent_transitions("panel-two-seat", &bus.url);
+    let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
+    prior.wait_callback(0);
+    let mut owner = Pattern::named(connect(&mut process), "focus-owner", false);
+    owner.wait_callback(0);
+    let (surface, role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    owner.pump();
+    bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let row = bus.window_for("focus-prior", &mut [&mut prior, &mut owner]);
+    bus.call("comp.window.focus", place_args(&row, json!({"raise":false})));
+    let reporter = Reporter::named(&bus, "panel-two-seat-holder");
+    let args = |extra: Value| {
+        let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args
+    };
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    let initial_human = seat_focus(&bus, "human");
+    let agent_move = |panel: bool| {
+        if panel {
+            bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":200,"y":700}));
+        } else {
+            bus.call("comp.input.pointer.move", json!({"seat":"agent","window":{"id":row["id"],"generation":row["generation"]},"x":10,"y":10,"require_hit":true}));
+        }
+    };
+    if case == 1 {
+        let before = human_authority(&process);
+        agent_move(true);
+        bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+        bus.call("comp.input.key", json!({"seat":"agent","key":"a"}));
+        assert_eq!(human_authority(&process), before, "Agent input minted Human authority");
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+        assert_eq!(seat_focus(&bus, "human"), initial_human, "Agent input stole Human focus");
+        return;
+    }
+    hover_panel(&bus, true);
+    if case == 2 {
+        // Fresh admitted Human delivery, then every Agent input class elsewhere.
+        bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+        bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+        let before = human_authority(&process);
+        agent_move(false);
+        bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+        bus.call("comp.input.key", json!({"seat":"agent","key":"a"}));
+        bus.call("comp.input.pointer.scroll", json!({"seat":"agent","dy":1}));
+        assert_eq!(human_authority(&process), before, "Agent input revoked Human authority");
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+        // Positive counterpart: real Human input elsewhere still revokes.
+        hover_panel(&bus, true);
+        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100}));
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+        return;
+    }
+    if case == 5 {
+        agent_move(true);
+        let before = human_authority(&process);
+        reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"agent"})), 0);
+        assert_ne!(seat_focus(&bus, "agent"), Value::Null, "Agent panel request did not focus");
+        assert_eq!(seat_focus(&bus, "human"), initial_human, "Agent panel request moved Human keyboard");
+        assert_eq!(human_authority(&process), before, "Agent panel request consumed Human authority");
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+        return;
+    }
+    if case == 4 {
+        agent_move(false);
+        bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+        let agent = seat_focus(&bus, "agent");
+        assert!(!agent.is_null(), "Agent keyboard must start elsewhere");
+        reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+        assert_eq!(seat_focus(&bus, "agent"), agent, "Human grant moved Agent keyboard");
+        return;
+    }
+    assert_eq!(case, 3);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    let human = seat_focus(&bus, "human");
+    let before = human_authority(&process);
+    agent_move(false);
+    bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+    assert_eq!(seat_focus(&bus, "human"), human, "Agent window action moved Human keyboard");
+    assert_eq!(human_authority(&process), before, "Agent window action changed saved return or authority");
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(seat_focus(&bus, "human"), initial_human, "Agent window action lost Human return");
+}
+
+#[test]
+fn agent_panel_input_cannot_authorise_human_request() { two_seat_panel_proof(1); }
+#[test]
+fn agent_elsewhere_input_preserves_human_authority() { two_seat_panel_proof(2); }
+#[test]
+fn agent_window_focus_preserves_human_panel_return() { two_seat_panel_proof(3); }
+#[test]
+fn human_panel_grant_preserves_agent_keyboard() { two_seat_panel_proof(4); }
+#[test]
+fn agent_panel_request_preserves_fresh_human_authority() { two_seat_panel_proof(5); }
+
 fn physical_input(
     bus: &Bus,
     process: &process::Process,

@@ -130,3 +130,28 @@ fn cleanup_does_not_record_or_promote_emulated_releases() {
     }
     assert_eq!(kind(), None);
 }
+
+#[test]
+fn agent_scope_is_inert_even_inside_human_input() {
+    use surfaces::{SeatKind::{Agent, Human}, SurfaceId};
+    let mut comp = super::super::CompState::default();
+    let _human = Scope::begin(&mut comp, Kind::Operator, Human);
+    let human_serial = serial();
+    comp.panels.input_authority.insert(SurfaceId(1), (1, human_serial));
+    comp.panels.keyboard_returns.insert(SurfaceId(1), (1, Some(SurfaceId(2))));
+    let before = format!("{:?}", comp.panels);
+    for kind in [Kind::Motion, Kind::Deliberate, Kind::Operator, Kind::Revoke] {
+        let _agent = Scope::begin(&mut comp, kind, Agent);
+        assert_eq!(seat(), Agent);
+        assert_eq!(preceding(), None);
+        super::note_routed_input(&mut comp, serial());
+        super::note_protocol_input(&mut comp, serial());
+        {
+            let _nested = Scope::begin(&mut comp, Kind::Operator, Human);
+            assert_eq!(seat(), Agent, "Human nesting promoted Agent provenance");
+        }
+        assert_eq!(format!("{:?}", comp.panels), before, "Agent scope changed Human panel state");
+    }
+    assert_eq!(seat(), Human);
+    assert_eq!(serial(), human_serial);
+}

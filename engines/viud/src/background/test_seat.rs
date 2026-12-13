@@ -123,6 +123,14 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
+                b'Q' => {
+                    state.flush_surface_events();
+                    let p = &state.inner.comp.panels;
+                    let snapshot = format!("{:?}", (&p.input_authority, &p.latest_input, &p.keyboard_returns, &p.protected_returns, &p.released_returns, &p.ended_return, &p.focus_changes, &p.last_focus_change, state.state.keyboard_focus_serial, state.state.guarded_focus));
+                    socket.send(snapshot.as_bytes()).unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'T' => {
                     use dispatcher::wire::trait_::wire_trait::WireTrait;
                     // Existing inherited-fd fixture: real output layout, including

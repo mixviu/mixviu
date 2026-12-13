@@ -62,6 +62,13 @@ pub struct VirtualKeyboardUserData<D: SeatHandler> {
     pub(crate) seat: Seat<D>,
 }
 
+impl<D: SeatHandler> VirtualKeyboardUserData<D> {
+    /// The seat selected when this virtual keyboard was created.
+    pub fn seat(&self) -> &Seat<D> {
+        &self.seat
+    }
+}
+
 impl<D: SeatHandler> fmt::Debug for VirtualKeyboardUserData<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VirtualKeyboardUserData")

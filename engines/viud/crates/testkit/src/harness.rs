@@ -899,6 +899,24 @@ fn isolate_config() {
 mod delivery_tests {
     use super::*;
     #[test]
+    fn agent_hook_leaves_human_panels_and_barrier_identical() {
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let server = h.wire.inner.space.state.elements().next().unwrap().wl_surface().unwrap().into_owned();
+        h.wire.inner.comp.panels.input_authority.insert(surfaces::SurfaceId(1), (1, 17.into()));
+        h.wire.inner.comp.panels.keyboard_returns.insert(surfaces::SurfaceId(1), (1, Some(surfaces::SurfaceId(2))));
+        let before = format!("{:?}", h.wire.inner.comp.panels);
+        let barrier = h.wire.state.keyboard_focus_serial;
+        let guarded = h.wire.state.guarded_focus;
+        let keyboard = h.wire.state.seat.agent.as_ref().unwrap().get_keyboard().unwrap();
+        h.wire.state.focus_keyboard_guarded(&keyboard, Some(server.clone()), smithay::utils::SERIAL_COUNTER.next_serial());
+        h.wire.flush_surface_events();
+        assert_eq!(keyboard.current_focus(), Some(server));
+        assert_eq!(h.wire.state.keyboard_focus_serial, barrier, "Agent hook advanced Human barrier");
+        assert_eq!(h.wire.state.guarded_focus, guarded);
+        assert_eq!(format!("{:?}", h.wire.inner.comp.panels), before, "Agent hook changed Panels");
+    }
+    #[test]
     fn same_serial_delivery_cannot_resurrect_an_earlier_grant() {
         use smithay::wayland::seat::WaylandFocus;
         use world::comp::panels::*;
