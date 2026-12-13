@@ -432,9 +432,11 @@ impl LayerProgram for Program {
     }
     fn keyboard_request(&mut self, info: &SurfaceInfo, acquire: bool) {
         let output = info.output.as_deref().unwrap_or("default");
-        let _ = self
-            .send
-            .send(Outgoing::Keyboard(output.into(), self.edge.clone(), acquire));
+        let _ = self.send.send(Outgoing::Keyboard(
+            output.into(),
+            self.edge.clone(),
+            acquire,
+        ));
     }
     fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let output = info.output.as_deref().unwrap_or("default");
