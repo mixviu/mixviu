@@ -62,6 +62,17 @@ with 1–30 second exponential backoff; 429 honours `retry_after_ms` (or numeric
 `Retry-After`). Action requests make at most three attempts, retaining the
 same transaction ID. Ambiguous POST failures are not replayed.
 
+A failed Bus publication leaves the delivery cursor unchanged for retry.
+Limited incremental timelines are recovered backwards through `/messages`
+to the previous sync cursor before publication, then delivered oldest first.
+Recovery fetches at most four pages of 100 events per continuation. The exact
+batch and recovery cursors are checkpointed between continuations and on HTTP
+errors; a restart resumes recovery before fetching another sync. Buffered
+events, including their bodies, stay in the protected state file until delivery
+completes. Initial sync still imports only its recent snapshot.
+Returned `m.direct` entries are reconciled before later actions can write the
+map, preserving room additions made locally during the poll or pending a PUT.
+
 `mix services/matrix/tests/service_test.mix` uses checkout-built `mix` and
 `noded` (or existing `MIX_TEST_MIX_EXE` / `MIX_TEST_NODED_EXE` overrides).
 It starts an isolated private Bus and runs the real service entrypoint with

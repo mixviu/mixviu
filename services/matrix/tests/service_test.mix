@@ -26,6 +26,7 @@ end
 fn notice($command, $body)
   global $notice_count
   $notice_count = $notice_count + 1
+  return 0
 end
 fn call($command, $body = {})
   send matrix $command body=$body timeout=0.5
@@ -61,6 +62,9 @@ end
 mkdir($tmp .. "/config/mix", {parents: true})
 mkdir($tmp .. "/state", {parents: true})
 try
+  $delivery = run_argv([$bins.binary("mix"), $here .. "/delivery_test.mix"], {timeout: 15})
+  print($delivery.stdout)
+  check("delivery failure and recovery regressions", $delivery.ok)
   $inv = {next_batch: "invited", rooms: {invite: {"!again:example.org": {invite_state: {events: [
     {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}
   ]}}}}}
@@ -103,7 +107,7 @@ try
   check("citizen registered", await_call("matrix", "matrix.status"))
   $ready = false
   for $i = 1 to 100
-    if is_file($tmp .. "/state/mix/matrix/state.json") and $client.restore($tmp .. "/state/mix/matrix/state.json").since == "batch-2" and len(rows($tmp .. "/state/events")) == 3 then $ready = true; break end
+    if is_file($tmp .. "/state/mix/matrix/state.json") and $client.restore($tmp .. "/state/mix/matrix/state.json").since == "batch-2" and len(rows($tmp .. "/state/events")) == 5 then $ready = true; break end
     sleep(0.01)
   end
   check("sync batches published then checkpointed", $ready)
@@ -113,7 +117,8 @@ try
   check("message published with room name", $message_event.command == "matrix.message" and $message_event.body.text == "hello" and $message_event.body.room_name == "Community")
   check("own echo suppressed", len(filter($events, fn($e) = $e.body.event_id == "$echo")) == 0)
   check("encrypted events have no body", $encrypted_event.body.encrypted == true and not has_key($encrypted_event.body, "text"))
-  check("invite published without auto-joining", $events[2].command == "matrix.invite" and len(filter(requests(), fn($r) = starts_with($r.path, "/join/"))) == 0)
+  check("limited incremental sync recovers before delivering recent events", deep_eq(map(slice($events, 2, 4), fn($e) = $e.body.event_id), ["$gap", "$recent"]) and len(filter(requests(), fn($r) = contains($r.path, "from=gap-start&to=batch-1"))) == 1)
+  check("invite published without auto-joining", $events[4].command == "matrix.invite" and len(filter(requests(), fn($r) = starts_with($r.path, "/join/"))) == 0)
   check("status answers during long poll", call("matrix.status").v.sync_state == "syncing")
   check("encrypted room disclosed", len(filter(call("matrix.rooms").v.rooms, fn($r) = $r.encrypted == true)) == 1)
   $sent = call("matrix.send", {room: "community", text: "thread reply", thread: "$root", reply_to: "$parent"})

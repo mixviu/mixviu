@@ -26,7 +26,9 @@ fn http($method, $url, $body, $headers, $opts)
         ]}}
       }}}
     elif contains($path, "since=batch-1") then
-      $data = {next_batch: "batch-2", rooms: {invite: {"!invite:example.org": {invite_state: {events: [
+      $data = {next_batch: "batch-2", rooms: {join: {"!room:example.org": {timeline: {limited: true, prev_batch: "gap-start", events: [
+        {type: "m.room.message", sender: "@person:example.org", event_id: "$recent", content: {body: "recent"}}
+      ]}}}, invite: {"!invite:example.org": {invite_state: {events: [
         {type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", event_id: "$invite", content: {membership: "invite"}}
       ]}}}}}
     else
@@ -48,6 +50,11 @@ fn http($method, $url, $body, $headers, $opts)
     $data = {room_id: "!direct:example.org"}
   elif contains($path, "/account_data/m.direct") then
     $data = {}
+  elif contains($path, "/messages?dir=b&limit=100&from=gap-start&to=batch-1") then
+    $data = {chunk: [
+      {type: "m.room.message", sender: "@person:example.org", event_id: "$gap", content: {body: "recovered"}},
+      {type: "m.room.message", sender: "@person:example.org", event_id: "$message", content: {body: "hello"}}
+    ], end: "batch-1"}
   elif contains($path, "/messages?") then
     $data = {chunk: [{type: "m.room.message", event_id: "$historic", sender: "@person:example.org", origin_server_ts: 1000,
       content: {body: "history body must not appear"}}], end: "older"}
