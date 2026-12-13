@@ -119,20 +119,9 @@ pub fn install(
             };
             #[cfg(feature = "test-support")]
             if size == 9 && command[0] == b'M' {
-                use seat::inject::{Injected, Rel};
-                use smithay::backend::input::InputEvent;
                 let dx = i32::from_le_bytes(command[1..5].try_into().unwrap());
                 let dy = i32::from_le_bytes(command[5..9].try_into().unwrap());
-                scenegraph::state::lifecycle::input::<Injected>(
-                    state,
-                    &InputEvent::PointerMotion {
-                        event: Rel {
-                            time: state.inner.start_time.elapsed().as_millis() as u32,
-                            dx: f64::from(dx),
-                            dy: f64::from(dy),
-                        },
-                    },
-                );
+                native::wire::input::fixture_pointer_motion(state, dx, dy);
                 let _ = socket.send(b"M");
                 return Ok(PostAction::Continue);
             }

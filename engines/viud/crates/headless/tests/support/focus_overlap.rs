@@ -2,7 +2,10 @@
 use super::*;
 
 fn device_move(f: &Fixture, x: i32, y: i32) -> Value {
-    let seats = || f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    let seats = || {
+        f.bus
+            .call(COMP, "comp.props.get", json!({"path":"input.seats"}))
+    };
     let old = seats()["human"]["pointer"].clone();
     let dx = x - old["x"].as_f64().unwrap().round() as i32;
     let dy = y - old["y"].as_f64().unwrap().round() as i32;
@@ -15,8 +18,14 @@ fn device_move(f: &Fixture, x: i32, y: i32) -> Value {
     control.recv(&mut ack).unwrap();
     assert_eq!(ack, *b"M");
     let human = seats()["human"].clone();
-    assert_eq!(human["pointer"]["x"].as_f64().unwrap().round(), f64::from(x));
-    assert_eq!(human["pointer"]["y"].as_f64().unwrap().round(), f64::from(y));
+    assert_eq!(
+        human["pointer"]["x"].as_f64().unwrap().round(),
+        f64::from(x)
+    );
+    assert_eq!(
+        human["pointer"]["y"].as_f64().unwrap().round(),
+        f64::from(y)
+    );
     human
 }
 
@@ -39,7 +48,11 @@ pub(super) fn run() {
                 env!("CARGO_MANIFEST_DIR"),
             ))
             .arg("run")
-            .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps").join(app))
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../../apps")
+                    .join(app),
+            )
             .env("WAYLAND_DISPLAY", "wayland-headless-test")
             .env("XDG_RUNTIME_DIR", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
@@ -79,7 +92,10 @@ pub(super) fn run() {
         }
         assert_eq!(term.0.try_wait().unwrap(), None, "Term exited");
         assert_eq!(dopus.0.try_wait().unwrap(), None, "Dopus exited");
-        assert!(Instant::now() < deadline, "bundles did not become ready: {rows}");
+        assert!(
+            Instant::now() < deadline,
+            "bundles did not become ready: {rows}"
+        );
         f.pump_for(20);
     };
     let place_on_top = |row: &Value, x, y| {
@@ -105,8 +121,7 @@ pub(super) fn run() {
         let number = |key| row[key].as_f64().unwrap();
         let left = number("x");
         let top = number("y");
-        (left..left + number("width")).contains(&x)
-            && (top..top + number("height")).contains(&y)
+        (left..left + number("width")).contains(&x) && (top..top + number("height")).contains(&y)
     };
     assert!(contains(&term_row["id"], 400.0, 240.0));
     assert!(contains(&dopus_row["id"], 400.0, 240.0));
@@ -116,17 +131,29 @@ pub(super) fn run() {
     assert_eq!(ahead["pointer_focus"]["id"], dopus_row["id"], "{ahead}");
     assert_eq!(ahead["keyboard_focus"]["id"], dopus_row["id"], "{ahead}");
     let crossing = device_move(&f, 110, 240);
-    assert_eq!(crossing["pointer_focus"]["id"], term_row["id"], "{crossing}");
+    assert_eq!(
+        crossing["pointer_focus"]["id"], term_row["id"],
+        "{crossing}"
+    );
     f.pump_for(400);
-    let seats = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    let seats = f
+        .bus
+        .call(COMP, "comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(seats["human"]["pointer"], crossing["pointer"]);
-    assert_eq!(seats["human"]["keyboard_focus"]["id"], term_row["id"], "{seats}");
+    assert_eq!(
+        seats["human"]["keyboard_focus"]["id"], term_row["id"],
+        "{seats}"
+    );
     assert_eq!(stack(&f), order, "hover raised the back window");
 
     let marker = "qzv";
     assert!(!snapshot(&f)["body"].as_str().unwrap().contains(marker));
     for key in ["q", "z", "v"] {
-        f.bus.call(COMP, "comp.input.key", json!({"seat":"human","key":key,"action":"tap"}));
+        f.bus.call(
+            COMP,
+            "comp.input.key",
+            json!({"seat":"human","key":key,"action":"tap"}),
+        );
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -134,7 +161,10 @@ pub(super) fn run() {
         if reply["body"].as_str().is_some_and(|s| s.contains(marker)) {
             break;
         }
-        assert!(Instant::now() < deadline, "Term did not receive the keys: {reply}");
+        assert!(
+            Instant::now() < deadline,
+            "Term did not receive the keys: {reply}"
+        );
         f.pump_for(20);
     }
     assert_eq!(stack(&f), order, "typing raised the back window");
