@@ -10,6 +10,9 @@ $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-apps-lib-test.XXXXXXXX"]))
 fn check($condition, $message)
   if not $condition then raise("APPS_TEST", $message) end
 end
+check(not $a.menu_visible({id:"qv4l2",no_display:false},["qv4l2","qvidcap"]),"configured optional frontend hidden")
+check($a.menu_visible({id:"qv4l2",no_display:false},[]),"hidden policy is configurable")
+check($a.menu_visible({id:"another-app",no_display:false},["qv4l2"]),"unrelated apps remain visible")
 fn fixture($path, $content)
   mkdir(dirname($tmp .. "/" .. $path))
   write_file($tmp .. "/" .. $path, $content)

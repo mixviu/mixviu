@@ -465,6 +465,11 @@ fn find_app($apps, $id)
   return nil
 end
 
+-- Menu policy is separate from desktop parsing and direct launch lookup.
+fn menu_visible($entry, $hidden)
+  return not $entry.no_display and not contains($hidden, $entry.id)
+end
+
 -- Keep in step with config::app_id: identity aliases, never launch policy.
 -- The old dev.mixos generation is an alias only: never rename it to dev.mix
 -- here, or the alias maps a name onto itself with the wrong offset.

@@ -185,7 +185,8 @@ name: hover-muted
 citizen: test
 ---
 ```mix
-root:{widget:"column",children:["row","outside"]}
+root:{widget:"column",children:["list","outside"]}
+list:{widget:"list",rows:[{id:"example",cells:["Example"]}],row:"row",row_height:60,on_click:"pick"}
 row:{widget:"row",height:60,min_width:160,max_width:160,background:"panel.background",hover:"panel.hover",children:["nested"]}
 nested:{widget:"column",children:["muted","body"]}
 muted:{widget:"text",text:"Muted",color:"panel.muted"}
@@ -244,7 +245,7 @@ outside:{widget:"text",text:"Outside",color:"panel.muted"}
                         .layout
                         .placed
                         .iter()
-                        .find(|p| p.id == "row")
+                        .find(|p| p.id == "muted")
                         .unwrap()
                         .rect
                         .center()
