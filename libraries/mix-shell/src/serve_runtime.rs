@@ -684,6 +684,71 @@ impl ServeRuntime for MixServeRuntime {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn hyphenated_service_publishes_props_without_warnings() {
+        // Capture the real client's manifest publication at the broker boundary.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (published_tx, published_rx) = tokio::sync::oneshot::channel();
+        let broker = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(socket).unwrap();
+            let mut published_tx = Some(published_tx);
+            while let Ok(frame) = ws.read() {
+                let tungstenite::Message::Text(text) = frame else {
+                    continue;
+                };
+                let request = ::bus::parse(&text).unwrap_or_else(|error| {
+                    panic!("invalid broker request: {error}; frame: {text}")
+                });
+                if request.command_name() == Some("noded.commands.set") {
+                    let names: Vec<String> = serde_json::from_str(&request.body)
+                        .unwrap_or_else(|error| panic!("invalid manifest: {error}; frame: {text}"));
+                    if let Some(tx) = published_tx.take() {
+                        let _ = tx.send(names);
+                    }
+                }
+                let response = ::bus::BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("from", "noded")
+                    .with_header("to", "scene-chat")
+                    .with_header(
+                        "id",
+                        request
+                            .get("id")
+                            .unwrap_or_else(|| panic!("broker request has no id; frame: {text}")),
+                    )
+                    .with_header("rc", "0");
+                if ws
+                    .send(tungstenite::Message::Text(response.to_wire().into()))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let client = std::sync::Arc::new(
+            ::bus::native_client::SupervisedClient::connect("scene-chat", &url)
+                .await
+                .unwrap(),
+        );
+        let runtime = MixServeRuntime::new("scene-chat").with_bus(client.clone());
+        runtime.publish_commands(&[]).await;
+        let names = tokio::time::timeout(std::time::Duration::from_secs(5), published_rx)
+            .await
+            .expect("manifest publication deadline")
+            .unwrap();
+        client.close().await;
+        broker.join().unwrap();
+        for op in ["get", "list", "describe"] {
+            assert!(names.contains(&format!("scene-chat.props.{op}")));
+        }
+        assert!(runtime.manifest_warnings.borrow().1.is_empty());
+    }
+
     #[test]
     fn manifest_warnings_are_once_per_name_per_generation() {
         let runtime = MixServeRuntime::new("example");

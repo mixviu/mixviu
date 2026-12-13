@@ -8,7 +8,8 @@ body. Anonymous connections never publish. Only exact node-allowlisted identitie
 vouch for names; no prefix or pattern grants authority. The logger's
 `log.props.get`, `log.props.list` and `log.props.describe` are broker control
 verbs, and `log` is not allowlisted. Limits are 512 names, 64 bytes per name, six
-dot-separated `[A-Za-z0-9_]` segments and 16 sets per registration. A refused
+dot-separated `[A-Za-z0-9_-]` segments and 16 sets per registration. A segment
+may not start or end with `-`. A refused
 set clears the previous set. See [the broker history contract](../../services/noded/BUS-HISTORY.md)
 for return codes and `noded.history_allowlist` configuration.
 
