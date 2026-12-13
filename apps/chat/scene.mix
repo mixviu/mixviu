@@ -24,7 +24,8 @@ topic: {"widget":"text","text":"= $model.topic","hidden":"= $model.topic == ''",
 encrypted: {"widget":"text","text":"= $model.encryption_note","hidden":"= not $model.encrypted","color":"design.text_dim","wrap":true}
 earlier: {"widget":"button","label":"Load earlier","on_click":"chat.earlier","hidden":"= not $model.earlier"}
 timeline: {"widget":"list","fill":true,"viewport":true,"stick_to_bottom":true,"scroll_to":"= $model.scroll_to","gap":"design.tool_margin","rows":"= $model.rows","row":"message","row_height":"design.tool_bar","hidden":"= $model.encrypted"}
-message: {"widget":"column","children":["message_head","message_text","message_actions"],"on_click":"chat.message","on_hover":"chat.message","background":"= if $model.message == $item.id then 'design.row_selected' else 'design.card' end","hover":"design.hover","padding":"= $model.message_padding","radius":"design.tool_margin","gap":"design.tool_margin"}
+message: {"widget":"row","fill":true,"children":["message_content"],"on_click":"chat.message","on_hover":"chat.message","background":"= if $model.message == $item.id then 'design.row_selected' else 'design.card' end","hover":"design.hover","padding":"= $model.message_padding","radius":"design.tool_margin"}
+message_content: {widget:"column",fill:true,children:["message_head","message_text","message_actions"],gap:"design.tool_margin"}
 message_head: {"widget":"row","children":["sender","time"],"gap":"design.tool_margin"}
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":"design.body_size"}
 time: {"widget":"text","text":"= $item.cells[1]","hidden":"= not $model.settings.timestamps","color":"design.text_dim","size":"design.body_size"}
