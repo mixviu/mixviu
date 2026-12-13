@@ -6,6 +6,7 @@ $o = $core.options(args())
 for $key in ["suite","engine","corpus","out"]
   if $o[$key] == nil then raise("ARGS","required --"..$key) end
 end
+if $core.needs_media($o.suite) and $o.media == nil then raise("ARGS","--media DIR required for "..$o.suite) end
 $repo=dirname(dirname(dirname(script_path())))
 $o.episode_given=$o["episode-run"]
 $o.episode_joined=if $o.episode_given!=nil then path_join(trim(run_argv_must(["pwd"])), $o.episode_given) else nil end

@@ -90,9 +90,10 @@ original programme duration, with proper codec-delay handling.
 
 `--media DIR` names the operator's private media tree: `pipeline/` holds
 assemble.mix and build.mix, `runs/tts-cache` the narration WAVs. Nothing
-assumes a default location; `encode`, `episode` and a first audio run without
-`tts-selection.json` in the corpus stop with an argument error when it is
-missing.
+assumes a default location: `opus`, `loudness`, `encode` and `episode` stop
+with an argument error before any work when it is missing (every audio run
+re-hashes the pinned narration against the cache and inventories it).
+`av1enc` and `av1dec` do not use it.
 
 `encode` invokes the private current assemble.mix stills route and separately
 makes motion AV1/Opus WebM. `episode --variant sustained --episode-run DIR`

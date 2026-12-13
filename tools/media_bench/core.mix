@@ -26,6 +26,9 @@ fn safe_path($path)
 end
 -- The private media tree (pipeline/ and runs/tts-cache) is never assumed:
 -- suites that need it ask for --media DIR.
+fn needs_media($suite)
+  return contains(["opus","loudness","encode","episode"],$suite)
+end
 fn media_dir($o,$sub)
   if $o.media == nil then raise("ARGS","--media DIR required: the media tree holding pipeline/ and runs/tts-cache") end
   return $o.media.."/"..$sub
