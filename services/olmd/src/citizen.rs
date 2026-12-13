@@ -86,6 +86,23 @@ impl Citizen {
         store::private_directory(&self.root, self.uid)?;
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
         let directory = store::machine_dir(&self.root, user.as_str(), device.as_str());
+        if !reset && !directory.exists() {
+            // Reset archives also fence retired device IDs after a daemon
+            // restart. Never recreate an archived identity as a new machine.
+            let parent = directory.parent().ok_or("STORE")?;
+            let prefix = format!("{}.reset-", directory.file_name().ok_or("STORE")?.to_string_lossy());
+            match std::fs::read_dir(parent) {
+                Ok(entries) => {
+                    for entry in entries {
+                        if entry.map_err(|_| "STORE")?.file_name().to_string_lossy().starts_with(&prefix) {
+                            return Err("NEW_DEVICE_REQUIRED");
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err("STORE"),
+            }
+        }
         let marker = directory.join("device.json");
         let mut rotation = None;
         if reset {
