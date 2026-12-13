@@ -74,10 +74,19 @@ mod tests {
         let account = "user:x:1000:1000::/:/bin/false\n";
         for (passwd, groups) in [
             // Same caller name, different uid, in either record order.
-            (format!("{account}user:x:1001:1001::/:/bin/false\n"), "hostd:x:123:user\n"),
-            (format!("user:x:1001:1001::/:/bin/false\n{account}"), "hostd:x:123:user\n"),
+            (
+                format!("{account}user:x:1001:1001::/:/bin/false\n"),
+                "hostd:x:123:user\n",
+            ),
+            (
+                format!("user:x:1001:1001::/:/bin/false\n{account}"),
+                "hostd:x:123:user\n",
+            ),
             // Same caller uid, different name.
-            (format!("{account}other:x:1000:1001::/:/bin/false\n"), "hostd:x:123:user\n"),
+            (
+                format!("{account}other:x:1000:1001::/:/bin/false\n"),
+                "hostd:x:123:user\n",
+            ),
             // More than one hostd group record.
             (account.to_owned(), "hostd:x:123:user\nhostd:x:124:user\n"),
         ] {
