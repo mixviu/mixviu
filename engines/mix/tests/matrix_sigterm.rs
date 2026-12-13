@@ -15,6 +15,7 @@ struct Server {
     origin: String,
     held: mpsc::Receiver<String>,
     stop: Arc<AtomicBool>,
+    body_hold: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Server {
@@ -25,6 +26,8 @@ impl Server {
         let (tx, held) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let body_hold = Arc::new(AtomicBool::new(false));
+        let partial = body_hold.clone();
         let thread = std::thread::spawn(move || {
             let mut connections: Vec<TcpStream> = Vec::new();
             while !stopped.load(Ordering::Relaxed) {
@@ -50,6 +53,9 @@ impl Server {
                     json!({"user_id":"@agent:example.org"})
                 } else if path.starts_with("/_matrix/client/v3/sync?") || path == "/held" {
                     if path.contains("since=") || path == "/held" {
+                        if partial.load(Ordering::Relaxed) {
+                            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{").unwrap();
+                        }
                         tx.send(path.to_owned()).unwrap();
                         connections.push(socket);
                         continue;
@@ -60,7 +66,7 @@ impl Server {
                 write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
             }
         });
-        Self { origin, held, stop, thread: Some(thread) }
+        Self { origin, held, stop, body_hold, thread: Some(thread) }
     }
 }
 
@@ -81,6 +87,7 @@ fn every_serve_http_wait_stops_on_sigterm() {
         ("stream", format!("http_stream(\"GET\", {url:?}, fn($line)=true)")),
     ] {
         for asynchronous in [false,true] {
+            server.body_hold.store(asynchronous,Ordering::Relaxed);
             let script = dir.path().join("http.mix");
             let source = format!("$fetch=fn()={call}\n{}\n",if asynchronous {
                 "on bus.connected async\n $response=$fetch()\nend"
@@ -138,6 +145,7 @@ fn matrix_sigterm_cancels_held_sync_and_preserves_checkpoint() {
     let checkpoint = dir.path().join("state/mix/matrix/state.json");
     let mut saved = None;
     for launch in 0..2 {
+        server.body_hold.store(launch==1,Ordering::Relaxed);
         let log = dir.path().join(format!("citizen-{launch}.log"));
         let mut citizen = Citizen(Command::new(env!("CARGO_BIN_EXE_mix"))
             .args(["--no-prelude","--serve"]).arg(&script).args(["--name","matrix"])

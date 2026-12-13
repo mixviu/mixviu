@@ -6,7 +6,7 @@ fn checked($argv,$opts={})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 if contains(args(),"--prepare") then
-  $paths=["libraries/mix/src/evaluator.rs","libraries/mix/src/http_async.rs","libraries/mix/src/http_buffered.rs","libraries/mix-shell/src/lib.rs","engines/mix/tests/matrix_sigterm.rs","docs/mix/builtins.md"]
+  $paths=["libraries/mix/src/evaluator.rs","libraries/mix/src/http_async.rs","libraries/mix/src/http_buffered.rs","libraries/mix/src/builtins.rs","libraries/mix-shell/src/lib.rs","engines/mix/tests/matrix_sigterm.rs","docs/mix/builtins.md"]
   try
     checked(["cargo","fmt","-p","lib-mix","-p","mix-shell","-p","mix"])
     checked(["cargo","build","--locked","-p","mix"])
@@ -19,6 +19,7 @@ if contains(args(),"--prepare") then
   end
 end
 checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","build","--locked","-p","noded"])
 checked(["cargo","test","--locked","-p","mix","--test","matrix_sigterm","--","--nocapture"])
 if contains(args(),"--prepare") then exit(0) end
 checked(["cargo","fmt","-p","lib-mix","-p","mix-shell","-p","mix","--","--check"])
