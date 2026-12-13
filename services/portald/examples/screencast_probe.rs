@@ -2,13 +2,14 @@
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Drives one ScreenCast session against the running session portal, the way
 //! a client does: CreateSession, SelectSources, Start, OpenPipeWireRemote.
-//! Prints the stream it was given, holds the session for the given number of
-//! seconds (default 20) so a consumer can attach to the node, then closes it.
+//! Consumes frames itself with `--frames N`, or holds the session for the
+//! given number of seconds (default 20), then closes it.
 //!
 //!     cargo run -p portald --example screencast_probe -- 20
 //!
 //! Needs DBUS_SESSION_BUS_ADDRESS for a session whose portald serves
 //! ScreenCast.
+use clap::Parser;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -19,6 +20,17 @@ use zbus::{MatchRule, message};
 const BUS: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
+
+#[path = "probe_frames/frames.rs"]
+mod probe_frames;
+
+#[derive(Parser)]
+struct Args {
+    #[arg(default_value_t = 20)]
+    hold: u64,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    frames: Option<u32>,
+}
 
 fn segment(connection: &Connection) -> String {
     connection
@@ -55,9 +67,8 @@ where
     body(options)
         .await
         .map_err(|error| anyhow::anyhow!("{method}: {error}"))?;
-    let message = responses
-        .next()
-        .await
+    let message = tokio::time::timeout(Duration::from_secs(60), responses.next())
+        .await?
         .ok_or_else(|| anyhow::anyhow!("{method}: no Response"))??;
     let (code, results): (u32, HashMap<String, OwnedValue>) = message.body().deserialize()?;
     anyhow::ensure!(code == 0, "{method} answered {code}");
@@ -66,10 +77,7 @@ where
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    let hold: u64 = std::env::args()
-        .nth(1)
-        .and_then(|arg| arg.parse().ok())
-        .unwrap_or(20);
+    let args = Args::parse();
     let connection = Connection::session().await?;
 
     let created = request(
@@ -93,7 +101,7 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|_| anyhow::anyhow!("session_handle is not a string"))?
             .to_owned(),
     )?;
-    println!("session {session}");
+    eprintln!("session {session}");
 
     request(
         &connection,
@@ -140,9 +148,9 @@ async fn main() -> anyhow::Result<()> {
     for (node, properties) in &streams {
         let mut keys: Vec<_> = properties.iter().collect();
         keys.sort_by(|a, b| a.0.cmp(b.0));
-        println!("stream node {node}");
+        eprintln!("stream node {node}");
         for (key, value) in keys {
-            println!("  {key} = {value:?}");
+            eprintln!("  {key} = {value:?}");
         }
     }
 
@@ -157,10 +165,18 @@ async fn main() -> anyhow::Result<()> {
         .await?
         .body()
         .deserialize()?;
-    println!("pipewire remote fd {remote:?}");
-
-    println!("holding the session for {hold}s");
-    tokio::time::sleep(Duration::from_secs(hold)).await;
+    let result = if let Some(frames) = args.frames {
+        let node = streams
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("no stream"))?
+            .0;
+        tokio::task::spawn_blocking(move || probe_frames::consume(remote.into(), node, frames))
+            .await?
+    } else {
+        eprintln!("holding the session for {}s", args.hold);
+        tokio::time::sleep(Duration::from_secs(args.hold)).await;
+        Ok(())
+    };
     connection
         .call_method(
             Some(BUS),
@@ -170,6 +186,6 @@ async fn main() -> anyhow::Result<()> {
             &(),
         )
         .await?;
-    println!("closed");
-    Ok(())
+    eprintln!("closed");
+    result
 }
