@@ -326,14 +326,18 @@ fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Valu
 }
 
 #[test]
-fn filled_field_takes_column_width_while_unfilled_field_keeps_default() {
+fn filled_field_grows_on_main_axis_and_stretches_with_parent_on_cross_axis() {
     for width in [320, 640] {
+      let natural = runtime(&padding_scene("column", json!({"padding":12}), json!({"widget":"field", "value":""})), (width, 200));
+      let natural_height = rect_of(&natural, "child").height();
+      assert!(natural_height > 0.0 && natural_height < 176.0);
+      for axis in ["column", "row"] {
         for fill in [None, Some(false), Some(true)] {
             let mut field = json!({"widget":"field", "value":""});
             if let Some(fill) = fill {
                 field["fill"] = json!(fill);
             }
-            let source = padding_scene("column", json!({"padding":12}), field);
+            let source = padding_scene(axis, json!({"padding":12}), field);
             let rt = runtime(&source, (width, 200));
             let column = rect_of(&rt, "root");
             let field = rect_of(&rt, "child");
@@ -346,7 +350,18 @@ fn filled_field_takes_column_width_while_unfilled_field_keeps_default() {
                 (field.width() - expected).abs() < 0.1,
                 "{width}/{fill:?}: {field:?}"
             );
+            let expected_height = if axis == "row" || fill == Some(true) { column.height() - 24.0 } else { natural_height };
+            assert!((field.height() - expected_height).abs() < 0.1, "{axis}/{width}/{fill:?}: {field:?}");
         }
+      }
+      // A search row shares its main-axis space with the submit button.
+      let source = "---\nscene: 1\nname: search\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", fill: true, align: \"stretch\", padding: 12, gap: 8, children: [\"child\", \"go\"]}\nchild: {widget: \"field\", value: \"\", fill: true}\ngo: {widget: \"button\", label: \"Go\"}\n```\n";
+      let rt = runtime(source, (width, 200));
+      let parent = rect_of(&rt, "root");
+      let field = rect_of(&rt, "child");
+      let button = rect_of(&rt, "go");
+      assert!((field.width() - (parent.width() - 24.0 - 8.0 - button.width())).abs() < 0.1);
+      assert!((field.height() - (parent.height() - 24.0)).abs() < 0.1);
     }
 }
 
