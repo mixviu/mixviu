@@ -8,9 +8,11 @@ use std::collections::BTreeSet;
 // Unit-test bus and test-broker's normal bus dependency are separate crate
 // instances. Build options locally rather than passing that dependency's type.
 fn options(broker: &test_broker::Broker) -> crate::native_client::UnixConnectOptions {
-    let mut options = crate::native_client::UnixConnectOptions::new(crate::native_client::BrokerAccount {
-        uid: unsafe { libc::geteuid() }, gid: unsafe { libc::getegid() },
-    });
+    let mut options =
+        crate::native_client::UnixConnectOptions::new(crate::native_client::BrokerAccount {
+            uid: unsafe { libc::geteuid() },
+            gid: unsafe { libc::getegid() },
+        });
     options.endpoint = Some(broker.endpoint.clone());
     options.require_native_session = true;
     options
@@ -18,7 +20,7 @@ fn options(broker: &test_broker::Broker) -> crate::native_client::UnixConnectOpt
 
 async fn caller(broker: &test_broker::Broker) -> crate::native_client::VerifiedConnection {
     let UnixConnectOutcome::VerifiedUnix(caller) =
-        NodedClient::connect_unix("probe", &broker.url, &options(&broker), None)
+        NodedClient::connect_unix("probe", &broker.url, &options(broker), None)
             .await
             .unwrap()
     else {
@@ -102,12 +104,39 @@ async fn native_saturation_counts_every_request_without_blocking_replies() {
         ))
     ));
     for _ in 0..10 {
-        probe.client().send("target", "notice", serde_json::Value::Null).await.unwrap();
+        probe
+            .client()
+            .send("target", "notice", serde_json::Value::Null)
+            .await
+            .unwrap();
     }
-    probe.client().call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
-    connection.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
-    assert!(matches!(incoming.recv().await, Some((BoundedIncomingEvent::Overflow { dropped: 1 }, None, true, false))));
-    let ConnectionIncoming::Unix(VerifiedIncoming::Bounded { commands, refusals, gap, lost }) = &incoming else { panic!("bounded") };
+    probe
+        .client()
+        .call("noded", "noded.ping", serde_json::Value::Null)
+        .await
+        .unwrap();
+    connection
+        .call("noded", "noded.ping", serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert!(matches!(
+        incoming.recv().await,
+        Some((
+            BoundedIncomingEvent::Overflow { dropped: 1 },
+            None,
+            true,
+            false
+        ))
+    ));
+    let ConnectionIncoming::Unix(VerifiedIncoming::Bounded {
+        commands,
+        refusals,
+        gap,
+        lost,
+    }) = &incoming
+    else {
+        panic!("bounded")
+    };
     assert_eq!(commands.len(), 2);
     assert_eq!(refusals.len(), 0);
     assert!(!gap.load(Ordering::Acquire));
@@ -155,13 +184,32 @@ async fn bounded_hop_refuses_once_and_reports_only_actual_loss() {
         Some(BoundedDeliveryEvent::Overflow { dropped: 96 })
     ));
     for _ in 0..4 {
-        let notice = IncomingCommand { generation: 0, from: "broker".into(), command: "notice".into(),
-            id: None, args: serde_json::Value::Null, body: String::new(), headers: Default::default() };
-        assert!(matches!(outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), None, true), ForwardOutcome::Sent));
+        let notice = IncomingCommand {
+            generation: 0,
+            from: "broker".into(),
+            command: "notice".into(),
+            id: None,
+            args: serde_json::Value::Null,
+            body: String::new(),
+            headers: Default::default(),
+        };
+        assert!(matches!(
+            outgoing.forward_contextual(BoundedIncomingEvent::Command(notice), None, true),
+            ForwardOutcome::Sent
+        ));
     }
-    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Overflow { dropped: 2 })));
-    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Command(_))));
-    assert!(matches!(receiver.recv().await, Some(BoundedDeliveryEvent::Command(_))));
+    assert!(matches!(
+        receiver.recv().await,
+        Some(BoundedDeliveryEvent::Overflow { dropped: 2 })
+    ));
+    assert!(matches!(
+        receiver.recv().await,
+        Some(BoundedDeliveryEvent::Command(_))
+    ));
+    assert!(matches!(
+        receiver.recv().await,
+        Some(BoundedDeliveryEvent::Command(_))
+    ));
 }
 
 #[tokio::test]

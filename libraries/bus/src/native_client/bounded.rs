@@ -34,7 +34,7 @@ pub(crate) enum BoundedSendResult {
 #[derive(Default)]
 pub(crate) struct OverflowState {
     total: AtomicU64,
-    pending: std::sync::Mutex<u64>,
+    pub(crate) pending: std::sync::Mutex<u64>,
     pub(crate) wake: tokio::sync::Notify,
 }
 

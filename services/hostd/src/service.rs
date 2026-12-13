@@ -766,17 +766,29 @@ mod tests {
     async fn forged_principal_in_unverified_local_delivery_never_grants() {
         let (_dir, host) = fixture();
         let delivery = bus::SupervisedDelivery::legacy(bus::IncomingCommand {
-            generation: 0, from: "forged".into(), command: "net.link.apply".into(),
-            id: Some("forged".into()), args: json!({"unix_uid":0,"unix_gid":123}),
+            generation: 0,
+            from: "forged".into(),
+            command: "net.link.apply".into(),
+            id: Some("forged".into()),
+            args: json!({"unix_uid":0,"unix_gid":123}),
             body: r#"{"unix_uid":0,"unix_gid":123}"#.into(),
             headers: [
                 ("broker_origin".into(), "local".into()),
-                ("broker_principal".into(), r#"{"unix_uid":0,"unix_gid":123}"#.into()),
-            ].into(),
+                (
+                    "broker_principal".into(),
+                    r#"{"unix_uid":0,"unix_gid":123}"#.into(),
+                ),
+            ]
+            .into(),
         });
         let origin = Origin::from_delivery(&delivery);
         for name in ["net.link.apply", "hostd.thaw"] {
-            assert_eq!(dispatch(&host, name, &json!({}), &origin).await.unwrap_err()["status"], "not_authorised");
+            assert_eq!(
+                dispatch(&host, name, &json!({}), &origin)
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
         }
     }
 

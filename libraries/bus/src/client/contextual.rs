@@ -39,21 +39,25 @@ impl BoundedDeliveryReceiver {
                 return Some(BoundedDeliveryEvent::Overflow { dropped });
             }
             if let Some(delivery) = self.deferred.take() {
-                return Some(BoundedDeliveryEvent::Command(delivery));
+                return self.deliver(Some(delivery));
             }
             tokio::select! {
                 biased;
                 _ = &mut notified => continue,
-                delivery = self.receiver.recv() => {
-                    // Invalidation precedes a concurrently dequeued command.
-                    let dropped = overflow.take_pending();
-                    if dropped != 0 {
-                        self.deferred = delivery;
-                        return Some(BoundedDeliveryEvent::Overflow { dropped });
-                    }
-                    return delivery.map(BoundedDeliveryEvent::Command);
-                }
+                delivery = self.receiver.recv() => return self.deliver(delivery),
             }
+        }
+    }
+
+    fn deliver(&mut self, delivery: Option<Box<SupervisedDelivery>>) -> Option<BoundedDeliveryEvent> {
+        // Linearise invalidation against recording loss, also on the deferred path.
+        let mut pending = self.overflow.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let dropped = std::mem::take(&mut *pending);
+        if dropped != 0 {
+            self.deferred = delivery;
+            Some(BoundedDeliveryEvent::Overflow { dropped })
+        } else {
+            delivery.map(BoundedDeliveryEvent::Command)
         }
     }
 }
