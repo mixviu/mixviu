@@ -233,7 +233,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
 | text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:180` |
-| field | value:s!, placeholder:s?, width:n?, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:194` |
+| field | value:s!, placeholder:s?, width:n?, fill:b=false, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:198` |
 | button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:202` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |

@@ -351,6 +351,13 @@ fn check_window_declaration<'a>(
 // ambiguous author intent, so the legacy shorthand must go first.
 fn check_layout_declarations(id: &str, node: &RawNode, out: &mut Vec<Diagnostic>) {
     let ports = &node.ports;
+    if node.widget == "field" && ports.contains_key("fill") && ports.contains_key("width") {
+        out.push(Diagnostic::error(
+            "layout-conflict",
+            node.line,
+            format!("{id}: choose field fill or an explicit width"),
+        ));
+    }
     let explicit = ["grow", "shrink", "basis"]
         .iter()
         .any(|p| ports.contains_key(*p));

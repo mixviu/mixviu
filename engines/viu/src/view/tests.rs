@@ -326,6 +326,24 @@ fn padding_scene(family: &str, ports: serde_json::Value, child: serde_json::Valu
 }
 
 #[test]
+fn filled_field_takes_column_width_while_unfilled_field_keeps_default() {
+    for width in [320, 640] {
+        for fill in [None, Some(false), Some(true)] {
+            let mut field = json!({"widget":"field", "value":""});
+            if let Some(fill) = fill {
+                field["fill"] = json!(fill);
+            }
+            let source = padding_scene("column", json!({"padding":12}), field);
+            let rt = runtime(&source, (width, 200));
+            let column = rect_of(&rt, "root");
+            let field = rect_of(&rt, "child");
+            let expected = if fill == Some(true) { column.width() - 24.0 } else { 160.0 };
+            assert!((field.width() - expected).abs() < 0.1, "{width}/{fill:?}: {field:?}");
+        }
+    }
+}
+
+#[test]
 fn axis_padding_shrinks_the_flex_content_box_and_sides_override_axes() {
     for family in ["column", "row"] {
         for (ports, [left, right, top, bottom]) in [
