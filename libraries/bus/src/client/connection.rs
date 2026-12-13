@@ -24,7 +24,7 @@ pub struct Connection {
 pub(crate) enum ConnectionIncoming {
     Legacy(NativeIncomingReceiver),
     #[cfg(unix)]
-    Unix(tokio::sync::mpsc::UnboundedReceiver<crate::native_client::VerifiedCommand>),
+    Unix(crate::native_client::unix::VerifiedIncoming),
 }
 
 impl ConnectionIncoming {
@@ -34,18 +34,71 @@ impl ConnectionIncoming {
         crate::native_client::BoundedIncomingEvent,
         Option<crate::native_session::BrokerPrincipal>,
         bool,
+        bool,
     )> {
         match self {
-            Self::Legacy(receiver) => receiver.recv().await.map(|event| (event, None, false)),
+            Self::Legacy(receiver) => receiver
+                .recv()
+                .await
+                .map(|event| (event, None, false, false)),
             #[cfg(unix)]
-            Self::Unix(receiver) => receiver.recv().await.map(|delivery| {
-                let (command, principal) = delivery.into_parts();
-                (
-                    crate::native_client::BoundedIncomingEvent::Command(command),
-                    principal,
-                    true,
-                )
-            }),
+            Self::Unix(receiver) => {
+                use crate::native_client::unix::{Delivery, VerifiedIncoming};
+                use std::sync::atomic::Ordering;
+                let delivery = match receiver {
+                    VerifiedIncoming::Unbounded(receiver) => receiver.recv().await,
+                    VerifiedIncoming::Bounded {
+                        commands,
+                        refusals,
+                        gap,
+                        lost,
+                    } => {
+                        let dropped = lost.swap(0, Ordering::Relaxed);
+                        if dropped != 0 {
+                            return Some((
+                                crate::native_client::BoundedIncomingEvent::Overflow { dropped },
+                                None,
+                                true,
+                                false,
+                            ));
+                        }
+                        if gap.swap(false, Ordering::AcqRel) {
+                            return Some((
+                                crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
+                                None,
+                                true,
+                                false,
+                            ));
+                        }
+                        tokio::select! {
+                            biased;
+                            refused = refusals.recv() => match refused {
+                                Some(refused) => Some(refused),
+                                None => commands.recv().await,
+                            },
+                            command = commands.recv() => command,
+                        }
+                    }
+                };
+                delivery.map(|delivery| {
+                    if delivery.delivery() == Delivery::Gap {
+                        return (
+                            crate::native_client::BoundedIncomingEvent::Overflow { dropped: 1 },
+                            None,
+                            true,
+                            false,
+                        );
+                    }
+                    let refuse = delivery.delivery() == Delivery::Refuse;
+                    let (command, principal) = delivery.into_parts();
+                    (
+                        crate::native_client::BoundedIncomingEvent::Command(command),
+                        if refuse { None } else { principal },
+                        true,
+                        refuse,
+                    )
+                })
+            }
         }
     }
 }
@@ -78,24 +131,33 @@ impl Connection {
     ) -> Result<Self, ClientError> {
         #[cfg(unix)]
         if let Some(unix) = &options.unix {
-            // Contextual supervision currently uses the same unbounded lane as
-            // the default supervisor. Never silently change a bounded policy.
-            if options.capacity.is_some() || unix.incoming_capacity.is_some() {
+            // Only the RPC builder may select a bound; never silently turn a
+            // lossy policy into a verified one or accept two capacity sources.
+            if unix.incoming_capacity.is_some() {
                 return Err(ClientError::Native(anyhow::anyhow!(
-                    "verified supervision requires an unbounded incoming lane"
+                    "set verified incoming capacity through bounded_incoming_rpc"
                 )));
             }
-            match NodedClient::connect_unix(name, url, unix, options.provenance.clone())
+            if let Some(capacity) = options.capacity {
+                if !options.refuse_overflowed_requests {
+                    return Err(ClientError::Native(anyhow::anyhow!(
+                        "verified supervision requires bounded_incoming_rpc, not lossy bounded_incoming"
+                    )));
+                }
+                if !(1..=1024).contains(&capacity) {
+                    return Err(ClientError::Native(anyhow::anyhow!(
+                        "invalid verified incoming capacity: expected 1..=1024"
+                    )));
+                }
+            }
+            let mut unix = unix.clone();
+            unix.incoming_capacity = options.capacity;
+            match NodedClient::connect_unix(name, url, &unix, options.provenance.clone())
                 .await
                 .map_err(unix_client_error)?
             {
                 crate::native_client::UnixConnectOutcome::VerifiedUnix(connection) => {
                     let (inner, incoming) = connection.into_supervised_parts();
-                    let crate::native_client::unix::VerifiedIncoming::Unbounded(incoming) =
-                        incoming
-                    else {
-                        unreachable!("unbounded Unix options checked")
-                    };
                     if let Some(commands) = &options.commands {
                         inner.set_commands(commands.clone());
                     }
@@ -110,6 +172,12 @@ impl Connection {
                     });
                 }
                 crate::native_client::UnixConnectOutcome::UnverifiedTcp { client, unix_error } => {
+                    if options.capacity.is_some() {
+                        client.close().await;
+                        return Err(ClientError::Native(anyhow::anyhow!(
+                            "bounded verified supervision refuses unbounded TCP fallback"
+                        )));
+                    }
                     if let Some(commands) = &options.commands {
                         client.set_commands(commands.clone());
                     }
