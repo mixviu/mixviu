@@ -163,6 +163,7 @@ impl Focus {
         }
     }
     fn apply(self, ctx: &Context, draft: &mut Draft) {
+        eprintln!("DIALOG_FOCUS opening={} field={:?} default={:?} current={:?}", !draft.focused, self.field, self.default, ctx.memory(|m| m.focused()));
         draft.owned = self.owned;
         if !draft.focused {
             if let Some(target) = self.field.or(self.default).or(self.control) {
@@ -232,6 +233,7 @@ fn field(
                     i.key_pressed(Key::Enter)
                 }
             });
+        eprintln!("DIALOG_FIELD {:?} opening={opening} enabled={} focused={} lost={} submit={submit} changed={} text={buffer:?}", response.id, response.enabled(), response.has_focus(), response.lost_focus(), response.changed());
         // An owner may refuse a submission while retaining this instance. Enter
         // commits the field without abandoning its editing focus in that case.
         if submit && !multiline && response.lost_focus() {
