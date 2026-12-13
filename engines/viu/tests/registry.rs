@@ -36,8 +36,9 @@ fn class_of(name: &str) -> Option<&'static str> {
 fn every_served_command_is_registered_and_nothing_else() {
     assert_eq!(DEFAULT_SERVICE, "shell");
     let served: BTreeSet<String> = SceneCommand::names(DEFAULT_SERVICE).into_iter().collect();
-    assert_eq!(served.len(), 38);
+    assert_eq!(served.len(), 39);
     assert!(served.contains("shell.panel.hold"));
+    assert!(served.contains("shell.panel.popup.end"));
     assert!(served.contains("shell.ui.stats"));
     assert_eq!(registered(), served);
 }
