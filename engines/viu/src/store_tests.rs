@@ -9,6 +9,40 @@ const STATIC: &str = scene::fixtures::STATIC;
 const FIXTURE: &str = scene::fixtures::CONFORMANCE;
 const CLIPPANEL: &str = scene::fixtures::CLIPPANEL;
 
+// Use the actual shell.scene.load entry point: this includes host template
+// validation, not just the scene parser used by application tests.
+#[test]
+fn shipped_templates_pass_shell_admission() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/scenes");
+    let mut paths: Vec<_> = std::fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("scene.mix"))
+        .filter(|path| path.is_file())
+        .collect();
+    paths.sort();
+    assert!(!paths.is_empty(), "no shipped scene templates found");
+    let mut failures = Vec::new();
+    for path in paths {
+        let source = std::fs::read_to_string(&path).unwrap();
+        if let Err(error) = SceneStore::default().request(SceneCommand::Load, &source, &json!({})) {
+            failures.push(format!("{}: {error}", path.display()));
+        }
+    }
+    assert!(failures.is_empty(), "shell scene admission:\n{}", failures.join("\n"));
+}
+
+#[test]
+fn shell_admission_rejects_unknown_field_port() {
+    let source = "---\nscene: 1\nname: bad-field\ncitizen: test\n---\n```mix\nroot: {widget: \"field\", value: \"\", unknown_port: true}\n```\n";
+    let error = SceneStore::default()
+        .request(SceneCommand::Load, source, &json!({}))
+        .unwrap_err();
+    let diagnostic = error["diagnostics"].as_array().unwrap().iter()
+        .find(|d| d["code"] == "unknown-port").expect("unknown-port diagnostic");
+    assert_eq!(diagnostic["severity"], "Error", "{error}");
+    assert!(diagnostic["message"].as_str().unwrap().contains("unknown_port on root"), "{error}");
+}
+
 #[test]
 fn bad_desk_theme_only_blocks_staged_writes() {
     let directory = tempfile::tempdir().unwrap();
