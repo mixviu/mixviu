@@ -41,8 +41,11 @@ fn save(dir: &std::path::Path, value: &Value) -> std::io::Result<()> {
 }
 
 pub fn pending(app: &str) -> std::collections::VecDeque<(PathBuf, Value)> {
+    directory(app).map(|dir| pending_in(app, &dir)).unwrap_or_default()
+}
+
+fn pending_in(app: &str, dir: &std::path::Path) -> std::collections::VecDeque<(PathBuf, Value)> {
     let mut result = std::collections::VecDeque::new();
-    let Some(dir) = directory(app) else { return result; };
     let Ok(entries) = std::fs::read_dir(dir) else { return result; };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -78,5 +81,26 @@ mod tests {
         assert_eq!(value["row"]["kind"], "crash");
         assert!(value["row"].get("backtrace").is_none());
         assert_eq!(value["row"]["data"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn restart_reports_only_metadata_and_ack_retains_local_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut value = record("example", "private backtrace".into());
+        value["row"]["data"]["text"] = json!("private document");
+        save(dir.path(), &value).unwrap();
+        let pending = pending_in("example", dir.path());
+        assert_eq!(pending.len(), 1);
+        let (path, row) = &pending[0];
+        let wire = row.to_string();
+        assert!(!wire.contains("private"));
+        assert_eq!(row["data"].as_object().unwrap().len(), 1);
+        assert!(pending_in("other-app", dir.path()).is_empty());
+        assert_eq!(pending_in("example", dir.path()).len(), 1, "no ack, retry");
+        acknowledged(path);
+        assert!(pending_in("example", dir.path()).is_empty());
+        assert!(std::fs::read_to_string(path.with_extension("reported")).unwrap().contains("private backtrace"));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path.with_extension("reported")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
