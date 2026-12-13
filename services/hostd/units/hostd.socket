@@ -6,6 +6,7 @@ Description=MixViu host service socket
 RemoveOnStop=yes
 ListenStream=@{run}/hostd/hostd.sock
 SocketUser=root
+# Reads stay open; hostd gates writes and thaw by uid 0 or group hostd.
 SocketMode=0666
 DirectoryMode=0755
 Accept=no

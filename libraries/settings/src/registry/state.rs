@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.17 internal state keys: stored and sealed (the resolved mode depends
 //! on them), never shown in Prefs.
 use super::{DefaultValue as D, Domain::*, KeyDef as K, Kind::*};

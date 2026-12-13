@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu Matrix client for session %i
+After=noded@%i.service noded.service
+PartOf=session@%i.target
+
+[Service]
+Type=simple
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/matrix/matrix.mix --name matrix
+ExecStop=@{prefix}/bin/mix -c 'send matrix matrix.stop timeout=5'
+KillMode=control-group
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2
+# Deliberately no [Install] target: disabled unless explicitly started.

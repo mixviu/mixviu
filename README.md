@@ -12,8 +12,10 @@
 <p align="center">
   <a href="https://mixviu.ai">mixviu.ai</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/bus-contract.md">Bus contract</a> ·
   <a href="docs/mix/README.md">The Mix language</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA">Videos</a>
 </p>
 
 ---
@@ -28,6 +30,11 @@ button is.
 It is built in the open by one human maintainer working with several AI
 agents. Application behaviour is written in Mix, MixViu's own shell language.
 Rust holds the native foundations.
+
+To see it running, watch the
+[MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA):
+a short Changelog episode each day shows what changed, with live demos on a
+real MixViu desktop.
 
 ## The four engines
 
@@ -64,7 +71,9 @@ send monitor monitor.execute body={id: "file.refresh"}  -- do one of them
 The command palette, the menus, Ctrl+R and an agent all reach `file.refresh`
 the same way. A disabled action says why, so an agent can explain it to you.
 MCP is offered only as an edge adapter ([`mix-mcp`](services/mix-mcp)). It
-exposes a few generic tools and never bypasses the Bus.
+exposes a few generic tools and never bypasses the Bus. The rules for
+applications and callers are published as the versioned
+[Bus application contract](docs/bus-contract.md).
 
 ### The Bus is the beating heart
 
@@ -148,6 +157,7 @@ You need Linux on x86-64, Git, a C compiler and linker, and
 pinned in [`rust-toolchain.toml`](rust-toolchain.toml), and rustup fetches it
 on the first build. Install the system libraries listed in the
 [CI recipe](.github/workflows/ci.yml) before building the desktop.
+See [system packages per engine](docs/development/system-packages.md) for Arch and Debian/Ubuntu prerequisites; stock Ubuntu 24.04 cannot build `viud`.
 
 **Four-engine install.** Run this block in your existing shell from a fresh
 clone. Build `mix` first, then each other engine in a separate Cargo invocation.
@@ -156,6 +166,15 @@ not needed. Build `viu` beside it before bundling, from the same committed
 revision. The first build needs network access for Rust and dependencies;
 bundling also needs the network to fetch pinned fonts and wallpapers into
 the asset cache and verify their hashes.
+
+**Time and disk.** A cold release build of the four engines took about 38
+minutes on a machine with 18 logical CPUs capped at three parallel jobs
+(`CARGO_BUILD_JOBS=3`): `mix` 5 minutes, `mixd` 13, `viu` 13, `viud` 7, plus
+under 2 minutes of crate downloads. Machines with fewer cores or a slower
+disk take longer. Allow about 4 GB of free disk: 2.4 GB for `target/`,
+1.2 GB for the Cargo cache (`~/.cargo`) and 124 MB for the checkout, not
+counting the Rust toolchain in `~/.rustup`. Measured at commit `1e4b65676`
+with Rust 1.97.1.
 
 ```bash
 git clone https://github.com/mixviu/mixviu mixviu
@@ -280,4 +299,5 @@ MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT),
 [LICENSE-APACHE](LICENSE-APACHE), [NOTICE](NOTICE) and
 [REUSE.toml](REUSE.toml). Imported source keeps its attribution
 ([provenance](provenance/README.md)). The cyclops mascot and other brand art
-are in [`share/brand`](share/brand/README.md).
+are in [`share/brand`](share/brand/README.md). The licences cover the code,
+not the name: see [NAMING.md](NAMING.md) for how to use "MixViu".

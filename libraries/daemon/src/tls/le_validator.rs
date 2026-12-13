@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Three-check Let's-Encrypt-only chain validator. Webd calls this
 //! at startup against every operator-supplied PEM chain (per-vhost

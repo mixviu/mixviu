@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The session's look as settingsd holds it, turned into a [`Theme`]. Pure:
 //! no Bus and no I/O. The app reads the desktop profile (for example with
 //! `settings::follow::Follower`) and hands its appearance here.
@@ -37,6 +37,7 @@ pub fn theme(appearance: &Appearance) -> Option<Theme> {
         Some(name) => Some(Style::from_name(name)?),
     };
     let context = DesignContext {
+        role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)?,
         scheme: Scheme::from_name(&appearance.scheme)?,
         mode: Mode::from_name(&appearance.mode)?,
         contrast: Contrast::from_name(&appearance.contrast)?,
@@ -139,12 +140,9 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
         Some(name) if appearance.contrast != "high" => name,
         _ => &appearance.contrast,
     };
-    let style = match &appearance.style {
-        None => None,
-        Some(name) => Some(Style::from_name(name)?),
-    };
-    // Step 2: the compile, with the accent and, under the derived scheme
-    // only, the tints (an authored scheme has no slot for them, A3).
+    let style = Some(design::form::Form::from_name(&appearance.form)?.style());
+    // Step 2: resolve the family, then compile its live tint in for_context.
+    // Retired wire tint/accent fields cannot override the family's seeds.
     let context = DesignContext {
         scheme,
         mode,
@@ -364,7 +362,7 @@ mod tests {
     fn live_corner_style_updates_fields_and_client_mask_on_the_same_context() {
         use settings::view::View;
         let ctx = egui::Context::default();
-        for scheme in ["breeze", "mixos"] {
+        for scheme in ["breeze", "mix"] {
             for roundness in ["round", "square", "round"] {
                 let values = std::collections::BTreeMap::from([
                     ("appearance.scheme".into(), scheme.into()),
@@ -390,6 +388,8 @@ mod tests {
     #[test]
     fn every_axis_reaches_the_theme() {
         let a = Appearance {
+            ink_tint: 0.0,
+            border_tint: 0.0,
             scheme: "forest".into(),
             style: Some("pro".into()),
             mode: "light".into(),
@@ -446,13 +446,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_appearance_is_the_embedded_default() {
+    fn the_retired_format_four_default_selects_mono() {
         let theme = theme(&Appearance::default()).expect("drawable");
-        let embedded = Theme::embedded();
-        assert_eq!(
-            (theme.scheme(), theme.mode(), theme.style_axis()),
-            (embedded.scheme(), embedded.mode(), embedded.style_axis())
-        );
+        assert_eq!(theme.scheme(), Scheme::Mono);
+        assert_eq!(theme.mode(), Mode::Dark);
     }
 
     #[test]
@@ -578,9 +575,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_look_is_the_derived_mixos_and_round() {
+    fn the_default_look_is_mono_and_round() {
         let theme = look(&look_of(&[]), None).expect("drawable");
-        assert_eq!(theme.scheme(), Scheme::Mixos);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
         let style = theme.style();
         let [_, xs, s, m, _, xl] = design::geometry::Roundness::Round.radii();
@@ -644,17 +641,14 @@ mod tests {
     #[ignore = "slow: nightly"]
     fn slow_nightly_an_authored_scheme_at_the_defaults_is_today_s_theme_but_for_radii() {
         let [r0, xs, s, m, l, xl] = design::geometry::Roundness::Round.radii();
-        let styles = std::iter::once(None).chain(Style::ALL.map(Some));
+        let styles = [Some(Style::Adwaita)];
         for style in styles {
-            for scheme in Scheme::AUTHORED {
+            for scheme in Scheme::REVISION_ONE {
                 let mut a = appearance(scheme.name());
                 a.style = style.map(|s| s.name().to_owned());
                 let today = theme(&a).unwrap();
-                let mut changes: Vec<(&str, serde_json::Value)> =
+                let changes: Vec<(&str, serde_json::Value)> =
                     vec![("appearance.scheme", scheme.name().into())];
-                if let Some(style) = style {
-                    changes.push(("appearance.style", style.name().into()));
-                }
                 let next = look(&look_of(&changes), None).expect("drawable");
                 let case = format!("{scheme:?} {style:?}");
                 assert_eq!(next.dictionary(), today.dictionary(), "{case}");
@@ -745,22 +739,24 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_and_the_mode_reach_the_theme() {
+    fn the_family_accent_and_mode_reach_the_theme() {
         for mode in [Mode::Dark, Mode::Light] {
             let theme = look(
                 &look_of(&[
-                    ("appearance.scheme", "studio".into()),
-                    ("appearance.accent", "green".into()),
+                    ("appearance.scheme", "forest".into()),
                     ("appearance.mode", mode.name().into()),
                 ]),
                 None,
             )
             .unwrap();
+            let expected = Theme::for_context(DesignContext {
+                scheme: Scheme::Forest,
+                mode,
+                style: Some(Style::Adwaita),
+                ..Default::default()
+            });
             assert_eq!(theme.mode(), mode);
-            assert_eq!(
-                theme.accent().map(|a| a.to_hex()),
-                Some(design::Swatch::Green.colour(mode).to_hex())
-            );
+            assert_eq!(theme.accent(), expected.accent());
         }
         let auto = look_of(&[
             ("appearance.mode", "auto".into()),
@@ -770,21 +766,18 @@ mod tests {
     }
 
     #[test]
-    fn a_tint_reaches_the_derived_scheme_only() {
-        let tinted = |scheme: &str| {
-            look(
-                &look_of(&[
-                    ("appearance.scheme", scheme.into()),
-                    ("appearance.window_bg", "#203040".into()),
-                ]),
-                None,
-            )
-            .unwrap()
-        };
-        let plain =
-            |scheme: &str| look(&look_of(&[("appearance.scheme", scheme.into())]), None).unwrap();
-        assert_ne!(tinted("mixos").dictionary(), plain("mixos").dictionary());
-        assert_eq!(tinted("studio").dictionary(), plain("studio").dictionary());
+    fn retired_wire_tints_and_accents_do_not_override_the_family() {
+        for scheme in ["mono", "forest"] {
+            let base = look_of(&[("appearance.scheme", scheme.into())]);
+            let mut old_wire = base.clone();
+            old_wire.appearance.window_bg = Some("#203040".into());
+            old_wire.appearance.accent = settings::view::Accent::Colour("#ff0000".into());
+            old_wire.appearance.style = Some("classic".into());
+            assert_eq!(
+                look(&base, None).unwrap().dictionary(),
+                look(&old_wire, None).unwrap().dictionary()
+            );
+        }
     }
 
     /// R5: a tune beats the roundness it overrides; density scales the

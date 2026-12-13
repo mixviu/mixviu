@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The live portal. Startup requests the bus name with cached or default
 //! values immediately, independently of the asynchronous authority feed.
 //! Accepted projections replace the served values atomically and emit
@@ -21,6 +21,10 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::zvariant::Value;
 
 pub struct Config {
+    pub notifications: Option<(
+        crate::notifications::Notifications,
+        mpsc::Receiver<(u64, serde_json::Value)>,
+    )>,
     pub filechooser: Option<(
         crate::filechooser::Bridge,
         mpsc::Receiver<(u64, serde_json::Value)>,
@@ -196,6 +200,14 @@ pub async fn serve(
         _ => anyhow::bail!("{} is owned by another service", portal::BUS_NAME),
     }
     status::update(&status, |s| s.name_owned = true);
+    let notifications = config.notifications.take().map(|(bridge, outcomes)| {
+        let connection = connection.clone();
+        tokio::spawn(async move {
+            if let Err(error) = bridge.attach(connection, outcomes).await {
+                tracing::error!(%error, "Notifications bridge ended");
+            }
+        })
+    });
     let chooser = config.filechooser.take().map(|(bridge, outcomes)| {
         let connection = connection.clone();
         tokio::spawn(async move {
@@ -256,6 +268,9 @@ pub async fn serve(
         }
     }
     tracing::info!("portal stopping");
+    if let Some(notifications) = notifications {
+        notifications.abort();
+    }
     if let Some(chooser) = chooser {
         chooser.abort();
     }
@@ -295,6 +310,7 @@ mod tests {
     fn adopts_current_projections_and_the_export_gate_but_never_stale_or_rejected_ones() {
         let dir = tempfile::tempdir().unwrap();
         let config = Config {
+            notifications: None,
             filechooser: None,
             address: String::new(),
             state_dir: Some(dir.path().join("state")),

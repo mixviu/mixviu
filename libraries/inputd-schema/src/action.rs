@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Action ids: the Bus command a binding fires.
 //!
 //! An id is a `&'static str`. Constants use [`ActionId::from_static`]; ids

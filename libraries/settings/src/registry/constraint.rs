@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cross-key constraints (key space v2 §2.0), checked on every write. C1, C2
 //! and C4 refuse nothing: they record when a key takes effect, so Prefs can
 //! disable rows coherently, and their keys carry `used_when`. C7 is the
@@ -32,12 +32,6 @@ pub const CONSTRAINTS: &[Constraint] = &[
         id: "panel_pages",
         text: "a page is declared on at most one panel; unknown pages are retained and skipped by the host",
         check: Some(panel_pages),
-        write_only: false,
-    },
-    Constraint {
-        id: "C1",
-        text: "appearance.frosted.* flags are meaningful only with appearance.frosted.thickness",
-        check: None,
         write_only: false,
     },
     Constraint {

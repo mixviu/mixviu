@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Managed children have one reaper. poll(2) waits on pidfd + cancellation FD,
 //! with an infinite deadline for leader exit; bounded deadlines apply only to
 //! cancellation grace and draining inherited pipes after exit.

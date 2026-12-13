@@ -1190,6 +1190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "strict",
+ "test-broker",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
@@ -1978,7 +1979,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
  "x509-parser",
 ]
 
@@ -2140,6 +2141,7 @@ dependencies = [
  "libc",
  "model",
  "policy",
+ "protocols",
  "resvg",
  "settings",
  "smithay",
@@ -2427,7 +2429,6 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 name = "drivers"
 version = "0.1.2"
 dependencies = [
- "libpulse-binding",
  "model",
  "mpris",
  "slots",
@@ -3941,6 +3942,7 @@ dependencies = [
  "comp-model",
  "crc32fast",
  "decor",
+ "design",
  "dispatcher",
  "frames",
  "graphics",
@@ -3968,6 +3970,7 @@ dependencies = [
  "smithay",
  "tempfile",
  "testkit",
+ "theme",
  "tokio",
  "wayland-client",
  "wayland-protocols",
@@ -4126,6 +4129,7 @@ dependencies = [
  "serde_json",
  "strict",
  "tempfile",
+ "test-broker",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4236,7 +4240,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -5131,7 +5135,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
  "yaml-rust2",
 ]
 
@@ -5256,33 +5260,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
-]
-
-[[package]]
-name = "libpulse-binding"
-version = "2.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "909eb3049e16e373680fe65afe6e2a722ace06b671250cc4849557bc57d6a397"
-dependencies = [
- "bitflags 2.13.2",
- "libc",
- "libpulse-sys",
- "num-derive",
- "num-traits",
- "winapi",
-]
-
-[[package]]
-name = "libpulse-sys"
-version = "1.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d74371848b22e989f829cc1621d2ebd74960711557d8b45cfe740f60d0a05e61"
-dependencies = [
- "libc",
- "num-derive",
- "num-traits",
- "pkg-config",
- "winapi",
 ]
 
 [[package]]
@@ -5764,7 +5741,7 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "uuid",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
  "x509-parser",
 ]
 
@@ -7994,6 +7971,7 @@ dependencies = [
  "model",
  "slots",
  "smithay",
+ "surfaces",
  "uuid",
 ]
 
@@ -8662,7 +8640,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -9215,6 +9193,7 @@ dependencies = [
  "protocols",
  "slots",
  "smithay",
+ "surfaces",
  "tracing",
  "ui-surface",
  "uuid",
@@ -9946,11 +9925,11 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "structured-zstd"
-version = "0.0.58"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a19112515370199811e7e499f32b633b93a2525ea2cf6f7aa3b1e758d65fd932"
+checksum = "5541de742174ab5d5309a27acc720e231c4194ebb4a83e3671aaeb8736caad06"
 dependencies = [
- "fastrand",
+ "libc",
  "twox-hash",
 ]
 
@@ -10167,6 +10146,7 @@ checksum = "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d"
 dependencies = [
  "serde",
  "slotmap",
+ "smallvec",
 ]
 
 [[package]]
@@ -11366,6 +11346,7 @@ dependencies = [
  "comp-service",
  "decor",
  "dispatcher",
+ "drivers",
  "effects",
  "frames",
  "graphics",
@@ -11507,8 +11488,6 @@ dependencies = [
 [[package]]
 name = "wayland-backend"
 version = "0.3.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs",
@@ -11741,7 +11720,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
@@ -11759,14 +11738,14 @@ version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
 dependencies = [
- "webpki-roots 1.0.11",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.11"
+version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
+checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
 ]

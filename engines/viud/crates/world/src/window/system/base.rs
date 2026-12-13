@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::window::lifecycle::state::lifecycle::WindowLifecycle;
 use slots::storage::token::base::{Token, TokenMut};
 use slots::trait_::system::base::{System, WorldBuilder};

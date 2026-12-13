@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The chrome theme: the `layout` style preset for the SHAPE, the design
-//! tokens for every COLOUR, the corner radius (mixos style) and the title font.
+//! tokens for every COLOUR, the corner radius (mix style) and the title font.
 //!
 //! The preset decides what exists and how big it is: titlebar height, button
 //! shape, side, order and spacing, border thickness, resize band, shadow
@@ -74,6 +74,10 @@ pub struct Pair {
 /// `ring` (focus).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Palette {
+    /// The panel edge's border role, shared with client frames.
+    pub outline_focused: Srgba,
+    /// One quarter of the border's sRGB step from the shared surface.
+    pub outline_unfocused: Srgba,
     pub base: Pair,
     pub secondary: Pair,
     pub primary: Pair,
@@ -84,34 +88,76 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The roles from a compiled design. A role the design does not resolve
-    /// falls back to the base pair (or its foreground, for the non-text
-    /// tokens), never to a literal colour.
+    /// The semantic roles of the normal-contrast source compilation.
     pub fn from_design(design: &UnstampedResolvedDesign) -> Palette {
-        Self::from_dictionary(design.dictionary())
+        Self::from_roles(&dictionary_roles(design.dictionary()))
     }
 
-    /// Borrow colour read data without reconstructing accepted compiler objects.
-    pub fn from_dictionary(dictionary: &ResolvedDictionary) -> Palette {
-        let colours = &dictionary.colours;
-        let pair = |name: &str| {
-            colours.pairs.get(name).map(|p| Pair {
-                surface: srgba(p.rendered_surface),
-                foreground: srgba(p.rendered_foreground),
-            })
-        };
-        let non_text = |name: &str| colours.non_text.get(name).map(|c| srgba(c.value));
-        let base = pair("base").unwrap_or_default();
+    /// Renderer aliases of the resolved semantic roles.
+    pub fn from_roles(roles: &design::roles::Roles) -> Palette {
+        let c = |name| srgba(roles.colour(name).expect("complete design roles"));
         Palette {
-            base,
-            secondary: pair("secondary").unwrap_or(base),
-            primary: pair("primary").unwrap_or(base),
-            destructive: pair("destructive").unwrap_or(base),
-            muted: pair("muted").unwrap_or(base),
-            border: non_text("border").unwrap_or(base.foreground),
-            ring: non_text("ring").unwrap_or(base.foreground),
+            outline_focused: srgba(roles.window_outline(true).expect("complete design roles")),
+            outline_unfocused: srgba(roles.window_outline(false).expect("complete design roles")),
+            base: Pair {
+                surface: c("surface"),
+                foreground: c("ink"),
+            },
+            secondary: Pair {
+                surface: c("control"),
+                foreground: c("ink"),
+            },
+            primary: Pair {
+                surface: c("accent"),
+                foreground: c("on.accent"),
+            },
+            destructive: Pair {
+                surface: c("danger"),
+                foreground: c("on.accent"),
+            },
+            muted: Pair {
+                surface: c("surface"),
+                foreground: c("ink.muted"),
+            },
+            border: c("border"),
+            ring: c("focus"),
         }
     }
+}
+
+/// The prepared theme carries the authoritative mode, contrast and accent.
+pub(crate) fn roles(theme: &theme::theme::Theme) -> design::roles::Roles {
+    let accent = theme.accent().expect("compiled accent").to_linear();
+    design::roles::Roles::resolve_with_override(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        design::scale::DEFAULT_STRENGTH,
+        accent,
+        theme
+            .context()
+            .accent
+            .resolve(theme.mode())
+            .map(|c| c.to_linear()),
+    )
+    .expect("compiled decoration roles")
+}
+
+fn dictionary_roles(d: &ResolvedDictionary) -> design::roles::Roles {
+    let mode = match dictionary_mode(d) {
+        crate::layout::Mode::Light => design::Mode::Light,
+        crate::layout::Mode::Dark => design::Mode::Dark,
+    };
+    design::roles::Roles::resolve(
+        d,
+        mode,
+        Contrast::Normal,
+        design::scale::DEFAULT_STRENGTH,
+        design::resolved_accent_of(d)
+            .expect("compiled accent")
+            .to_linear(),
+    )
+    .expect("compiled decoration roles")
 }
 
 impl ChromeTheme {
@@ -125,6 +171,7 @@ impl ChromeTheme {
     pub fn from_read(
         style: ChromeStyle,
         dictionary: &ResolvedDictionary,
+        roles: &design::roles::Roles,
         title_family: DecoFontFamily,
         title_weight: DecoFontWeight,
         title_size: f32,
@@ -134,7 +181,7 @@ impl ChromeTheme {
             crate::layout::Scheme::default(),
             dictionary_mode(dictionary),
         );
-        apply_dictionary(&mut deco, dictionary);
+        apply_dictionary(&mut deco, dictionary, roles);
         deco.metrics.title_font_family = title_family;
         deco.metrics.title_font_weight = title_weight.resolved();
         deco.metrics.title_size_px = title_size;
@@ -150,7 +197,7 @@ impl ChromeTheme {
                 .unwrap_or_else(|| theme::theme::Theme::embedded().style()),
             action_stroke: theme::icons::DEFAULT_STROKE,
             tokens: TokenSource::Prepared,
-            palette: Palette::from_dictionary(dictionary),
+            palette: Palette::from_roles(roles),
         }
     }
     /// `style`, themed from the shared `theme.conf.mix` (read once; a missing
@@ -247,6 +294,7 @@ fn compile(source: &str) -> Option<UnstampedResolvedDesign> {
         app: None,
         accent: design::AccentChoice::Auto,
         tints: design::Tints::default(),
+        role_tints: design::role_tint::Controls::ZERO,
     };
     match design::compile_design(&document, context) {
         DesignCompileResult::Success(success) => Some(success.candidate),
@@ -256,7 +304,7 @@ fn compile(source: &str) -> Option<UnstampedResolvedDesign> {
 
 fn scheme_of(_design: &UnstampedResolvedDesign) -> crate::layout::Scheme {
     // The compiled colours already carry the scheme; the deco scheme only
-    // seeds the mixos preset's accent, which `apply_tokens` replaces.
+    // seeds the mix preset's accent, which `apply_tokens` replaces.
     crate::layout::Scheme::default()
 }
 
@@ -308,64 +356,57 @@ fn recolour_button(button: &mut ButtonColors, fill: Option<Srgba>, glyph: Option
     recolour(&mut button.glyph_hover, glyph);
 }
 
-/// Every colour from the tokens; the radius (mixos style) and the title font
-/// from the design. The token names are the design library's resolved roles:
-/// text pairs `card` (focused titlebar), `muted` (unfocused), `destructive`
-/// (close), `accent`; non-text `border` and `ring` (focus); primitives
-/// `status.{danger,warning,success}` (mac's three lights).
+/// Semantic roles own every colour; design tokens own radius and title font.
 pub fn apply_tokens(theme: &mut DecoTheme, design: &UnstampedResolvedDesign) {
-    apply_dictionary(theme, design.dictionary());
+    apply_dictionary(
+        theme,
+        design.dictionary(),
+        &dictionary_roles(design.dictionary()),
+    );
     let title = design::active_typography(Some(design.typography()), TypographyRole::UiDisplay);
     theme.metrics.title_font_family = DecoFontFamily::Named(title.family.clone());
     theme.metrics.title_size_px = title.font_size as f32;
     theme.metrics.title_font_weight = DecoFontWeight(title.weight).resolved();
 }
 
-fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
-    let colours = &dictionary.colours;
-    let surface = |name: &str| colours.pairs.get(name).map(|p| srgba(p.rendered_surface));
-    let foreground = |name: &str| {
-        colours
-            .pairs
-            .get(name)
-            .map(|p| srgba(p.rendered_foreground))
-    };
-    let non_text = |name: &str| colours.non_text.get(name).map(|c| srgba(c.value));
-    let primitive = |name: &str| colours.primitives.get(name).copied().map(srgba);
-
+fn apply_dictionary(
+    theme: &mut DecoTheme,
+    dictionary: &ResolvedDictionary,
+    roles: &design::roles::Roles,
+) {
+    let role = |name| roles.colour(name).map(srgba);
     let c = &mut theme.colors;
-    recolour(&mut c.titlebar_focused, surface("card"));
-    recolour(&mut c.titlebar_unfocused, surface("muted"));
-    recolour(&mut c.title_text_focused, foreground("card"));
-    recolour(&mut c.title_text_unfocused, foreground("muted"));
-    recolour(&mut c.titlebar_divider, non_text("border"));
-    recolour(&mut c.border_unfocused, non_text("border"));
-    let focus_border = match theme.style {
-        ChromeStyle::Mixos => non_text("ring"),
-        _ => non_text("border"),
-    };
-    recolour(&mut c.border_focused, focus_border);
+    recolour(&mut c.titlebar_focused, role("surface"));
+    recolour(&mut c.titlebar_unfocused, role("surface"));
+    recolour(&mut c.title_text_focused, role("ink"));
+    recolour(&mut c.title_text_unfocused, role("ink.muted"));
+    recolour(&mut c.titlebar_divider, role("separator"));
+    let outline = |focused| roles.window_outline(focused).map(srgba);
+    recolour(&mut c.border_unfocused, outline(false));
+    recolour(&mut c.border_focused, outline(true));
 
     let b = &mut theme.buttons;
     match theme.style {
         ChromeStyle::Mac => {
-            // The three lights are status colours; their glyphs the base text.
-            let glyph = foreground("base");
-            recolour_button(&mut b.close, primitive("status.danger"), glyph);
-            recolour_button(&mut b.minimize, primitive("status.warning"), glyph);
-            recolour_button(&mut b.maximize, primitive("status.success"), glyph);
-            recolour_button(&mut b.menu, surface("muted"), foreground("card"));
+            // Filled caption buttons use knockout ink, like close hover.
+            let glyph = role("on.accent");
+            recolour_button(&mut b.close, role("danger"), glyph);
+            recolour_button(&mut b.minimize, role("warning"), glyph);
+            recolour_button(&mut b.maximize, role("success"), glyph);
+            recolour_button(&mut b.menu, role("surface"), role("ink.muted"));
             for button in [&mut b.close, &mut b.minimize, &mut b.maximize] {
-                recolour(&mut button.fill_unfocused, non_text("border"));
+                recolour(&mut button.fill_unfocused, outline(false));
             }
         }
         _ => {
-            let glyph = foreground("card");
+            let glyph = role("ink");
+            // Neutral captions use the same ink as toolkit's menu titles.
+            let caption_ink = role("ink.muted");
             // Idle and unfocused fills are translucent overlays of the text
-            // colour; hover takes the accent (mixos) or the text overlay
+            // colour; hover takes the accent (mix) or the text overlay
             // (win11), close hover the destructive pair.
             let hover = match theme.style {
-                ChromeStyle::Mixos => surface("accent"),
+                ChromeStyle::Mix => role("accent"),
                 _ => glyph,
             };
             for button in [&mut b.minimize, &mut b.maximize, &mut b.menu] {
@@ -373,20 +414,20 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
                 recolour(&mut button.fill_unfocused, glyph);
                 recolour(&mut button.fill_hover, hover);
                 recolour(&mut button.fill_pressed, hover);
-                recolour(&mut button.glyph, glyph);
-                recolour(&mut button.glyph_hover, glyph);
+                recolour(&mut button.glyph, caption_ink);
+                recolour(&mut button.glyph_hover, caption_ink);
             }
             recolour(&mut b.close.fill_idle, glyph);
             recolour(&mut b.close.fill_unfocused, glyph);
-            recolour(&mut b.close.fill_hover, surface("destructive"));
-            recolour(&mut b.close.fill_pressed, surface("destructive"));
-            recolour(&mut b.close.glyph, glyph);
-            recolour(&mut b.close.glyph_hover, foreground("destructive"));
+            recolour(&mut b.close.fill_hover, role("danger"));
+            recolour(&mut b.close.fill_pressed, role("danger"));
+            recolour(&mut b.close.glyph, caption_ink);
+            recolour(&mut b.close.glyph_hover, role("on.accent"));
         }
     }
 
     // The preset picks the shape family; the theme's radius wins for the
-    // mixos style (mac and win11 keep their platform radius).
+    // mix style (mac and win11 keep their platform radius).
     theme.metrics.corner_radius = design::frame::resolve_corner_radius(
         theme.style,
         theme.metrics.corner_radius,
@@ -395,7 +436,60 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
 }
 
 #[cfg(test)]
+#[path = "s7_roles_tests.rs"]
+mod s7_roles_tests;
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    fn window_edges_share_panel_border_and_client_frame_in_all_scheme_modes() {
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = theme::theme::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let d = theme.dictionary();
+                let roles = roles(&theme);
+                let border = roles.panel("border").unwrap();
+                let inactive = design::roles::gamma(roles.colour("surface").unwrap(), border, 0.25);
+                for style in ChromeStyle::ALL {
+                    let chrome = ChromeTheme::from_read(
+                        style,
+                        d,
+                        &roles,
+                        DecoFontFamily::SystemUi,
+                        DecoFontWeight(400),
+                        14.0,
+                    );
+                    let frame = design::frame::Frame::resolve(style, d, &roles);
+                    let bytes = |c: [f32; 4]| c.map(|v| (v * 255.0).round() as u8);
+                    assert_eq!(chrome.palette.outline_focused, srgba(border));
+                    assert_eq!(chrome.palette.outline_unfocused, srgba(inactive));
+                    assert_eq!(
+                        bytes(frame.border_focused),
+                        rgba8(chrome.palette.outline_focused)
+                    );
+                    assert_eq!(
+                        bytes(frame.border_unfocused),
+                        rgba8(chrome.palette.outline_unfocused)
+                    );
+                    if frame.border_width > 0.0 {
+                        assert_eq!(chrome.deco.colors.border_focused, srgba(border));
+                        assert_eq!(chrome.deco.colors.border_unfocused, srgba(inactive));
+                    }
+                }
+            }
+        }
+    }
     use super::*;
 
     #[test]
@@ -406,6 +500,7 @@ mod tests {
             let read = ChromeTheme::from_read(
                 style,
                 design.dictionary(),
+                &dictionary_roles(design.dictionary()),
                 DecoFontFamily::Monospace,
                 DecoFontWeight(700),
                 25.0,
@@ -473,6 +568,7 @@ mod tests {
                         app: None,
                         accent: design::AccentChoice::Auto,
                         tints: design::Tints::default(),
+                        role_tints: design::role_tint::Controls::ZERO,
                     },
                 ) else {
                     panic!("embedded design compiles")
@@ -495,47 +591,46 @@ mod tests {
     #[test]
     fn the_embedded_default_compiled_as_a_file_is_the_same_theme() {
         let file =
-            ChromeTheme::from_source(ChromeStyle::Mixos, Some(design::EMBEDDED_DEFAULT_SOURCE));
+            ChromeTheme::from_source(ChromeStyle::Mix, Some(design::EMBEDDED_DEFAULT_SOURCE));
         assert_eq!(file.tokens, TokenSource::File);
         assert_eq!(
             file.deco,
-            ChromeTheme::from_source(ChromeStyle::Mixos, None).deco
+            ChromeTheme::from_source(ChromeStyle::Mix, None).deco
         );
     }
 
-    /// Every drawn colour comes from a token, in every style: the titlebar and
-    /// title are the card / muted pairs.
+    /// Focus changes ink strength, while both titlebars share the surface.
     #[test]
-    fn titlebar_and_title_are_the_card_and_muted_pairs() {
+    fn titlebar_and_title_use_surface_and_semantic_ink() {
         let design = embedded();
-        let pairs = &design.dictionary().colours.pairs;
+        let roles = dictionary_roles(design.dictionary());
         for style in ChromeStyle::ALL {
             let theme = ChromeTheme::from_source(style, None).deco;
             assert!(
                 close(
                     theme.colors.titlebar_focused,
-                    srgba(pairs["card"].rendered_surface)
+                    srgba(roles.colour("surface").unwrap())
                 ),
                 "{style:?}"
             );
             assert!(
                 close(
                     theme.colors.titlebar_unfocused,
-                    srgba(pairs["muted"].rendered_surface)
+                    srgba(roles.colour("surface").unwrap())
                 ),
                 "{style:?}"
             );
             assert!(
                 close(
                     theme.colors.title_text_focused,
-                    srgba(pairs["card"].rendered_foreground)
+                    srgba(roles.colour("ink").unwrap())
                 ),
                 "{style:?}"
             );
             assert!(
                 close(
                     theme.colors.title_text_unfocused,
-                    srgba(pairs["muted"].rendered_foreground)
+                    srgba(roles.colour("ink.muted").unwrap())
                 ),
                 "{style:?}"
             );
@@ -558,16 +653,20 @@ mod tests {
     #[test]
     fn overlays_keep_the_preset_alpha() {
         let preset = presets::resolve(
-            ChromeStyle::Mixos,
+            ChromeStyle::Mix,
             crate::layout::Scheme::Ocean,
             crate::layout::Mode::Light,
         );
-        let theme = ChromeTheme::from_source(ChromeStyle::Mixos, None).deco;
+        let theme = ChromeTheme::from_source(ChromeStyle::Mix, None).deco;
         assert!(
             (theme.buttons.minimize.fill_hover.a - preset.buttons.minimize.fill_hover.a).abs()
                 < 1e-6
         );
-        let accent = srgba(embedded().dictionary().colours.pairs["accent"].rendered_surface);
+        let accent = srgba(
+            dictionary_roles(embedded().dictionary())
+                .colour("accent")
+                .unwrap(),
+        );
         let hover = theme.buttons.minimize.fill_hover;
         assert!(close(
             Srgba::new(hover.r, hover.g, hover.b, 1.0),
@@ -575,73 +674,59 @@ mod tests {
         ));
     }
 
-    /// The scene palette is the same compile's pairs, not a second load.
     #[test]
-    fn the_palette_carries_the_designs_pairs() {
+    fn the_scene_palette_uses_semantic_surface_pairs() {
         let design = embedded();
-        let colours = &design.dictionary().colours;
+        let roles = dictionary_roles(design.dictionary());
         let palette = ChromeTheme::from_source(ChromeStyle::Mac, None).palette;
-        for (pair, name) in [
-            (palette.base, "base"),
-            (palette.secondary, "secondary"),
-            (palette.primary, "primary"),
-            (palette.destructive, "destructive"),
-            (palette.muted, "muted"),
-        ] {
-            assert!(
-                close(pair.surface, srgba(colours.pairs[name].rendered_surface)),
-                "{name}"
-            );
-            assert!(
-                close(
-                    pair.foreground,
-                    srgba(colours.pairs[name].rendered_foreground)
-                ),
-                "{name}"
-            );
-        }
-        assert!(close(
-            palette.border,
-            srgba(colours.non_text["border"].value)
-        ));
-        assert!(
-            !close(palette.primary.surface, palette.base.surface),
-            "a primary button is distinguishable"
-        );
+        assert_eq!(palette, Palette::from_roles(&roles));
+        assert_eq!(palette.base.surface, palette.muted.surface);
+        assert_ne!(palette.primary.surface, palette.base.surface);
     }
 
     #[test]
     fn close_hover_is_the_destructive_pair_and_mac_lights_are_status_colours() {
         let design = embedded();
-        let colours = &design.dictionary().colours;
-        for style in [ChromeStyle::Win11, ChromeStyle::Mixos] {
+        let roles = dictionary_roles(design.dictionary());
+        for style in [ChromeStyle::Win11, ChromeStyle::Mix] {
             let theme = ChromeTheme::from_source(style, None).deco;
+            let menu_ink = srgba(roles.colour("ink.muted").unwrap());
+            for button in [
+                theme.buttons.close,
+                theme.buttons.minimize,
+                theme.buttons.maximize,
+            ] {
+                assert!(close(button.glyph, menu_ink));
+            }
+            for button in [theme.buttons.minimize, theme.buttons.maximize] {
+                assert!(close(button.glyph_hover, menu_ink));
+            }
             let hover = theme.buttons.close.fill_hover;
             assert!(close(
                 Srgba::new(hover.r, hover.g, hover.b, 1.0),
-                srgba(colours.pairs["destructive"].rendered_surface).with_alpha(1.0)
+                srgba(roles.colour("danger").unwrap()).with_alpha(1.0)
             ));
         }
         let mac = ChromeTheme::from_source(ChromeStyle::Mac, None).deco;
         for (button, token) in [
-            (mac.buttons.close, "status.danger"),
-            (mac.buttons.minimize, "status.warning"),
-            (mac.buttons.maximize, "status.success"),
+            (mac.buttons.close, "danger"),
+            (mac.buttons.minimize, "warning"),
+            (mac.buttons.maximize, "success"),
         ] {
             assert!(
-                close(button.fill_idle, srgba(colours.primitives[token])),
+                close(button.fill_idle, srgba(roles.colour(token).unwrap())),
                 "{token}"
             );
         }
     }
 
-    /// The theme radius wins for the mixos style only.
+    /// The theme radius wins for the mix style only.
     #[test]
-    fn only_the_mixos_style_takes_the_theme_radius() {
+    fn only_the_mix_style_takes_the_theme_radius() {
         let design = embedded();
         let radius = design.dictionary().metrics["radius"].value as f32;
         assert_eq!(
-            ChromeTheme::from_source(ChromeStyle::Mixos, None)
+            ChromeTheme::from_source(ChromeStyle::Mix, None)
                 .deco
                 .metrics
                 .corner_radius,

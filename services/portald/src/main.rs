@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use clap::{Parser, Subcommand};
 use settings::Binding;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 #[command(
     name = "portald",
     version,
-    about = "XDG desktop portal on the session bus: Settings, FileChooser v4 and ScreenCast"
+    about = "XDG desktop portal on the session bus: Settings, FileChooser v4, OpenURI, ScreenCast and Notifications 1.2"
 )]
 struct Cli {
     #[command(subcommand)]

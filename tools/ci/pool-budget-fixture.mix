@@ -1,0 +1,27 @@
+-- Fake Cargo/rustc and executable harness for pool-budget-integration-test.
+$a = args()
+if contains($a, "-vV") then
+  print("host: budget-fixture")
+elif contains($a, "metadata") then
+  $root = realpath(".")
+  print(json_encode({workspace_root: $root, target_directory: $root .. "/target",
+    workspace_members: ["fixture", "media"], packages: [
+      {id: "fixture", name: "fixture", manifest_path: $root .. "/fixture/Cargo.toml", dependencies: []},
+      {id: "media", name: "media-audio", manifest_path: $root .. "/media/Cargo.toml", dependencies: []}]}))
+elif basename(script_path()) == "cargo" then
+  $root = realpath(".")
+  $runner = split(env("CARGO_TARGET_BUDGET_FIXTURE_RUNNER"), " ")
+  for $target in ["custom", "mastering", "serial"]
+    $flags = if $target == "serial" then ["--test-threads", "1"] else [] end
+    $r = run_argv(concat(concat($runner, [$root .. "/target/" .. $target]), $flags),
+      {env: {CARGO_PKG_NAME: (if $target == "mastering" then "media-audio" else "fixture" end)}})
+    if not $r.ok then exit(1) end
+    eprint("     Running " .. $target .. " (" .. $root .. "/target/" .. $target .. ")")
+  end
+else
+  -- A custom harness would reject a newly injected libtest option.
+  if basename(script_path()) == "custom" and len($a) != 0 then exit(9) end
+  if env("CARGO_BIN_EXE_odd-name") == "" then exit(8) end
+  append_file(env("BUDGET_FIXTURE_LOG"), json_encode({name: basename(script_path()), argv: $a, threads: env("RUST_TEST_THREADS")}) .. "\n")
+  print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+end

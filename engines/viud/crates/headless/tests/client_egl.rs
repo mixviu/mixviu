@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! GPU-client probe. Uses Mesa's real Wayland EGL client;
 //! WAYLAND_DEBUG records the first wl_buffer's actual creation request.
 #[path = "support/process.rs"]

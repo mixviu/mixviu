@@ -3,13 +3,15 @@ fn tiles()
   $out=[]
   for $scheme in ["ocean","crimson","stone","forest","sunset","mono"]
     for $mode in ["light","dark"]
-      push($out,{scheme:$scheme,mode:$mode,label:$scheme.." / "..$mode})
+      for $strength in [0,0.035,0.07]
+        push($out,{scheme:$scheme,mode:$mode,strength:$strength,label:$scheme.." / "..$mode.." / tint "..to_string($strength)})
+      end
     end
   end
   return $out
 end
 fn tile($index)
-  if type($index)!="number" or $index!=floor($index) or $index<0 or $index>=12 then raise("ARGUMENT","tile must be an integer from 0 to 11") end
+  if type($index)!="number" or $index!=floor($index) or $index<0 or $index>=36 then raise("ARGUMENT","tile must be an integer from 0 to 35") end
   return tiles()[$index]
 end
 fn destination($path)

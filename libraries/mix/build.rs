@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 fn main() {
     // Read the host's registration sites without linking the widget toolkit
     // into the shell. Conditional services are part of the host vocabulary.

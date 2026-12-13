@@ -215,7 +215,7 @@ fn handle($m)
     $S.requests[$key] = {digest: $digest, done: false, response: nil}
   end
   if $m.method == "initialize" then
-    respond($m.id, {protocolVersion: 1, agentInfo: {name: "mixos-agentd", version: "0.1.0"},
+    respond($m.id, {protocolVersion: 1, agentInfo: {name: "mix-agentd", version: "0.1.0"},
       agentCapabilities: {loadSession: true, mcpCapabilities: {http: true}, sessionCapabilities: {list: {}},
         promptCapabilities: {image: false, embeddedContext: false}}, authMethods: []}, nil)
   elif $m.method == "session/new" then

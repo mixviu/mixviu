@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The frozen format-4 record (formats 1 to 4): read, verified and upgraded
 //! to format 4 exactly as the settingsd before key space v2 did, so a
 //! format-4 profile migrates (`crate::migration`) and a downgrade writes
