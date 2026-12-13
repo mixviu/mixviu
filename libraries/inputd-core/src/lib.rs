@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! inputd's pure core. No evdev, no Bus, no clock: the daemon feeds it the
 //! facts and acts on its answers.
 //!

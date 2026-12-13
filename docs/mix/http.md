@@ -702,7 +702,7 @@ page beats a generic fallback):
   children directory (`bus/`) resolves too: `/bus` serves the page,
   `/bus/props-core` its child, and `/bus/` (trailing slash) stays a
   directory request. `http_serve("docs", {clean_urls: true})` serves the
-  mixos.dev docs tree locally, fully styled, as Pages does.
+  mixviu.ai docs tree locally, fully styled, as Pages does.
 - **`spa: true`** (or `spa: "shell.html"`) — a would-be 404 on an
   extensionless path serves ONE shell, so a **single-shell SPA**'s
   client-side router boots on every deep URL (`/users/42/settings` →

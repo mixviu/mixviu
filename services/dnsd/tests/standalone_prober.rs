@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §9/§10 — the **mandatory standalone integration prober**.
 //!
 //! This is the acceptance witness: it builds nothing itself but runs

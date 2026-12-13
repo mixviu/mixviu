@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settingsd downgrade --to 4` (design §4.4; theming ADR §5): format 5
 //! back to a format-4 record the previous settingsd serves, data first and
 //! then the binary. With settingsd stopped:

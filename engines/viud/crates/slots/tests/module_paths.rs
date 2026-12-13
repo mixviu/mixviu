@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Public keyboard, launch and storage behaviour after dissolving wrappers.
 
 use slots::library::input::keyboard::{combo::KeyCombo, format, key::Key};

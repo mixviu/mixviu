@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Scoped HTTP response reads. Dropping the future drops the response/socket;
 //! no reader thread or handle can outlive the evaluator that called it.
 use super::*;

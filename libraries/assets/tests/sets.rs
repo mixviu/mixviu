@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! The public behaviour of a set: opening, pinning, lookup order, and the
 //! refusals (tampering, symlinks, escapes, bad manifests).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `StatsRecorder` — the substrate's `metrics::Recorder` impl
 //! (plan §3.3.1, §3.4).
 //!

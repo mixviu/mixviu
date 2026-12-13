@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- peersd_test: peer sessions over a real Bus. A private noded and the real
 -- peersd, driven through the real Claude Code hook (hook JSON on stdin) and
 -- the real CLI:

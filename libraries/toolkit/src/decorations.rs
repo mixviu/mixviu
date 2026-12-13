@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The native framing detector. It never borrows winit's connection, and
 //! never calls `connect_to_env` (which would consume `WAYLAND_SOCKET`).
 use std::os::unix::net::UnixStream;

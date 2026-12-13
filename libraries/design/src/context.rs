@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 /// The six current MixViu colour families default to `mono`. Historical
 /// chrome variants remain for saved sources and fixtures until S8b; settings
 /// migrate their names to `mono`. The internal `mixos` derivation and its

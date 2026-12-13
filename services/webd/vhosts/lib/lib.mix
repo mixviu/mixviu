@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- lib.mix — SHARED CMS library for every webd Mix-SSR vhost. Vhost-agnostic:
 -- per-vhost values (title/tagline/footer) come from $SITE, set by the per-vhost
 -- site.conf.mix the entry stub includes before this file. The shell template is

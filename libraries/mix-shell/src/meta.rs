@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::env;
 use std::io::{Read, Write};
 use std::net::ToSocketAddrs;
@@ -456,7 +456,7 @@ Run `mix builtins` for the full remit of all {count} built-in functions
 - `mix builtins`        every builtin — name, signature, capability, description
 - `mix what <name>`     one-line lookup for any builtin or keyword
 - `mix man <topic>`     full manual page (built into this binary)
-- Manual online: https://mixos.dev/mix/
+- Manual online: https://mixviu.ai/mix/
 ",
         version = version,
         count = builtin_count(),
@@ -2594,7 +2594,7 @@ fn cmd_ping(service: &str) {
     }
 }
 
-const DEFAULT_MAN_URL: &str = "https://mixos.dev/mix";
+const DEFAULT_MAN_URL: &str = "https://mixviu.ai/mix";
 const MAN_CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAN_CLOCK_SKEW_ALLOWANCE: Duration = Duration::from_secs(60);
 const MAN_CONNECT_TIMEOUT: Duration = Duration::from_millis(750);
@@ -2653,7 +2653,7 @@ fn man_page_url(base_url: &str, filename: &str) -> String {
 }
 
 /// The manual's source of truth lives in the checkout at
-/// `$MIX_ROOT/docs/mix` (also what mixos.dev/mix/ serves). With a known
+/// `$MIX_ROOT/docs/mix` (also what mixviu.ai/mix/ serves). With a known
 /// root that is the only candidate; without one, the documented default
 /// clone location is tried.
 fn man_dir_candidates(home: Option<&Path>, root: Option<&Path>) -> Vec<PathBuf> {
@@ -3770,7 +3770,7 @@ mod builtins_introspection_tests {
         let h = help_overview_string("9.9.9");
         assert!(h.contains("mix builtins"), "must signpost `mix builtins`");
         assert!(h.contains("9.9.9"), "must show the version");
-        assert!(h.contains("mixos.dev/mix"), "must link the manual");
+        assert!(h.contains("mixviu.ai/mix"), "must link the manual");
         // The builtin *function* list is delegated to `mix builtins`, not
         // inlined here: a representative one-line description must be absent.
         assert!(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! CLI surface (`LogOpts`) and the small enum vocabulary it parses.
 
 use clap::{Args, ValueEnum};

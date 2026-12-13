@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settings.describe`, generated from the registry: one entry per key with
 //! its kind and range, default, class, owner, domains, page, label and
 //! version. Prefs builds its controls from it; agents read it as the

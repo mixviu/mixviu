@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Network interface counters from `/proc/net/dev`, and each interface's
 //! state from `/sys/class/net`.
 use super::Root;

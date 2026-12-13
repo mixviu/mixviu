@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The reverse of [`super::migrate`]: v2 values back to the format-4
 //! [`Desktop`] (design §4.4 step 1).
 //!

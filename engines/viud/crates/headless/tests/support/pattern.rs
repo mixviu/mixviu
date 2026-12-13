@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {

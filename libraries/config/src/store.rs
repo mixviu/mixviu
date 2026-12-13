@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-service `.conf.mix` I/O.
 //!
 //! Each service owns its own file at `~/.config/mix/<service>/<service>.conf.mix`.

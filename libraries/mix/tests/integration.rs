@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use mix::evaluator::{Evaluator, SharedBuf};
 use mix::lexer::Lexer;
 use mix::parser::Parser;

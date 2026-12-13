@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Data-authored page browser, cards and controls. Policy and writes belong to Mix.
 //! Visual tokens adapted from gold Prefs cosmic.rs at 8779f3328.
 use crate::widgets::Intent;

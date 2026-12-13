@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The sealed format is untouched by the in-memory accent sidecar. The digests
 //! below pin the serialised bytes of the default desktop's `Snapshot` and
 //! `Effective`. A change to `Snapshot` or `Effective` that alters those bytes

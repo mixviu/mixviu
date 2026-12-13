@@ -19,7 +19,7 @@
 -- dispatch validates the edge even for queries. Failures generally rc10, error_code or error,
 -- and/or diagnostics; successful acceptance does not prove surface presentation.
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Accepted Bus command registry, schema 5. Each component registers its commands
 -- here when it enters the tree (AGENTS.md §5). tools/command_registry.mix keeps
 -- it canonical: one entry per line, fields in the order name, owner,

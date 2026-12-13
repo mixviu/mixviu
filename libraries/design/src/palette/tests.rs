@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Palette goldens: `tests/fixtures/palette/<scheme>.json`, both modes. On
 //! a mismatch the test prints the new JSON between `GOLDEN <file>` and
 //! `END GOLDEN`; `DESIGN_UPDATE_GOLDEN=1` writes it instead. Read the

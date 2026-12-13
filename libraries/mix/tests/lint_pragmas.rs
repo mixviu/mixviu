@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `-- lint:` pragmas (TODO-mix 2026-10-09): in-file declarations and
 //! suppressions, so `mix lint _bin/*.mix` can come out clean without a
 //! per-invocation `--allow-global` that cannot live with the file.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Resolve v2: the effective map from the authored [`Values`] (key space v2,
 //! R5 as amended). Validation is the registry's ([`registry::validate`]);
 //! the inputs are the [`Look`] view; the mode is resolved first, so no

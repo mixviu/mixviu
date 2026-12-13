@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The derived scheme `mixos` and the colour axes: how seeds become the 31
 //! chrome roles, and how an authored scheme's roles become seeds again.
 //!

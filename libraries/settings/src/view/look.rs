@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `Look`: the follower view (§1.6, §5.1), what a toolkit app draws from and
 //! what resolution compiles. It is composed of the look's views and reads no
 //! key of its own; the accent it draws is the derivation's, from the compile.
