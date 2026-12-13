@@ -93,3 +93,26 @@ impl View for Window {
         }
     }
 }
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn focus_defaults_and_the_four_independent_policy_combinations() {
+        let default = Window::of(&Default::default());
+        assert!(default.focus_follows_cursor);
+        assert_eq!(default.focus_delay_ms, 250);
+        assert_eq!(default.raise_on_click, "titlebar");
+        for follows in [false, true] {
+            for raise in ["anywhere", "titlebar"] {
+                let values = std::collections::BTreeMap::from([
+                    ("window.focus_follows_cursor".into(), serde_json::json!(follows)),
+                    ("window.raise_on_click".into(), serde_json::json!(raise)),
+                ]);
+                let view = Window::of(&values);
+                assert_eq!(view.focus_follows_cursor, follows);
+                assert_eq!(view.raise_on_click, raise);
+            }
+        }
+    }
+}
