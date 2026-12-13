@@ -12,6 +12,9 @@ if $config!="" then
   if $over.max_cpu==nil and $over.cpu!=nil then $cfg.max_cpu=$over.cpu end
   if $over.max_mem==nil and $over.mem!=nil then $cfg.max_mem=$over.mem end
 end
+-- The default root is ours to create; a configured root must already exist.
+$default_roots=$core.defaults().roots
+if deep_eq($cfg.roots,$default_roots) and not is_dir($default_roots[0]) then mkdir($default_roots[0]) end
 $state=$core.fresh($cfg)
 -- One citizen for this user on this host, including accidental alternate
 -- Bus names. A non-blocking process-held lock survives hot reloads.
