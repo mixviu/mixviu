@@ -88,39 +88,89 @@ fn chat_room_headers_align_and_unread_stays_inside_a_narrow_row() {
     for width in [400., 960.] {
         let room = json!({"id":"room","cells":["A very long room name that must yield to the unread count","","123"],"badge":"123","has_unread":true,"subtitle":"#development:example.org","background":"design.row_selected","color":"design.accent_text","muted":"design.accent_text"});
         let model = json!({"room_ratio":0.28,"room":"room","rooms":[room],"rows":[],"title":"Development","topic":"","empty":"","encrypted":false,"encryption_note":"","note":"","dm":"","draft":"","can_send":true,"earlier":false,"scroll_to":null});
-        let mut view = SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
+        let mut view =
+            SceneView::with_model(include_str!("../../../apps/chat/scene.mix"), model).unwrap();
         let ctx = egui::Context::default();
         crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
         for _ in 0..4 {
-            ctx.run_ui(egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,680.))),..Default::default()},|ui|{view.show(ui);}).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 680.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
         }
         let heading = view.geometry["rooms_label"];
         let name = view.geometry["room#room_name"];
         let badge = view.geometry["room#unread"];
         let row = view.geometry["room#room_row"];
-        assert!((heading.left()-name.left()).abs()<1.,"heading {heading:?}, row name {name:?}");
-        assert!((view.geometry["title"].left()-view.geometry["right"].left()-(heading.left()-view.geometry["left"].left())).abs()<1.);
-        assert!(badge.width()>0. && badge.right()<=row.right() && badge.left()>=name.right(),"badge {badge:?}, name {name:?}, row {row:?}");
-        let prepared=crate::templates::validate_templates(&view.tree).unwrap();
-        let nodes=&prepared["rooms"].instances["room"];
-        assert_eq!(nodes["room_row"].ports["background"],"design.row_selected");
-        assert_eq!(nodes["room_name"].ports["bold"],true);
-        assert_eq!(nodes["unread"].ports["text"],"123");
-        assert_ne!(crate::appearance::colour(&ctx,"row_selected"),crate::appearance::colour(&ctx,"hover"));
+        assert!(
+            (heading.left() - name.left()).abs() < 1.,
+            "heading {heading:?}, row name {name:?}"
+        );
+        assert!(
+            (view.geometry["title"].left()
+                - view.geometry["right"].left()
+                - (heading.left() - view.geometry["left"].left()))
+            .abs()
+                < 1.
+        );
+        assert!(
+            badge.width() > 0. && badge.right() <= row.right() && badge.left() >= name.right(),
+            "badge {badge:?}, name {name:?}, row {row:?}"
+        );
+        let prepared = crate::templates::validate_templates(&view.tree).unwrap();
+        let nodes = &prepared["rooms"].instances["room"];
+        assert_eq!(nodes["room_row"].ports["background"], "design.row_selected");
+        assert_eq!(nodes["room_name"].ports["bold"], true);
+        assert_eq!(nodes["unread"].ports["text"], "123");
+        assert_ne!(
+            crate::appearance::colour(&ctx, "row_selected"),
+            crate::appearance::colour(&ctx, "hover")
+        );
     }
 }
 
 #[test]
 fn clickable_scene_row_keeps_a_separate_keyboard_focus_ring() {
-    let source="---\nscene: 1\nname: focus-row\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"row\"]},row:{widget:\"row\",height:40,fill:true,on_click:\"pick\",background:\"design.row_selected\",hover:\"design.hover\",children:[\"label\"]},label:{widget:\"text\",text:\"Room\"}}\n```\n";
-    let mut view=SceneView::new(source).unwrap();
-    let ctx=egui::Context::default();
-    crate::appearance::install_theme(&ctx,&toolkit::Theme::embedded()).unwrap();
-    for tab in [false,true,false] {
-        let events=if tab {vec![egui::Event::Key{key:egui::Key::Tab,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}]} else {vec![]};
-        let output=ctx.run_ui(egui::RawInput{events,screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.,200.))),..Default::default()},|ui|{view.show(ui);});
-        if !tab && ctx.memory(|m|m.focused()).is_some() {
-            let stroke=ctx.global_style().visuals.selection.stroke;
+    let source = "---\nscene: 1\nname: focus-row\ncitizen: test\n---\n```mix\n{root:{widget:\"column\",children:[\"row\"]},row:{widget:\"row\",height:40,fill:true,on_click:\"pick\",background:\"design.row_selected\",hover:\"design.hover\",children:[\"label\"]},label:{widget:\"text\",text:\"Room\"}}\n```\n";
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = egui::Context::default();
+    crate::appearance::install_theme(&ctx, &toolkit::Theme::embedded()).unwrap();
+    for tab in [false, true, false] {
+        let events = if tab {
+            vec![egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        } else {
+            vec![]
+        };
+        let output = ctx.run_ui(
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400., 200.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                view.show(ui);
+            },
+        );
+        if !tab && ctx.memory(|m| m.focused()).is_some() {
+            let stroke = ctx.global_style().visuals.selection.stroke;
             assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r) if r.stroke==stroke && r.rect==view.geometry["row"])));
             return;
         }
