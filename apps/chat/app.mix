@@ -237,6 +237,8 @@ fn complete($work,$out)
       if $kind=="leave" then schedule() end
       if $kind=="logout" then
         $state.signed_out=true
+        $state.sequence=$state.sequence+1;$state.selection=$state.selection+1
+        $state.pending=nil;$state.dialog=nil
         $state.configured=false;$state.room=nil;$state.rooms=[];$state.rows=[];$state.draft="";$state.reply_to=nil;$state.message=nil
         $state.note=if $out.value.remote_revoked then "Signed out of this desk" else "Signed out of this desk. The server could not revoke the token." end
       end
