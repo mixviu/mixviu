@@ -17,7 +17,7 @@ room_col: {"widget":"column","fill":true,"children":["room_name","room_flags"]}
 room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","elide":true,"size":14}
 room_flags: {"widget":"text","text":"= $item.cells[1]","color":"= $item.color","elide":true,"size":12}
 unread: {"widget":"text","text":"= $item.cells[2]","bold":true,"color":"= $item.color"}
-dm: {"widget":"field","width":"fill","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
+dm: {"widget":"field","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
 right: {"widget":"column","fill":true,"children":["title","topic","compose","encrypted","earlier","timeline"],"padding_x":"design.tool_margin"}
 title: {"widget":"text","text":"= $model.title","bold":true,"color":"panel.foreground"}
 topic: {"widget":"text","text":"= $model.topic","color":"panel.muted","wrap":true}
@@ -29,6 +29,6 @@ message_head: {"widget":"row","children":["sender","time"],"gap":8}
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":14}
 time: {"widget":"text","text":"= $item.cells[1]","color":"panel.muted","size":12}
 message_text: {"widget":"text","text":"= $item.cells[2]","color":"panel.foreground","wrap":true,"size":14}
-compose: {"widget":"field","width":"fill","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
+compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
 note: {"widget":"text","text":"= $model.note","color":"panel.muted","wrap":true}
 ```
