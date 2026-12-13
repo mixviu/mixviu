@@ -2,8 +2,8 @@
 use super::*;
 
 #[test]
-fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
-    let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,scroll_context:\"room\",scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
+fn app_list_uses_its_viewport_and_targets_loaded_rows() {
+    let source = "---\nscene: 1\nname: chat-scroll\ncitizen: test\n---\n```mix\n{root:{widget:\"dock\",children:[\"timeline\"],placements:{timeline:{edge:\"fill\"}}},timeline:{widget:\"list\",viewport:true,scroll_to:'= $model.target',row:\"item\",row_height:100,rows:'= $model.rows'},item:{widget:\"column\",height:100,children:[]}}\n```\n";
     let rows: Vec<_> = (0..20)
         .map(|i| json!({"id":i.to_string(),"cells":[]}))
         .collect();
@@ -11,7 +11,6 @@ fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
     let mut view =
         SceneView::with_model(source, json!({"rows":rows,"target":{"id":"19","serial":1}}))
             .unwrap();
-    assert!(view.scroll_state("timeline").is_null());
     let paint = |view: &mut SceneView| {
         for _ in 0..5 {
             let mut output = ctx.run_ui(
@@ -30,13 +29,12 @@ fn app_list_uses_its_viewport_and_reports_real_scroll_position() {
         }
     };
     paint(&mut view);
-    assert_eq!(view.scroll_state("timeline")["context"], "room");
-    assert_eq!(view.scroll_state("timeline")["at_bottom"], true);
     assert!(view.scroll_layouts.last().unwrap().1.height() > 550.);
+    assert!(view.scroll_layouts.last().unwrap().3 > 1000.);
     view.apply_model(json!({"rows":rows,"target":{"id":"0","serial":2}}))
         .unwrap();
     paint(&mut view);
-    assert_eq!(view.scroll_state("timeline")["at_bottom"], false);
+    assert!(view.scroll_layouts.last().unwrap().3 < 1.);
 }
 
 #[test]

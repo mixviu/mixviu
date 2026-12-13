@@ -236,7 +236,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 | field | value:s!, placeholder:s?, width:n?, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:194` |
 | button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:202` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
-| list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_context:s?, scroll_to:o? | `libraries/scene/src/schema.rs:229` |
+| list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s?, viewport:b?, stick_to_bottom:b?, scroll_to:o? | `libraries/scene/src/schema.rs:229` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |

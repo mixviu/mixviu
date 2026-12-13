@@ -1098,11 +1098,6 @@ impl Host {
                 // This match services only the in-process LocalUi channel,
                 // never external Bus requests. The query cannot mutate input.
                 "native.pointer.presses" => Ok(json!(self.native_pointer_presses)),
-                "native.window.state" => Ok(native_window_state(
-                    ctx,
-                    &self.view,
-                    request.args["scroll"].as_str(),
-                )),
                 "native.defer" => request.args["id"]
                     .as_u64()
                     .ok_or("request id must be an integer".into())
@@ -4076,33 +4071,3 @@ mod tests {
 #[cfg(test)]
 #[path = "app_host_model_tests.rs"]
 mod model_publication_tests;
-
-fn native_window_state(
-    ctx: &egui::Context,
-    view: &crate::view::SceneView,
-    scroll: Option<&str>,
-) -> serde_json::Value {
-    serde_json::json!({"focused":ctx.input(|i| i.viewport().focused.unwrap_or(false)),"scroll":scroll.map(|id|view.scroll_state(id))})
-}
-
-#[cfg(test)]
-mod native_window_state_tests {
-    #[test]
-    fn focus_is_read_from_the_native_viewport() {
-        let ctx = egui::Context::default();
-        let view = crate::view::SceneView::new("---\nscene: 1\nname: focus\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"Focus\"}}\n```\n").unwrap();
-        for focused in [true, false, true] {
-            let mut raw = egui::RawInput::default();
-            raw.viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .unwrap()
-                .focused = Some(focused);
-            let mut output = ctx.run_ui(raw, |_| {
-                let state = super::native_window_state(&ctx, &view, Some("timeline"));
-                assert_eq!(state["focused"], focused);
-                assert!(state["scroll"].is_null());
-            });
-            output.textures_delta.clear();
-        }
-    }
-}

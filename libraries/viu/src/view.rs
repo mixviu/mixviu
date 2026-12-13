@@ -80,18 +80,13 @@ pub struct SceneView {
     font_families: Option<BTreeSet<String>>,
     slots: BTreeMap<String, egui::Rect>,
     overlays: BTreeSet<String>,
-    scroll_states: BTreeMap<String, Value>,
     #[cfg(test)]
     evaluated_last_apply: usize,
     #[cfg(test)]
-    scroll_layouts: Vec<(String, egui::Rect, egui::Vec2)>,
+    scroll_layouts: Vec<(String, egui::Rect, egui::Vec2, f32)>,
 }
 
 impl SceneView {
-    /// Last painted scroll position; absent before a list has been laid out.
-    pub fn scroll_state(&self, id: &str) -> Value {
-        self.scroll_states.get(id).cloned().unwrap_or(Value::Null)
-    }
     /// Capture geometry during the next pass only. Ordinary frames do no
     /// rectangle-table construction or readback.
     pub fn request_widget_rectangles(&mut self) {
@@ -197,7 +192,6 @@ impl SceneView {
             font_families: None,
             slots: BTreeMap::new(),
             overlays: BTreeSet::new(),
-            scroll_states: BTreeMap::new(),
             #[cfg(test)]
             evaluated_last_apply: 0,
             #[cfg(test)]
@@ -1458,9 +1452,8 @@ impl SceneView {
                                 .stick_to_bottom(node.ports.get("stick_to_bottom")==Some(&Value::Bool(true)))
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
-                            self.scroll_states.insert(id.to_owned(), json!({"context":node.ports.get("scroll_context"),"serial":scroll_request["serial"],"last_id":list_rows.last().and_then(|row|row["id"].as_str()),"at_bottom":shown.state.clamped_offset().y + shown.inner_rect.height() >= shown.content_size.y - 1.0}));
                             #[cfg(test)]
-                            self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                            self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                             let _=shown;
                         }
                     }
@@ -1760,7 +1753,7 @@ impl SceneView {
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
                                     let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(ui.available_height()).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
                                     #[cfg(test)]
-                                    self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                                    self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size,shown.state.clamped_offset().y));
                                     let _=shown;
 
 
