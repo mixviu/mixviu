@@ -146,9 +146,9 @@ pub fn input_received<I: InputBackend>(
     }
 }
 
-/// Raise, activate and move keyboard focus to the surface a press/tap landed on:
-/// windows → their toplevel (raised, activated, others deactivated, fullscreen
-/// re-raised); Top/Overlay layers → the layer surface; UI → raise the drawable
+/// Activate and move keyboard focus to the surface a press/tap landed on:
+/// windows → their toplevel (raised according to policy, others deactivated,
+/// fullscreen re-raised); Top/Overlay layers → the layer surface; UI → raise the drawable
 /// and clear window activation. Does NOT deliver a button — callers that need one
 /// (pointer clicks) send it separately; touch delivers `wl_touch` instead.
 pub fn apply_focus(
@@ -213,8 +213,8 @@ pub fn apply_focus_on(
 
     let focus_surface: Option<WlSurface> = match hit {
         // Chrome joins the window arm deliberately: a press on the letterbox
-        // raises, activates and focuses the window exactly like a press on its
-        // content. Only the pointer delivery differs, and that is decided by
+        // activates and focuses the window like a press on its content, and
+        // always raises it. Pointer delivery is decided by
         // `hit.surface()` elsewhere, not here — this arm derives everything from
         // the window and ends by taking the toplevel's surface for KEYBOARD
         // focus, which is a property of the window, not of where the click fell.
