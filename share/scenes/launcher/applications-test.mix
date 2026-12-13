@@ -28,7 +28,7 @@ ui_filter({args:{value:""}})
 check(deep_eq(map(model().rows,fn($r)=$r.cells[0]),["Firefox","Thunderbird"]),"every foreign entry sorted by name")
 ui_launcher_tab({args:{tab:"craft"}})
 check(len(model().rows)==2,"installed and catalogue Craft apps share one list")
-check(model().rows[0].cells[3]=="running" and model().rows[0].cells[6]=="Running","running badge")
+check(model().rows[0].cells[3]=="update" and model().rows[0].cells[9]=="yes","running app retains an actionable update icon")
 check(model().rows[1].cells[3]=="download" and model().rows[1].cells[5]=="panel.muted" and model().rows[1].cells[6]=="Not installed: click to install","available badge and muted name")
 check(filter($state.entries,fn($e)=$e.key=="craft:photocraft")[0].launch_id=="ai.storyteller.photocraft","packaged reverse-DNS Craft id launches from Craft")
 ui_launcher_style({args:{variant:"B"}})
@@ -44,6 +44,12 @@ check(filter($entries,fn($e)=$e.key=="craft:photocraft")[0].badge=="update","upd
 $catalogue[0].status="current"
 $entries=$p.application_entries($registry,$catalogue,$prefix,[])
 check(filter($entries,fn($e)=$e.key=="craft:photocraft")[0].badge=="","installed idle has no badge")
+$saved=$state.entries
+$state.entries=$entries
+ui_launcher_style({args:{variant:"B"}})
+check(model().rows[0].cells[3]=="installed","B marks installed idle apps")
+ui_launcher_style({args:{variant:"A"}})
+$state.entries=$saved
 ui_filter({args:{value:"Vector"}})
 check(len(model().rows)==1 and model().rows[0].id=="craft:vectorcraft","search includes catalogue apps")
 ui_filter({args:{value:""}})

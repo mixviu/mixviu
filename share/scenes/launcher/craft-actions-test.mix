@@ -10,6 +10,12 @@ for $id in ["mixviu:native-a","other:foreign-f","craft:photocraft"]
   check($calls.rows[0].command=="apps.launch" and $calls.rows[1].command=="scenes.close","row launch closes the left panel")
 end
 set_tab("craft")
+$calls.launch_fail=true
+ui_pick({args:{item:{id:"craft:photocraft"}}})
+check(not $calls.last.ok and contains(model().status,"fixture launch failure"),"launch refusal visible in panel")
+$calls.launch_fail=false
+ui_apps_exited({args:{id:"ai.storyteller.photocraft",reason:"exit",exit_code:127}})
+check(contains(model().status,"exit 127"),"loader failure after spawn stays visible")
 $calls.rows=[]
 ui_details({args:{item:{id:"craft:photocraft"}}})
 check(len($calls.rows)==0 and not model().sel.hidden,"Details selects without launching")
@@ -34,7 +40,14 @@ $calls.rows=[]
 ui_row_action({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and len($calls.rows)==0,"busy operation cannot start a second install")
 $state.busy=""
+$registry=concat($registry,[{id:"ai.storyteller.vectorcraft",name:"VectorCraft",exec:"vectorcraft %F"}])
+$catalogue[1].installed="3.0"
+$state.entries=collect().value.entries
+$calls.rows=[]
+ui_pick({args:{item:{id:"craft:vectorcraft"}}})
+check($calls.rows[0].command=="apps.launch" and $calls.rows[0].args.id=="ai.storyteller.vectorcraft","after installation the same row starts the app")
 ui_filter({args:{value:"nothing"}})
+$calls.rows=[]
 ui_pick({args:{item:{id:"craft:vectorcraft"}}})
 check(not $calls.last.ok and len($calls.rows)==0,"stale filtered row cannot launch or install")
 ui_launch_first({args:{}})

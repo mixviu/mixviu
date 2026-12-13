@@ -222,7 +222,7 @@ fn application_entries($apps, $releases, $prefix, $running = [])
   end
   for $a in $apps
     $native = starts_with($a.path ?? "", $prefix .. "/share/applications/")
-    if not $native and contains($craft_ids, $a.id) then continue end
+    if contains($craft_ids, $a.id) then continue end
     $sub = $a.generic_name ?? ""
     if $sub == "" then $sub = $a.comment ?? "" end
     $kind = $native ? "mixviu" : "other"

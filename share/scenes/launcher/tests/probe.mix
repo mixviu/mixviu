@@ -40,6 +40,7 @@ end
 fn rpc($target,$command,$args)
   $calls.rows = concat($calls.rows,[{target:$target,command:$command,args:$args}])
   $value = if $command=="apps.list" then $registry elif $command=="releases.list" then $catalogue elif $command=="apps.running" then [{id:"ai.storyteller.photocraft"}] elif $command=="apps.icon" then {path:"/icons/" .. $args.name .. ".svg"} else {} end
+  if $command=="apps.launch" and $calls.launch_fail==true then return {ok:false,rc:21,value:{message:"fixture launch failure"}} end
   return {ok:true,rc:0,value:$value}
 end
 fn published($context,$m)

@@ -64,13 +64,13 @@ fn model()
     if $p.application_matches($e, $state.tab, $state.query) then
       if len($rows) >= 500 then break end
       $busy = $e.app != nil and $state.busy == $e.app
-      $badge = $e.badge
+      $badge = $e.update != nil ? "update" : $e.badge
       if $state.variant != "A" and $e.installed and $badge == "" then $badge = "installed" end
       push($rows, {id: $e.key, cells: [$e.title, $e.sub, $e.icon, $badge, $e.kind,
         $state.variant == "A" and not $e.installed ? "panel.muted" : "panel.foreground",
         $badge == "running" ? "Running" : ($badge == "download" ? "Not installed: click to install" : ($badge == "update" ? "Update available" : "Installed")),
         $state.variant == "C" and not $e.installed ? "panel.accent-soft" : "panel.background",
-        $busy ? ($state.phase == "" ? "Starting…" : $state.phase .. "…") : ""]})
+        $busy ? ($state.phase == "" ? "Starting…" : $state.phase .. "…") : "", $e.badge == "running" ? "yes" : ""]})
     end
   end
   $sel = {hidden: true, icon: "", libs: "", libs_hidden: true, name: "", sub: "", primary: "Open", primary_hidden: true, update: "Update", update_hidden: true, remove_hidden: true}
