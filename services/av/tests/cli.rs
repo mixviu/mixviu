@@ -159,7 +159,7 @@ fn refusal_paths_size_and_atomic_outputs() {
     assert_eq!(undelivered.code(), Some(3));
     assert!(!out.exists());
     assert_eq!(
-        std::fs::read_dir(&dir).unwrap().count(),
+        std::fs::read_dir(dir).unwrap().count(),
         2,
         "temporary files must be removed"
     );
@@ -172,7 +172,7 @@ fn refusal_paths_size_and_atomic_outputs() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(std::fs::read(&out).unwrap(), b"keep");
     assert!(!wav.exists());
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 3);
     std::fs::remove_file(&out).unwrap();
     let lost = Command::new(env!("CARGO_BIN_EXE_av"))
         .arg("audio")

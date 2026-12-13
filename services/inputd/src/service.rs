@@ -1219,7 +1219,7 @@ mod tests {
         use crate::keymap_file::tests::{chmod, run_perm_child_in, scratch_tmp};
         let temp = scratch_tmp("reload-eacces");
         let dir = temp.path();
-        chmod(&dir, 0o777);
+        chmod(dir, 0o777);
         let path = dir.join("keymap.json");
         std::fs::write(&path, r#"{"version":1,"physical":[]}"#).unwrap();
         if unsafe { libc::geteuid() } == 0 {
@@ -1229,7 +1229,7 @@ mod tests {
             assert_eq!(unsafe { libc::chown(c_path.as_ptr(), 65534, 65534) }, 0);
         }
         chmod(&path, 0o000);
-        run_perm_child_in("service::tests", "perm_child_reload_eacces", &dir);
+        run_perm_child_in("service::tests", "perm_child_reload_eacces", dir);
     }
 
     #[test]

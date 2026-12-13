@@ -2212,9 +2212,9 @@ mod tests {
         }
         let temp = tempfile::TempDir::new().expect("create temporary test directory");
         let path = temp.path();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let result = validate_cwd(path.to_str().unwrap());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(
             result
                 .unwrap_err()

@@ -1415,7 +1415,7 @@ mod tests {
         let prev = std::env::current_dir().unwrap();
         // set_current_dir is process-global; this test is the only one that
         // touches it and restores it before asserting.
-        std::env::set_current_dir(&d).unwrap();
+        std::env::set_current_dir(d).unwrap();
         let r = write_atomic(Path::new("inventory.signed"), b"payload\n");
         std::env::set_current_dir(prev).unwrap();
         r.expect("a bare relative destination must not fail");
@@ -1499,7 +1499,7 @@ mod tests {
         let temp = scratch("debris");
         let d = temp.path();
         write_atomic(&d.join("inventory.signed"), b"x\n").unwrap();
-        let names: Vec<String> = std::fs::read_dir(&d)
+        let names: Vec<String> = std::fs::read_dir(d)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();

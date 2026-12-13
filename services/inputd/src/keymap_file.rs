@@ -897,7 +897,7 @@ pub(crate) mod tests {
             inputd_core::default_keymap().physical
         );
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec!["keymap.json", "keymap.json.tmp", "victim"],
             "no temp file left behind"
         );
@@ -928,7 +928,7 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("symlink"), "{error}");
         assert_eq!(std::fs::read_link(&path).unwrap(), target, "link untouched");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), doc(NEXT_WITHOUT));
-        assert_eq!(dir_names(&dir), vec!["keymap.json", "real.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json", "real.json"]);
     }
 
     #[test]
@@ -939,10 +939,10 @@ pub(crate) mod tests {
         take_synced();
         // Initial creation (seeding a missing keymap).
         let _ = open(&path, STAMP);
-        assert_eq!(take_synced(), std::slice::from_ref(&dir), "seeding");
+        assert_eq!(take_synced(), [dir.to_path_buf()], "seeding");
         // A replacement.
         save(&path, &[]).unwrap();
-        assert_eq!(take_synced(), std::slice::from_ref(&dir), "save");
+        assert_eq!(take_synced(), [dir.to_path_buf()], "save");
         // Recovery: the bad file moved aside, then the defaults seeded.
         std::fs::write(&path, "not json").unwrap();
         let opened = open(&path, STAMP);
@@ -1035,7 +1035,7 @@ pub(crate) mod tests {
                 "{tag}: defaults seeded"
             );
             assert_eq!(
-                dir_names(&dir),
+                dir_names(dir),
                 vec!["keymap.json", "keymap.json.bad-20260924-101112"],
                 "{tag}"
             );
@@ -1139,7 +1139,7 @@ pub(crate) mod tests {
         let opened = open(&path, STAMP);
         assert!(opened.recovered_from.is_none());
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"], "no backup");
+        assert_eq!(dir_names(dir), vec!["keymap.json"], "no backup");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
@@ -1171,13 +1171,13 @@ pub(crate) mod tests {
         assert!(opened.recovered_from.is_none());
         assert_eq!(opened.rows.len(), 1);
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"], "file untouched");
+        assert_eq!(dir_names(dir), vec!["keymap.json"], "file untouched");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
         // Absent: a first run seeds without any backup.
         std::fs::remove_file(&path).unwrap();
         let opened = open(&path, "20260924-101112");
         assert!(opened.recovered_from.is_none());
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     const STAMP: &str = "20260924-101112";
@@ -1315,7 +1315,7 @@ pub(crate) mod tests {
         assert!(reason.contains("unreadable"), "{reason}");
         assert_eq!(opened.rows, inputd_core::default_keymap().physical);
         assert!(path.is_dir(), "the directory was left in place");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1325,14 +1325,14 @@ pub(crate) mod tests {
         // move-aside WOULD succeed — the test cannot pass vacuously.
         let temp = scratch_tmp("eacces");
         let dir = temp.path();
-        chmod(&dir, 0o777);
+        chmod(dir, 0o777);
         let path = dir.join("keymap.json");
         std::fs::write(&path, doc(NEXT_WITHOUT)).unwrap();
         chmod(&path, 0o000);
-        run_perm_child("perm_child_eacces_file", &dir);
+        run_perm_child("perm_child_eacces_file", dir);
         chmod(&path, 0o644);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1361,11 +1361,11 @@ pub(crate) mod tests {
         let path = dir.join("keymap.json");
         std::fs::write(&path, "not json").unwrap();
         chmod(&path, 0o644);
-        chmod(&dir, 0o555);
-        run_perm_child("perm_child_readonly_dir", &dir);
-        chmod(&dir, 0o755);
+        chmod(dir, 0o555);
+        run_perm_child("perm_child_readonly_dir", dir);
+        chmod(dir, 0o755);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1395,7 +1395,7 @@ pub(crate) mod tests {
         assert!(reason.contains("symlink"), "{reason}");
         assert_eq!(std::fs::read_link(&path).unwrap(), target, "link untouched");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "not json");
-        assert_eq!(dir_names(&dir), vec!["keymap.json", "real.json"]);
+        assert_eq!(dir_names(dir), vec!["keymap.json", "real.json"]);
     }
 
     #[test]
@@ -1502,7 +1502,7 @@ pub(crate) mod tests {
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec!["keymap.json"],
             "no backup of the good file"
         );
@@ -1526,7 +1526,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "reappeared");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "not json");
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec![
                 "keymap.json".to_string(),
                 format!("keymap.json.bad-{STAMP}")

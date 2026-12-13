@@ -408,7 +408,7 @@ mod tests {
         let root = temp.path();
         std::fs::create_dir_all(root.join("a/b")).unwrap();
         std::fs::write(root.join("a/b/file.txt"), b"pinned").unwrap();
-        let held = open_directory(&root).unwrap();
+        let held = open_directory(root).unwrap();
         let mut file = open_nested(&held, Path::new("a/b/file.txt")).unwrap();
         // The path is replaced after the descriptor open: the held
         // descriptors still read the pinned bytes, a path-based open
@@ -430,7 +430,7 @@ mod tests {
         std::fs::create_dir_all(root.join("outside")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"pinned").unwrap();
         std::fs::write(root.join("outside/evil.txt"), b"outside").unwrap();
-        let held = open_directory(&root).unwrap();
+        let held = open_directory(root).unwrap();
         // A symlinked intermediate directory is refused, so the outside
         // file is never read.
         std::os::unix::fs::symlink(root.join("outside"), root.join("a/link")).unwrap();
@@ -454,7 +454,7 @@ mod tests {
         let root = temp.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"data").unwrap();
-        let held = open_directory(&root).unwrap();
+        let held = open_directory(root).unwrap();
         assert!(open_nested(&held, Path::new("a/../file.txt")).is_err());
         assert!(open_nested(&held, Path::new("/absolute")).is_err());
         assert!(open_nested(&held, Path::new("")).is_err());
@@ -476,7 +476,7 @@ mod tests {
         let root = temp.path();
         std::fs::create_dir_all(root.join("a")).unwrap();
         std::fs::write(root.join("a/file.txt"), b"data").unwrap();
-        let held = open_directory(&root).unwrap();
+        let held = open_directory(root).unwrap();
         // `Path` would silently normalise these; the raw-bytes walk
         // refuses each one before any open.
         assert!(open_nested(&held, Path::new("a/./file.txt")).is_err());

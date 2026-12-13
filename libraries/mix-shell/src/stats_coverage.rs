@@ -441,7 +441,7 @@ mod tests {
              print(length([1]))\n",
         )
         .unwrap();
-        let coverage = scan(&dir).unwrap();
+        let coverage = scan(dir).unwrap();
         assert_eq!(coverage.builtins.get("length"), Some(&2));
         assert_eq!(coverage.builtins.get("map"), Some(&1));
         assert_eq!(coverage.builtins.get("upper"), Some(&1));

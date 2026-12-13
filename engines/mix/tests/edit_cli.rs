@@ -50,7 +50,7 @@ fn body(p: &Path) -> String {
 fn unique_hit_edits_and_prints_the_diff() {
     let temp = workdir("unique");
     let dir = temp.path();
-    let p = seed(&dir, "one.txt", "alpha\nbeta\ngamma\n");
+    let p = seed(dir, "one.txt", "alpha\nbeta\ngamma\n");
     let out = edit(&[p.to_str().unwrap(), "beta", "BETA"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "alpha\nBETA\ngamma\n");
@@ -74,7 +74,7 @@ fn unique_hit_edits_and_prints_the_diff() {
 fn absent_needle_is_rc_1_and_leaves_the_file_alone() {
     let temp = workdir("absent");
     let dir = temp.path();
-    let p = seed(&dir, "absent.txt", "alpha\nbeta\n");
+    let p = seed(dir, "absent.txt", "alpha\nbeta\n");
     let out = edit(&[p.to_str().unwrap(), "zeta", "ZETA"]);
     assert_eq!(code(&out), 1, "a missed needle must not be exit 0");
     assert_eq!(body(&p), "alpha\nbeta\n");
@@ -87,7 +87,7 @@ fn absent_needle_is_rc_1_and_leaves_the_file_alone() {
 fn two_hits_is_rc_2_untouched_and_names_both_lines() {
     let temp = workdir("ambig");
     let dir = temp.path();
-    let p = seed(&dir, "two.txt", "x = 1\ny = 0\nx = 1\n");
+    let p = seed(dir, "two.txt", "x = 1\ny = 0\nx = 1\n");
     let out = edit(&[p.to_str().unwrap(), "x = 1", "x = 2"]);
     assert_eq!(code(&out), 2);
     assert_eq!(body(&p), "x = 1\ny = 0\nx = 1\n", "must not write");
@@ -101,7 +101,7 @@ fn two_hits_is_rc_2_untouched_and_names_both_lines() {
 fn all_is_the_explicit_opt_in_to_every_occurrence() {
     let temp = workdir("all");
     let dir = temp.path();
-    let p = seed(&dir, "all.txt", "x = 1\ny = 0\nx = 1\n");
+    let p = seed(dir, "all.txt", "x = 1\ny = 0\nx = 1\n");
     let out = edit(&["--all", p.to_str().unwrap(), "x = 1", "x = 2"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "x = 2\ny = 0\nx = 2\n");
@@ -111,7 +111,7 @@ fn all_is_the_explicit_opt_in_to_every_occurrence() {
 fn dry_run_matches_but_writes_nothing() {
     let temp = workdir("dry");
     let dir = temp.path();
-    let p = seed(&dir, "dry.txt", "alpha\nbeta\n");
+    let p = seed(dir, "dry.txt", "alpha\nbeta\n");
     let out = edit(&["--dry-run", p.to_str().unwrap(), "beta", "BETA"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "alpha\nbeta\n");
@@ -123,7 +123,7 @@ fn dry_run_matches_but_writes_nothing() {
 fn old_is_literal_not_a_pattern() {
     let temp = workdir("literal");
     let dir = temp.path();
-    let p = seed(&dir, "regex.txt", "abc\n");
+    let p = seed(dir, "regex.txt", "abc\n");
     let out = edit(&[p.to_str().unwrap(), "a.c", "X"]);
     assert_eq!(code(&out), 1, "'.' must be a literal dot");
     assert_eq!(body(&p), "abc\n");
@@ -136,7 +136,7 @@ fn old_is_literal_not_a_pattern() {
 fn overlapping_candidates_are_not_an_ambiguity() {
     let temp = workdir("overlap");
     let dir = temp.path();
-    let p = seed(&dir, "overlap.txt", "aaa\n");
+    let p = seed(dir, "overlap.txt", "aaa\n");
     let out = edit(&[p.to_str().unwrap(), "aa", "b"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "ba\n");
@@ -146,7 +146,7 @@ fn overlapping_candidates_are_not_an_ambiguity() {
 fn old_may_span_lines() {
     let temp = workdir("multi");
     let dir = temp.path();
-    let p = seed(&dir, "multi.txt", "one\ntwo\nthree\n");
+    let p = seed(dir, "multi.txt", "one\ntwo\nthree\n");
     let out = edit(&[p.to_str().unwrap(), "one\ntwo", "ONE"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "ONE\nthree\n");
@@ -156,7 +156,7 @@ fn old_may_span_lines() {
 fn double_dash_reaches_an_old_that_looks_like_a_flag() {
     let temp = workdir("dash");
     let dir = temp.path();
-    let p = seed(&dir, "dash.txt", "flag --old here\n");
+    let p = seed(dir, "dash.txt", "flag --old here\n");
     let out = edit(&["--", p.to_str().unwrap(), "--old", "--new"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "flag --new here\n");
@@ -168,7 +168,7 @@ fn double_dash_reaches_an_old_that_looks_like_a_flag() {
 fn usage_and_io_failures_are_rc_3() {
     let temp = workdir("usage");
     let dir = temp.path();
-    let p = seed(&dir, "u.txt", "alpha\n");
+    let p = seed(dir, "u.txt", "alpha\n");
     let path = p.to_str().unwrap();
     let missing = dir.join("nope.txt");
 
@@ -207,7 +207,7 @@ fn the_executable_bit_survives_the_edit() {
     use std::os::unix::fs::PermissionsExt;
     let temp = workdir("mode");
     let dir = temp.path();
-    let p = seed(&dir, "s.mix", "print(1)\n");
+    let p = seed(dir, "s.mix", "print(1)\n");
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
 
     let out = edit(&[p.to_str().unwrap(), "print(1)", "print(2)"]);
@@ -226,7 +226,7 @@ fn the_executable_bit_survives_the_edit() {
 fn editing_through_a_symlink_edits_the_target_and_keeps_the_link() {
     let temp = workdir("symlink");
     let dir = temp.path();
-    let target = seed(&dir, "real.conf", "port = 8080\n");
+    let target = seed(dir, "real.conf", "port = 8080\n");
     let link = dir.join("link.conf");
     std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
@@ -249,7 +249,7 @@ fn editing_through_a_symlink_edits_the_target_and_keeps_the_link() {
 fn a_multi_line_edit_reports_every_line_it_touches() {
     let temp = workdir("diff");
     let dir = temp.path();
-    let p = seed(&dir, "d.txt", "one\ntwo\nthree\n");
+    let p = seed(dir, "d.txt", "one\ntwo\nthree\n");
     let out = edit(&[p.to_str().unwrap(), "one\ntwo", "A\nB\nC"]);
     assert_eq!(code(&out), 0);
 
@@ -265,7 +265,7 @@ fn a_multi_line_edit_reports_every_line_it_touches() {
 fn a_mid_line_match_reports_the_whole_line() {
     let temp = workdir("midline");
     let dir = temp.path();
-    let p = seed(&dir, "m.txt", "let alpha = 1;\n");
+    let p = seed(dir, "m.txt", "let alpha = 1;\n");
     let out = edit(&[p.to_str().unwrap(), "alpha", "beta"]);
     assert_eq!(code(&out), 0);
 
@@ -287,7 +287,7 @@ fn help_is_a_success() {
 fn multibyte_text_survives_the_edit() {
     let temp = workdir("utf8");
     let dir = temp.path();
-    let p = seed(&dir, "u.txt", "héllo → wörld\n");
+    let p = seed(dir, "u.txt", "héllo → wörld\n");
     let out = edit(&[p.to_str().unwrap(), "→", "->"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "héllo -> wörld\n");
@@ -299,12 +299,12 @@ fn multibyte_text_survives_the_edit() {
 fn no_temp_file_is_left_behind() {
     let temp = workdir("tmp");
     let dir = temp.path();
-    let p = seed(&dir, "t.txt", "a\nb\nb\n");
+    let p = seed(dir, "t.txt", "a\nb\nb\n");
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "a", "A"])), 0);
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "b", "B"])), 2);
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "zz", "Z"])), 1);
 
-    let leftovers: Vec<String> = fs::read_dir(&dir)
+    let leftovers: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())

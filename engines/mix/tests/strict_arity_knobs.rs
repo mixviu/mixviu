@@ -73,7 +73,7 @@ fn mixrc_strict_arity_variable_turns_on_strict_mode() {
     let dir = temp.path();
     std::fs::write(dir.join(".mixrc"), "$strict_arity = true\n").expect("write .mixrc");
     let out = mix_bin()
-        .env("HOME", &dir)
+        .env("HOME", dir)
         .env_remove("MIX_STRICT_ARITY")
         .args(["--no-lint", "-ci", "fn f($x) return 1 end\nprint(f(1, 2))"])
         .output()

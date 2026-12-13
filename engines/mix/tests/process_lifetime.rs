@@ -39,7 +39,7 @@ fn command() -> Command {
 fn plain_process_watch_without_handlers_exits() {
     let temp = scratch_dir("watch-no-handlers");
     let dir = temp.path();
-    let script = write_script(&dir, "process_watch([\"true\"])\n");
+    let script = write_script(dir, "process_watch([\"true\"])\n");
     let mut child = command()
         .arg("--no-prelude")
         .arg(script)
@@ -146,9 +146,9 @@ fn owned_spawn_group_is_terminated_when_mix_exits_normally() {
          $n = 0\n\
          while !exists(\"{d}/desc\") and $n < 250\n  sleep(0.02)\n  $n = $n + 1\nend\n\
          print($pid)\n",
-        helper_argv(&dir)
+        helper_argv(dir)
     );
-    let script = write_script(&dir, &source);
+    let script = write_script(dir, &source);
     let status = command()
         .arg(&script)
         .env("MIX_STATS", "off")
@@ -192,9 +192,9 @@ fn owned_spawn_leader_dies_when_mix_is_killed() {
          while !exists(\"{d}/desc\") and $n < 250\n  sleep(0.02)\n  $n = $n + 1\nend\n\
          print(\"ready\")\n\
          sleep(60)\n",
-        helper_argv(&dir)
+        helper_argv(dir)
     );
-    let script = write_script(&dir, &source);
+    let script = write_script(dir, &source);
     let mut child = command()
         .arg(&script)
         .env("MIX_STATS", "off")
@@ -235,7 +235,7 @@ fn plain_spawn_child_survives_mix_exit() {
          $n = 0\n\
          while !exists(\"{d}/leader\") and $n < 250\n  sleep(0.02)\n  $n = $n + 1\nend\n"
     );
-    let script = write_script(&dir, &source);
+    let script = write_script(dir, &source);
     let status = command()
         .arg(&script)
         .env("MIX_STATS", "off")
@@ -255,7 +255,7 @@ fn plain_spawn_child_survives_mix_exit() {
 fn run_with_stdin(label: &str, source: &str, stdin: Stdio, feed: Option<&[u8]>) -> (bool, String) {
     let temp = scratch_dir(label);
     let dir = temp.path();
-    let script = write_script(&dir, source);
+    let script = write_script(dir, source);
     let mut child = command()
         .arg(&script)
         .env("MIX_STATS", "off")

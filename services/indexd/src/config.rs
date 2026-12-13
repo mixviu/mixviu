@@ -261,7 +261,7 @@ mod tests {
     fn system_none_when_dir_empty() {
         let temp = temp_dir("empty");
         let dir = temp.path();
-        assert!(load_system_config(&dir).unwrap().is_none());
+        assert!(load_system_config(dir).unwrap().is_none());
     }
 
     #[test]
@@ -273,7 +273,7 @@ mod tests {
             "schema_version: 7\nservice: { model_dir: \"/srv/model\" }\n",
         )
         .unwrap();
-        let (path, cfg) = load_system_config(&dir).unwrap().expect("some");
+        let (path, cfg) = load_system_config(dir).unwrap().expect("some");
         assert_eq!(path, dir.join("config.conf.mix"));
         assert_eq!(cfg.schema_version, 7);
         assert_eq!(cfg.service.model_dir, "/srv/model");
@@ -309,7 +309,7 @@ mod tests {
             "schema_version = 3\n[service]\nmodel_dir = \"/run/legacy.sock\"\n",
         )
         .unwrap();
-        assert!(load_system_config(&dir).unwrap().is_none());
+        assert!(load_system_config(dir).unwrap().is_none());
         assert!(!dir.join("config.conf.mix").exists());
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let dir = temp.path();
         // An unparseable .conf.mix must hard-fail.
         std::fs::write(dir.join("config.conf.mix"), "schema_version: $oops\n").unwrap();
-        assert!(load_system_config(&dir).is_err());
+        assert!(load_system_config(dir).is_err());
     }
 }
 
@@ -426,13 +426,13 @@ mod path_tests {
     fn snapshot_resolution_requires_one_directory() {
         let temp = temp_dir("snapshots");
         let dir = temp.path();
-        assert_eq!(resolve_snapshot(&dir), dir);
+        assert_eq!(resolve_snapshot(dir), dir);
         std::fs::create_dir(dir.join("rev-a")).unwrap();
         std::fs::write(dir.join("not-a-snapshot"), "x").unwrap();
-        assert_eq!(resolve_snapshot(&dir), dir.join("rev-a"));
+        assert_eq!(resolve_snapshot(dir), dir.join("rev-a"));
         std::fs::create_dir(dir.join("rev-b")).unwrap();
         assert_eq!(
-            resolve_snapshot(&dir),
+            resolve_snapshot(dir),
             dir,
             "ambiguous snapshots require explicit model_dir"
         );

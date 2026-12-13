@@ -145,9 +145,9 @@ mod tests {
             port: 8080,
             tags: vec!["x".into(), "y".into()],
         };
-        save_service_in(&dir, &want, "demo").unwrap();
+        save_service_in(dir, &want, "demo").unwrap();
         assert!(dir.join("demo").join("demo.conf.mix").exists());
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, want);
     }
 
@@ -155,7 +155,7 @@ mod tests {
     fn missing_materialises_defaults_as_conf_mix() {
         let temp = temp_dir("defaults");
         let dir = temp.path();
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, Demo::default());
         // Materialised file is `.conf.mix`, not `.toml`.
         assert!(dir.join("demo").join("demo.conf.mix").exists());
@@ -174,7 +174,7 @@ mod tests {
             "name = \"from-toml\"\nport = 25\ntags = [\"t1\", \"t2\"]\n",
         )
         .unwrap();
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got, Demo::default());
         assert!(dir.join("demo").join("demo.conf.mix").exists());
     }
@@ -184,7 +184,7 @@ mod tests {
         let temp = temp_dir("prefer");
         let dir = temp.path();
         save_service_in(
-            &dir,
+            dir,
             &Demo {
                 name: "native".into(),
                 port: 1,
@@ -193,7 +193,7 @@ mod tests {
             "demo",
         )
         .unwrap();
-        let got: Demo = load_service_in(&dir, "demo").unwrap();
+        let got: Demo = load_service_in(dir, "demo").unwrap();
         assert_eq!(got.name, "native");
         assert_eq!(got.port, 1);
     }

@@ -94,7 +94,7 @@ fn sigkill_mid_rewrite_leaves_a_complete_old_or_new_file() {
         // A killed round leaves its partial temp behind (documented: a
         // SIGKILLed writer cannot clean up). Clear them, or the next round's
         // "unpublished temp present" would be satisfied by a stale one.
-        for entry in std::fs::read_dir(&dir).expect("scratch dir").flatten() {
+        for entry in std::fs::read_dir(dir).expect("scratch dir").flatten() {
             if entry
                 .file_name()
                 .to_string_lossy()
@@ -135,7 +135,7 @@ fn sigkill_mid_rewrite_leaves_a_complete_old_or_new_file() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut caught = false;
         while Instant::now() < deadline {
-            if unpublished_temp_present(&dir) {
+            if unpublished_temp_present(dir) {
                 let pid = child.id() as libc::pid_t;
                 assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0, "stop writer");
                 let stop_deadline = Instant::now() + Duration::from_secs(5);
@@ -157,7 +157,7 @@ fn sigkill_mid_rewrite_leaves_a_complete_old_or_new_file() {
                     let _ = child.wait();
                     panic!("writer did not stop within deadline");
                 }
-                if unpublished_temp_present(&dir) {
+                if unpublished_temp_present(dir) {
                     caught = true;
                     break;
                 }

@@ -653,7 +653,7 @@ mod tests {
         );
 
         // No temp file left behind by the refusal.
-        let leftovers: Vec<String> = fs::read_dir(&dir)
+        let leftovers: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())

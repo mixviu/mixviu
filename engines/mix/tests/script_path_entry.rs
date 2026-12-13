@@ -51,7 +51,7 @@ fn relative_entry_path_is_resolved_before_a_chdir() {
     std::fs::write(&main, "chdir(\"sub\")\nprint(script_path())\n").unwrap();
     // The file is named relative to `dir`, which is the process cwd. The
     // script moves into `sub`; the answer must still be `dir/main.mix`.
-    let out = run_in(&dir, &["main.mix"]);
+    let out = run_in(dir, &["main.mix"]);
     assert_eq!(out, canonical_line(&main));
 }
 
@@ -65,7 +65,7 @@ fn symlinked_entry_answers_with_its_target_like_realpath() {
     std::fs::write(&real, "print(script_path())\nprint(realpath($0))\n").unwrap();
     let link = dir.join("link.mix");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let out = run_in(&dir, &["link.mix"]);
+    let out = run_in(dir, &["link.mix"]);
     let expected = canonical_line(&real);
     assert_eq!(out, format!("{expected}{expected}"));
 }
@@ -82,7 +82,7 @@ fn relative_entry_path_survives_a_prelude_override_that_chdirs() {
     let main = dir.join("main.mix");
     std::fs::write(&main, "print(script_path())\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .arg("main.mix")
         .env("MIX_STATS", "off")
         .env("MIX_ETC", &etc)
@@ -101,7 +101,7 @@ fn relative_entry_path_survives_a_prelude_override_that_chdirs() {
 fn dash_c_has_no_entry_script() {
     let temp = work_dir("dash_c");
     let dir = temp.path();
-    let out = run_in(&dir, &["-c", "print(script_path())"]);
+    let out = run_in(dir, &["-c", "print(script_path())"]);
     assert_eq!(out, "nil\n");
 }
 
@@ -110,7 +110,7 @@ fn stdin_has_no_entry_script() {
     let temp = work_dir("stdin");
     let dir = temp.path();
     let mut child = Command::new(env!("CARGO_BIN_EXE_mix"))
-        .current_dir(&dir)
+        .current_dir(dir)
         .arg("-")
         .env("MIX_STATS", "off")
         .stdin(Stdio::piped())

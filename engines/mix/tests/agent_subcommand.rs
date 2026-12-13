@@ -36,7 +36,7 @@ fn runs_the_installed_cli_with_its_args_and_exit_code() {
         "print(join(args(), \",\"))\nexit(2)\n",
     )
     .unwrap();
-    let out = mix_agent(&prefix, &["send", "abcd1234", "hi there"]);
+    let out = mix_agent(prefix, &["send", "abcd1234", "hi there"]);
     assert_eq!(
         out.status.code(),
         Some(2),
@@ -53,7 +53,7 @@ fn runs_the_installed_cli_with_its_args_and_exit_code() {
 fn says_so_when_agentd_is_not_installed() {
     let temp = temp_prefix("missing");
     let prefix = temp.path();
-    let out = mix_agent(&prefix, &["list"]);
+    let out = mix_agent(prefix, &["list"]);
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     // It must name the temp prefix: a check that only looked for "not
@@ -77,7 +77,7 @@ fn peers_runs_peersd_cli_with_its_args_and_exit_code() {
     let out = Command::new(env!("CARGO_BIN_EXE_mix"))
         .arg("peers")
         .args(["msg", "all", "landed"])
-        .env("MIX_PREFIX", &prefix)
+        .env("MIX_PREFIX", prefix)
         .env("MIX_STATS", "off")
         .output()
         .expect("run mix peers");

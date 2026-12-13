@@ -14,7 +14,7 @@ fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/support/broker-startup.mix"
     ))
-    .arg(&root)
+    .arg(root)
     .arg(bus::binary("noded"))
     .output()
     .unwrap();
