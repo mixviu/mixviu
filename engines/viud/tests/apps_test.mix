@@ -281,6 +281,14 @@ try
   copy($root .. "/apps/volume-lab/lib/data.mix", $tmp .. "/bundled-data.mix")
   check(not stat($tmp .. "/bundled-data.mix", {follow_symlinks:false}).is_symlink, "bundle copy materialises shared helper")
   $bundled = require($tmp .. "/bundled-data.mix")
+  -- A current dev.mix.* name is already canonical, and its candidates
+  -- include the old dev.mixos.* name (the #587 rename mangled both: icon
+  -- lookups for every dev.mix* app missed on desk4, 2026-12-13).
+  for $name in ["dev.mix.dopus-symbolic", "dev.mix.term", "dev.mix-symbolic"]
+    check($a.canonical_app_id($name) == $name, "current name is canonical: " .. $name)
+  end
+  check(deep_eq($a.app_id_candidates("dev.mix.dopus-symbolic"), ["dev.mix.dopus-symbolic", "dev.mixos.dopus-symbolic"]), "candidates keep the old generation")
+  check($a.canonical_app_id("dev.mixos-symbolic") == "dev.mix-symbolic", "brand mark alias agrees with config::app_id")
   for $ids in $legacy_ids
     check($a.canonical_app_id($ids.old) == $ids.current, "legacy canonical key")
     check($data.canonical_app_id($ids.old) == $ids.current, "scene compatibility agrees with apps")
@@ -289,7 +297,8 @@ try
     check($a.find_app([{id:$ids.old}], $ids.current).id == $ids.old, "new window resolves old desktop entry")
     check($a.find_app([{id:$ids.current}], $ids.old).id == $ids.current, "old pin resolves new desktop entry")
     check($a.find_app([{id:$ids.old}, {id:$ids.current}], $ids.old).id == $ids.current, "canonical desktop wins")
-    $expected = starts_with($ids.old, "dev.mix.") ? [{id:$ids.old}] : []
+    -- Every current id is dev.mix.*: one pin, the canonical entry.
+    $expected = [{id:$ids.current}]
     for $entries in [[{id:$ids.old}, {id:$ids.current}], [{id:$ids.current}, {id:$ids.old}]]
       check(deep_eq($data.pinned($entries), $expected), "launcher preserves main pin set")
       check(deep_eq($lab.pinned($entries), $expected), "volume lab preserves main pin set")

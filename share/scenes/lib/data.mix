@@ -139,11 +139,22 @@ fn canonical_app_id($id)
 end
 
 -- Preserve main's pin set in PR A. PR B changes the authored identity policy.
+-- One pin per app: when both generations of an entry are installed
+-- (dev.mixos.X and dev.mix.X), keep the canonical one, in the first one's place.
 fn pinned($apps)
   $out = []
+  $at = {}
   for each $a in $apps
     $id = $a.id ?? ""
-    if starts_with($id, "dev.mix.") or starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then push($out, $a) end
+    if starts_with($id, "dev.mix.") or starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then
+      $key = canonical_app_id($id)
+      if not has_key($at, $key) then
+        $at[$key] = len($out)
+        push($out, $a)
+      elif $id == $key then
+        $out[$at[$key]] = $a
+      end
+    end
   end
   return $out
 end
