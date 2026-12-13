@@ -232,7 +232,9 @@ impl Fixture {
         let mut windows = self.bus.call(COMP, "comp.windows.list", json!({}))["windows"].clone();
         // The compact windows list omits activation and stacking. Observe
         // those through the native surface properties, never absent JSON fields.
-        let surfaces = self.bus.call(COMP, "comp.props.get", json!({"path":"surfaces"}));
+        let surfaces = self
+            .bus
+            .call(COMP, "comp.props.get", json!({"path":"surfaces"}));
         for window in windows.as_array_mut().unwrap() {
             let surface = &surfaces[format!("s{}", window["id"].as_u64().unwrap())];
             assert!(surface["activated"].is_boolean(), "{surface}");
