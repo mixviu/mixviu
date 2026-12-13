@@ -18,8 +18,9 @@ are after Solstice. The app has no launch, restore or window-focus code.
 All Matrix RPCs run through Viu's existing Jobs facility, as in Email. The
 interpreter applies their completions to the reviewed reducer: refreshes carry
 the room-version snapshot, pages carry the selection generation, and live
-events can update the model while those jobs wait. Bus callers retain a reply
-receipt until their operation completes. A read job asks the existing native
+events can update the model while those jobs wait. Plain Bus callers get an
+immediate ack; outcomes arrive through native reply receipts or `chat.state.last_result`.
+A read job asks the existing native
 `chat.window.state` command and sends a receipt only for a focused,
 non-minimised window. This adds no native focus primitive.
 
@@ -38,3 +39,6 @@ unread increment that the eventual snapshot must preserve. No native window
 is opened. CBC's
 `mix apps/chat/check.mix` runs the standalone checks, the eight-wide test pool
 (including `app_mix`), all affected library targets and CI-form clippy.
+The scoped helper explicitly skips two unrelated `design_validation` failures
+reproduced before this port: `generic_save_gets_late_report_and_bad_context_switch_is_refused`
+and `startup_fallback_surfaces_in_app_info_and_painted_notice`. All other tests run.

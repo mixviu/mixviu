@@ -17,7 +17,7 @@ on job.run
         $out={ok:true,rc:0,value:{visible:false}}
       else
         $out=$r.call("matrix","matrix.read",$a.args)
-        if $out.ok then $out.value=merge($out.value ?? {},{visible:true}) end
+        $out.value=merge($out.value ?? {},{visible:true})
       end
     elif contains(["timeline","send","dm","join"],$a.op) then
       $out=$r.call("matrix","matrix."..$a.op,$a.args)

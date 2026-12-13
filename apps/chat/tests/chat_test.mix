@@ -83,7 +83,7 @@ fn room_calls()
   return call("matrix", "fixture.rooms.state").value.calls
 end
 fn publications()
-  return chat_model().publications
+  return call("chat-fixture","fixture.state").value.publications
 end
 fn await_publication($previous)
   for $i = 1 to 100
@@ -97,6 +97,13 @@ fn timeline_calls()
 end
 fn receipts()
   return len(filter(requests(), fn($v) = contains($v.path, "/receipt/m.read/")))
+end
+fn await_file($name)
+  for $i=0 to 200
+    if is_file($tmp.."/"..$name) then return json_parse(read_file($tmp.."/"..$name)) end
+    sleep(0.001)
+  end
+  raise("CHAT_TEST","Caller did not finish: "..$name)
 end
 mkdir($tmp .. "/config/mix", {parents: true})
 try
@@ -173,8 +180,37 @@ on fixture.rooms.control
   $rooms_fail = $event.args.fail == true
   reply(0, "{}")
 end')
+  $entry=replace($entry,'on matrix.timeline desc','on matrix.timeline async desc')
+  $entry=replace($entry,'on matrix.join desc','on matrix.join async desc')
+  $entry=replace($entry,'on matrix.read desc','on matrix.read async desc')
+  $entry=$entry..'
+$timeline_hold=false;$join_hold=false;$join_fail=false;$dm_fail=false;$read_fail=false;$read_hold=false;$timeline_empty=false
+on fixture.jobs.control
+  $timeline_hold=$event.args.timeline_hold==true;$join_hold=$event.args.join_hold==true
+  $join_fail=$event.args.join_fail==true;$dm_fail=$event.args.dm_fail==true
+  $read_fail=$event.args.read_fail==true;$read_hold=$event.args.read_hold==true
+  $timeline_empty=$event.args.timeline_empty==true
+  reply(0,"{}")
+end
+'
   $entry = replace($entry, '  answer("timeline", $event.args ?? {})', '  $timeline_calls = $timeline_calls + 1
+  while $timeline_hold
+    sleep(0.001)
+  end
+  if $timeline_empty then reply(0,json_encode({rows:[],before:nil,encrypted:false}));return end
   answer("timeline", $event.args ?? {})')
+  $entry=replace($entry,'  answer("join", $event.args ?? {})','  while $join_hold
+    sleep(0.001)
+  end
+  if $join_fail then reply(10,"{}");return end
+  answer("join", $event.args ?? {})')
+  $entry=replace($entry,'  answer("dm", $event.args ?? {})','  if $dm_fail then reply(10,"{}");return end
+  answer("dm", $event.args ?? {})')
+  $entry=replace($entry,'  answer("read", $event.args ?? {})','  while $read_hold
+    sleep(0.001)
+  end
+  if $read_fail then reply(10,"{}");return end
+  answer("read", $event.args ?? {})')
   $entry = replace($entry, '  answer("send", $event.args ?? {})', '  if $event.args.text == "fixture send failure" then reply(10, "{}"); return end
   answer("send", $event.args ?? {})')
   -- Test-only event injection goes through the real citizen's batch reducer
@@ -212,6 +248,7 @@ end
   check("TCP timeline caller is refused", $refused.rc == 10 and $refused.value.error_code == "FORBIDDEN")
   check("room refresh succeeds", call("chat", "chat.refresh").rc == 0)
   check("pending open applied when rooms arrive", chat_model().room == "!room:example.org")
+  check("state action returns the direct state shape",json_encode(call("chat","chat.execute",{id:"state"}).value)==json_encode(chat_model()))
   for $bad in [{}, {room:"room"}, {room:"!bad room:example.org"}, {room:repeat("x",256)}, {room:"!room:example.org",event_id:42}, {room:"!room:example.org",thread:"not-an-event"}, {room:"!room:example.org",service:"matrix;run"}]
     check("invalid notification target refused " .. json_encode($bad), call("chat", "chat.open", $bad).rc == 10)
   end
@@ -230,6 +267,37 @@ end
   check("timeline model is oldest first with own role", $m.empty == "" and len($m.rows) == 2 and $m.rows[0].id == "$older-own" and $m.rows[0].color == "panel.accent" and $m.rows[1].color == "panel.foreground" and $m.topic == "Community topic")
   $_ = call("chat", "viu.tick")
   check("selection sends newest read receipt", any(requests(), fn($v) = contains($v.path, "/receipt/m.read/" .. url_encode("$historic"))))
+  -- The reviewed wedge: older page held, invite supersedes it, then join fails.
+  $_=call("matrix","fixture.jobs.control",{timeline_hold:true,join_hold:true,join_fail:true})
+  $timelines=timeline_calls()
+  $_=call("chat-fixture","fixture.action",{id:"earlier",command:"chat.earlier",body:{}})
+  for $i=0 to 100
+    if timeline_calls()>$timelines then break end
+    sleep(0.001)
+  end
+  check("UI-style earlier request is held on the native receipt",timeline_calls()>$timelines and (env("CHAT_NATIVE_CHILD","")!="1" or not is_file($tmp.."/action-earlier")))
+  $_=call("chat-fixture","fixture.action",{id:"join",command:"chat.pick",body:{item:{id:"!invite:example.org"}}})
+  -- Selection is changed before the join RPC waits. The displayed room remains A.
+  check("invite selection releases obsolete page loading",await_model(fn($v)=$v.can_send))
+  $_=call("matrix","fixture.jobs.control",{join_hold:true,join_fail:true})
+  if env("CHAT_NATIVE_CHILD","")=="1" then
+    $out=await_file("action-earlier")
+    check("held receipt finishes with superseded page outcome",$out.rc!=0 and $out.value.error_code=="superseded")
+  end
+  check("superseded page has settled",await_model(fn($v)=$v.jobs==1))
+  $_=call("matrix","fixture.jobs.control",{join_fail:true})
+  $_=await_file("action-join")
+  check("failed join after superseded page leaves composer enabled",await_model(fn($v)=$v.jobs==0 and $v.note=="Could not join room" and $v.can_send))
+  $_=call("matrix","fixture.jobs.control",{timeline_hold:true,dm_fail:true})
+  $timelines=timeline_calls()
+  $_=call("chat-fixture","fixture.action",{id:"dm-earlier",command:"chat.earlier",body:{}})
+  for $i=0 to 100
+    if timeline_calls()>$timelines then break end
+    sleep(0.001)
+  end
+  $_=call("chat","chat.dm",{value:"@failed:example.org"})
+  $_=call("matrix","fixture.jobs.control",{})
+  check("failed DM also releases obsolete page loading",await_model(fn($v)=$v.jobs==0 and $v.can_send and $v.note=="Could not start a direct message"))
   check("load earlier uses cursor and prepends", call("chat", "chat.earlier").rc == 0 and chat_model().rows[0].id == "$earliest" and not chat_model().earlier)
   $timeline_count = len(filter(requests(), fn($v) = contains($v.path, "/messages?")))
   $_ = publish_message({room: "!room:example.org", event_id: "$live", ts: 1100, text: "live append"})
@@ -252,6 +320,10 @@ end
   $_ = call("chat-fixture", "fixture.open", {open: true})
   $settled=await_model(fn($v) = any($v.rooms, fn($r) = $r.id == "!room:example.org" and $r.cells[2] == ""))
   check("reopening marks the shown room read",$settled and receipts() == $read_count + 1)
+  $_=call("matrix","fixture.jobs.control",{read_fail:true})
+  $_=publish_message({room:"!room:example.org",event_id:"$visible-read-failed",ts:1160,text:"seen despite receipt failure"})
+  check("shown room never badges even when its read receipt fails",await_model(fn($v)=$v.jobs==0 and any($v.rows,fn($r)=$r.id=="$visible-read-failed")) and any(chat_model().rooms,fn($v)=$v.id=="!room:example.org" and $v.cells[2]==""))
+  $_=call("matrix","fixture.jobs.control",{})
   $published = publications()
   $_ = call("matrix", "fixture.message", {room: "!encrypted:example.org", event_id: "$own-other", sender: "@agent:example.org", ts: 1190, text: "our other client"})
   check("own echo in another room does not badge", await_publication($published) and any(chat_model().rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == ""))
@@ -267,8 +339,11 @@ end
   $after_replay = chat_model()
   check("another room also deduplicates unread", any($after_replay.rooms, fn($v) = $v.id == "!encrypted:example.org" and $v.cells[2] == "1"))
   $timelines = timeline_calls()
-  check("encrypted room shows Element note and disables composer", call("chat", "chat.pick", {item: {id: "!encrypted:example.org"}}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
+  check("encrypted room shows Element note and disables composer", call("chat", "chat.open", {room:"!encrypted:example.org"}).rc == 0 and chat_model().encrypted and contains(chat_model().encryption_note, "chat.mixviu.ai") and not chat_model().can_send and len(chat_model().rows) == 0)
   check("known encrypted selection skips timeline RPC", timeline_calls() == $timelines)
+  $serial=chat_model().scroll_to.serial
+  $_=call("chat","chat.refresh")
+  check("encrypted selection consumes its pending target",chat_model().scroll_to.serial==$serial)
   $_ = call("matrix", "fixture.rooms.control", {hold: true})
   $before_refresh = room_calls()
   $_ = call("matrix", "fixture.batch", {next_batch: "new-invite", rooms: {invite: {"!new:example.org": {invite_state: {events: [{type: "m.room.member", state_key: "@agent:example.org", sender: "@person:example.org", content: {membership: "invite"}}]}}}}})
@@ -297,9 +372,20 @@ end
   $before_refresh = room_calls()
   check("new DM submits user and selects created room", call("chat", "chat.dm", {value: "@person:example.org"}).rc == 0 and chat_model().room == "!direct:example.org")
   check("DM takes one snapshot", room_calls() == $before_refresh + 1)
+  $_=call("matrix","fixture.jobs.control",{timeline_empty:true})
+  $_=call("chat","chat.pick",{item:{id:"!direct:example.org"}})
+  check("empty timeline has no scroll target",len(chat_model().rows)==0 and chat_model().scroll_to.id==nil and chat_model().can_send)
+  $_=call("matrix","fixture.jobs.control",{})
   check("send failure retains draft and reports note", call("chat", "chat.send", {value: "fixture send failure"}).rc != 0 and chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
   $_ = call("chat", "chat.refresh")
   check("background room refresh preserves send error", chat_model().note == "Message was not sent" and chat_model().draft == "fixture send failure")
+  $_=call("matrix","fixture.jobs.control",{read_hold:true})
+  $_=call("matrix","fixture.message",{room:"!direct:example.org",event_id:"$read-before-encryption",sender:"@person:example.org",ts:1350,text:"read in flight"})
+  check("read job is held before rows are cleared",await_model(fn($v)=$v.jobs>0 and len($v.rows)>0))
+  $_=call("matrix","fixture.message",{room:"!direct:example.org",event_id:"$encrypted-mid-read",sender:"@person:example.org",ts:1351,encrypted:true})
+  check("encrypted event clears rows while read is held",await_model(fn($v)=$v.encrypted and len($v.rows)==0))
+  $_=call("matrix","fixture.jobs.control",{})
+  check("read continuation handles an empty timeline",await_model(fn($v)=$v.jobs==0 and len($v.rows)==0))
   $before_refresh = room_calls()
   $_ = call("matrix", "fixture.rooms.control", {hold: true})
   $_ = publish_message({room: "!external:example.org", event_id: "$unknown-1", ts: 1400, text: "joined elsewhere"})
@@ -334,7 +420,7 @@ end
   check("configured empty room list has useful copy", starts_with(chat_model().empty, "No rooms yet."))
   $_ = call("matrix", "fixture.logged", {value: false})
   check("not logged in is the same empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
-  check("app owner received live model publications", chat_model().publications > 5)
+  check("app owner received live model publications", publications() > 5)
   -- The five-second budget is standalone; the pool separately exercises contention.
   check("Chat standalone budget (pool contention measured separately)",env("CHAT_TEST_POOL","")=="1" or monotonic() - $started < 5)
 finally

@@ -50,3 +50,11 @@ on fixture.timeline
   send matrix matrix.timeline body={room:"!room:example.org"} timeout=0.5
   reply($rc,type($result)=="string" ? $result : json_encode($result))
 end
+-- UI-style command body, with an independent caller waiting for the outcome.
+-- The real native owner supplies and retains viu-call; no token is forged here.
+on fixture.action async
+  $a=$event.args
+  reply(0,"{}")
+  send chat $a.command body=$a.body timeout=2
+  write_file($dir.."/action-"..$a.id,json_encode({rc:$rc,value:$reply}))
+end

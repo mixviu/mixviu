@@ -8,7 +8,7 @@ $state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,se
   configured:false,user:nil,rooms:[],room:nil,rows:[],before:nil,encrypted:false,
   seen:[],versions:{},unknown:[],open:false,draft:"",dm:"",note:"",loading:false,sending:false,
   refreshing:false,refresh_again:false,refresh_waiters:[],reading:false,last_read:nil,
-  last_result:{},jobs:{},waiting:[],running:0,serial:0,publications:0}
+  last_result:{},jobs:{},waiting:[],running:0,serial:0,publications:0,shown:{}}
 fn model()
   $rooms = []
   for $room in sort_by($state.rooms, fn($v) = ($v.membership == "invite" ? "0" : "1") .. lower($v.name ?? $v.room))
@@ -44,6 +44,10 @@ fn display()
   $state.publications=$state.publications+1
   $m=$view.apply(model(),$state);$m.publications=$state.publications
   return $r.call("viu-local","scenes.model",{generation:$ctx.generation,value:$m})
+end
+fn agent_state()
+  -- TODO after Solstice: focused and at_bottom for the notification route.
+  return merge(model(),{publications:$state.publications,jobs:len(keys($state.jobs)),scroll_to:{id:$state.scroll_target,serial:$state.scroll_serial},last_result:$state.last_result})
 end
 fn receipt($event,$command)
   $token=$event.headers["viu-call"]
@@ -126,6 +130,7 @@ fn apply_snapshot($status,$rooms,$versions)
   if not $state.configured then
     $state.rooms = []; $state.room = nil; $state.rows = []; $state.before = nil
     $state.selection = $state.selection + 1
+    $state.loading = false
     $state.note = ""
   elif $rooms.ok then
     $state.user = $status.value.user
@@ -158,12 +163,14 @@ fn select_room($room,$token=nil)
     finish($token,$r.failure("no_room","Unknown room"));return
   end
   $state.selection=$state.selection+1
+  -- The obsolete page no longer owns loading; its completion cannot clear a newer page.
+  $state.loading=false
   if $matches[0].membership=="invite" then
     start_job("join",{room:$room},{room:$room,selection:$state.selection},$token);return
   end
   $state.room=$room;$state.rows=[];$state.before=nil;$state.draft="";$state.last_read=nil
   $state.encrypted=$matches[0].encrypted==true;$state.loading=false
-  if $state.encrypted then $state.note="";$_=display();finish($token,accepted());return end
+  if $state.encrypted then $state.pending=nil;$state.note="";$_=display();finish($token,accepted());return end
   load_page(false,$token)
 end
 fn load_page($earlier,$token=nil)
@@ -205,8 +212,20 @@ fn complete($work,$out)
   if $kind=="timeline" then paged($work,$out);return end
   if $kind=="read" then
     $state.reading=false
-    if $out.ok then
+    if $out.value.visible!=nil then
       $state.open=$out.value.visible==true
+      -- Keep the reviewed no-badge rule while shown. If focus was lost before
+      -- the visibility job ran, account for those messages only after it tells us.
+      $shown=$state.shown[$m.room] ?? 0
+      $state.shown=delete($state.shown,$m.room)
+      if not $state.open and $shown>0 then
+        $state.versions[$m.room]=($state.versions[$m.room] ?? 0)+1
+        for $i=0 to len($state.rooms)-1
+          if $state.rooms[$i].room==$m.room then $state.rooms[$i].unread=($state.rooms[$i].unread ?? 0)+$shown end
+        end
+      end
+    end
+    if $out.ok then
       if $state.open then
         if $m.selection==$state.selection then $state.last_read=$m.event end
         if ($state.versions[$m.room] ?? 0)==$m.version then
@@ -215,7 +234,7 @@ fn complete($work,$out)
             if $state.rooms[$i].room==$m.room then $state.rooms[$i].unread=0 end
           end
         end
-        if $m.selection==$state.selection and $m.event!=($state.rows[len($state.rows)-1] ?? {}).event_id then mark_read() end
+        if $m.selection==$state.selection and len($state.rows)>0 and $m.event!=$state.rows[len($state.rows)-1].event_id then mark_read() end
       end
     end
     $_=display();return
@@ -240,7 +259,7 @@ fn complete($work,$out)
 end
 fn scroll_latest()
   $state.scroll_serial=$state.scroll_serial+1
-  $state.scroll_target=($state.rows[len($state.rows)-1] ?? {}).event_id
+  $state.scroll_target=if len($state.rows)>0 then $state.rows[len($state.rows)-1].event_id else nil end
 end
 fn open_target($target)
   if not $state.configured or $state.loading then $state.pending=$target;if not $state.configured then schedule() end;return accepted() end
@@ -280,14 +299,14 @@ on chat.dm
   if type($user)!="string" or trim($user)=="" then $r.respond($r.failure("no_user","Enter a Matrix user ID"));return end
   $state.pending=nil
   $state.selection=$state.selection+1
+  $state.loading=false
   start_job("dm",{user:$user},{selection:$state.selection},receipt($event,"chat.dm"));reply(0,"{}")
 end
 on matrix.invite schedule() end
 on viu.window.focused mark_read() end
 on viu.frame.close $state.closed=true;$_=display() end
 on chat.state
-  -- TODO after Solstice: focused and at_bottom for the notification route.
-  reply(0,json_encode(merge(model(),{publications:$state.publications,jobs:len(keys($state.jobs)),scroll_to:{id:$state.scroll_target,serial:$state.scroll_serial},last_result:$state.last_result})))
+  reply(0,json_encode(agent_state()))
 end
 on chat.open
   try $r.respond(open_target($view.target($event.args)))
@@ -298,7 +317,7 @@ on chat.execute
   if $event.args.id=="open" or $event.args.id=="chat.open" then
     try $r.respond(open_target($view.target($event.args.params ?? {})))
     catch $message $r.respond($r.failure("INVALID_ARGUMENT",$message)) end
-  elif $event.args.id=="state" or $event.args.id=="chat.state" then reply(0,json_encode(model()))
+  elif $event.args.id=="state" or $event.args.id=="chat.state" then reply(0,json_encode(agent_state()))
   else $r.respond($r.failure("INVALID_ARGUMENT","Unknown Chat action")) end
 end
 on chat.split $state.ratio=$event.args.value.ratio;$_=display() end
@@ -330,7 +349,10 @@ on matrix.message
       $state.versions[$message.room] = ($state.versions[$message.room] ?? 0) + 1
       if $message.encrypted == true then $state.rooms[$i].encrypted = true end
       $state.rooms[$i].last_ts = $message.ts
-      if $message.sender != $state.user then $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
+      if $message.sender != $state.user then
+        if $message.room==$state.room and $state.open then $state.shown[$message.room]=($state.shown[$message.room] ?? 0)+1
+        else $state.rooms[$i].unread = ($state.rooms[$i].unread ?? 0) + 1 end
+      end
     end
   end
   if not $known and not contains($state.unknown, $message.room) then
