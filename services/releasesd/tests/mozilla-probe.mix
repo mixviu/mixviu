@@ -4,8 +4,12 @@
 if not deep_eq(args(), ["--network"]) then raise("USAGE", "pass --network for the manual Mozilla probe") end
 $r = require("../scripts/lib/releases.mix")
 $tmp = "/tmp/mozilla-live." .. uuid()
-mkdir($tmp)
-$ctx = $r.new_context({root:$tmp .. "/root",state:$tmp .. "/state",offline:true})
+if env("MIX_RELEASESD_ROOT") == "" then
+  mkdir($tmp)
+  exit(run_argv([realpath("/proc/self/exe"), realpath(script_path()), "--network"], {timeout:600,stdout:"inherit",stderr:"inherit",env:{MIX_RELEASESD_ROOT:$tmp .. "/root"}}).exit_code)
+end
+$tmp = dirname(env("MIX_RELEASESD_ROOT"))
+$ctx = $r.new_context({state:$tmp .. "/state",offline:true})
 $ctx.desktop_dirs = []
 $app = $r.load_catalogue(dirname(script_path()) .. "/../scripts/catalogues/other.mx")[0]
 print("scratch: " .. $tmp)
