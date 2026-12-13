@@ -58,7 +58,12 @@ impl ConnectionIncoming {
                         if *command_due && let Ok(command) = commands.try_recv() {
                             *command_due = false;
                             let (command, principal) = command.into_parts();
-                            return Some((crate::native_client::BoundedIncomingEvent::Command(command), principal, true, false));
+                            return Some((
+                                crate::native_client::BoundedIncomingEvent::Command(command),
+                                principal,
+                                true,
+                                false,
+                            ));
                         }
                         let dropped = lost.swap(0, Ordering::Relaxed);
                         if dropped != 0 {
@@ -213,7 +218,9 @@ impl Connection {
             }
         }
         if options.refuse_overflowed_requests && options.capacity == Some(0) {
-            return Err(ClientError::Native(anyhow::anyhow!("bounded incoming capacity must be non-zero")));
+            return Err(ClientError::Native(anyhow::anyhow!(
+                "bounded incoming capacity must be non-zero"
+            )));
         }
         let inner = NodedClient::connect_with_provenance_and_capacity(
             name,
