@@ -22,8 +22,8 @@ n_history: {"fill":true,"gap":6,"hidden":"= $model.history_empty","scroll":false
 n_row: {"on_click":"note_body","align":"center","background":"panel.raised","children":["n_col","n_dismiss"],"gap":10,"hover":"panel.hover","padding":12,"radius":10,"widget":"row"}
 n_col: {"children":["n_app","n_sum","n_body","n_button0","n_button1","n_button2","n_button3"],"fill":true,"gap":2,"widget":"column"}
 n_app: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[0]","widget":"text"}
-n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"on_click":"note_body","text":"= $item.cells[1]","widget":"text"}
-n_body: {"on_click":"note_body","wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
+n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[1]","widget":"text"}
+n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"No new notifications","widget":"text"}
 n_dismiss: {widget:"row",on_click:"note_close",width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
 n_dismiss_t: {widget:"text",text:"×",color:"panel.foreground",size:14}
