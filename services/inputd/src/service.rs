@@ -452,22 +452,40 @@ mod tests {
         for (name, body) in [
             (commands::KEY, json!({"key":"F9","action":"press"})),
             (commands::POINTER_MOVE, json!({"dx":1,"dy":2})),
-            (commands::POINTER_BUTTON, json!({"button":"left","action":"press"})),
+            (
+                commands::POINTER_BUTTON,
+                json!({"button":"left","action":"press"}),
+            ),
             (commands::POINTER_SCROLL, json!({"dy":1})),
         ] {
             for origin in [Some("mesh"), None] {
                 let (writer, mut reader) = UnixStream::pair().unwrap();
                 reader.set_nonblocking(true).unwrap();
                 let mut injector = Injector::with_test_file(File::from(OwnedFd::from(writer)));
-                let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector,
-                    &command(name, body.clone(), origin));
+                let (rc, reply) = dispatch(
+                    &resolver(),
+                    &Store::default(),
+                    &mut injector,
+                    &command(name, body.clone(), origin),
+                );
                 assert_eq!(rc, 10, "{name} {origin:?}: {reply}");
                 assert!(reply.contains("broker_origin local"));
-                assert_eq!(reader.read(&mut [0;24]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+                assert_eq!(
+                    reader.read(&mut [0; 24]).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
                 // The same valid request from a local caller reaches this device.
-                assert_eq!(dispatch(&resolver(), &Store::default(), &mut injector,
-                    &command(name, body.clone(), Some("local"))).0, 0);
-                assert!(reader.read(&mut [0;96]).unwrap() > 0);
+                assert_eq!(
+                    dispatch(
+                        &resolver(),
+                        &Store::default(),
+                        &mut injector,
+                        &command(name, body.clone(), Some("local"))
+                    )
+                    .0,
+                    0
+                );
+                assert!(reader.read(&mut [0; 96]).unwrap() > 0);
             }
         }
     }
@@ -598,7 +616,7 @@ mod tests {
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid pointer request"), "{reply}");
         }
-        let mut cmd = command(commands::POINTER_MOVE, json!({}), None);
+        let mut cmd = command(commands::POINTER_MOVE, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
@@ -644,7 +662,7 @@ mod tests {
             assert_eq!(rc, 10);
             assert!(reply.contains("invalid key request"), "{reply}");
         }
-        let mut cmd = command(commands::KEY, json!({}), None);
+        let mut cmd = command(commands::KEY, json!({}), Some("local"));
         cmd.body = "{".into();
         let (rc, reply) = dispatch(&resolver(), &Store::default(), &mut injector, &cmd);
         assert_eq!(rc, 10);
