@@ -15,7 +15,6 @@ fn shipped_roles_golden() {
     use sha2::{Digest, Sha256};
     let doc = document();
     let mut digest = Sha256::new();
-    let mut original_digest = Sha256::new();
     for scheme in [
         Scheme::Ocean,
         Scheme::Crimson,
@@ -44,23 +43,7 @@ fn shipped_roles_golden() {
                     let d = compiled.candidate.dictionary();
                     let accent = crate::resolved_accent_of(d).unwrap().to_linear();
                     for strength in crate::scale::STRENGTHS {
-                        let mut roles =
-                            Roles::resolve(d, mode, contrast, strength, accent).unwrap();
-                        let before = roles.values.clone();
-                        for (name, role) in &before {
-                            original_digest.update(name.as_bytes());
-                            original_digest.update(role.colour.to_srgba8());
-                        }
-                        repair_pairs(&mut roles.values, contrast);
-                        for (name, role) in &roles.values {
-                            let old = before[name].colour.to_srgba8();
-                            let new = role.colour.to_srgba8();
-                            if old != new {
-                                println!(
-                                    "PAIR_REPAIR {scheme:?}/{mode:?}/{contrast:?} desktop={desktop} strength={strength} {name} {old:?} -> {new:?}"
-                                );
-                            }
-                        }
+                        let roles = Roles::resolve(d, mode, contrast, strength, accent).unwrap();
                         for (name, role) in &roles.values {
                             digest.update(name.as_bytes());
                             digest.update(role.colour.to_srgba8());
@@ -68,7 +51,6 @@ fn shipped_roles_golden() {
                         for ramp in [roles.scale.neutral, roles.scale.accent] {
                             for colour in ramp {
                                 digest.update(colour.to_srgba8());
-                                original_digest.update(colour.to_srgba8());
                             }
                         }
                         for role in [
@@ -79,24 +61,18 @@ fn shipped_roles_golden() {
                             roles.selection.hover_border,
                         ] {
                             digest.update(role.colour.to_srgba8());
-                            original_digest.update(role.colour.to_srgba8());
                         }
                     }
                 }
             }
         }
     }
-    // Captured on 13c35b756, before the solver and grey cutoff changes.
-    // Covers all role/ramp/selection bytes, both compilation paths, modes,
-    // contrasts and all offered tint strengths for the six shipped schemes.
-    assert_eq!(
-        format!("{:x}", original_digest.finalize()),
-        "ad86684380db87f52f5ebd6c6299c4c9e2fe533eb084f16ee1230a15f5f766c0",
-        "pre-pass shipped bytes changed"
-    );
+    // Mark approved the post-walk repair and its shipped colour changes on
+    // 2026-12-13. Covers every role/ramp/selection byte across both compilation
+    // paths, modes, contrasts and offered strengths for all six schemes.
     assert_eq!(
         format!("{:x}", digest.finalize()),
-        "ad86684380db87f52f5ebd6c6299c4c9e2fe533eb084f16ee1230a15f5f766c0"
+        "3b52861ba5dc17a43ce7b6094812199beffe1c328c1026170cea6fc2975bff89"
     );
 }
 

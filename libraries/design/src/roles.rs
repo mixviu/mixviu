@@ -95,8 +95,8 @@ impl ContrastPair {
     }
 }
 
-/// Shared by the desktop floor tests and the Colours inspector. This table
-/// observes defaults; it never repairs them. Fill steps use two OKLCH L
+/// Shared by the repair pass, desktop floor tests and Colours inspector.
+/// Fill steps use two OKLCH L
 /// points (0..1), not a WCAG ratio near black. S7 round 3 status inks are
 /// checked on surface and hover; muted hover has its own repaired role.
 pub const PAIRS: &[ContrastPair] = &[
@@ -123,7 +123,7 @@ pub const PAIRS: &[ContrastPair] = &[
     ContrastPair::contrast("icon", "surface", 4.5, 7.0),
     ContrastPair::contrast("icon", "hover", 3.0, 3.0),
     ContrastPair::contrast("highlight.ink", "highlight", 4.5, 7.0),
-    // S7 kept muted menu text unchanged and recorded its 4.5 floor misses.
+    // Muted menu ink owes the same floor as other readable muted text.
     ContrastPair::contrast("ink.muted", "highlight", 4.5, 4.5),
     ContrastPair::contrast("ink", "control", 4.5, 7.0),
     ContrastPair::delta("hover", "surface", 0.02),
@@ -392,9 +392,8 @@ fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> Li
     })
 }
 
-/// Preview the complete post-walk floor pass before changing shipped pixels.
+/// Complete post-walk floor pass.
 /// Group all constraints for a foreground so one fix honours every background.
-#[cfg(test)]
 fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) {
     let mut seen = std::collections::BTreeSet::new();
     for pair in PAIRS {
@@ -793,6 +792,7 @@ impl Roles {
             Some(recipe) => recipe.apply(&mut values, contrast)?,
             None => Default::default(),
         };
+        repair_pairs(&mut values, contrast);
         Ok(Self {
             tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
             tint_held,
