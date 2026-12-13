@@ -83,11 +83,15 @@ impl Choice {
     /// Draw a choice outside the standard footer, with identical activation
     /// and refusal semantics (for example in a scrolling command list).
     pub fn show(&self, ui: &mut Ui, min_width: f32) -> egui::Response {
+        // Native button activation may consume Enter while drawing, so keep
+        // its presence before the button processes keyboard input.
+        let enter = self.destructive && ui.input(|i| i.key_pressed(Key::Enter));
         let button = match self.role {
             Role::Default => PushButton::primary(&self.label),
             Role::Cancel | Role::Other => PushButton::secondary(&self.label),
         };
         let response = ui.add_enabled(self.enabled, button.min_width(min_width));
+        ui.ctx().data_mut(|d| d.insert_temp(response.id.with("destructive-enter"), enter));
         if let Some(reason) = &self.disabled_reason {
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
             response.on_disabled_hover_text(reason)
@@ -97,7 +101,7 @@ impl Choice {
     }
 
     pub fn activated(&self, ui: &Ui, response: &egui::Response) -> bool {
-        response.clicked() && !(self.destructive && ui.input(|i| i.key_pressed(Key::Enter)))
+        response.clicked() && !(self.destructive && ui.ctx().data(|d| d.get_temp::<bool>(response.id.with("destructive-enter"))).unwrap_or(false))
     }
 }
 

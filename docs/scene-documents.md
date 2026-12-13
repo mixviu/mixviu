@@ -214,8 +214,21 @@ seeds a string field when `initial.instance` changes; re-rendering the same
 instance preserves edits. Opening focuses the field and selects its text for
 replacement. Keyboard focus belongs to the application window.
 
+Focus is taken once per instance: the first enabled field, otherwise an
+enabled non-destructive default choice, otherwise the first safe control.
+Clearing focus does not reopen that focus scope. Closing or removing the
+dialog restores the control that had focus before it opened. Every field
+has an accessible name (`field_label`, then the widget label or prompt).
+
 The optional boolean property `required:true` disables the default choice
-for empty or whitespace-only text, including Enter. `on_intent` receives
+for empty or whitespace-only text, including Enter. The optional `max_len`
+property limits Unicode characters. Both may also be supplied in `initial`
+or on individual `fields` rows. An app's `initial.field_error` (or a row's
+`field_error`) is shown under the field and blocks the default choice until
+the app clears it. Disabled defaults explain the refusal in their tooltip
+and accessible description; `ok_reason` explains an app-disabled default.
+Choices may declare `destructive:true`: Enter never activates them, even
+when focused; pointer activation remains available. `on_intent` receives
 `action:"answer"` with `{choice, instance, value, field}` on a non-cancel
 choice: `value` is the text and `field` is its compatibility alias. Multi-field
 forms return a `fields` map keyed by field id. Cancel, Escape and close omit

@@ -95,6 +95,9 @@ fn options(widget: &Widget, value: &Value) -> Value {
     for name in ["field_error", "required", "max_len", "multiline", "rows", "placeholder"] {
         if let Some(value) = value.get(name) { options[name] = value.clone(); }
     }
+    // The single document field historically uses the code editor font;
+    // multiline rows such as an Email signature retain the normal font.
+    options["code_editor"] = json!(value["multiline"] == true);
     options
 }
 
@@ -131,6 +134,7 @@ struct FieldResponse { changed: bool, submit: bool }
 fn field(ui: &mut Ui, id: Id, buffer: &mut String, name: &str, options: &Value, opening: bool, focus: &mut Focus) -> (Response, FieldResponse) {
     let multiline = options["multiline"] == true;
     let mut edit = if multiline { egui::TextEdit::multiline(buffer) } else { egui::TextEdit::singleline(buffer) };
+    if options["code_editor"] == true { edit = edit.code_editor(); }
     if let Some(rows) = options["rows"].as_u64() { edit = edit.desired_rows(rows as usize); }
     let response = ui.add_enabled(options["enabled"] != false,
         edit.id(id).desired_width(ui.available_width()).hint_text(text(options, "placeholder")))
@@ -223,7 +227,9 @@ pub(crate) fn draw(ui: &mut Ui, widget: &Widget, value: &Value, geometry: &mut B
     let mut picked: Option<(Value, bool)> = None;
     let mut edits = serde_json::Map::new();
     let mut field_changed = false;
-    let shown = Dialog::new(draft.dialog, text(value, "title"))
+    let mut dialog = Dialog::new(draft.dialog, text(value, "title"));
+    if let Some(width) = value["width"].as_f64() { dialog = dialog.width(egui::Rangef::new(width as f32, width as f32)); }
+    let shown = dialog
         .enabled(ui.is_enabled())
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
@@ -255,9 +261,12 @@ pub(crate) fn draw(ui: &mut Ui, widget: &Widget, value: &Value, geometry: &mut B
                     if value["fields_layout"] != "stack" { ui.end_row(); }
                 }
             };
-            if value["fields_layout"] == "stack" { rows(ui); }
-            else { egui::Grid::new(draft.dialog.with("fields")).num_columns(2).show(ui, rows); }
+            if value["fields"].as_array().is_some_and(|rows|!rows.is_empty()) {
+                if value["fields_layout"] == "stack" { rows(ui); }
+                else { egui::Grid::new(draft.dialog.with("fields")).num_columns(2).show(ui, rows); }
+            }
             for group in ["picks","tools"] {
+                if value[group].as_array().is_none_or(|rows|rows.is_empty()) {continue;}
                 ui.horizontal_wrapped(|ui| {
                     for row in value[group].as_array().into_iter().flatten() {
                         let item = choice(row);

@@ -79,7 +79,7 @@ fn form_model($m)
     $v.title="New Contact"
     for $r in [["name","Full name",""],["email","Email","optional"],["phone","Phone","optional"],["organization","Company","optional"]] $v.fields=push($v.fields,{id:$r[0],label:$r[1],hint:$r[2],value:$f[$r[0]],enabled:not $f.busy}) end
   elif $f.kind=="delete" then
-    $v.title="Delete";$v.body="Move to the Trash? Emails: "..to_string(len($f.ids));$v.choices[0].label="Delete"
+    $v.title="Delete";$v.body="Move to the Trash? Emails: "..to_string(len($f.ids));$v.choices[0].label="Delete";$v.choices[0].destructive=true
   else
     $v.title="Move To";$v.body="Choose the mailbox to move this email to.";$v.choices=[$v.choices[1]];$v.items=[];$v.row_layout="selectable"
     for $b in ($wire_data[$f.account] ?? {}).boxes ?? [] if $b.id!=$box then $v.items=push($v.items,{label:"",choices:[{id:$b.id,label:$b.name,enabled:true}]}) end end

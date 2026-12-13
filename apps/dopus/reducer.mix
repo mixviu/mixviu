@@ -113,6 +113,7 @@ fn dp_form($s,$kind,$title,$body,$field,$operation)
   if contains(["mkdir","rename"],$kind) and (($s.reservation!=nil and contains(["mkdir","rename"],$s.reservation.kind)) or any($s.form_queue,fn($q)=contains(["mkdir","rename"],$q.reservation.kind))) then raise("BUSY","A name edit is already pending") end
   $s.next_token=$s.next_token+1
   $form={open:true,title:$title,body:$body,field:$field,instance:$s.next_token,error:"",choices:[{id:"ok",label:if $kind=="delete" then "Yes" elif $kind=="message" then "Done" else "OK" end,enabled:true,default:true}]}
+  if $kind=="delete" then $form.choices[0].destructive=true end
   if $kind!="message" then $form.choices=push($form.choices,{id:"cancel",label:if $kind=="delete" then "No" else "Cancel" end,enabled:true,cancel:true}) end
   $reservation={kind:$kind,operation:$operation}
   if $s.form.open then $s.form_queue=push($s.form_queue,{form:$form,reservation:$reservation})
