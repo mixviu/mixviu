@@ -35,6 +35,14 @@ $cases = $cases + expect($policy, $members, $good, "")
 $cases = $cases + expect($policy, $members, {portal: {native: true}, other: {native: true}}, "other reaches admitted native outside only")
 $cases = $cases + expect($policy, $members, {shell: {native: true}}, "strict shell reaches admitted")
 $cases = $cases + expect($policy, $members, {}, "stale admitted")
+$reserved = $policy
+$reserved.admitted.native.when_member = "future"
+$reserved.admitted.native.only = ["future"]
+$reserved.admitted.native.kind = "rust"
+$cases = $cases + expect($reserved, $members, {}, "")
+$cases = $cases + expect($reserved, $members, $good, "reaches reserved")
+$cases = $cases + expect($reserved, concat($members, ["future"]), {future: {native: true}}, "")
+$cases = $cases + expect($reserved, concat($members, ["future"]), {future: {native: true}, other: {native: true}}, "outside only")
 -- An asm-kind admission is valid and obeys the same reach rules.
 $p = $policy
 $p.admitted.native.kind = "asm"

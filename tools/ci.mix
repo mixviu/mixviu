@@ -794,6 +794,7 @@ fn stage_foreign($mix, $bin = nil)
     $bin = recipe_path("target/debug")
   end
   run_step([$mix, "tools/foreign_admission_test.mix", "--cargo"])
+  run_step([$mix, "tools/olmd_gate.mix"])
   -- Both strict binaries: the gate names each one it scanned and fails on fewer.
   run_step([$mix, "tools/foreign_gate.mix", "--locked", "--elf", recipe_path($mix), "--elf", $bin .. "/mixd", "--min-elf", "2"])
 end

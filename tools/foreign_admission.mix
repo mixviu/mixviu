@@ -80,7 +80,7 @@ fn check($policy, $members, $closures)
       end
     end
     -- "asm": hand-written assembly built by an assembler, no C (rav1e, rav1d).
-    if not contains(["system", "vendored", "asm"], $entry.kind) then
+    if not contains(["system", "vendored", "asm", "rust"], $entry.kind) then
       push($bad, $name .. ": invalid kind")
     end
     if $entry.by != "Mark" then push($bad, $name .. ": admission must be by Mark") end
@@ -89,6 +89,14 @@ fn check($policy, $members, $closures)
     end
     if type($entry.only) != "list" or len($entry.only) == 0 then
       push($bad, $name .. ": only must be a nonempty member list")
+      continue
+    end
+    -- Tools may reserve the next slice's admissions. Reservation never lets
+    -- another member use the crate before the owning member exists.
+    if $entry.when_member != nil and not contains($members, $entry.when_member) then
+      for $member in $members
+        if ($closures[$member] ?? {})[$name] == true then push($bad, $member .. " reaches reserved " .. $name) end
+      end
       continue
     end
     for $member in $entry.only

@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exact production roots, derived from the dependency survey, not lab code.
+{pins: {
+  "matrix-sdk-crypto": "0.20.0",
+  "matrix-sdk-sqlite": "0.20.0",
+  "matrix-sdk-store-encryption": "0.20.0",
+  "matrix-sdk-base": "0.20.0",
+  "matrix-sdk-common": "0.20.0",
+  "vodozemac": "0.11.2",
+  "ruma": "0.18.0",
+  "rusqlite": "0.41.1"
+}}

@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run on a builder only. The guarded standalone closure deliberately excludes
+-- mixd's existing C debt. Never pass this environment to the workspace build.
+$root = dirname(dirname(realpath($0)))
+$pins = load_data($root .. "/tools/olmd-pins.conf.mix").pins
+$survey = not is_file($root .. "/services/olmd/Cargo.toml")
+$temp = trim(run_argv_must(["mktemp", "-d", "--tmpdir=/var/tmp", "olmd-survey-XXXXXXXX"]))
+try
+  $manifest = $root .. "/Cargo.toml"
+  $package = "olmd"
+  if $survey then
+    mkdir($temp .. "/src")
+    write_file($temp .. "/src/lib.rs", "// Dependency survey only.\n")
+    $source = "[workspace]\n[package]\nname = \"olmd-closure-survey\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\n"
+    for $name in sort(keys($pins))
+      $features = if $name == "matrix-sdk-sqlite" then ", features = [\"crypto-store\"]" elif $name == "ruma" then ", features = [\"client-api-c\", \"events\"]" else "" end
+      $source = $source .. $name .. " = { version = \"=" .. $pins[$name] .. "\", default-features = false" .. $features .. " }\n"
+    end
+    $source = $source .. "blake3 = { version = \"=1.8.9\", default-features = false, features = [\"pure\"] }\n"
+    write_file($temp .. "/Cargo.toml", $source)
+    $manifest = $temp .. "/Cargo.toml"
+    $package = "olmd-closure-survey"
+  end
+  $base = ["--manifest-path", $manifest]
+  $doc = json_parse(run_argv_must(concat(["cargo", "metadata", "--format-version", "1"], $base), {timeout: 900, max_output: 268435456}))
+  $tree = run_argv_must(concat(["cargo", "tree", "--locked", "-p", $package, "--target", "all", "-e", "normal,build", "--prefix", "none", "-f", "{p}"], $base), {timeout: 900, max_output: 268435456})
+  print("ALL-TARGET CLOSURE\n" .. $tree)
+  $rows = split($tree, "\n")
+  $packages = filter($doc.packages, fn($p) = any($rows, fn($r) = starts_with($r, $p.name .. " v" .. $p.version .. " ") or $r == $p.name .. " v" .. $p.version))
+  for $name in keys($pins)
+    $found = filter($packages, fn($p) = $p.name == $name)
+    if len($found) != 1 or $found[0].version != $pins[$name] then raise("OLM_PIN", $name) end
+  end
+  if len(filter($doc.packages, fn($p) = $p.name == "libsqlite3-sys")) != 1 then raise("OLM_SQLITE", "expected exactly one libsqlite3-sys") end
+  for $p in $packages
+    print("LICENSE " .. $p.name .. " " .. $p.version .. " " .. ($p.license ?? "UNSPECIFIED"))
+  end
+  -- cc honours this flag even for is_flag_supported compiler probes. `pure`
+  -- alone is insufficient on x86. An inherited value can never override it.
+  $result = run_argv(concat(["cargo", "build", "--locked", "-p", $package], $base), {env: {CC_FORCE_DISABLE: "1"}, timeout: 1800, stdout: "inherit", stderr: "inherit"})
+  if not $result.ok then exit($result.exit_code ?? 1) end
+finally
+  remove_dir($temp)
+end

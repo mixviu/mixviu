@@ -6,7 +6,8 @@ fn closure($root)
   $packages = {}
   $table = load_data($root .. "/tools/release-set.conf.mix")
   for $target in targets($table)
-    $meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], {timeout:900, max_output:268435456}))
+    $features = if is_file($root .. "/services/olmd/Cargo.toml") then ["--features", "mixd/olmd"] else [] end
+    $meta = json_parse(run_argv_must(concat(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], $features), {timeout:900, max_output:268435456}))
     $by_id = {}
     $nodes = {}
     for $p in $meta.packages $by_id[$p.id] = $p end
