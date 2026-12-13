@@ -9,7 +9,8 @@ Copy `matrix.example.conf.mix` to `$XDG_CONFIG_HOME/mix/matrix.conf.mix`
 HTTPS homeserver origin, user ID, absolute token-file path and friendly room
 map. The access-token file must be an owned regular file with mode `0600`.
 The token is sent only as an Authorization header, never in a URL or log.
-No login/password handling is needed. No new environment variables are used.
+The running citizen needs only the token; initial cross-signing provisioning
+reads a password file separately. No new environment variables are used.
 
 Run `mix --serve /opt/mix/lib/matrix/matrix.mix --name matrix`. The release
 bundle installs `matrix@.service` as a session unit template. It is disabled
@@ -44,8 +45,10 @@ never forwarded.
 Timeline is a local-operator-only display query for joined rooms. It returns
 `{rows, before}` with message rows oldest first within the page, each containing
 `event_id, sender, text, ts, own` and optional `thread, reply_to`. The `before`
-cursor goes back as `before` on the next call. Encrypted rooms return
-`{encrypted: true, rows: []}` without decryption or a message request. The read
+cursor goes back as `before` on the next call. With olm, encrypted history is
+decrypted in a batch and rows include `encrypted` and `trust`, or an error code
+without text. Without olm, encrypted rooms return `{encrypted: true, rows: []}`.
+The read
 action is also local-only: it posts an `m.read` receipt and returns `{}`.
 `matrix.rooms` includes `unread`, `last_ts` and `topic` when supplied by sync;
 these fields cause no extra requests.
@@ -55,9 +58,10 @@ Events use matching topic and command names:
 - `matrix.message {room, room_name, sender, text, event_id, ts, thread?, reply_to?}`
 - `matrix.invite {room, sender}`
 
-Own messages are suppressed. Encrypted messages carry `encrypted: true`
-and omit `text` and relations; `matrix.rooms` marks encrypted rooms. Sending
-to an encrypted room is refused. Invitations require explicit `matrix.join`.
+Own messages are suppressed. Encrypted messages carry `encrypted: true` and
+their trust or error code; only successful decryption supplies text and
+relations. `matrix.rooms` marks encrypted rooms. Encrypted send and react are
+refused when olm is unavailable. Invitations require explicit `matrix.join`.
 DM creation uses `is_direct`, invites the user and writes `m.direct` account
 data. The room map is checkpointed before account-data PUT, so a failed PUT
 can be retried without creating another room.

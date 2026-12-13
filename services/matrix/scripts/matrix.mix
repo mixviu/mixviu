@@ -79,7 +79,7 @@ on matrix.actions desc "typed Matrix actions (Bus application contract 1.0)"
   reply(0, json_encode({actions: $actions.list()}))
 end
 on app.describe
-  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Plain-text rooms only", "History contains metadata only", "Timeline and read receipts require the local operator", "Invites require explicit join"]}))
+  reply(0, json_encode({name: "matrix", contract: "1.0.0", actions: $actions.list(), limits: ["Encrypted rooms require olm", "History contains metadata only", "Timeline and read receipts require the local operator", "Invites require explicit join"]}))
 end
 on matrix.execute desc "run an action {id, params?}; same implementation as direct commands"
   $b = $event.args
