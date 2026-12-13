@@ -223,7 +223,7 @@ pub(crate) mod linux {
         msg.msg_iov = &mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = control.as_mut_ptr().cast();
-        msg.msg_controllen = size_of_val(&control);
+        msg.msg_controllen = size_of_val(&control) as _; // socklen_t on musl, size_t on glibc
         let n = unsafe { libc::recvmsg(fd.as_raw_fd(), &mut msg, 0) };
         if n < 0 {
             return Err(io::Error::last_os_error());
@@ -237,7 +237,7 @@ pub(crate) mod linux {
             while !c.is_null() {
                 if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_CREDENTIALS {
                     if uid.is_some()
-                        || (*c).cmsg_len != libc::CMSG_LEN(size_of::<libc::ucred>() as _) as usize
+                        || (*c).cmsg_len as usize != libc::CMSG_LEN(size_of::<libc::ucred>() as _) as usize
                     {
                         return Err(io::Error::other("invalid credentials"));
                     }
