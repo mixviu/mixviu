@@ -666,6 +666,7 @@ struct Level {
 
 #[test]
 fn sliders_follow_the_pointer_reset_on_double_click_and_step_on_the_wheel() {
+    use egui_kittest::kittest::NodeT;
     let mut h = pro(
         Level {
             value: 20.0,
@@ -701,6 +702,9 @@ fn sliders_follow_the_pointer_reset_on_double_click_and_step_on_the_wheel() {
     }
     h.run();
     assert_eq!(h.state().value, 100.0, "a double-click resets");
+    // Wheel adjustment is opt-in through focus; pointer clicks alone leave
+    // this value control available to the surrounding scrolling list.
+    h.get_by_label("Opacity").focus();
     h.hover_at(at(0.5));
     h.run();
     let wheel = |modifiers| Event::MouseWheel {
