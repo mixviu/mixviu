@@ -14,6 +14,13 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
     let before = parse(include_str!("fixtures/s7-editor-before.csv"));
     let changes = parse(include_str!("fixtures/s7-editor-changes.csv"));
     let fitted = parse(include_str!("fixtures/day2-editor-changes.csv"));
+    let repaired: serde_json::Value = serde_json::from_str(include_str!(
+        "../../design/tests/fixtures/contrast-repair-approved.json"
+    ))
+    .unwrap();
+    let muted_highlights =
+        [editor::HlClass::Comment, editor::HlClass::Punctuation, editor::HlClass::Meta]
+            .map(|class| format!("highlight.{}", class as usize));
     let mut fitted_checked = 0;
     assert_eq!(before.len(), 6 * 2 * 45);
     let mut differences = vec![];
@@ -29,6 +36,8 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
             });
             let palette = editor::Palette::from_theme(&theme);
             let roles = toolkit::style::roles(&theme);
+            let repaired_muted = repaired[format!("{}/{}", scheme.name(), mode.name())]
+                .get("/flat/text_dim");
             assert_eq!(
                 palette.background,
                 editor::palette::text_area_background(
@@ -40,6 +49,15 @@ fn s7_editor_and_ansi_are_equal_except_named_semantic_ink_moves() {
                 let key = format!("{},{},{name}", scheme.name(), mode.name());
                 let [r, g, b, a] = c.to_array();
                 let mut after = format!("{r:02X}{g:02X}{b:02X}{a:02X}");
+                if let Some(change) = repaired_muted
+                    && (name == "note" || muted_highlights.contains(&name))
+                {
+                    // Mark approved this shared muted-ink repair on 2026-12-13.
+                    let previous = change[0].as_str().unwrap().trim_start_matches('#');
+                    let current = change[1].as_str().unwrap().trim_start_matches('#');
+                    assert_eq!(after, current, "contrast repair {key}");
+                    after = previous.to_owned();
+                }
                 if let Some(change) = fitted.get(&key) {
                     assert!(!name.starts_with("ansi."));
                     let (previous, current) = change.split_once("->").unwrap();
