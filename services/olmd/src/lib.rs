@@ -3,11 +3,11 @@
 pub const COMPONENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod boundary;
 pub mod citizen;
-pub mod registry;
 mod daemon;
 mod provision;
+pub mod registry;
 mod requests;
 pub mod store;
-pub use daemon::{main,handle_delivery};
+pub use daemon::{handle_delivery, main};
 #[cfg(test)]
 mod crypto_tests;

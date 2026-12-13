@@ -25,6 +25,7 @@ pub struct Citizen {
     machine: Option<OlmMachine>,
     pending: BTreeMap<String, (Kind, Value)>,
     settings: BTreeMap<String, EncryptionSettings>,
+    reset_failed: bool,
 }
 fn settings() -> DecryptionSettings {
     DecryptionSettings {
@@ -52,12 +53,19 @@ impl Citizen {
             machine: None,
             pending: BTreeMap::new(),
             settings: BTreeMap::new(),
+            reset_failed: false,
         }
     }
     fn machine(&self) -> Result<&OlmMachine> {
+        if self.reset_failed {
+            return Err("STORE");
+        }
         self.machine.as_ref().ok_or("NOT_OPEN")
     }
     async fn open(&mut self, value: &Value, reset: bool) -> Result<Value> {
+        if self.reset_failed {
+            return Err("STORE");
+        }
         let user = UserId::parse(text(value, "user_id")?).map_err(|_| "ARGUMENT")?;
         let device: &DeviceId = text(value, "device_id")?.into();
         if device.as_str().len() > 255 {
@@ -79,12 +87,18 @@ impl Citizen {
         }
         store::private_directory(&self.root, self.uid)?;
         let passphrase = store::secret(&self.config, &self.root, self.uid)?;
-        let directory = store::machine_dir(&self.root, user.as_str(),device.as_str());
+        let directory = store::machine_dir(&self.root, user.as_str(), device.as_str());
         let marker = directory.join("device.json");
         if reset {
-            if directory.exists() { return Err("NEW_DEVICE_REQUIRED"); }
+            if directory.exists() {
+                return Err("NEW_DEVICE_REQUIRED");
+            }
             let old = self.machine.as_ref().ok_or("RESET_REQUIRED")?;
-            let old_directory = store::machine_dir(&self.root,user.as_str(),old.device_id().as_str());
+            let old_directory =
+                store::machine_dir(&self.root, user.as_str(), old.device_id().as_str());
+            // A failed reset must never let a later open recreate keys under
+            // the retired device ID. Recovery then requires operator repair.
+            self.reset_failed = true;
             self.machine = None;
             self.pending.clear();
             self.settings.clear();
@@ -98,7 +112,12 @@ impl Citizen {
             std::fs::rename(&old_directory, archive).map_err(|_| "STORE")?;
         }
         if self.lease.is_none() || reset {
-            self.lease = Some(store::machine_lease(&self.root,user.as_str(),device.as_str(),self.uid)?);
+            self.lease = Some(store::machine_lease(
+                &self.root,
+                user.as_str(),
+                device.as_str(),
+                self.uid,
+            )?);
             self.account = Some(user.to_string());
         }
         store::private_directory(&directory, self.uid)?;
@@ -126,13 +145,10 @@ impl Citizen {
                 .map_err(|_| "STORE")?;
         }
         self.boundary.record(
-            if reset {
-                "reset"
-            } else {
-                "machine-created"
-            },
+            if reset { "reset" } else { "machine-created" },
             json!({"device_id":device}),
         );
+        self.reset_failed = false;
         Ok(json!({"user_id":user,"device_id":device}))
     }
     async fn drain(&mut self) -> Result<Vec<Value>> {
@@ -357,7 +373,9 @@ impl Citizen {
             "olm.encrypt" => self.encrypt(&value).await,
             "olm.sent" => {
                 let id = text(&value, "id")?;
-                let Some((kind,_)) = self.pending.get(id) else { return Ok(json!({})); };
+                let Some((kind, _)) = self.pending.get(id) else {
+                    return Ok(json!({}));
+                };
                 let kind = *kind;
                 let status = value["status"]
                     .as_u64()
@@ -370,9 +388,9 @@ impl Citizen {
             "olm.status" => Ok(
                 json!({"open":self.machine.is_some(),"pending":self.pending.len(),"caller":"uid"}),
             ),
-            "olm.actions" => {
-                Ok(json!({"actions":VERBS.iter().map(|v|json!({"id":v})).collect::<Vec<_>>(),"execute":false,"execute_exception":"until-phase-2c"}))
-            }
+            "olm.actions" => Ok(
+                json!({"actions":VERBS.iter().map(|v|json!({"id":v})).collect::<Vec<_>>(),"execute":false,"execute_exception":"until-phase-2c"}),
+            ),
             "olm.history" => Ok(self.boundary.history()),
             _ => Err("UNKNOWN_VERB"),
         }

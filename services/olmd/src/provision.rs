@@ -31,7 +31,7 @@ pub async fn run(input: &Path, output: &Path) -> Result<(), &'static str> {
         max_machines: 4,
     };
     let passphrase = store::secret(&config, &root, uid)?;
-    let directory = store::machine_dir(&root, user.as_str(),device.as_str());
+    let directory = store::machine_dir(&root, user.as_str(), device.as_str());
     store::private_directory(&directory, uid)?;
     let sql = matrix_sdk_sqlite::SqliteCryptoStore::open(&directory, Some(passphrase.as_str()))
         .await

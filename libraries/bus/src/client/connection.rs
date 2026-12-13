@@ -91,7 +91,15 @@ impl Connection {
                 .map_err(unix_client_error)?
             {
                 crate::native_client::UnixConnectOutcome::VerifiedUnix(connection) => {
-                    let native_epoch = Some(connection.session_context().await.map_err(|_| ClientError::Native(anyhow::anyhow!("native hello failed")))?.broker_epoch);
+                    let native_epoch = Some(
+                        connection
+                            .session_context()
+                            .await
+                            .map_err(|_| {
+                                ClientError::Native(anyhow::anyhow!("native hello failed"))
+                            })?
+                            .broker_epoch,
+                    );
                     let (inner, incoming) = connection.into_supervised_parts();
                     let crate::native_client::unix::VerifiedIncoming::Unbounded(incoming) =
                         incoming
@@ -161,7 +169,9 @@ impl Connection {
     pub fn protected_recipient(&self) -> bool {
         self.protected_recipient
     }
-    pub(crate) fn native_epoch(&self) -> Option<crate::native_session::HexBytes<16>> { self.native_epoch }
+    pub(crate) fn native_epoch(&self) -> Option<crate::native_session::HexBytes<16>> {
+        self.native_epoch
+    }
     pub fn is_connected(&self) -> bool {
         self.inner.is_connected()
     }

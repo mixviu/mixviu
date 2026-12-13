@@ -3,11 +3,7 @@ use bus::{
     native_client::{NodedClient, UnixConnectOutcome},
     native_session::HexBytes,
 };
-use olmd::{
-    boundary::VERBS,
-    registry::Registry,
-    store::Config,
-};
+use olmd::{boundary::VERBS, registry::Registry, store::Config};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, os::unix::fs::PermissionsExt};
 
@@ -149,6 +145,12 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
     let (rc,body,_)=reconnected.client().call_with_headers_raw("olm","olm.sync",&BTreeMap::new(),"{}").await.unwrap();
     assert_eq!(rc,10);assert!(body.contains("NOT_OWNER"));
     assert!(reconnected.client().call("olm","olm.open",json!({"user_id":"@fixture:example.test","device_id":"SECOND"})).await.is_ok());
+    let old_directory=olmd::store::machine_dir(&root,"@fixture:example.test","SECOND");
+    std::fs::rename(&old_directory,old_directory.with_extension("fixture-held")).unwrap();
+    assert!(reconnected.client().call("olm","olm.reset",json!({"user_id":"@fixture:example.test","device_id":"THIRD"})).await.is_err());
+    let (rc,body,_)=reconnected.client().call_with_headers_raw("olm","olm.open",&BTreeMap::new(),&json!({"user_id":"@fixture:example.test","device_id":"SECOND"}).to_string()).await.unwrap();
+    assert_eq!(rc,10);assert!(body.contains("STORE"));
+    assert!(!old_directory.exists(),"failed reset must not recreate the retired device store");
     reconnected.client().close().await;
     task.abort();
     let _ = task.await;
