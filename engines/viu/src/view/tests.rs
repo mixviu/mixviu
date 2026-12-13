@@ -653,6 +653,60 @@ c: {widget: "button", label: "C", width: 80, height: 20}
 }
 
 #[test]
+fn wrapping_footer_stays_on_one_line_at_exact_fit() {
+    // Regression case from craft-libs crates/ui-contract/src/layout/body.rs@fb54776be.
+    const GAP: f32 = 8.0;
+    let source = format!(
+        r#"---
+scene: 1
+name: export-footer
+citizen: test
+---
+```mix
+root: {{widget: "column", children: ["footer"]}}
+footer: {{widget: "row", width: "fill", wrap: true, gap: {GAP}, justify: "end", children: ["cancel", "export"]}}
+cancel: {{widget: "button", label: "Cancel"}}
+export: {{widget: "button", label: "Export", tone: "primary"}}
+```
+"#
+    );
+    for font_size in [None, Some(settings::model::FONT_SIZE_MAX)] {
+        let mut desktop = settings::Desktop::default();
+        desktop.appearance.font_size = font_size;
+        let look =
+            Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+        for scale in [1.25, 1.5, 2.0] {
+            let mut scene = SceneUi::with_look(content(&source, None, true), look.clone());
+            let ctx = egui::Context::default();
+            scene.setup(&ctx);
+            ctx.set_pixels_per_point(scale);
+            let mut layout_at = |width| {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 100.0),
+                    )),
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| scene.show(ui, &mut Vec::new()))
+                    .drop_without_applying_deltas();
+                assert_eq!(ctx.pixels_per_point(), scale);
+                let rects = &scene.layout.nodes;
+                (rects["footer"], rects["cancel"], rects["export"])
+            };
+            let (_, measured_cancel, measured_export) = layout_at(480.0);
+            let width = measured_cancel.width() + GAP + measured_export.width();
+            let (footer, cancel, export) = layout_at(width);
+            let case = format!("scale {scale}, UI font {font_size:?}, row width {width}");
+            assert_eq!(footer.width(), width, "{case}");
+            assert_eq!(cancel.top(), footer.top(), "{case}: Cancel");
+            assert_eq!(export.top(), footer.top(), "{case}: Export");
+            assert_eq!(cancel.width() + GAP + export.width(), width, "{case}");
+        }
+    }
+}
+
+#[test]
 fn narrowing_an_auto_grid_adds_an_overlay_bar_only_on_overflow() {
     let source = responsive_grid_source(json!("auto"), 7).replace(
         "\"root\":{",
