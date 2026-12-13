@@ -38,6 +38,13 @@ confirms desk-only sign-out. Sign-out removes the local token even when remote
 revocation fails, and reports that limit. Escape and stale dialog answers never
 confirm destructive actions. No account token or remote error body is shown.
 
+Dialog edits publish their scalar field immediately: the gold renderer reads
+that published field on every draw and includes it in OK's answer. Failed
+operations show `operation: error_code message` from the Matrix citizen.
+Recognised Matrix protocol error codes are preserved; explanatory messages
+are controlled locally so a homeserver cannot reflect credentials into UI or
+logs. The citizen journals only failed action IDs and codes at warning level.
+
 `mix apps/chat/menus-check.mix` is the scoped CBC check for these controls,
 including transcript tests, standalone Chat integration and the eight-worker
 app test runtime. It does not ship a desk or run the merge gate.

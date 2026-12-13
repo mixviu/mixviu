@@ -52,6 +52,11 @@ fn http($method, $url, $body, $headers, $opts)
     $data = {}
   elif $path == "/pushrules/" then
     $data = {global:{override:[],room:[]}}
+  elif $method=="PUT" and $path=="/profile/%40agent%3Aexample.org/displayname" then
+    if $body.displayname=="fixture denied name" then
+      $status=403
+      $data={errcode:"M_FORBIDDEN",error:"private profile diagnostic fixture-token-never-log-this"}
+    end
   elif contains($path, "/messages?dir=b&limit=100&from=gap-start&to=batch-1") then
     $data = {chunk: [
       {type: "m.room.message", sender: "@person:example.org", event_id: "$gap", content: {body: "recovered"}},

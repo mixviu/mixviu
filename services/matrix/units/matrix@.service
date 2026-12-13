@@ -14,4 +14,5 @@ KillMode=control-group
 TimeoutStopSec=10
 Restart=on-failure
 RestartSec=2
+SyslogLevelPrefix=yes
 # Deliberately no [Install] target: disabled unless explicitly started.

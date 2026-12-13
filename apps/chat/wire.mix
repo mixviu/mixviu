@@ -15,6 +15,9 @@ fn call($target, $command, $args, $timeout = 5)
     end
   end
   if $code != 0 then
+    if type($body)=="map" and type($body.error_code)=="string" and type($body.message)=="string" then
+      return {ok:false,rc:$code < 0 ? 20 : 21,value:$body}
+    end
     return {ok: false, rc: $code < 0 ? 20 : 21,
       absent: $code == 10 and type($body) == "string" and
         contains(["Service '" .. $target .. "' not found", "Service '" .. $target .. "' disconnected"], $body), value: {
@@ -24,6 +27,11 @@ fn call($target, $command, $args, $timeout = 5)
     }}
   end
   return {ok: true, rc: 0, value: $body}
+end
+
+fn failure_text($op,$out)
+  $v=if type($out.value)=="map" then $out.value else {} end
+  return $op..": "..($v.error_code ?? "UNKNOWN_ERROR").." "..($v.message ?? "Request failed")
 end
 
 fn respond($outcome)

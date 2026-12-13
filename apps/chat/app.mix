@@ -109,8 +109,8 @@ fn refreshed($work,$out)
     finish($work.token,$r.failure("superseded","A newer room event replaced this snapshot"))
   else
     $versions=$m.versions
-    $status=if $out.ok then $out.value.status else {ok:false} end
-    $rooms=if $out.ok then $out.value.rooms else {ok:false} end
+    $status=if $out.ok then $out.value.status else $out end
+    $rooms=if $out.ok then $out.value.rooms else $out end
     apply_snapshot($status,$rooms,$versions)
     if $m.after!=nil and $m.after.selection==$state.selection and $rooms.ok then
       select_room($m.after.room,$work.token)
@@ -153,7 +153,7 @@ fn apply_snapshot($status,$rooms,$versions)
     end
     $state.rooms = $snapshot
     $state.unknown = []
-    if $state.note == "Could not load rooms" then $state.note = "" end
+    if starts_with($state.note,"rooms: ") or starts_with($state.note,"status: ") then $state.note = "" end
     if $state.room != nil and not any($state.rooms, fn($v) = $v.room == $state.room and $v.membership == "join") then
       $state.selection = $state.selection + 1
       $state.room = nil; $state.rows = []; $state.before = nil; $state.draft = ""
@@ -162,8 +162,9 @@ fn apply_snapshot($status,$rooms,$versions)
     end
   else
     $state.unknown = []
-    $state.note = "Could not load rooms"
+    $state.note = $r.failure_text("rooms",$rooms)
   end
+  if not $status.ok then $state.note=$r.failure_text("status",$status) end
 end
 fn select_room($room,$token=nil)
   $matches=filter($state.rooms,fn($v)=$v.room==$room)
@@ -195,7 +196,7 @@ end
 fn paged($work,$out)
   if $work.meta.selection!=$state.selection then finish($work.token,$r.failure("superseded","A newer room selection replaced this page"));return end
   $state.loading=false
-  if not $out.ok then $state.note="Could not load messages"
+  if not $out.ok then $state.note=$r.failure_text("timeline",$out)
   else
     -- A live encryption event can arrive while this page is in flight.
     $state.encrypted=$state.encrypted or $out.value.encrypted==true
@@ -230,7 +231,7 @@ fn complete($work,$out)
     end
   end
   if contains(["notifications","info","leave","invite","react","read_all","display_name","logout"],$kind) then
-    if not $out.ok then $state.note="Chat action failed: "..$kind
+    if not $out.ok then $state.note=$r.failure_text($kind,$out)
     else
       $state.note=""
       if $kind=="notifications" then $state.notifications[$m.room]=$out.value.mode end
@@ -251,6 +252,7 @@ fn complete($work,$out)
   if $kind=="timeline" then paged($work,$out);return end
   if $kind=="read" then
     $state.reading=false
+    if not $out.ok then $state.note=$r.failure_text($kind,$out) end
     if $out.value.visible!=nil then
       $state.open=$out.value.visible==true
       -- Keep the reviewed no-badge rule while shown. If focus was lost before
@@ -285,14 +287,14 @@ fn complete($work,$out)
       if $state.draft==$m.text then $state.draft="";$state.reply_to=nil end
       $state.note=""
       mark_read()
-    elif not $out.ok then $state.note="Message was not sent" end
+    elif not $out.ok then $state.note=$r.failure_text($kind,$out) end
   elif $kind=="join" or $kind=="dm" then
     if $out.ok and $m.selection==$state.selection then
       if $kind=="dm" then $state.dm="" end
       $state.sequence=$state.sequence+1
       refresh($work.token,{room:$out.value.room ?? $m.room,selection:$state.selection});return
     elif $out.ok then $out=$r.failure("superseded","A newer room selection replaced this request")
-    else $state.note=if $kind=="join" then "Could not join room" else "Could not start a direct message" end end
+    else $state.note=$r.failure_text($kind,$out) end
   end
   $_=display();finish($work.token,$out)
 end
@@ -399,6 +401,7 @@ fn execute_action($id,$p,$source)
         elif $id=="message.react" then $op="react";$args={room:$state.room,event:$event_id,key:$p.key ?? "👍"}
         else
           $out=$r.call("viu-local","native.copy",{text:if $id=="message.copy" then $row.text else "https://matrix.to/#/"..url_encode($state.room).."/"..url_encode($event_id) end})
+          if not $out.ok then $state.note=$r.failure_text($id,$out) end
           $_=display();$r.respond($out);return
         end
       end
@@ -422,7 +425,7 @@ on chat.dialog
   $d=$state.dialog
   if $d==nil then reply(0,"{}");return end
   if $event.args.action=="edit" then
-    if type($event.args.value)=="string" then $state.dialog.value=$event.args.value end
+    if type($event.args.value)=="string" then $state.dialog.value=$event.args.value;$_=display() end
     reply(0,"{}");return
   end
   if $event.args.value.instance!=$d.serial then reply(0,"{}");return end

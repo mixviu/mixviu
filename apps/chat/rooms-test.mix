@@ -39,3 +39,7 @@ $s.dialog={id:"room.join",serial:2,title:"Join",field:"Room ID or alias",value:"
 $d=$o.dialog($s)[0].definition.initial
 expect($d.field=="#test:example.org" and $d.hint=="" and $d.field_label=="Room ID or alias" and $d.fields==nil,"gold one-field dialogs use the scalar contract with a hint")
 expect($o.message_row({event_id:"$t",sender:"@u:example.org",ts:1000,text:"Test"},{timestamps:false}).cells[1]=="","timestamps can be hidden")
+$wire=require("wire.mix")
+for $op in ["display_name","send","join","dm","read","read_all","timeline","rooms","status","invite","react","notifications","logout","refresh"]
+  expect($wire.failure_text($op,$wire.failure("ARGUMENT","Invalid Matrix action arguments"))==$op..": ARGUMENT Invalid Matrix action arguments","every operation includes its service code and message")
+end

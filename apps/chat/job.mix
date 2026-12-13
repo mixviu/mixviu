@@ -24,12 +24,12 @@ on job.run
       for $room in $a.args.rooms
         -- History contains event references even when message bodies are encrypted.
         $page=$r.call("matrix","matrix.history",{room:$room,limit:1})
-        if not $page.ok then $out.ok=false;$out.rc=$page.rc;continue end
+        if not $page.ok then $out.ok=false;$out.rc=$page.rc;$out.value=merge($out.value,$page.value);continue end
         $rows=$page.value.rows ?? []
         if len($rows)>0 then
           $read=$r.call("matrix","matrix.read",{room:$room,event:$rows[0].ref.event})
           if $read.ok then $out.value.read=concat($out.value.read,[$room])
-          else $out.ok=false;$out.rc=$read.rc end
+          else $out.ok=false;$out.rc=$read.rc;$out.value=merge($out.value,$read.value) end
         end
       end
     elif contains(["timeline","send","dm","join","leave","invite","info","react","notifications","display_name","logout"],$a.op) then
