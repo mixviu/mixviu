@@ -43,3 +43,4 @@ http = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+test-broker = { path = "../../libraries/test-broker" }
