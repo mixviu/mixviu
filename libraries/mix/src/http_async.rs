@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Scoped asynchronous HTTP reads and Class C buffered exchanges. Dropping a
 //! reqwest future closes its response/socket. Ordinary buffered workers own
 //! Rust records only and retain the ureq timeout (30 seconds by default), even
