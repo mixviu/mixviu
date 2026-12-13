@@ -17,9 +17,14 @@
 use crate::layout::{CaptionButton, ChromePart, ResizeEdge, Vec2};
 
 /// The titlebar double-click window.
-pub const DOUBLE_CLICK_MILLIS: u32 = 400;
+pub fn double_click_millis() -> u32 {
+    (crate::window::installed().map_or_else(
+        || theme::theme::Theme::embedded().style().double_click_time,
+        |theme| theme.action_style.double_click_time,
+    ) * 1000.0).round() as u32
+}
 /// The titlebar double-click slop (logical px).
-pub const DOUBLE_CLICK_SLOP: f32 = 5.0;
+pub const DOUBLE_CLICK_SLOP: f32 = design::DOUBLE_CLICK_DISTANCE;
 
 /// What a chrome press or release asks the window manager to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,7 +127,7 @@ impl<K: Clone + PartialEq> Clicks<K> {
                 let double = self.candidate.take().is_some_and(|c| {
                     let (dx, dy) = (position.x - c.position.x, position.y - c.position.y);
                     c.window == *window
-                        && time.wrapping_sub(c.time) <= DOUBLE_CLICK_MILLIS
+                        && time.wrapping_sub(c.time) <= double_click_millis()
                         && dx * dx + dy * dy <= DOUBLE_CLICK_SLOP * DOUBLE_CLICK_SLOP
                 });
                 if double {
@@ -264,7 +269,7 @@ mod tests {
         let mut clicks = Clicks::default();
         clicks.press(&W, ChromePart::TitlebarDrag, p, u32::MAX - 100, false);
         assert_eq!(
-            clicks.press(&W, ChromePart::TitlebarDrag, p, 200, false),
+            clicks.press(&W, ChromePart::TitlebarDrag, p, 199, false),
             Some(Intent::ToggleMaximize)
         );
     }

@@ -2,6 +2,34 @@
 use super::*;
 use std::collections::BTreeSet;
 
+#[test]
+fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
+    let ctx = Context::default();
+    install(&ctx, "fixture");
+    for _ in 0..3 {
+        ctx.run_ui(RawInput::default(), |ui| {
+            for key in ["save", "export"] {
+                ui.push_id(key, |ui| {
+                    ui.ctx().accesskit_node_builder(ui.id(), |n| n.set_author_id(key));
+                    let _ = ui.button("OK");
+                    let _ = ui.button("OK");
+                });
+            }
+        }).drop_without_applying_deltas();
+    }
+    let answer = request(&ctx, 1, "ui.tree", &json!({})).unwrap();
+    assert!(answer.body["nodes"].as_array().unwrap().iter().any(|n| n["key"] == "save"));
+    ctx.with_plugin(|drive: &mut Drive| {
+    let Job::Click { target, .. } = click(&json!({"label":"OK","within":"save","index":1})).unwrap() else { panic!() };
+    let (id, _) = drive.find(&target).unwrap();
+    let all = answer.body["nodes"].as_array().unwrap();
+    let oks: Vec<_> = all.iter().filter(|n| n["label"] == "OK").collect();
+    assert_eq!(node_id(id), oks[1]["id"].as_str().unwrap());
+    assert!(drive.find(&Target::Label("OK".into())).is_err());
+    assert!(click(&json!({"key":"save", "index":-1})).is_err());
+    });
+}
+
 pub(super) fn spec_list(marker: &str) -> Vec<String> {
     let doc = include_str!("../../../../docs/ui-drive-contract.md");
     let list = doc
@@ -79,6 +107,7 @@ fn fixture_window_pins_tree_schema_and_roles() {
             fields(node),
             BTreeSet::from([
                 "id",
+                "key",
                 "role",
                 "label",
                 "value",

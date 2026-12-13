@@ -176,6 +176,7 @@ pub fn apply(ctx: &egui::Context, theme: &Theme) {
     });
     ctx.options_mut(|options| {
         options.input_options.max_double_click_delay = theme.style().double_click_time;
+        options.input_options.max_click_dist = design::DOUBLE_CLICK_DISTANCE;
     });
     ctx.set_global_style(style(theme));
     crate::chrome::install(ctx, &crate::chrome::Chrome::for_theme(theme));

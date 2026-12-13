@@ -58,6 +58,7 @@ Each node has the following fields (nullable fields are present even when null):
 | `selected` | Boolean or null (not applicable) |
 | `checked` | `"true"`, `"false"`, `"mixed"` or null (not applicable) |
 | `children` | Ordered array of child id strings |
+| `key` | Stable scene node id, or null for a node without a scene identity |
 | `depth` | Non-negative integer, root zero |
 
 Logical points are converted to pixels with `window.state`'s pixels per point.
@@ -66,6 +67,14 @@ Ids are opaque despite their decimal spelling. They remain usable while the
 widget identity survives in the current window, with no guarantee across
 rebuilds, reordering, removal/recreation, windows or process runs. Re-read the
 tree after structural changes. Do not persist ids as application identifiers.
+
+`ui.click` accepts exactly one of `id`, `label` or `key`. A `key` matches
+the scene id exactly, including repeated-row instance prefixes. Optional
+`within` restricts the search to a scene key or an unambiguous ancestor label.
+Optional `index` selects a zero-based match in tree reading order within that
+scope. Without an index, multiple matches remain an error. Keys identify
+scene scopes; their children keep their native accessibility roles and actions.
+`ui.pointer` remains the coordinate-level move/press/release interface.
 
 Optional `label` filters by case-insensitive substring; `exact:true` instead
 compares the entire label case-sensitively. Optional `role` matches exactly.
