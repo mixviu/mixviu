@@ -374,6 +374,7 @@ pub fn titlebar(
         && let Some(icon) = icon_image(
             icons::Icon::AppWindow,
             (rect.w * scale).round().max(1.0) as u32,
+            rect.w,
             theme.title_text(focus),
             icon_stroke,
         )
