@@ -136,6 +136,7 @@ impl State {
         let gap = owner.map_or(0, |r| r.preference.gap());
         let layout = edges::panel_layout(shell_edge(edge).unwrap(), &p, gap, page.is_some());
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
+            "autofocus_allowed":!self.popup_ended.contains(&(output.clone(), edge.into())),
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),

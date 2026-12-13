@@ -780,6 +780,7 @@
     {name:"shell.panel.hold", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.mode", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.page.set", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"shell.panel.popup.end", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.order", owner:"viu", version:"0.2.0", status:"draft", class:"intent", schema:"none"},
     {name:"shell.panel.resize", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.show", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
@@ -1043,7 +1044,7 @@
   },
   "shell.panel.hold": {
     "params": {"edge":"left|right|top|bottom","output?":"string","owner":"string","held":"boolean","page?":"string"},
-    "reply": "panel snapshot and row including held:boolean, hold_owner:string|null",
+    "reply": "panel snapshot and row including held:boolean, hold_owner:string|null and autofocus_allowed:boolean (rearmed on a fresh hold)",
     "source": "engines/viu/src/runtime.rs"
   },
   "shell.panel.mode": {
@@ -1064,6 +1065,16 @@
     },
     "reply": "{accepted:true,applied:true,page:string}",
     "source": "engines/viu/src/runtime.rs:878"
+  },
+  "shell.panel.popup.end": {
+    "params": {
+      "edge": "left|right|top|bottom",
+      "output?": "string",
+      "generation": "current snapshot incarnation string",
+      "revision": "exact current snapshot revision, safe nonnegative integer"
+    },
+    "reply": "{accepted:true,applied:true}; STALE_PANEL_SNAPSHOT refuses without effects",
+    "source": "engines/viu/src/runtime.rs"
   },
   "shell.panel.resize": {
     "params": {

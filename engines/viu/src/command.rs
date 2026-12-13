@@ -39,6 +39,8 @@ pub enum SceneCommand {
     PanelMode,
     /// `shell.panel.page.set {edge, id}`.
     PanelPageSet,
+    /// End loader popup ownership, fenced by the current snapshot.
+    PanelPopupEnd,
     PanelHold,
     /// `shell.panel.order {edges}`: settingsd's managed panel page order.
     PanelOrder,
@@ -116,6 +118,7 @@ impl SceneCommand {
             "panel.state" => Self::PanelState,
             "panel.mode" => Self::PanelMode,
             "panel.page.set" => Self::PanelPageSet,
+            "panel.popup.end" => Self::PanelPopupEnd,
             "panel.hold" => Self::PanelHold,
             "panel.order" => Self::PanelOrder,
             "panel.resize" => Self::PanelResize,
@@ -185,6 +188,7 @@ impl SceneCommand {
                 | Self::ToastHide
                 | Self::PanelMode
                 | Self::PanelPageSet
+                | Self::PanelPopupEnd
                 | Self::PanelHold
                 | Self::PanelOrder
                 | Self::PanelResize
@@ -219,6 +223,7 @@ impl SceneCommand {
             "panel.state",
             "panel.mode",
             "panel.page.set",
+            "panel.popup.end",
             "panel.hold",
             "panel.order",
             "panel.resize",

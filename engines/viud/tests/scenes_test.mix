@@ -37,7 +37,7 @@ fn fixture_snapshot()
     $raw = $host_state.panels[$edge] ?? {}
     $row = {output:"o_test_1",edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
       pages:[],page:nil,declared:[],held:false,hold_owner:nil,settings_owner:nil,width_px:40,requested_px:nil,
-      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,autofocus_allowed:true}
     for $key in keys($raw) $row[$key] = $raw[$key] end
     $row.mapped = $row.visible
     $row.fraction = $row.visible ? 1 : 0
@@ -107,10 +107,28 @@ fn rpc($host, $command, $body)
     return {revision:100 + len(calls("shell.scene.patch"))}
   end
   if $command == "shell.props.get" then return fixture_snapshot() end
+  if $command == "shell.panel.popup.end" then
+    if $host_state.stale_popup_end == "generation" then
+      $host_state.generation = to_string($host_state.generation ?? 99) .. "-new"
+    elif $host_state.stale_popup_end == "revision" then
+      $host_state.rev = $host_state.rev + 1
+    end
+    $host_state.stale_popup_end = nil
+    $snapshot = fixture_snapshot()
+    if $body.generation != $snapshot.generation or $body.revision != $snapshot.revision then
+      raise("SCENES_UPSTREAM", "stale popup end", {rc:10, upstream:{error_code:"STALE_PANEL_SNAPSHOT"}})
+    end
+    $host_state.panels[$body.edge].autofocus_allowed = false
+    $host_state.rev = $host_state.rev + 1
+    return {accepted:true, applied:true}
+  end
   if $command == "shell.panel.hold" then
     $raw = $host_state.panels[$body.edge] ?? {pages:[],page:nil,mode:"hidden",visible:false}
     if $body.held then
-      if $raw.held != true then $raw.previous = $raw.page end
+      if $raw.held != true then
+        $raw.previous = $raw.page
+        $raw.autofocus_allowed = true
+      end
       $raw.page = $body.page ?? $raw.page
       $raw.visible = true
     elif $raw.held == true then
@@ -702,7 +720,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check($s.open == "example" and not $s.scenes.example.pending and $s.panels.right.held, "hold reply completes open")
   $s = $l.request($s, "close", {name:"example"})
   check($s.open == nil and not $s.panels.right.held, "close releases hold")
-  check(len(since($mark,"shell.panel.hold")) == 2 and len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0 and len(since($mark,"shell.props.get")) == 0 and len(since($mark,"shell.panel.state")) == 0, "cycle uses only two hold commands")
+  check(len(since($mark,"shell.panel.hold")) == 2 and len(since($mark,"shell.panel.popup.end")) == 1 and len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0 and len(since($mark,"shell.props.get")) == 0, "cycle uses holds and a fenced popup end")
   check(len(since($mark,"write_atomic")) == 0 and state_bytes($s) == $saved and len(keys($s.desired.recovery)) == 0, "popup has no durable state")
   $s = $l.request($s, "open", {name:"example"})
   $host_state.generation = "restarted-host"
@@ -753,13 +771,36 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $host_state.apply = true
   $host_state.panels = {right:{pages:["scene-fast", "other"],page:"scene-fast",mode:"pinned",visible:true}}
   $s = $l.panel_snapshot($s)
+  $mark = log_mark()
   $s.desired.recovery.right = {name:"fast",page:"scene-fast",previous:"other",mode:"hidden",phase:"recover"}
   $s = $l.persist($s)
   $s = $l.drive_popups($s)
   check($s.desired.recovery.right == nil and $s.panels.right.page == "other" and $s.panels.right.mode == "hidden", "legacy recovery drained")
+  check(len(since($mark,"shell.panel.popup.end")) == 1 and not $s.panels.right.autofocus_allowed, "legacy restoration ends popup ownership without rearming")
   $mark = log_mark()
   $s = $l.drive_popups($s)
   check(len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0, "legacy recovery drains once")
+
+  $host_state.panels.right = {pages:["scene-fast", "other"],page:"scene-fast",mode:"pinned",visible:true,autofocus_allowed:false}
+  $s = $l.panel_snapshot($s)
+  for $stale in ["generation","revision"]
+    $mark = log_mark()
+    $s = $l.request($s, "open", {name:"fast"})
+    check($s.rc == 0 and $s.panels.right.held and $s.panels.right.page == "scene-fast" and $s.panels.right.autofocus_allowed, "same-page explicit open rearms autofocus")
+    check(len(since($mark,"shell.panel.hold")) == 1 and len(since($mark,"shell.panel.popup.end")) == 0, "opening takes a hold without ending popup ownership")
+
+    $mark = log_mark()
+    $host_state.stale_popup_end = $stale
+    $s = $l.request($s, "close", {name:"fast"})
+    check($s.panel_retry_needed and $s.diagnostic.context.upstream.error_code == "STALE_PANEL_SNAPSHOT", "stale " .. $stale .. " refused")
+    check(len(since($mark,"shell.panel.hold")) == 0 and $host_state.panels.right.held and $host_state.panels.right.autofocus_allowed, "refused end leaves hold and autofocus alone")
+
+    $mark = log_mark()
+    $s = $l.panel_snapshot($s)
+    $writes = filter(since($mark,nil), fn($c) = contains(["shell.panel.popup.end","shell.panel.hold"], $c.command))
+    check(len($writes) == 2 and $writes[0].command == "shell.panel.popup.end" and $writes[1].command == "shell.panel.hold" and $writes[1].body.held == false, "popup end precedes hold release")
+    check(not $s.panels.right.held and $s.panels.right.visible and not $s.panels.right.autofocus_allowed, "release leaves the pinned baseline mapped with autofocus suppressed")
+  end
 
   -- #4/M3: a deadline can expire while Quoin is absent. Remount must restart,
   -- including when the continuation was cancelled and only its deadline remains.

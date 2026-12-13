@@ -15,7 +15,7 @@ fn editor_host_snapshot()
   for $edge in ["left","right","top","bottom"]
     $panels[$edge]={output:"test-output",edge:$edge,mode:$edge=="bottom" ? "docked" : "hidden",
       mapped:false,visible:false,fraction:0,pages:[],page:nil,declared:[],settings_owner:nil,
-      width_px:40,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+      width_px:40,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,autofocus_allowed:true}
   end
   return {generation:"editor-fixture-incarnation",revision:0,output:"test-output",panels:$panels,dialog:{occupied:false}}
 end

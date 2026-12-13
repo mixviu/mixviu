@@ -1899,6 +1899,18 @@ fn drive_popups_inner($s)
       $s.desired.recovery[$edge].phase = "restoring"
       $s = persist($s)
     end
+    -- End ownership before restoring a baseline that may stay mapped.
+    -- Retry is safe: an unchanged snapshot denotes the same lifecycle.
+    $fresh = panel_read($s, "shell.panel.state", merge({edge:$edge}, $s.panel_output == nil ? {} : {output:$s.panel_output}))
+    $s = accept_panel_snapshot($s, $fresh)
+    $p = $s.panels[$edge]
+    if $s.desired.recovery[$edge] == nil then continue end
+    if $p.page != $r.page and $p.page != $previous then
+      $s.desired.recovery = delete($s.desired.recovery, $edge)
+      $s = persist($s)
+      continue
+    end
+    $s = popup_end($s, $edge)
     if $p.page != $previous and contains($p.pages, $previous) then
       $s = panel_command($s, $edge, "shell.panel.page.set", {edge:$edge, id:$previous})
       $p = $s.panels[$edge]
@@ -1916,10 +1928,16 @@ fn drive_popups_inner($s)
   end
   for each $edge in keys($s.holds)
     $h = $s.holds[$edge]
-    if $h.name != $s.open then
-      $s = hold_command($s, $edge, false, nil)
-      $s.holds = delete($s.holds, $edge)
+    if $h == nil or $h.name == $s.open then continue end
+    $fresh = panel_read($s, "shell.panel.state", merge({edge:$edge}, $s.panel_output == nil ? {} : {output:$s.panel_output}))
+    $s = accept_panel_snapshot($s, $fresh)
+    $p = $s.panels[$edge]
+    if $s.holds[$edge] != nil and $p.held == true and $p.hold_owner == $s.me then
+      -- End keyboard ownership before the hold restores the baseline.
+      $s = popup_end($s, $edge)
+      if $s.holds[$edge] != nil then $s = hold_command($s, $edge, false, nil) end
     end
+    $s.holds = delete($s.holds, $edge)
   end
   if $s.open == nil then return $s end
   $e = $s.scenes[$s.open]
@@ -1933,6 +1951,10 @@ fn drive_popups_inner($s)
   end
   if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
   return $s
+end
+
+fn popup_end($s, $edge)
+  return panel_command($s, $edge, "shell.panel.popup.end", {edge:$edge, generation:$s.panel_generation, revision:$s.panel_revision})
 end
 
 fn hold_command($s, $edge, $held, $page)
@@ -2088,6 +2110,7 @@ end
 
 fn panel_transient($error)
   if $error.code == "SCENES_SNAPSHOT" then return false end
+  if (($error.details ?? {}).upstream ?? {}).error_code == "STALE_PANEL_SNAPSHOT" then return true end
   return $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (type(($error.details ?? {}).rc) == "number" and $error.details.rc < 0))
 end
 

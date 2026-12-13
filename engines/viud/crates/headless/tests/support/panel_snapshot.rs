@@ -229,6 +229,11 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 }
 
 #[test]
+fn popup_end_releases_pinned_baseline_and_refuses_stale_snapshot() {
+    run_case("popup-end");
+}
+
+#[test]
 fn settings_tile_pointer_click_changes_native_settings() {
     run_case("settings-click");
 }
@@ -343,8 +348,51 @@ fn run_case(case: &str) {
         mix,
         script,
     };
+    let mut native = None;
+    let mut windows = None;
     let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
+        if case == "popup-end"
+            && native.is_none()
+            && harness.root.path().join("native-needed").exists()
+        {
+            let bus: serde_json::Value =
+                serde_json::from_slice(&fs::read(harness.root.path().join("bus.json")).unwrap())
+                    .unwrap();
+            let url = format!("unix://{}/run/noded/bus.sock", bus["dir"].as_str().unwrap());
+            let process = super::process::spawn_transitions("popup-end", &url);
+            let control = process.control.as_ref().unwrap();
+            control.send(b"A").unwrap();
+            let mut ack = [0];
+            control.recv(&mut ack).unwrap();
+            assert_eq!(ack, *b"A");
+            let socket = process.root.join("wayland-headless-test");
+            let mut prior = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "popup-prior",
+                false,
+            );
+            prior.wait_callback(0);
+            prior.allow_resize();
+            let mut top = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "popup-top",
+                false,
+            );
+            top.wait_callback(0);
+            top.allow_resize();
+            fs::write(
+                harness.root.path().join("native.json"),
+                serde_json::to_vec(&serde_json::json!({"runtime":process.root})).unwrap(),
+            )
+            .unwrap();
+            windows = Some((prior, top));
+            native = Some(process);
+        }
+        if let Some((prior, top)) = &mut windows {
+            prior.pump();
+            top.pump();
+        }
         if case == "timeout" && harness.root.path().join("timeout-ready").is_file() {
             let children: serde_json::Value = serde_json::from_slice(
                 &fs::read(harness.root.path().join("children.json")).unwrap(),

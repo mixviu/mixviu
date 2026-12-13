@@ -150,6 +150,9 @@ struct State {
     mode_flight: Option<mode::Flight>,
     mode_refresh: bool,
     panel_pending: bool,
+    // Popup ownership can end without a page change or native unmap.
+    popup_ended: std::collections::BTreeSet<Key>,
+    popup_release: std::collections::BTreeSet<Key>,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
     percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
@@ -210,6 +213,8 @@ impl State {
             mode_flight: None,
             mode_refresh: false,
             panel_pending: false,
+            popup_ended: Default::default(),
+            popup_release: Default::default(),
             store: SceneStore::default(),
             panels: BTreeMap::new(),
             percent_fits: BTreeMap::new(),
@@ -399,6 +404,7 @@ enum Outgoing {
     Fire(String, String, Value),
     Register(String, String),
     Mode(String, String, String),
+    Keyboard(String, String, bool),
     Presented(String, String, u64),
     Frame(String, u32),
 }
@@ -424,11 +430,20 @@ impl LayerProgram for Program {
     fn strict_frame_callbacks(&self) -> bool {
         true
     }
+    fn keyboard_request(&mut self, info: &SurfaceInfo, acquire: bool) {
+        let output = info.output.as_deref().unwrap_or("default");
+        let _ = self.send.send(Outgoing::Keyboard(
+            output.into(),
+            self.edge.clone(),
+            acquire,
+        ));
+    }
     fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key.clone())
+        {
             entry.insert(ctx.clone());
             let _ = self
                 .send
@@ -490,7 +505,7 @@ impl LayerProgram for Program {
             state.wake();
         }
         LayerPresentation {
-            keyboard_request: None,
+            keyboard_request: state.popup_release.remove(&key).then_some(false),
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
@@ -645,6 +660,53 @@ impl LayerProgram for Program {
         self.views.remove(output);
         self.last.remove(output);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn panel_presentation_forwards_one_keyboard_release() {
+    let state = Arc::new(Mutex::new(State::new()));
+    let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+    let mut program = Program {
+        edge: "left".into(),
+        state: state.clone(),
+        send,
+        views: BTreeMap::new(),
+        last: BTreeMap::new(),
+        cold: false,
+        cold_frame: false,
+    };
+    let ctx = egui::Context::default();
+    let info = SurfaceInfo {
+        output: Some("example".into()),
+        width: 440,
+        height: 1080,
+        scale: 1.0,
+    };
+    let mut present = || {
+        let request = program.presentation(&ctx, &info).keyboard_request;
+        if let Some(acquire) = request {
+            program.keyboard_request(&info, acquire);
+        }
+        request
+    };
+
+    assert_eq!(present(), None);
+    assert!(matches!(receive.try_recv(), Ok(Outgoing::Register(..))));
+    assert!(receive.try_recv().is_err());
+
+    state
+        .lock()
+        .unwrap()
+        .popup_release
+        .insert(("example".into(), "left".into()));
+    assert_eq!(present(), Some(false));
+    assert!(matches!(
+        receive.try_recv(),
+        Ok(Outgoing::Keyboard(output, edge, false)) if output == "example" && edge == "left"
+    ));
+    assert_eq!(present(), None);
+    assert!(receive.try_recv().is_err());
 }
 
 struct CardState {
@@ -1548,6 +1610,11 @@ async fn worker_connected(
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
+                    Outgoing::Keyboard(output,edge,acquire)=>{
+                        let args=json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),
+                            "acquire":acquire,"generation":client.connection_generation()});
+                        let _=client.send(&comp,"comp.panel.focus",args).await;
+                    }
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
                     Outgoing::Frame(name,time)=>{
                         let event=state.lock().unwrap().store.frame_event(&name,true,f64::from(time)/1000.0,1.0/60.0);
@@ -1850,6 +1917,24 @@ fn dispatch_inner(
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
         }
+        SceneCommand::PanelPopupEnd => {
+            if args["edge"].as_str().is_none() {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
+            if args["generation"].as_str() != Some(&shared.panel_generation)
+                || args["revision"].as_u64() != Some(shared.panel_revision)
+            {
+                return (10, json!({"error_code":"STALE_PANEL_SNAPSHOT"}));
+            }
+            let key = (output.clone(), edge.into());
+            shared.popup_ended.insert(key.clone());
+            shared.popup_release.insert(key);
+            shared.wake();
+            json!({"accepted":true,"applied":true})
+        }
         SceneCommand::PanelHold => {
             if output.is_empty() {
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
@@ -1875,6 +1960,10 @@ fn dispatch_inner(
                     && !shared.page_order(&output, edge).iter().any(|p| p == page)
                 {
                     return (10, json!({"error_code":"UNKNOWN_PAGE"}));
+                }
+                // Only a new hold rearms reveal autofocus.
+                if !shared.holds.contains_key(&key) {
+                    shared.popup_ended.remove(&key);
                 }
                 shared.holds.insert(
                     key,
