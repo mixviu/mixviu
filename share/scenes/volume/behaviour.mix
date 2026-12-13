@@ -2,11 +2,11 @@
 -- The volume popup: PipeWire's sinks, sources and application streams, as
 -- Plasma's audio applet shows them. The output and input cards set the
 -- default device's level (a segment bar and -/+ steps) and mute; their
--- lists pick the default device (`pactl set-default-sink`, and PipeWire
+-- lists pick the default device (`PipeWire set-default-sink`, and PipeWire
 -- moves the streams that follow the default). The chosen stream gets the
--- same level and mute controls. Every caller can write through pactl. After each write
+-- same level and mute controls. Every caller can write through PipeWire. After each write
 -- the whole state is read back, so a refused change shows the real level.
--- A `pactl subscribe` stream (audio_watch) re-reads the snapshot on every
+-- A `pw-dump --monitor` stream (audio_watch) re-reads the snapshot on every
 -- batch (events are hints, state is truth). There is no polling fallback.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
@@ -55,7 +55,7 @@ fn refresh()
   return republish()
 end
 
--- A host without pactl (AUDIO_UNAVAILABLE) will never answer: the popup
+-- A host without PipeWire (AUDIO_UNAVAILABLE) will never answer: the popup
 -- says so for this behaviour's life, with no retry timer. Only an I/O
 -- failure is retried (a local backoff).
 fn start_watch()
@@ -136,10 +136,10 @@ on scenes.changed
   $state.open = $open
 end
 
--- ── writes (pactl, from UI or Bus commands) ──────────────────────────────
+-- ── writes (PipeWire, from UI or Bus commands) ──────────────────────────────
 
 -- The one write guard ($m.vol_writes_allowed on the last snapshot). Every
--- write path checks it before building a pactl argv: level, step and mute
+-- write path checks it before building a PipeWire argv: level, step and mute
 -- through target(), a device row in pick_default(), and apply() again as
 -- the last line. While it is false, nothing is written anywhere.
 fn writable()
@@ -156,7 +156,7 @@ fn target($kind)
   return $m.vol_stream_target($snap, $state.selected)
 end
 
--- The pactl commands per control: devices by name, streams by index.
+-- The PipeWire commands per control: devices by name, streams by index.
 $COMMANDS = {out: ["set-sink-volume", "set-sink-mute"], in: ["set-source-volume", "set-source-mute"],
   stream: ["set-sink-input-volume", "set-sink-input-mute"]}
 

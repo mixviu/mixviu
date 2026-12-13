@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 #![allow(irrefutable_let_patterns)]
 #[macro_use]
 extern crate model;
@@ -644,6 +644,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!("Event Loop start");
     let mut tiling_wakeup = policy_host::tiling::Wakeup::default();
     let tiling_handle = event_loop.handle();
+    event_loop.handle().insert_idle(|_| {
+        // The listener is registered and the loop has dispatched its sources.
+        // Clients may connect now, even with no active VT or displayed frame.
+        if slots::sdnotify::socket_ready_once() {
+            info!("sd_notify: READY=1 Wayland socket accepting clients");
+        }
+    });
     event_loop.run(None, &mut state, move |state| {
         #[cfg(all(feature = "backend-headless", feature = "test-support"))]
         headless::wire::fixture_remove_second_output(state);

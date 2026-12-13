@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! [`TestHost`]: the `WireTrait` host the harness runs `Dispatch` against.
 //!
 //! Mirrors the `Orchestrator`'s answers where a headless engine can give them
@@ -461,6 +461,9 @@ impl WireTrait for TestHost {
         self.withdrawn_x11.remove(&surface.window_id());
     }
     fn apply_pointer(&mut self, _storage_point: Point<f64, Logical>) {}
+    fn apply_agent_pointer(&mut self, point: Point<f64, Logical>) {
+        self.comp.injection.agent_pointer = Some((point.x, point.y));
+    }
     fn surface_point_to_world(
         &self,
         _surface: &WlSurface,

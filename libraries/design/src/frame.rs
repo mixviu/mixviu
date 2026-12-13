@@ -15,9 +15,9 @@ pub struct ShadowSpec {
 impl ShadowSpec {
     pub fn for_style(style: WindowStyle) -> Self {
         let (softness, offset_y, alpha_focused, alpha_unfocused) = match style {
-            WindowStyle::Mac => (40.0, 12.0, 0.45, 0.22),
-            WindowStyle::Win11 => (22.0, 6.0, 0.30, 0.15),
-            WindowStyle::Mixos => (28.0, 8.0, 0.35, 0.18),
+            WindowStyle::Mac => (32.0, 12.0, 0.35, 0.25),
+            WindowStyle::Win11 => (18.0, 6.0, 0.35, 0.25),
+            WindowStyle::Mix => (22.0, 8.0, 0.35, 0.25),
         };
         Self {
             softness,
@@ -41,7 +41,7 @@ pub fn corner_radius(style: WindowStyle, dictionary: Option<&ResolvedDictionary>
     let preset = match style {
         WindowStyle::Mac => 12.0,
         WindowStyle::Win11 => 8.0,
-        WindowStyle::Mixos => 10.0,
+        WindowStyle::Mix => 10.0,
     };
     resolve_corner_radius(style, preset, dictionary)
 }
@@ -53,7 +53,7 @@ pub fn resolve_corner_radius(
     preset: f32,
     dictionary: Option<&ResolvedDictionary>,
 ) -> f32 {
-    if style == WindowStyle::Mixos {
+    if style == WindowStyle::Mix {
         dictionary
             .and_then(|d| d.metrics.get("radius"))
             .filter(|r| r.kind == ResolvedMetricKind::Px)
@@ -78,21 +78,23 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn resolve(style: WindowStyle, dictionary: &ResolvedDictionary) -> Self {
-        let colour = |name| {
-            dictionary.colours.non_text.get(name).map_or([0.0; 4], |c| {
-                c.value.to_srgba8().map(|v| f32::from(v) / 255.0)
-            })
+    pub fn resolve(
+        style: WindowStyle,
+        dictionary: &ResolvedDictionary,
+        roles: &crate::roles::Roles,
+    ) -> Self {
+        let outline = |focused| {
+            roles
+                .window_outline(focused)
+                .expect("complete frame roles")
+                .to_srgba8()
+                .map(|v| f32::from(v) / 255.0)
         };
         Self {
             radius: corner_radius(style, Some(dictionary)),
             border_width: border_width(style),
-            border_focused: colour(if style == WindowStyle::Mixos {
-                "ring"
-            } else {
-                "border"
-            }),
-            border_unfocused: colour("border"),
+            border_focused: outline(true),
+            border_unfocused: outline(false),
             shadow: ShadowSpec::for_style(style),
         }
     }

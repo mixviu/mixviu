@@ -11,10 +11,12 @@ Input volume/mute/default and per-stream volume/mute are also writable.
 target and applies the panel's existing ceiling (100%, or its current
 amplified level, at most 150%). Stream indices must be unsigned integers.
 
-Requires pactl (libpulse); test playback prefers pw-play (pipewire), falling
-back to paplay (libpulse). wpctl (wireplumber) is available for future work;
-the service currently needs no wpctl calls or parser. No linked audio code.
+Requires pw-dump and pw-play (pipewire) and wpctl (wireplumber).
+Reads use one graph snapshot; writes resolve stable device names against
+that snapshot before passing node IDs to wpctl. No linked audio code.
 The installed `share/scenes/lib/audio.mix` is the existing volume-lab parser.
+
+`toggle_mute {target: out|in|stream, stream?}` toggles the chosen target.
 
 settingsd owns `sound.preferred_output` (stable node name or null),
 `sound.test_enabled`, `sound.alerts_enabled`, and `sound.test_sound` (chime or two-tone).

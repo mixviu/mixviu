@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! CBC-only owned headless processes; never a desktop or VT.
 use serde_json::{Value, json};
 use std::{
@@ -152,10 +152,18 @@ async fn furniture_theme_captures() {
                     .unwrap();
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let path = format!("/tmp/furniture-theme-{mode}-{name}.png");
+            let path = root
+                .path()
+                .join(format!("furniture-theme-{mode}-{name}.png"));
             let reply = client.call("comp-headless", "comp.capture.frame", json!({"output":"headless-0","path":path,"format":"png","cursor":false,"region":{"x":0,"y":0,"width":1280,"height":720}})).await.unwrap();
-            println!("FURNITURE_CAPTURE {path} {reply}");
-            assert!(Path::new(&path).exists(), "{reply}");
+            println!("FURNITURE_CAPTURE {} {reply}", path.display());
+            let captured =
+                image::open(&path).expect("current capture must produce a readable image");
+            assert_eq!(
+                (captured.width(), captured.height()),
+                (1280, 720),
+                "{reply}"
+            );
         }
         server.abort();
     }

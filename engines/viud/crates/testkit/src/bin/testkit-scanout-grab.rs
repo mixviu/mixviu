@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Read the framebuffer a CRTC is scanning out RIGHT NOW, whoever put it there
 //! (viud, KWin, anything), at its full depth: what goes to the display, not a
 //! compositor's own capture. Built for HDR work, where a 10-bit PQ buffer is the

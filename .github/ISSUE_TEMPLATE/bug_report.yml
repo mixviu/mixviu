@@ -1,0 +1,84 @@
+name: Bug report
+description: Something in mix, mixd, viu, viud, an app or the docs behaves wrongly.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part
+      description: Where the bug is, as best you can tell.
+      options:
+        - mix (shell and language)
+        - mixd (services)
+        - viu (apps and widgets)
+        - viud (compositor)
+        - A Mix app
+        - Docs
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `mix --version`. Add `mixd --version` as well if the problem touches services.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How installed
+      description: If you pick Other, say how in the platform box below.
+      options:
+        - Built from source per the README
+        - tools/install.mix
+        - Other (say how)
+    validations:
+      required: true
+  - type: textarea
+    id: platform
+    attributes:
+      label: Platform
+      description: Distro and kernel, and whether this is a Proxmox container, a VM or bare metal. If you picked Other under How installed, say how you installed here too. Live desktop sessions have only been exercised in Proxmox containers (README, "Platform support"); bare-metal desktop reports are welcome but untested ground.
+      placeholder: Arch Linux, kernel 6.12, Proxmox LXC container
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, with the full error text.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, Mix snippets or scene changes, in order. A minimal script that shows the bug is best.
+      placeholder: |
+        1.
+        2.
+        3.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: For a service, the output of `journalctl --user -u <unit>`. Otherwise the failing command's output. Remove host names, addresses and secrets before posting.
+      render: text
+  - type: markdown
+    attributes:
+      value: Agent-written reports are welcome when a person has checked them.
+  - type: checkboxes
+    id: agent
+    attributes:
+      label: Authorship
+      options:
+        - label: Written or filed by an AI agent
+          required: false

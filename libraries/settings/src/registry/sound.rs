@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.7 `sound.*`: PipeWire's devices and levels are live (its own state);
 //! preferences are stored separately from that live state.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind::*};

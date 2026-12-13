@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix_tokens()` — the real lexer's token stream as data (0.117.0).
 //!
 //! Tools that read Mix source used to hand-roll a line-state lexer (comments,

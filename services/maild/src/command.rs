@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 use crate::{config, db, runtime, smtp};
 
@@ -2487,6 +2487,11 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
         },
 
         Command::Serve => {
+            if cfg.smtp_inbound_defaulted {
+                tracing::warn!(
+                    "smtp_inbound was omitted; using default 127.0.0.1:2525 (unless socket-activated); set smtp_inbound explicitly to choose interfaces"
+                );
+            }
             let mut sockets = inherited.into_sockets()?;
             let built = runtime::build_runtime_with_sockets(
                 &cfg,

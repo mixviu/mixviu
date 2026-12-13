@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Local HTTP fixture; the transport allowlist is tested separately.
+$r = require("../scripts/lib/releases.mix")
+$tmp = "/tmp/mozilla-signature." .. uuid()
+$fixture = dirname(realpath(script_path())) .. "/fixtures/mozilla"
+$pid = nil
+fn check($ok, $name)
+  if not $ok then raise("TEST", $name) end
+  print("PASS " .. $name)
+end
+fn refuses($code, $f)
+  $got = ""
+  try
+    $f()
+  catch $m, $e
+    $got = $e.code
+  end
+  check($got == $code, "refusal " .. $code)
+end
+mkdir($tmp)
+try
+  $pid = spawn([realpath("/proc/self/exe"), "-c", "http_serve(" .. json_encode($fixture) .. ", {port:0,host:\"127.0.0.1\",duration:5})"], {detach:true,stdout:{file:$tmp .. "/http.log"},stderr:"stdout"})
+  $base = nil
+  $deadline = monotonic() + 2
+  while monotonic() < $deadline
+    $m = re_find(read_file($tmp .. "/http.log"), "http://127\\.0\\.0\\.1:[0-9]+")
+    if len($m)>0 then $base=$m[0].match; break end
+    sleep(0.01)
+  end
+  check($base != nil, "local fixture server")
+  $r.fetch($base .. "/payload",$tmp .. "/payload",1048576)
+  $r.fetch($base .. "/SHA256SUMS",$tmp .. "/SHA256SUMS",1048576)
+  $tar = {name:"linux-x86_64/en-US/firefox-162.0.tar.xz"}
+  check(len($r.verify($tmp .. "/payload",$tar,{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS").proofs)==1,"exact SUMS path matches")
+  $assets = [{name:"release-signing-key.asc",url:$base .. "/KEY"},{name:"SHA256SUMS.asc",url:$base .. "/SHA256SUMS.asc"}]
+  -- The fixture is genuinely signed, but by a different primary key.
+  $app = {name:"firefox",signer:"14F26682D0916CDD81E37B6D61B7B526D98F0353"}
+  check(len($r.verify_signer(merge($app,{signer:"BE4CCC306B11FEFDCB4DDE64EBB293F85B9DE8BD"}),$assets,$tmp,$tar,$tmp .. "/payload",{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))==1,"fixture signature is valid for its own primary key")
+  refuses("SIGNATURE", fn() = $r.verify_signer($app,$assets,$tmp,$tar,$tmp .. "/payload",{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))
+  write_file($tmp .. "/payload","changed")
+  refuses("DIGEST", fn() = $r.verify($tmp .. "/payload",$tar,{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))
+  refuses("DIGEST", fn() = $r.verify($fixture .. "/payload",{name:"firefox-162.0.tar.xz"},{name:"SHA256SUMS"},$tmp .. "/SHA256SUMS"))
+finally
+  if $pid != nil then kill($pid) end
+  remove_dir($tmp)
+end

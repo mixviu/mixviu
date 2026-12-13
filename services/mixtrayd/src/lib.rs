@@ -1,7 +1,7 @@
 // Lifted from src/main.rs so the mixd engine can run mixtrayd as an argv[0]
 // personality (mixviu engine-split lab). src/main.rs is now a wrapper.
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! mixtrayd: the MixViu tray's data service. It registers on the noded Bus as
 //! `mixtrayd` and answers `mixtrayd.snapshot` with the four popup tabs (COS,

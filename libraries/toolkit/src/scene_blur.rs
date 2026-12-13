@@ -86,8 +86,7 @@ mod tests {
             let right = ui.ctx().graphics_mut(|g| {
                 g.entry(layer)
                     .all_entries()
-                    .skip(start.0)
-                    .next()
+                    .nth(start.0)
                     .unwrap()
                     .clip_rect
                     .right()

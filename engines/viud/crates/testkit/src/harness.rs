@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! [`Harness`]: one viud engine and its clients, pumped in one thread.
 
 use std::os::unix::net::UnixStream;
@@ -600,7 +600,7 @@ impl Harness {
     }
 
     /// Give the AGENT seat's keyboard to `surface` (the main client) — what an
-    /// agent input lane would do. Nothing in viud routes this seat yet.
+    /// agent input lane does, retaining independent human focus.
     pub fn focus_agent_keyboard(&mut self, surface: &WlSurface) {
         use smithay::utils::SERIAL_COUNTER;
         let server: ServerSurface = self

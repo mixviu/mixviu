@@ -31,6 +31,7 @@ icons.workspace = true
 cosmic-text = { workspace = true }
 # The decoration mode a toplevel negotiated (`wayland::xdg::decoration::mode`).
 dispatcher = { workspace = true }
+protocols = { workspace = true }
 # The decorations_ssd preference cell.
 model = { workspace = true }
 # The X11 decoration rule as a pure fn.
