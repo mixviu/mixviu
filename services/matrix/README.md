@@ -80,3 +80,27 @@ only its HTTP module replaced by a scripted transcript. Mix `http_serve`
 has no dynamic handlers or POST/PUT support. No real homeserver is contacted.
 `apps/matrix/client-test.mix` includes the same test in the eight-worker
 `app_mix` runtime. `services/matrix/check.mix` runs the scoped checks on buildd.
+
+## Experimental end-to-end encryption
+
+When the local olm citizen is available, sync feeds its crypto batch before
+publishing events. Encrypted matrix.message events carry encrypted: true and
+trust (verified, cross_signed or unverified) with decrypted text, or NO_KEY /
+MISMATCH without text. Late keys are visible through matrix.timeline; the first
+slice does not republish. Consumers must deduplicate by event_id across replay.
+The Chat consumer already keeps a bounded event-ID set.
+
+Encrypted send and react require olm; absence keeps the ENCRYPTED refusal.
+Joined membership is fetched once and updated from sync. New DMs explicitly
+set m.room.encryption when olm is ready; encrypt_new_rooms defaults to true.
+Public room encryption remains an operator decision, never automatic here.
+
+The optional olmd personality runs as the citizen user. It protects against a
+leaked server database and other servers; does not protect against code running
+as the same user on the agent host. Cross-signing provisioning is explicit:
+stop olmd and run services/matrix/provision.mix with the Matrix config path,
+owned 0600 password-file path and a new passphrase-file path beside the token.
+The password file contains exact password bytes without an added newline.
+Private keys stay in the encrypted store. The script was not run against a
+real account during implementation. Back up the passphrase through the secrets
+store and use a new device plus olm.reset after any store/CT restore.
