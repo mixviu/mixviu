@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Crypto-blind transport adapter. HTTP and membership remain citizen policy.
+fn up($c)
+  return $c.crypto_ready == true and $c.olm != nil
+end
+fn open($c)
+  if $c.olm == nil or type($c.device_id) != "string" then return false end
+  try
+    $c.olm("olm.open", {user_id: $c.user_id, device_id: $c.device_id})
+    return true
+  catch $message
+    return false
+  end
+end
+fn requests($c, $requests)
+  for $request in $requests
+    -- A ready-to-send Ruma path is forwarded unchanged. No crypto schema is
+    -- interpreted here; the credential is always for this configured origin.
+    if not starts_with($request.path ?? "", "/_matrix/client/") or not contains(["GET", "POST", "PUT", "DELETE"], $request.method) then raise("OLM_REQUEST", "invalid crypto request") end
+    $r = $c.http($request.method, $c.homeserver .. $request.path, $request.body,
+      {Authorization: "Bearer " .. $c.token, "Content-Type": "application/json"}, {timeout: 40, max_redirects: 0})
+    $body = {}
+    try $body = json_parse($r.body ?? "{}") catch $message raise("OLM_RESPONSE", "invalid crypto response") end
+    $c.olm("olm.sent", {id: $request.id, status: $r.status, body: $body})
+  end
+end
+fn encrypt($c, $room, $kind, $content, $members)
+  if not up($c) then raise("ENCRYPTED", "encrypted room requires olm") end
+  for $round = 0 to 15
+    $r = $c.olm("olm.encrypt", {room: $room, type: $kind, content: $content, members: $members})
+    if type($r.content) == "map" then return $r.content end
+    if type($r.requests) != "list" or len($r.requests) == 0 then raise("OLM_RESPONSE", "crypto returned neither requests nor content") end
+    requests($c, $r.requests)
+  end
+  raise("OLM_BUSY", "crypto requests did not converge")
+end
+fn prepare($c, $s, $batch, $api)
+  $rooms = {}
+  $input = []
+  for $room in keys(($batch.rooms ?? {}).join ?? {})
+    $r = $batch.rooms.join[$room]
+    $events = concat(($r.state ?? {}).events ?? [], ($r.timeline ?? {}).events ?? [])
+    $meta = $s.rooms[$room] ?? {}
+    $encrypted = $meta.encrypted == true or any($events, fn($e) = contains(["m.room.encryption", "m.room.encrypted"], $e.type))
+    if not $encrypted then continue end
+    $meta.encrypted = true
+    $changed = false
+    if up($c) and $meta.members_loaded != true then
+      $joined = $api($c, "GET", "/rooms/" .. url_encode($room) .. "/joined_members", {})
+      $meta.members = map(keys($joined.joined ?? {}), fn($u) = $u)
+      $meta.members_loaded = true
+    end
+    $members = $meta.members ?? []
+    for $e in $events
+      if $e.type == "m.room.encryption" then $meta.encryption = $e.content end
+      if $e.type == "m.room.member" and type($e.state_key) == "string" then
+        $changed = true
+        $members = filter($members, fn($u) = $u != $e.state_key)
+        if ($e.content ?? {}).membership == "join" then $members = concat($members, [$e.state_key]) end
+      end
+    end
+    $meta.members = unique($members)
+    $s.rooms[$room] = $meta
+    $encrypted_events = filter(($r.timeline ?? {}).events ?? [], fn($e) = $e.type == "m.room.encrypted")
+    for $e in $encrypted_events push($input, {room: $room, event: $e}) end
+    $rooms[$room] = {members: $meta.members, membership_changed: $changed, events: $encrypted_events}
+    if $meta.encryption != nil then $rooms[$room].encryption = $meta.encryption end
+  end
+  $to_device = ($batch.to_device ?? {}).events ?? []
+  $lists = $batch.device_lists ?? {}
+  $counts = $batch.device_one_time_keys_count ?? {}
+  $fallback = $batch.device_unused_fallback_key_types
+  $count_change = json_encode($counts) != json_encode($s.crypto_counts ?? {}) or json_encode($fallback) != json_encode($s.crypto_fallback)
+  $nonempty = len($to_device) > 0 or len($lists.changed ?? []) > 0 or len($lists.left ?? []) > 0 or $count_change or len($input) > 0
+  $results = []
+  if up($c) and $nonempty then
+    $result = $c.olm("olm.sync", {to_device: $to_device, device_lists: $lists, otk_counts: $counts, fallback_keys: $fallback, rooms: $rooms, next_batch: $batch.next_batch})
+    requests($c, $result.requests ?? [])
+    $results = $result.events ?? []
+    $s.crypto_counts = $counts
+    $s.crypto_fallback = $fallback
+  end
+  $by_id = {}
+  for $event in $results
+    if type($event.event_id) == "string" then $by_id[$event.event_id] = $event end
+  end
+  $batch.crypto_events = $by_id
+  return {state: $s, batch: $batch}
+end
+fn project($value, $decrypted)
+  $value.encrypted = true
+  if $decrypted.error_code != nil or not contains(["verified", "cross_signed", "unverified"], $decrypted.trust) or type($decrypted.content) != "map" then
+    $value.error_code = if $decrypted.error_code == "MISMATCH" then "MISMATCH" else "NO_KEY" end
+    return $value
+  end
+  $value.trust = $decrypted.trust
+  $value.type = $decrypted.type
+  if $decrypted.type == "m.room.message" then $value.text = $decrypted.content.body ?? "" end
+  $rel = $decrypted.content["m.relates_to"] ?? {}
+  if $rel.rel_type == "m.thread" then $value.thread = $rel.event_id end
+  if $rel["m.in_reply_to"] != nil then $value.reply_to = $rel["m.in_reply_to"].event_id end
+  return $value
+end

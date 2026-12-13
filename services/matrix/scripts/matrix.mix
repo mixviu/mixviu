@@ -5,6 +5,7 @@ $client = require("lib/client.mix")
 $config = require("lib/config.mix")
 $actions = require("lib/actions.mix")
 $transport = require("lib/transport.mix")
+$e2ee = require("lib/e2ee.mix")
 $config_path = (env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mix/matrix.conf.mix")
 -- An installed but unconfigured citizen does nothing. It is not enabled by
 -- a session target or install preset.
@@ -13,6 +14,8 @@ $C = $config.load($config_path)
 $C.token = $config.token($C)
 $C.http = fn($method, $url, $body, $headers, $opts) = $transport.http($method, $url, $body, $headers, $opts)
 $C.wait = fn($seconds) = sleep($seconds)
+$C.crypto_ready = false
+$C.olm = fn($verb, $value); send olm $verb body=json_encode($value) timeout=40; if $rc != 0 then raise("OLM", "olm unavailable or refused") end; return if type($result) == "string" then json_parse($result) else $result end; end
 $STATE = (env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/matrix/state.json")
 $S = $client.restore($STATE)
 $S.sync_state = "starting"
@@ -113,7 +116,11 @@ on matrix.poll async
   local_task()
   try
     if $attempt > 0 then $C.wait($retry_delay) end
-    if not $verified then $client.verify($C) end
+    if not $verified then
+      $who = $client.verify($C)
+      $C.device_id = $who.device_id
+      $C.crypto_ready = $e2ee.open($C)
+    end
     $verified = true
     $poll_direct = json_encode($S.direct)
     $POLL = merge($client.poll($C, $S.since), {verified: true})
@@ -133,6 +140,9 @@ on matrix.poll
     else
       $batch = $POLL.data
       if $poll_direct != json_encode($S.direct) then $batch.account_data = {} end
+      $prepared = $e2ee.prepare($C, $S, $batch, $client.api)
+      $S = $prepared.state
+      $batch = $prepared.batch
       $next = $client.batch($S, $batch, $C.user_id, fn($command, $value) = announce($command, $value))
       $client.save($STATE, $next)
       $S = $next

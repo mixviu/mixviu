@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Matrix v3 client. HTTP and sleeping are injectable; no inbound server.
+$e2ee = require("e2ee.mix")
 fn initial()
   return {schema: 1, since: nil, direct: {}, pending_direct: {}, rooms: {}, seen: [], last_sync: nil, last_error: nil, sync_state: "starting"}
 end
@@ -73,6 +74,7 @@ end
 fn verify($c)
   $who = api($c, "GET", "/account/whoami", {})
   if $who.user_id != $c.user_id then raise("IDENTITY", "Matrix token does not match configured user") end
+  return $who
 end
 
 fn room($c, $value)
@@ -107,12 +109,13 @@ fn plaintext($s, $id)
 end
 
 fn check_encryption($c, $s, $id)
-  plaintext($s, $id)
+  if ($s.rooms[$id] ?? {}).encrypted == true then return true end
   -- A send can precede the first sync, or race joining an encrypted room.
   -- Query the room state rather than assuming that an unknown room is plain.
   $r = response($c, "GET", "/rooms/" .. url_encode($id) .. "/state/m.room.encryption", {})
-  if $r.status == 200 then raise("ENCRYPTED", "encrypted rooms are unsupported") end
+  if $r.status == 200 then return true end
   if $r.status != 404 then raise(error_code($r), "cannot determine room encryption") end
+  return false
 end
 
 fn sync_path($since)
@@ -162,7 +165,7 @@ fn batch($s, $b, $user, $announce)
         $encrypted = $meta.encrypted or $e.type == "m.room.encrypted"
         $v = {room: $id, room_name: $meta.name, sender: $e.sender, event_id: $e.event_id, ts: $e.origin_server_ts}
         if $encrypted then
-          $v.encrypted = true
+          $v = $e2ee.project($v, ($b.crypto_events ?? {})[$e.event_id] ?? {})
         else
           $v.text = ($e.content ?? {}).body ?? ""
           $rel = ($e.content ?? {})["m.relates_to"] ?? {}
@@ -230,28 +233,40 @@ fn perform($c, $s, $id, $p)
   end
   if $id == "dm" then
     $known = $s.direct[$p.user] ?? []
-    $joined = filter($known, fn($r) = ($s.rooms[$r] ?? {}).membership == "join" and ($s.rooms[$r] ?? {}).encrypted != true)
+    $joined = filter($known, fn($r) = ($s.rooms[$r] ?? {}).membership == "join" and (($s.rooms[$r] ?? {}).encrypted != true or $e2ee.up($c)))
     if len($joined) > 0 then
       $rid = $joined[0]
     else
-      $created = api($c, "POST", "/createRoom", {is_direct: true, invite: [$p.user], preset: "trusted_private_chat"})
+      $create = {is_direct: true, invite: [$p.user], preset: "trusted_private_chat"}
+      $encrypt_new = $e2ee.up($c) and ($c.encrypt_new_rooms ?? true)
+      if $encrypt_new then $create.initial_state = [{type: "m.room.encryption", state_key: "", content: {algorithm: "m.megolm.v1.aes-sha2"}}] end
+      $created = api($c, "POST", "/createRoom", $create)
       $rid = $created.room_id
       if type($rid) != "string" then raise("INVALID_RESPONSE", "createRoom needs room_id") end
       $s.direct[$p.user] = concat($known, [$rid])
       $s.pending_direct[$p.user] = concat($s.pending_direct[$p.user] ?? [], [$rid])
-      $s.rooms[$rid] = {name: $rid, membership: "join", encrypted: false}
+      $s.rooms[$rid] = {name: $rid, membership: "join", encrypted: $encrypt_new}
     end
     -- Reconcile account data even on reuse: a failed PUT must never create a
     -- second room on retry. The runtime checkpoints this pending map below.
     return {state: $s, result: {room: $rid}, direct_pending: true}
   end
   $rid = if $id == "join" then room($c, $p.room) else room_id($c, $p.room) end
-  if $id == "send" then
-    check_encryption($c, $s, $rid)
-    $result = send_event($c, $rid, "m.room.message", message($p))
-  elif $id == "react" then
-    check_encryption($c, $s, $rid)
-    $result = send_event($c, $rid, "m.reaction", {"m.relates_to": {rel_type: "m.annotation", event_id: $p.event, key: $p.key}})
+  if $id == "send" or $id == "react" then
+    $kind = if $id == "send" then "m.room.message" else "m.reaction" end
+    $content = if $id == "send" then message($p) else {"m.relates_to": {rel_type: "m.annotation", event_id: $p.event, key: $p.key}} end
+    if check_encryption($c, $s, $rid) then
+      if not $e2ee.up($c) then raise("ENCRYPTED", "encrypted room requires olm") end
+      $s.rooms[$rid] = merge($s.rooms[$rid] ?? {}, {encrypted: true})
+      if $s.rooms[$rid].members_loaded != true then
+        $joined = api($c, "GET", "/rooms/" .. url_encode($rid) .. "/joined_members", {})
+        $s.rooms[$rid].members = keys($joined.joined ?? {})
+        $s.rooms[$rid].members_loaded = true
+      end
+      $content = $e2ee.encrypt($c, $rid, $kind, $content, $s.rooms[$rid].members)
+      $kind = "m.room.encrypted"
+    end
+    $result = send_event($c, $rid, $kind, $content)
   elif $id == "join" then
     $result = api($c, "POST", "/join/" .. url_encode(room($c, $p.room)), {})
     $rid = $result.room_id ?? $rid
@@ -286,15 +301,26 @@ fn perform($c, $s, $id, $p)
 end
 
 fn timeline($c, $s, $rid, $p)
-  if $s.rooms[$rid].encrypted == true then return {encrypted: true, rows: []} end
+  if $s.rooms[$rid].encrypted == true and not $e2ee.up($c) then return {encrypted: true, rows: []} end
   $limit = $p.limit ?? 30
   $path = "/rooms/" .. url_encode($rid) .. "/messages?dir=b&limit=" .. to_string($limit)
   if $p.before != nil then $path = $path .. "&from=" .. url_encode($p.before) end
   $page = api($c, "GET", $path, {})
   $rows = []
+  $decrypted = {}
+  $encrypted = filter($page.chunk ?? [], fn($e) = $e.type == "m.room.encrypted")
+  if len($encrypted) > 0 and $e2ee.up($c) then
+    $result = $c.olm("olm.decrypt", {events: map($encrypted, fn($e) = {room: $rid, event: $e})})
+    for $e in $result.events ?? [] $decrypted[$e.event_id] = $e end
+  end
   for $e in reverse(slice($page.chunk ?? [], 0, $limit))
     -- Fail closed if encryption appeared after the latest sync.
-    if $e.type == "m.room.encrypted" or $e.type == "m.room.encryption" then return {encrypted: true, rows: []} end
+    if $e.type == "m.room.encrypted" then
+      if not $e2ee.up($c) then return {encrypted: true, rows: []} end
+      push($rows, $e2ee.project({event_id: $e.event_id, sender: $e.sender, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}, $decrypted[$e.event_id] ?? {}))
+      continue
+    end
+    if $e.type == "m.room.encryption" then continue end
     if $e.type != "m.room.message" or type(($e.content ?? {}).body) != "string" or type($e.event_id) != "string" or type($e.sender) != "string" or type($e.origin_server_ts) != "number" then continue end
     $row = {event_id: $e.event_id, sender: $e.sender, text: $e.content.body, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}
     $rel = $e.content["m.relates_to"] ?? {}

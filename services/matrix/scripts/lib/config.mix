@@ -3,7 +3,7 @@
 fn checked($raw)
   if type($raw) != "map" then raise("CONFIG", "matrix configuration must be an object") end
   for $k in keys($raw)
-    if not contains(["homeserver", "user_id", "token_file", "rooms"], $k) then raise("CONFIG", "unknown matrix configuration field") end
+    if not contains(["homeserver", "user_id", "token_file", "rooms", "encrypt_new_rooms"], $k) then raise("CONFIG", "unknown matrix configuration field") end
   end
   for $k in ["homeserver", "user_id", "token_file"]
     if type($raw[$k]) != "string" or trim($raw[$k]) == "" then raise("CONFIG", "matrix configuration field missing") end
@@ -15,6 +15,8 @@ fn checked($raw)
   end
   if not starts_with($raw.user_id, "@") or not contains($raw.user_id, ":") then raise("CONFIG", "user_id must be a Matrix user ID") end
   if not starts_with($raw.token_file, "/") then raise("CONFIG", "token_file must be absolute") end
+  $raw.encrypt_new_rooms = $raw.encrypt_new_rooms ?? true
+  if type($raw.encrypt_new_rooms) != "bool" then raise("CONFIG", "encrypt_new_rooms must be boolean") end
   $raw.rooms = $raw.rooms ?? {}
   if type($raw.rooms) != "map" then raise("CONFIG", "rooms must be an alias map") end
   for $room in values($raw.rooms)

@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scripted olm and HTTP transcript; no broker, accounts or network.
+$client = require("../scripts/lib/client.mix")
+$crypto = require("../scripts/lib/e2ee.mix")
+$calls = []
+$http = []
+$published = []
+$ack = false
+fn check($condition, $why)
+  if not $condition then raise("E2EE_TEST", $why) end
+end
+fn olm($verb, $value)
+  global $calls, $ack
+  push($calls, {verb: $verb, value: $value})
+  if $verb == "olm.open" then return {} end
+  if $verb == "olm.sent" then $ack = true; return {} end
+  if $verb == "olm.sync" then
+    return {events: [
+      {room: "!secret:example.test", event_id: "$good", type: "m.room.message", content: {body: "decrypted synthetic text"}, trust: "cross_signed"},
+      {room: "!secret:example.test", event_id: "$bad", error_code: "MISMATCH", content: {body: "must never escape"}},
+      {room: "!secret:example.test", event_id: "$late", error_code: "NO_KEY"}
+    ], requests: []}
+  end
+  if $verb == "olm.encrypt" then
+    if not $ack then return {requests: [{id: "share", method: "PUT", path: "/_matrix/client/v3/sendToDevice/m.room.encrypted/share", body: {messages: {}}}]} end
+    return {content: {algorithm: "m.megolm.v1.aes-sha2", ciphertext: "synthetic"}}
+  end
+  if $verb == "olm.decrypt" then return {events: [{event_id: "$history", type: "m.room.message", trust: "verified", content: {body: "history text"}}]} end
+  raise("SCRIPT", "unexpected crypto verb")
+end
+fn http($method, $url, $body, $headers, $opts)
+  global $http
+  push($http, {method: $method, url: $url, body: $body})
+  $result = {}
+  if contains($url, "/joined_members") then $result = {joined: {"@fixture:example.test": {}, "@peer:example.test": {}}}
+  elif contains($url, "/send/") then $result = {event_id: "$sent"}
+  elif contains($url, "/createRoom") then $result = {room_id: "!dm:example.test"}
+  elif contains($url, "/messages?") then $result = {chunk: [{type: "m.room.encrypted", event_id: "$history", sender: "@peer:example.test", origin_server_ts: 10, content: {}}]}
+  end
+  return {status: 200, body: json_encode($result)}
+end
+fn announce($command, $value)
+  global $published
+  check(any($calls, fn($c) = $c.verb == "olm.sync"), "sync before publish")
+  push($published, $value)
+end
+$c = {homeserver: "https://matrix.example.test", token: "synthetic", user_id: "@fixture:example.test", device_id: "FIXTURE", rooms: {}, http: http, wait: fn($n) = nil, olm: olm, crypto_ready: true}
+check($crypto.open($c), "open scripted crypto")
+$events = map(["$good", "$bad", "$late"], fn($id) = {type: "m.room.encrypted", event_id: $id, sender: "@peer:example.test", origin_server_ts: 1, content: {}})
+$batch = {next_batch: "one", rooms: {join: {"!secret:example.test": {state: {events: [{type: "m.room.encryption", content: {algorithm: "m.megolm.v1.aes-sha2"}}]}, timeline: {events: $events}}}}}
+$p = $crypto.prepare($c, $client.initial(), $batch, $client.api)
+$state = $client.batch($p.state, $p.batch, $c.user_id, announce)
+check(len($published) == 3 and $published[0].text == "decrypted synthetic text" and $published[0].trust == "cross_signed", "decrypted projection")
+check($published[1].error_code == "MISMATCH" and $published[1].text == nil and $published[2].error_code == "NO_KEY", "failed crypto never projects text")
+$p = $crypto.prepare($c, $state, $batch, $client.api)
+$state = $client.batch($p.state, $p.batch, $c.user_id, announce)
+check(len($published) == 3, "event ID replay suppressed")
+check(len(filter($http, fn($r) = contains($r.url, "/joined_members"))) == 1, "members fetched once")
+$before = len($calls)
+$_ = $crypto.prepare($c, $client.initial(), {next_batch: "empty"}, $client.api)
+check(len($calls) == $before, "empty crypto batch skips Bus call")
+for $id in ["send", "react"]
+  $_ = $client.perform($c, $state, $id, {room: "!secret:example.test", text: "hello", event: "$good", key: "ok"})
+end
+check(len(filter($calls, fn($r) = $r.verb == "olm.encrypt")) == 3, "send and reaction encrypt, retry after share")
+check(all(filter($http, fn($r) = contains($r.url, "/send/")), fn($r) = contains($r.url, "/send/m.room.encrypted/") and $r.body.body == nil), "only ciphertext sent to encrypted rooms")
+$plain = $c
+$plain.crypto_ready = false
+$refused = false
+try $_ = $client.perform($plain, $state, "send", {room: "!secret:example.test", text: "refuse"}) catch $message, $err $refused = $err.code == "ENCRYPTED" end
+check($refused, "absent olm preserves refusal")
+$_ = $client.perform($c, $client.initial(), "dm", {user: "@new:example.test"})
+$create = filter($http, fn($r) = contains($r.url, "/createRoom"))[-1]
+check($create.body.initial_state[0].type == "m.room.encryption", "new DM encrypted explicitly")
+$c.encrypt_new_rooms = false
+$_ = $client.perform($c, $client.initial(), "dm", {user: "@new:example.test"})
+check(filter($http, fn($r) = contains($r.url, "/createRoom"))[-1].body.initial_state == nil, "new room encryption configurable")
+$history = $client.perform($c, $state, "timeline", {room: "!secret:example.test"}).result
+check($history.rows[0].text == "history text" and $history.rows[0].trust == "verified", "history decrypts only supplied ciphertext")
+print("Matrix E2EE scripted transcript passed")
