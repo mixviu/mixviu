@@ -349,6 +349,7 @@ fn press($index, $now = time())
   $state.actions = []
   $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
   schedule()
+  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
   return $out
 end
 
