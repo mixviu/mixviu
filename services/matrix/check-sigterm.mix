@@ -24,6 +24,7 @@ checked(["cargo","test","--locked","-p","mix","--test","matrix_sigterm","--","--
 if contains(args(),"--prepare") then exit(0) end
 checked(["cargo","fmt","-p","lib-mix","-p","mix-shell","-p","mix","--","--check"])
 checked(["cargo","test","--locked","-p","lib-mix","--all-targets"])
+checked(["cargo","test","--locked","-p","mix-shell","--all-targets"])
 checked(["cargo","test","--locked","-p","mix-shell","--features","service-builtins,serve","--all-targets"])
 -- One engine per Cargo invocation keeps mix's shell profile intact.
 checked(["cargo","test","--locked","-p","mix","--all-targets"])

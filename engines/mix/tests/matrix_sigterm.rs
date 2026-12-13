@@ -297,7 +297,10 @@ fn matrix_sigterm_cancels_held_sync_and_preserves_checkpoint() {
             bytes,
             "cancelled poll changed checkpoint"
         );
-        assert!(server.held.try_recv().is_err(), "shutdown started another HTTP poll");
+        assert!(
+            server.held.try_recv().is_err(),
+            "shutdown started another HTTP poll"
+        );
         println!(
             "Matrix launch {launch}: held /sync SIGTERM -> clean exit in {:?}; checkpoint intact",
             stopped.elapsed()
