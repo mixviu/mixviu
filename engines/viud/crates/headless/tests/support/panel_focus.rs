@@ -140,18 +140,34 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
     control.recv(&mut ack).unwrap();
     assert_eq!(ack, *b"A");
     let prior_row = bus.window_for("corner-prior", &mut [&mut prior]);
-    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":false})));
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
+    );
     let reporter = Reporter::named(&bus, "panel-corner-reporter");
     let args = |extra: Value| {
         let mut args = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
-        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         args
     };
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"hidden"})), 0);
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":1,"y":719}));
-    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":1,"y":719}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
     // Report the pin before there is even a layer to receive input.
-    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"human"})), 0);
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        args(json!({"mode":"pinned","seat":"human"})),
+        0,
+    );
     let enters = owner.state.keyboard_enters;
     let (surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
@@ -166,15 +182,26 @@ fn delayed_panel_focus_requires_a_corner_click_on_the_granted_seat() {
 
     // Keep the agent pointer active. Claiming its seat with no corner click
     // must leave both keyboards where they were.
-    bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":600,"y":100}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":600,"y":100}),
+    );
     let seats = || bus.call("comp.props.get", json!({"path":"input.seats"}));
     let before = seats();
     assert!(before["agent"]["pointer"].is_object(), "{before}");
     assert!(before["human"]["keyboard_focus"].is_object(), "{before}");
-    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned","seat":"agent"})), 0);
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        args(json!({"mode":"pinned","seat":"agent"})),
+        0,
+    );
     let after = seats();
     for seat in ["agent", "human"] {
-        assert_eq!(after[seat]["keyboard_focus"], before[seat]["keyboard_focus"], "{seat} focus changed without a click");
+        assert_eq!(
+            after[seat]["keyboard_focus"], before[seat]["keyboard_focus"],
+            "{seat} focus changed without a click"
+        );
     }
 }
 

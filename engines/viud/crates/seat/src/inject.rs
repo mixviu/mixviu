@@ -279,10 +279,12 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
 }
 
 pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool, time: u32) {
-    let _input = (seat == surfaces::SeatKind::Human).then(|| world::comp::panels::input::Scope::begin(
-        &mut lp.inner.comp,
-        world::comp::panels::input::Kind::Operator,
-    ));
+    let _input = (seat == surfaces::SeatKind::Human).then(|| {
+        world::comp::panels::input::Scope::begin(
+            &mut lp.inner.comp,
+            world::comp::panels::input::Kind::Operator,
+        )
+    });
     let state = if pressed {
         ButtonState::Pressed
     } else {
@@ -312,10 +314,12 @@ pub fn key(lp: &mut Loop, code: Keycode, pressed: bool, time: u32) {
 }
 
 pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: bool, time: u32) {
-    let _input = (seat == surfaces::SeatKind::Human).then(|| world::comp::panels::input::Scope::begin(
-        &mut lp.inner.comp,
-        world::comp::panels::input::Kind::Operator,
-    ));
+    let _input = (seat == surfaces::SeatKind::Human).then(|| {
+        world::comp::panels::input::Scope::begin(
+            &mut lp.inner.comp,
+            world::comp::panels::input::Kind::Operator,
+        )
+    });
     let state = if pressed {
         KeyState::Pressed
     } else {

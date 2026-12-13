@@ -279,7 +279,11 @@ impl Dispatch {
         use smithay::wayland::input_method::InputMethodSeat as _;
         let guarded = self.guarded_focus;
         let primary = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
-        let agent = self.seat.agent.as_ref().filter(|seat| seat.get_keyboard().as_ref() == Some(keyboard));
+        let agent = self
+            .seat
+            .agent
+            .as_ref()
+            .filter(|seat| seat.get_keyboard().as_ref() == Some(keyboard));
         let main_grab = primary && self.seat.seat.input_method().keyboard_grabbed();
         let agent_grab = agent.is_some_and(|seat| seat.input_method().keyboard_grabbed());
         let agent = agent.is_some();
@@ -290,7 +294,11 @@ impl Dispatch {
         if keyboard.current_focus() != before {
             if primary {
                 self.note_keyboard_focus(serial);
-            } else if agent && self.agent_keyboard_focus_serial.is_none_or(|last| serial > last) {
+            } else if agent
+                && self
+                    .agent_keyboard_focus_serial
+                    .is_none_or(|last| serial > last)
+            {
                 self.agent_keyboard_focus_serial = Some(serial);
             }
         }

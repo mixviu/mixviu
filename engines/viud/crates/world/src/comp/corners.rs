@@ -534,7 +534,12 @@ pub fn panel_button_on(
     // This topic is queued only after the owned release passes the click
     // and live panel claim checks, before the Bus can deliver it to Quoin.
     for topic in &corners.topics[before..] {
-        if let CornerTopic::Input { output, corner, phase: "clicked", .. } = topic
+        if let CornerTopic::Input {
+            output,
+            corner,
+            phase: "clicked",
+            ..
+        } = topic
             && let Some((output, edge, owner, generation, reporter, surface)) =
                 panel_claim(&comp.panels, output, *corner)
         {

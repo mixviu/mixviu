@@ -215,23 +215,33 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         ));
     }
     panels.corner_focus.retain(|(output, edge, _), click| {
-        output != &key.0 || edge != &key.1
-            || (!focus_guarded && panels.holders.get(&key).is_some_and(|panel| click.matches(panel)))
+        output != &key.0
+            || edge != &key.1
+            || (!focus_guarded
+                && panels
+                    .holders
+                    .get(&key)
+                    .is_some_and(|panel| click.matches(panel)))
     });
     if focus && !focus_guarded {
         let human = (key.0.clone(), key.1.clone(), SeatKind::Human);
         let agent = (key.0.clone(), key.1.clone(), SeatKind::Agent);
         let human_clicked = panels.corner_focus.get(&human).is_some_and(|click| {
-            lp.state.keyboard_focus_serial.is_none_or(|last| click.serial > last)
+            lp.state
+                .keyboard_focus_serial
+                .is_none_or(|last| click.serial > last)
         });
         let agent_clicked = panels.corner_focus.get(&agent).is_some_and(|click| {
-            lp.state.agent_keyboard_focus_serial.is_none_or(|last| click.serial > last)
+            lp.state
+                .agent_keyboard_focus_serial
+                .is_none_or(|last| click.serial > last)
         });
-        let seat_key = if agent_clicked && (!human_clicked || request.seat.as_deref() == Some("agent")) {
-            agent
-        } else {
-            human
-        };
+        let seat_key =
+            if agent_clicked && (!human_clicked || request.seat.as_deref() == Some("agent")) {
+                agent
+            } else {
+                human
+            };
         if let Some(click) = panels.corner_focus.get_mut(&seat_key) {
             click.claimed = true;
         }
@@ -241,7 +251,9 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         );
     } else if reporting && request.mode.as_deref() != Some("pinned") {
         panels.focus_owed.remove(&key);
-        panels.corner_focus.retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
+        panels
+            .corner_focus
+            .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
     }
     ControlReply::Body(json!({"accepted": true, "surface": request.surface}))
 }
@@ -463,7 +475,10 @@ fn service_panel_focus(lp: &mut Loop) {
     }
     let panels = &mut lp.inner.comp.panels;
     panels.corner_focus.retain(|(output, edge, _), click| {
-        panels.holders.get(&(output.clone(), edge.clone())).is_some_and(|panel| click.matches(panel))
+        panels
+            .holders
+            .get(&(output.clone(), edge.clone()))
+            .is_some_and(|panel| click.matches(panel))
     });
     let requests = std::mem::take(&mut panels.focus_owed);
     for (key, claim) in requests {
@@ -508,11 +523,18 @@ fn service_panel_focus(lp: &mut Loop) {
             }
             continue;
         };
-        let last_focus = if human { lp.state.keyboard_focus_serial } else { lp.state.agent_keyboard_focus_serial };
-        let corner_is_current = click.is_some_and(|click| click.claimed && last_focus.is_none_or(|last| click.serial > last));
+        let last_focus = if human {
+            lp.state.keyboard_focus_serial
+        } else {
+            lp.state.agent_keyboard_focus_serial
+        };
+        let corner_is_current = click.is_some_and(|click| {
+            click.claimed && last_focus.is_none_or(|last| click.serial > last)
+        });
         if world::comp::panels::concealed(&surface)
             || !(corner_is_current
-                || (human && world::comp::panels::input_is_current(&surface, &lp.inner.comp, last_focus)))
+                || (human
+                    && world::comp::panels::input_is_current(&surface, &lp.inner.comp, last_focus)))
         {
             continue;
         }
@@ -520,7 +542,11 @@ fn service_panel_focus(lp: &mut Loop) {
             remember_keyboard(lp, id);
             world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         }
-        lp.state.focus_keyboard(&keyboard, Some(surface), smithay::utils::SERIAL_COUNTER.next_serial());
+        lp.state.focus_keyboard(
+            &keyboard,
+            Some(surface),
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
     }
 }
 
@@ -556,7 +582,11 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     };
     if request.acquire == Some(false) {
         lp.inner.comp.panels.focus_owed.remove(&key);
-        lp.inner.comp.panels.corner_focus.retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
+        lp.inner
+            .comp
+            .panels
+            .corner_focus
+            .retain(|(output, edge, _), _| output != &key.0 || edge != &key.1);
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
         if keyboard_guarded(lp) {
             lp.inner.comp.panels.released_returns.insert(id);

@@ -157,7 +157,11 @@ pub fn clear_agent(lp: &mut Loop) {
         .panels
         .focus_owed
         .retain(|_, claim| claim.2 != SeatKind::Agent);
-    lp.inner.comp.panels.corner_focus.retain(|(_, _, seat), _| *seat != SeatKind::Agent);
+    lp.inner
+        .comp
+        .panels
+        .corner_focus
+        .retain(|(_, _, seat), _| *seat != SeatKind::Agent);
     let Some(agent) = lp.state.seat.agent.clone() else {
         lp.inner.comp.bindings.clear_agent();
         return;
