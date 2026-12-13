@@ -238,7 +238,7 @@ fn complete($work,$out)
       if $kind=="logout" then
         $state.signed_out=true
         $state.configured=false;$state.room=nil;$state.rooms=[];$state.rows=[];$state.draft="";$state.reply_to=nil;$state.message=nil
-        $state.note=if $out.value.remote_revoked then "Signed out of this desk" else "Signed out of this desk. The server could not revoke the token while offline." end
+        $state.note=if $out.value.remote_revoked then "Signed out of this desk" else "Signed out of this desk. The server could not revoke the token." end
       end
     end
     $_=display();finish($work.token,$out);return
@@ -374,7 +374,8 @@ fn execute_action($id,$p,$source)
   else
     if not $state.configured then $r.respond($r.failure("UNAVAILABLE","Matrix is not configured"));return end
     if contains(["room.join","room.dm","room.invite","account.name"],$id) and $p.value==nil then
-      show_dialog($id,if $id=="account.name" then "Set display name" else $id end,if $id=="room.join" then "Room ID or alias" elif $id=="account.name" then "Display name" else "Matrix user ID" end)
+      $titles={"room.join":"Join room","room.dm":"Start direct message","room.invite":"Invite user","account.name":"Set display name"}
+      show_dialog($id,$titles[$id],if $id=="room.join" then "Room ID or alias" elif $id=="account.name" then "Display name" else "Matrix user ID" end)
     elif contains(["room.leave","account.logout"],$id) then
       show_dialog($id,if $id=="room.leave" then "Leave this room?" else "Sign out of this desk?" end,nil,if $id=="account.logout" then "Sign-out ends this desk's session and removes its access token. Other devices stay signed in." else "Leave "..to_string($state.room).."?" end)
     else
