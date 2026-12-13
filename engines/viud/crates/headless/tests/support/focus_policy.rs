@@ -203,16 +203,16 @@ impl Fixture {
             json!({"seat":"human","key":"F5","action":"tap"}),
         );
     }
-    fn show_osd(&self) {
+    fn show_osd(&self) -> TitlebarApp {
         // OSD mutations require a named citizen, unlike the session-uid Human
         // input port. Use the same supervised Mix caller as the OSD acceptance suite.
         let args = json!({"id":"focus-proof","scene":{"kind":"card","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}});
         let script = self.bus.root().join("focus-osd-call.mix");
         std::fs::write(&script, format!(
-            "send \"osd-comp-headless\" \"osd.show\" timeout=10 body={}\nprint(json_encode({{rc:$rc,body:$result}}))\nexit(0)\n",
+            "send \"osd-comp-headless\" \"osd.show\" timeout=10 body={}\n$shown={{rc:$rc,body:$result}}\non fixture.status\n reply(0,json_encode($shown))\nend\n",
             serde_json::to_string(&args.to_string()).unwrap()
         )).unwrap();
-        let output = std::process::Command::new(bus::test_binaries::binary(
+        let child = std::process::Command::new(bus::test_binaries::binary(
             "mixd",
             env!("CARGO_MANIFEST_DIR"),
         ))
@@ -224,12 +224,20 @@ impl Fixture {
         .env("MIX_ETC", self.bus.root().join("etc"))
         .env("MIX_VAR", self.bus.root().join("var"))
         .env("MIX_NODE_CONFIG", self.bus.root().join("etc/node.conf.mix"))
-        .output()
+        .spawn()
         .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let reply: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
-        assert_eq!(reply["rc"], 0, "{reply}");
+        let owner = TitlebarApp(child);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let reply = self.bus.request("focus-osd-owner", "fixture.status", json!({}));
+            if reply["rc"] == 0 {
+                assert_eq!(reply["body"]["rc"], 0, "{reply}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "OSD owner did not start: {reply}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        owner
     }
     fn wait_policy(&mut self, follows: bool, delay: u32, raise: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -492,7 +500,12 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     resize["width"] = json!(350);
     resize["height"] = json!(240);
     f.bus.call(COMP, "comp.window.place", resize);
-    c.pump();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while c.state.size != (350, 240) {
+        c.pump(); f.pump_for(10);
+        assert!(Instant::now() < deadline, "resize configure did not arrive: {:?}", c.state.size);
+    }
+    c.commit_configured_size();
     f.pump_for(100);
     assert_eq!(f.row("c")["width"], 350);
     assert_eq!(f.row("c")["height"], 240);
@@ -534,8 +547,14 @@ fn placement_focus_05_background_never_clears_keyboard() {
         assert!(Instant::now() < deadline, "OSD did not register");
         f.pump_for(20);
     }
-    f.show_osd();
-    f.pump_for(100);
+    let _owner = f.show_osd();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let surfaces = f.bus.call(COMP, "comp.props.get", json!({"path":"surfaces"}));
+        if surfaces.as_object().unwrap().values().any(|s| s["role"] == "layer" && s["mapped"] == true && s["visible"] == true) { break; }
+        assert!(Instant::now() < deadline, "OSD did not map: {surfaces}");
+        f.pump_for(20);
+    }
     f.bus.call(
         COMP,
         "comp.input.pointer.move",
