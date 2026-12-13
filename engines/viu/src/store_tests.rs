@@ -28,7 +28,11 @@ fn shipped_templates_pass_shell_admission() {
             failures.push(format!("{}: {error}", path.display()));
         }
     }
-    assert!(failures.is_empty(), "shell scene admission:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "shell scene admission:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -37,10 +41,20 @@ fn shell_admission_rejects_unknown_field_port() {
     let error = SceneStore::default()
         .request(SceneCommand::Load, source, &json!({}))
         .unwrap_err();
-    let diagnostic = error["diagnostics"].as_array().unwrap().iter()
-        .find(|d| d["code"] == "unknown-port").expect("unknown-port diagnostic");
+    let diagnostic = error["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["code"] == "unknown-port")
+        .expect("unknown-port diagnostic");
     assert_eq!(diagnostic["severity"], "Error", "{error}");
-    assert!(diagnostic["message"].as_str().unwrap().contains("unknown_port on root"), "{error}");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown_port on root"),
+        "{error}"
+    );
 }
 
 #[test]
