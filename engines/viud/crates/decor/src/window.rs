@@ -36,13 +36,17 @@ pub struct FocusPolicy {
     pub delay_ms: u32,
     pub titlebar: bool,
 }
-pub fn focus_policy() -> FocusPolicy { FOCUS_POLICY.get() }
+pub fn focus_policy() -> FocusPolicy {
+    FOCUS_POLICY.get()
+}
 pub fn install_focus_policy(policy: FocusPolicy) {
     if FOCUS_POLICY.replace(policy) != policy {
         FOCUS_GENERATION.set(FOCUS_GENERATION.get().wrapping_add(1));
     }
 }
-pub fn focus_generation() -> u64 { FOCUS_GENERATION.get() }
+pub fn focus_generation() -> u64 {
+    FOCUS_GENERATION.get()
+}
 
 /// Bind only to the declaring service's app-id namespace. Forms cannot name a window.
 pub fn chrome_service(window: &Window) -> Option<String> {
@@ -52,9 +56,16 @@ pub fn chrome_service(window: &Window) -> Option<String> {
 }
 
 pub fn update_title_bands(service: &str, bands: BTreeMap<String, f64>) {
-    if !MENU_SERVICES.with_borrow(|live| live.contains(service)) { return; }
-    let bands = bands.into_iter().filter(|(_, h)| h.is_finite() && *h >= 0.0).collect();
-    TITLE_BANDS.with_borrow_mut(|all| { all.insert(service.to_owned(), bands); });
+    if !MENU_SERVICES.with_borrow(|live| live.contains(service)) {
+        return;
+    }
+    let bands = bands
+        .into_iter()
+        .filter(|(_, h)| h.is_finite() && *h >= 0.0)
+        .collect();
+    TITLE_BANDS.with_borrow_mut(|all| {
+        all.insert(service.to_owned(), bands);
+    });
 }
 
 pub fn title_band(window: &Window) -> Option<f64> {

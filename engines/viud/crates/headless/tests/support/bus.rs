@@ -29,7 +29,9 @@ pub struct Bus {
 }
 
 impl Bus {
-    pub fn root(&self) -> &Path { &self.root }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     #[allow(dead_code)] // Only the input integration target uses subscriptions.
     pub fn observe(&self) -> Observer {
         let child = Command::new(mix_binary())
