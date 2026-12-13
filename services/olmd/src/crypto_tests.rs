@@ -32,6 +32,11 @@ async fn deliver(
 ) {
     let mut events = Vec::new();
     for request in requests {
+        let wire = crate::requests::device(request).unwrap();
+        assert_eq!(request.event_type.to_string(), "m.room.encrypted");
+        assert!(wire["path"].as_str().unwrap().contains("m.room.encrypted"));
+        assert!(!wire["body"].to_string().contains("m.room_key"));
+        assert!(!wire["body"].to_string().contains("session_key"));
         for (user, devices) in &request.messages {
             if user == machine.user_id() {
                 for content in devices.values() {
