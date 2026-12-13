@@ -20,7 +20,7 @@ struct Owned {
 }
 
 fn operator_options(endpoint: &std::path::Path) -> bus::native_client::UnixConnectOptions {
-    // The fixture broker and caller run under the same non-root test account.
+    // The fixture broker and caller run under the same test account.
     let mut options = bus::client_helpers::unix_connect_options(unsafe {
         bus::native_client::BrokerAccount {
             uid: libc::geteuid(),

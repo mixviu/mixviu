@@ -109,7 +109,7 @@ pub fn admit_operator(
         Assurance::LocalUnix | Assurance::SessionBound => {}
         _ => return Err(Refusal::CallerUnverified),
     }
-    if principal.unix_uid == 0 || principal.unix_uid != own_uid {
+    if principal.unix_uid != own_uid {
         return Err(Refusal::CallerUid);
     }
     Ok(())
@@ -191,21 +191,23 @@ mod tests {
         for p in [&local, &session, &other, &root] {
             p.validate().unwrap();
         }
-        for (label, caller, protected, expected) in [
-            ("no principal", None, true, Err(Refusal::CallerUnverified)),
+        for (label, caller, protected, own_uid, expected) in [
+            ("no principal", None, true, 1000, Err(Refusal::CallerUnverified)),
             (
                 "TCP recipient",
                 Some(&local),
                 false,
+                1000,
                 Err(Refusal::CallerUnverified),
             ),
-            ("other uid", Some(&other), true, Err(Refusal::CallerUid)),
-            ("root", Some(&root), true, Err(Refusal::CallerUid)),
-            ("local", Some(&local), true, Ok(())),
-            ("session", Some(&session), true, Ok(())),
+            ("other uid", Some(&other), true, 1000, Err(Refusal::CallerUid)),
+            ("root", Some(&root), true, 1000, Err(Refusal::CallerUid)),
+            ("local", Some(&local), true, 1000, Ok(())),
+            ("session", Some(&session), true, 1000, Ok(())),
+            ("root compositor", Some(&root), true, 0, Ok(())),
         ] {
             assert_eq!(
-                admit(Some(CommandClass::Capture), caller, protected, 1000),
+                admit(Some(CommandClass::Capture), caller, protected, own_uid),
                 expected,
                 "{label}"
             );
@@ -215,10 +217,10 @@ mod tests {
                 Some(CommandClass::Window),
                 Some(CommandClass::Debug),
             ] {
-                assert_eq!(admit(class, caller, protected, 1000), Ok(()), "{label}");
+                assert_eq!(admit(class, caller, protected, own_uid), Ok(()), "{label}");
             }
             use comp_model::request::parse_input_op;
-            let operator = admit_operator(caller, protected, 1000);
+            let operator = admit_operator(caller, protected, own_uid);
             for (seat, verdict) in [("human", expected), ("agent", Ok(()))] {
                 let op = parse_input_op(
                     "comp.input.key",
@@ -258,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             admit_operator(Some(&principal(0, Assurance::LocalUnix)), true, 0),
-            Err(Refusal::CallerUid)
+            Ok(())
         );
     }
 
