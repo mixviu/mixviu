@@ -12,8 +12,13 @@ use std::sync::{
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static TARGETS: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+static TARGETS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn targets(targets: BTreeSet<String>) {
-    *TARGETS.lock().unwrap() = targets;
+    let mut current = TARGETS.lock().unwrap();
+    if *current != targets {
+        *current = targets;
+        TARGETS_CHANGED.notify_one();
+    }
 }
 pub fn enable() {
     ENABLED.store(true, Ordering::Release);
@@ -151,6 +156,7 @@ pub(crate) async fn run(
     let mut work = None;
     let mut services = BTreeSet::new();
     let mut incarnations = BTreeMap::new();
+    let mut watched_targets = TARGETS.lock().unwrap().clone();
     #[cfg(test)]
     let mut checkpoints: Vec<IncomingCommand> = Vec::new();
     loop {
@@ -292,6 +298,9 @@ pub(crate) async fn run(
                 .cloned()
                 .collect();
             for service in &dirty {
+                // A restarted registration must not inherit its predecessor's band
+                // while its first form is unavailable.
+                bars.insert(service.clone(), Value::Null);
                 let subscribed = tokio::time::timeout(
                     std::time::Duration::from_secs(1),
                     client.subscribe_topic(&format!("{service}.ui.titlebar.changed")),
@@ -364,6 +373,14 @@ pub(crate) async fn run(
             }
         }
         tokio::select! {
+            _ = TARGETS_CHANGED.notified() => {
+                let current = TARGETS.lock().unwrap().clone();
+                if watched_targets != current {
+                    watched_targets = current;
+                    registry_dirty = true;
+                    registry_retry = None;
+                }
+            }
             changed = states.changed() => { if changed.is_err() { break; } states.borrow_and_update(); }
             event = events.recv() => {
                 let Some(event) = event else { break; };
