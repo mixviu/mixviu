@@ -6,6 +6,10 @@ use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+#[path = "roles_contrast_tests.rs"]
+mod contrast_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Role {
     pub colour: LinearRgba,
