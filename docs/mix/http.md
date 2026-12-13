@@ -1,5 +1,18 @@
 # http — HTTP client builtins
 
+## Citizen shutdown
+
+During `mix --serve` shutdown, outstanding `http_get`, `http_post`,
+`http_request` and `http_stream` waits are cancelled, including a server
+holding response headers or its body open. Buffered waits return status 0
+and `HTTP_INTERRUPTED` to handlers that are draining. Serial HTTP keeps its
+dispatch exclusion while allowing the process to observe SIGTERM.
+
+Buffered HTTP retains its existing wire and timeout behaviour. A blocking
+worker may finish only when the process exits; it holds Rust request records,
+not evaluator state. The terminating serve runtime does not wait for that
+worker's remote timeout. Reloads retain their existing drain policy.
+
 ## Redirect limits and failed hops
 
 `http_get`, `http_post`, `http_request` and `http_post_multipart` accept
@@ -233,7 +246,7 @@ feature itself enables BLAKE3; `crypto` is not required for these transfers.
 The HTTP client builtins — a small, blocking HTTP/1.1 client built on
 [`ureq`](https://docs.rs/ureq). Three calls cover the whole surface:
 `http_get`, `http_post`, and the any-command `http_request`. They are
-**feature-gated** (the `http` cargo feature) in `mixos-lib-mix`; the shipped
+**feature-gated** (the `http` cargo feature) in `mix-lib-mix`; the shipped
 `mix` binary turns the feature on, so they are always present in the CLI. In
 the builtin catalogue they list under the `system` category
 (`mix builtins system`); one-line help for any name: `mix what http_get`.
@@ -702,7 +715,7 @@ page beats a generic fallback):
   children directory (`bus/`) resolves too: `/bus` serves the page,
   `/bus/props-core` its child, and `/bus/` (trailing slash) stays a
   directory request. `http_serve("docs", {clean_urls: true})` serves the
-  mixos.dev docs tree locally, fully styled, as Pages does.
+  mixviu.ai docs tree locally, fully styled, as Pages does.
 - **`spa: true`** (or `spa: "shell.html"`) — a would-be 404 on an
   extensionless path serves ONE shell, so a **single-shell SPA**'s
   client-side router boots on every deep URL (`/users/42/settings` →

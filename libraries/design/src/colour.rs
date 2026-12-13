@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::DesignContext;
@@ -644,6 +644,7 @@ mod tests {
             })
             .collect();
         DesignV1Source {
+            palette: None,
             kind: SourceKind::Base,
             resolution_order: Vec::new(),
             modifiers: Vec::new(),

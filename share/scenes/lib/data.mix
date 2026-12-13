@@ -107,8 +107,9 @@ fn short_title($title, $limit)
   return slice($s, 0, $limit - 1) .. "…"
 end
 
--- "Pinned" is not a freedesktop category: it is the launcher's default view,
--- the MixViu apps plus $PINNED_APPS (pinned() below), and never reaches apps.list.
+-- "Pinned" is not a freedesktop category. Legacy model captures and the
+-- volume lab still use this helper; the live launcher has three app tabs.
+-- Pinned never reaches apps.list.
 $CATEGORY_LABELS = {"": "All", Pinned: "Pinned", Network: "Internet", Office: "Office",
   Development: "Development", Graphics: "Graphics", AudioVideo: "Media", Game: "Games",
   System: "System", Utility: "Utilities", Settings: "Settings"}
@@ -138,13 +139,31 @@ fn canonical_app_id($id)
 end
 
 -- Preserve main's pin set in PR A. PR B changes the authored identity policy.
+-- One pin per app: when both generations of an entry are installed
+-- (dev.mixos.X and dev.mix.X), keep the canonical one, in the first one's place.
 fn pinned($apps)
   $out = []
+  $at = {}
   for each $a in $apps
     $id = $a.id ?? ""
-    if starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then push($out, $a) end
+    if starts_with($id, "dev.mix.") or starts_with($id, "dev.mixos.") or contains($PINNED_APPS, $id) then
+      $key = canonical_app_id($id)
+      if not has_key($at, $key) then
+        $at[$key] = len($out)
+        push($out, $a)
+      elif $id == $key then
+        $out[$at[$key]] = $a
+      end
+    end
   end
   return $out
+end
+
+-- Stable passes: name breaks timestamp ties; never-used apps follow even
+-- an epoch-zero launch. Copies leave the caller's list and entries intact.
+fn by_recent($apps)
+  $named = sort_by($apps, fn($app) = lower($app.name))
+  return sort_by($named, fn($app) = 0 - ($app.last_used ?? -1))
 end
 
 fn category_label($cat)
@@ -160,4 +179,68 @@ fn category_from_node($node)
     if lower($cat) == $key then return $cat end
   end
   return ""
+end
+
+-- Classification belongs here, once per registry/catalogue snapshot. Craft
+-- desktop files run releasesd's <root>/opt/<app>/current/bin/... entry point.
+fn craft_entry($apps, $name)
+  for $a in $apps
+    if contains($a.exec ?? "", "/opt/" .. $name .. "/current/") then return $a end
+    -- Packaged Craft releases use a reverse-DNS desktop id and a bare Exec.
+    -- Match whole identifiers, never substrings (photo is not photocraft).
+    $id = lower(re_replace($a.id ?? "", "\\.desktop$", ""))
+    $exe = split(trim($a.exec ?? ""), " ")[0] ?? ""
+    if $id == $name or ends_with($id, "." .. $name) or basename($exe) == $name then return $a end
+  end
+  return nil
+end
+
+fn application_entries($apps, $releases, $prefix, $running = [])
+  $entries = []
+  -- Prefer the current canonical identity, regardless of registry order.
+  $current = {}
+  for $a in $apps
+    $id = canonical_app_id($a.id)
+    if not has_key($current, $id) or $a.id == $id then $current[$id] = $a end
+  end
+  $apps = values($current)
+  $craft_ids = []
+  $seen = {}
+  for $row in $releases
+    if not contains(["creative", "other"], $row.category) or has_key($seen, $row.app) then continue end
+    $seen[$row.app] = true
+    $matches = filter($apps, fn($a) = contains($row.desktop_ids ?? [], $a.id) or contains($row.desktop_ids ?? [], $a.id .. ".desktop"))
+    $e = if len($matches) > 0 then $matches[0] else craft_entry($apps, $row.app) end
+    for $matched in $matches
+      push($craft_ids, $matched.id)
+    end
+    if $e != nil then push($craft_ids, $e.id) end
+    $installed = $e != nil
+    $system = $row.system ?? false
+    $kind = if $row.category == "creative" then "craft" else "other" end
+    $update = $installed and not $system and $row.status == "update" ? $row.latest : nil
+    push($entries, {key: $kind .. ":" .. $row.app, kind: $kind, system: $system, title: $row.title ?? $row.app, name: $row.title ?? $row.app,
+      last_used: $installed ? $e.last_used : nil,
+      sub: ($kind == "craft" ? "Craft app · " : "") .. ($system ? "installed · system" : ($installed ? ($row.installed ?? "installed") : ($row.latest != nil ? "latest " .. $row.latest : ($row.repo ?? "Available to install")))),
+      icon: $e != nil ? ($e.icon ?? "") : "icon:package",
+      badge: $system ? "" : ($installed and contains($running, $e.id) ? "running" : (not $installed ? "download" : ($update != nil ? "update" : ""))),
+      installed: $installed, launch_id: $installed ? $e.id : re_replace(($row.desktop_ids ?? [])[0] ?? $row.app, "\\.desktop$", ""), app: $row.app, update: $update, libs: $row.missing_libs ?? [], notes: $row.notes})
+  end
+  for $a in $apps
+    $native = starts_with($a.path ?? "", $prefix .. "/share/applications/")
+    if contains($craft_ids, $a.id) then continue end
+    $sub = $a.generic_name ?? ""
+    if $sub == "" then $sub = $a.comment ?? "" end
+    $kind = $native ? "mixviu" : "other"
+    push($entries, {key: $kind .. ":" .. $a.id, kind: $kind, title: $a.name ?? $a.id, name: $a.name ?? $a.id, last_used: $a.last_used, sub: $sub,
+      icon: $a.icon ?? "", badge: contains($running, $a.id) ? "running" : "", installed: true,
+      launch_id: $a.id, app: nil, update: nil, libs: []})
+  end
+  return by_recent($entries)
+end
+
+fn application_matches($entry, $tab, $query)
+  $q = lower($query)
+  return ($entry.kind == $tab and
+    ($q == "" or contains(lower($entry.title), $q) or contains(lower($entry.sub), $q)))
 end

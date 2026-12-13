@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- agent: the pure half of agentd, the ACP gateway
 -- (docs/docs/decisions/2026-10-30-acp-agent-sessions.md). It holds no
@@ -7,7 +7,7 @@
 --   - configuration and session-argument validation, including the
 --     workspace-root check (realpath, no symlink escape);
 --   - session ids (4-12 lowercase letters or digits, so they fit the
---     mixos-mcp Bus name mcp-s-<id>-<pid><nonce>);
+--     mix-mcp Bus name mcp-s-<id>-<pid><nonce>);
 --   - ACP JSON-RPC frame builders (client side, protocol v1);
 --   - mapping ACP session/update notifications to Bus topic events;
 --   - permission policy: which option an auto-policy or a timeout picks.
@@ -61,6 +61,9 @@ fn check_conf($conf)
     if type($timeout) != "number" or $timeout < 5 or $timeout > 86400 then _usage("agent " .. $name .. " permission_timeout_s must be 5 to 86400") end
     $env = $a.env ?? {}
     if type($env) != "map" then _usage("agent " .. $name .. " env must be a map") end
+    if $a.env_file != nil and (type($a.env_file) != "string" or not starts_with($a.env_file, "/") or not ends_with($a.env_file, ".conf.mix")) then
+      _usage("agent " .. $name .. " env_file must be an absolute .conf.mix path")
+    end
     if $a.mode != nil and type($a.mode) != "string" then _usage("agent " .. $name .. " mode must be a string") end
     if $a.close_on_done != nil and type($a.close_on_done) != "bool" then _usage("agent " .. $name .. " close_on_done must be a bool") end
     -- driver: how agentd talks to the program. acp (default) speaks ACP on
@@ -72,12 +75,208 @@ fn check_conf($conf)
       _usage("agent " .. $name .. " mode " .. to_string($a.mode) .. " is not a codex mode (read-only, auto, full-access)")
     end
     $out.agents[$name] = {argv: $a.argv, roots: $roots, policy: $policy, permission_timeout_s: $timeout, env: $env,
-      mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
+      env_file: $a.env_file, mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
   end
   return $out
 end
 
 -- Roots --------------------------------------------------------------------
+
+-- Read at every spawn, not conf load: rotation takes effect on resume too.
+-- Never propagate parser/I/O diagnostics, which can include secret source.
+fn check_env_file_stat($st)
+  if $st.is_symlink or not $st.is_file then _usage("env_file must be a direct regular file") end
+  if $st.uid != uid() then _usage("env_file must belong to agentd's uid") end
+  if not contains([0o600, 0o400], $st.perm) then _usage("env_file mode must be 0600 or 0400") end
+end
+
+-- Check from the root down, before traversing the next component. Even a
+-- sticky writable directory permits names to be swapped by their owner.
+fn check_env_file_ancestors($path)
+  $dir = "/"
+  $parts = split(dirname($path), "/")
+  $dirs = ["/"]
+  for each $part in $parts
+    if $part == "" then continue end
+    if $part == "." or $part == ".." then _usage("env_file needs a direct absolute path") end
+    $dir = if $dir == "/" then $dir .. $part else $dir .. "/" .. $part end
+    push($dirs, $dir)
+  end
+  for each $ancestor in $dirs
+    $st = nil
+    try $st = stat($ancestor, {follow_symlinks: false}) catch $m
+      _usage("env_file ancestor is missing or unreadable")
+    end
+    if $st.is_symlink or not $st.is_dir then _usage("env_file ancestors must be direct directories") end
+    if $st.uid != 0 and $st.uid != uid() then _usage("env_file ancestors must belong to root or agentd's uid") end
+    if $st.perm % 32 >= 16 or $st.perm % 4 >= 2 then _usage("env_file ancestors must not be group- or other-writable") end
+  end
+end
+
+fn instance_env($c)
+  if $c.env_file == nil then return {env: $c.env, secrets: []} end
+  $path = $c.env_file
+  check_env_file_ancestors($path)
+  $st = nil
+  try $st = stat($path, {follow_symlinks: false}) catch $m
+    _usage("env_file is missing or unreadable")
+  end
+  check_env_file_stat($st)
+  if realpath($path) != $path then _usage("env_file must be a direct regular file") end
+  $data = nil
+  try $data = load_data($path) catch $m
+    _usage("env_file must contain a strict-data map")
+  end
+  $after = nil
+  try $after = stat($path, {follow_symlinks: false}) catch $m
+    _usage("env_file changed while reading")
+  end
+  for each $field in ["ino", "dev", "uid", "mode", "size", "mtime", "mtime_nsec", "ctime", "ctime_nsec"]
+    if $after[$field] != $st[$field] then _usage("env_file changed while reading") end
+  end
+  if type($data) != "map" then _usage("env_file must contain a strict-data map") end
+  for each $name in keys($data)
+    if not re_match($name, "^[A-Z][A-Z0-9_]*$") or type($data[$name]) != "string" then
+      _usage("env_file entries need uppercase environment names and string values")
+    end
+  end
+  -- Export every value unchanged; scrub only values of at least 8 characters.
+  -- Short flags and model names otherwise erase ordinary output without
+  -- protecting credentials.
+  return {env: merge($c.env, $data), secrets: filter(values($data), fn($v) = len($v) >= 8)}
+end
+
+-- Scrub child diagnostics and protocol data before retention/publication.
+fn redact($value, $secrets)
+  return _redact_at($value, $secrets, nil)
+end
+
+-- Only these envelope/protocol paths carry routing identities, never an
+-- arbitrary nested key with the same name. nil means ordinary payload.
+-- Path segments stay separate; false marks list items, never a string key.
+fn redact_envelope($value, $secrets)
+  return _redact_at($value, $secrets, [])
+end
+
+fn _redact_at($value, $secrets, $path)
+  if len($secrets) == 0 then return $value end
+  if type($value) == "string" then
+    if $path != nil and any([["kind"], ["turn"], ["request"], ["origin"], ["session"],
+      ["during"], ["stop"], ["option"], ["options", false, "optionId"], ["options", false, "kind"],
+      ["update", "sessionUpdate"], ["update", "toolCallId"], ["update", "content", "type"],
+      ["update", "currentModeId"], ["update", "availableModes", false, "id"],
+      ["update", "configOptions", false, "id"], ["update", "configOptions", false, "type"],
+      ["update", "configOptions", false, "currentValue"],
+      ["update", "configOptions", false, "options", false, "value"],
+      ["update", "configOptions", false, "options", false, "options", false, "value"],
+      ["modes", "currentModeId"], ["modes", "availableModes", false, "id"],
+      ["models", "currentModelId"], ["models", "availableModels", false, "modelId"],
+      ["config_options", false, "id"], ["config_options", false, "type"],
+      ["config_options", false, "currentValue"],
+      ["config_options", false, "options", false, "value"],
+      ["config_options", false, "options", false, "options", false, "value"],
+      ["result", "configOptions", false, "id"], ["result", "configOptions", false, "type"],
+      ["result", "configOptions", false, "currentValue"],
+      ["result", "configOptions", false, "options", false, "value"],
+      ["result", "configOptions", false, "options", false, "options", false, "value"]], fn($allowed) = deep_eq($allowed, $path)) then return $value end
+    return redact_text_chunk($value, $secrets, true).text
+  elif type($value) == "list" then
+    return map($value, fn($v) = _redact_at($v, $secrets, if $path == nil then nil else concat($path, [false]) end))
+  elif type($value) == "map" then
+    $out = {}
+    -- Keys are schema; only string values are scrubbed or exempted.
+    for each $k in keys($value)
+      $child = if $path == nil then nil else concat($path, [$k]) end
+      $out[$k] = _redact_at($value[$k], $secrets, $child)
+    end
+    return $out
+  end
+  return $value
+end
+
+-- Search each secret forwards over UTF-8 bytes, caching its next match.
+-- Copy whole runs and join once: linear in text size for a fixed secret set,
+-- including dense matches. Replacement output is never searched. Only the
+-- bounded suffix needs prefix checks; bytes are sliced at UTF-8 boundaries.
+fn redact_text_chunk($text, $secrets, $final)
+  if len($secrets) == 0 then return {text: $text, tail: ""} end
+  $input = string_to_bytes($text)
+  $size = len($input)
+  $candidates = []
+  $partials = []
+  for each $secret in $secrets
+    if $secret == "" then continue end
+    $needle = string_to_bytes($secret)
+    push($candidates, {needle: $needle, next: bytes_find($input, $needle)})
+    if not $final then
+      for $j = max(0, $size - len($needle) + 1) to $size - 1
+        if bytes_starts_with($needle, slice($input, $j)) then push($partials, $j) end
+      end
+    end
+  end
+  $pieces = []
+  $i = 0
+  while $i < $size
+    $next = $size
+    $width = 0
+    for $j = 0 to len($candidates) - 1
+      $c = $candidates[$j]
+      if $c.next >= 0 and $c.next < $i then
+        $c.next = bytes_find($input, $c.needle, $i)
+        $candidates[$j].next = $c.next
+      end
+      if $c.next >= 0 and ($c.next < $next or ($c.next == $next and len($c.needle) > $width)) then
+        $next = $c.next
+        $width = len($c.needle)
+      end
+    end
+    $hold = $size
+    for each $p in $partials
+      if $p >= $i and $p < $hold then $hold = $p end
+    end
+    if $hold <= $next and $hold < $size then
+      push($pieces, bytes_to_string(slice($input, $i, $hold)))
+      return {text: join($pieces, ""), tail: bytes_to_string(slice($input, $hold))}
+    end
+    push($pieces, bytes_to_string(slice($input, $i, $next)))
+    if $next == $size then break end
+    push($pieces, "[redacted]")
+    $i = $next + $width
+  end
+  return {text: join($pieces, ""), tail: ""}
+end
+
+-- Only retained/published copies pass here; protocol handling never does.
+-- A nil event flushes all tails at a turn boundary or process exit.
+fn redact_event($pending, $fields, $secrets)
+  $events = []
+  if $fields == nil then
+    for each $key in sort(keys($pending))
+      $e = $pending[$key].event
+      $e.update.content.text = redact_text_chunk($pending[$key].tail, $secrets, true).text
+      push($events, $e)
+    end
+    return {pending: {}, events: $events}
+  end
+  $key = $fields.kind
+  if len($secrets) == 0 or not contains(["agent_message_chunk", "agent_thought_chunk", "user_message_chunk"], $key) or type($fields.update) != "map" or type($fields.update.content) != "map" or type($fields.update.content.text) != "string" then
+    $e = redact_envelope($fields, $secrets)
+    if $key == "protocol_error" and type($e.line) == "string" then $e.line = slice($e.line, 0, 200) end
+    return {pending: $pending, events: [$e]}
+  end
+  $text = (($pending[$key] ?? {}).tail ?? "") .. $fields.update.content.text
+  $r = redact_text_chunk($text, $secrets, false)
+  -- Keep the tail and its template only in memory; scrub each output copy.
+  $fields.update.content.text = ""
+  $e = redact_envelope($fields, $secrets)
+  $pending = delete($pending, $key)
+  if $r.tail != "" then $pending[$key] = {event: $e, tail: $r.tail} end
+  if $r.text != "" then
+    $e.update.content.text = $r.text
+    push($events, $e)
+  end
+  return {pending: $pending, events: $events}
+end
 
 -- True when $path resolves (symlinks followed) to a root or below one. A
 -- path that does not exist is refused: realpath cannot prove where it goes.
@@ -283,7 +482,7 @@ fn valid_command_id($id)
 end
 
 -- A fresh id that is not in $taken (a map of id -> anything). Hex from a
--- v4 uuid: lowercase letters and digits only, as mixos-mcp requires.
+-- v4 uuid: lowercase letters and digits only, as mix-mcp requires.
 fn mint_session_id($taken)
   loop
     $id = slice(replace(uuid(), "-", ""), 0, $SESSION_ID_LEN)
@@ -304,7 +503,7 @@ fn initialize_frame($id)
     protocolVersion: $PROTOCOL_VERSION,
     -- fs/* inside the session's directories; terminal/* on pipes (headless).
     clientCapabilities: {fs: {readTextFile: true, writeTextFile: true}, terminal: true},
-    clientInfo: {name: "mixos-agentd", version: "0.1.0"}})
+    clientInfo: {name: "mix-agentd", version: "0.1.0"}})
 end
 
 -- The variables that decide which broker and layout a MixViu program finds
@@ -319,7 +518,7 @@ fn bus_env_names()
   return $BUS_ENV_NAMES
 end
 
--- The mixos-mcp entry every session gets: the bridge registers on the Bus
+-- The mix-mcp entry every session gets: the bridge registers on the Bus
 -- as mcp-s-<session>-..., so agentd can recognise its agents calling back.
 -- $bus_env: {NAME: value} of the set $BUS_ENV_NAMES from agentd's own env.
 fn mcp_entry($mcp_bin, $session, $bus_env)
@@ -329,7 +528,7 @@ fn mcp_entry($mcp_bin, $session, $bus_env)
       $env = concat($env, [{name: $n, value: $bus_env[$n]}])
     end
   end
-  return {name: "mixos", command: $mcp_bin, args: [], env: $env}
+  return {name: "mix", command: $mcp_bin, args: [], env: $env}
 end
 
 -- How a logged session can come back, from what its agent advertised at
@@ -346,7 +545,7 @@ fn resume_via($caps)
   return nil
 end
 
--- session/resume or session/load for $acp, with the same mixos-mcp entry
+-- session/resume or session/load for $acp, with the same mix-mcp entry
 -- (the agent would otherwise come back without the Bus).
 fn reopen_frame($id, $via, $acp, $cwd, $dirs, $mcp)
   $p = {sessionId: $acp, cwd: $cwd, mcpServers: [$mcp]}

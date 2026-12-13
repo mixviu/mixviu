@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! LOGIN accepts atom, quoted and framed literal credentials over implicit
 //! TLS. The session codec applies a small pre-auth literal cap.

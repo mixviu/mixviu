@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Raw header/display text from legacy strings, JMAP EmailAddress objects or lists.
+-- Callers escape HTML once at the rendering boundary. Strip CR/LF before quoting.
+function mail_address_text($value)
+  if $value == nil then return "" end
+  if type($value) == "list" then
+    $parts = []
+    for each $item in $value
+      $text = mail_address_text($item)
+      if $text != "" then push($parts, $text) end
+    end
+    return join($parts, ", ")
+  end
+  if type($value) == "map" then
+    $email = trim(replace(replace("" .. ($value["email"] ?? ""), "\r", ""), "\n", ""))
+    if $email == "" then return "" end
+    $name = trim(replace(replace("" .. ($value["name"] ?? ""), "\r", ""), "\n", ""))
+    if $name == "" then return $email end
+    $name = replace(replace($name, "\\", "\\\\"), "\"", "\\\"")
+    return '"' .. $name .. '" <' .. $email .. '>'
+  end
+  if type($value) != "string" then return "" end
+  return trim(replace(replace($value, "\r", ""), "\n", ""))
+end

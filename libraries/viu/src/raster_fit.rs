@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Pure image placement in logical coordinates. Native sizing uses the source
 //! dimensions, even when the retained texture has been downscaled.
 

@@ -11,7 +11,7 @@ Paths are resolved by `paths`; no installation path or setting value is
 compiled into this adapter. Script execution uses the prefix's `bin/mix`.
 
 `mix-mcp` is an MCP stdio server for agents. Install the binary at
-`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mixos` at cutover:
+`<prefix>/bin/mix-mcp`. Keep the `mcpServers` key `mix` at cutover:
 renaming it changes every `mcp__<key>__*` permission rule.
 
 ## Connection
@@ -57,7 +57,7 @@ reconnecting.
 ```json
 {
   "mcpServers": {
-    "mixos": {
+    "mix": {
       "command": "<prefix>/bin/mix-mcp",
       "env": {
         "MIX_NODED_URL": "ws://192.0.2.10:4200/ws",
@@ -71,7 +71,7 @@ reconnecting.
 
 ## Tools
 
-With that key, each name below is exposed as `mcp__mixos__<name>` in Claude Code.
+With that key, each name below is exposed as `mcp__mix__<name>` in Claude Code.
 
 - `bus_call`, `bus_list_services`, `bus_node_info`, `bus_list_peers`, `noded_ping`
   (`bus_list_peers` leaves retired mesh members out unless `include_retired: true`)
@@ -204,7 +204,7 @@ Logical SSH command entries use the `mix:` scheme and resolve remotely with
 `mix_path`. Update existing command vectors explicitly when moving to MixViu;
 the adapter does not rewrite configuration files.
 
-The installed client domain map retains the frozen project/hub mappings and adds MixViu and its private hub. Custom
+The installed client domain map names only `~/Projects/mixviu` (as `mixviu`). Custom
 `domains.conf.mix` maps override these defaults. `index_workspace` expands
 only a leading `~` or `~/`, resolves the workspace to an absolute path, and
 sends absolute file paths and content to indexd.

@@ -305,12 +305,14 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
         serial: Serial,
         time: u32,
     ) {
+        _data.surface_input(seat, self);
         for_each_focused_kbds(seat, self, |kbd| {
             kbd.key(serial.into(), time, key.raw_code().raw() - 8, state.into())
         })
     }
 
     fn modifiers(&self, seat: &Seat<D>, _data: &mut D, modifiers: ModifiersState, serial: Serial) {
+        _data.surface_input(seat, self);
         for_each_focused_kbds(seat, self, |kbd| {
             let modifiers = modifiers.serialized;
             kbd.modifiers(

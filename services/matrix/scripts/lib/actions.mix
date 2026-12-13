@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$TEXT = {type: "string", minLength: 1}
+fn spec($id, $required, $properties, $query)
+  return {id: $id, label: "Matrix " .. $id, menu: nil, shortcut: nil, enabled: true, reason: nil, checked: nil,
+    class: if $query then "query" else "intent" end,
+    schema: {type: "object", required: $required, properties: $properties, additionalProperties: false}}
+end
+fn list()
+  return [
+    spec("send", ["room", "text"], {room: $TEXT, text: $TEXT, thread: $TEXT, reply_to: $TEXT}, false),
+    spec("dm", ["user"], {user: $TEXT, text: $TEXT}, false),
+    spec("rooms", [], {}, true),
+    spec("join", ["room"], {room: $TEXT}, false),
+    spec("leave", ["room"], {room: $TEXT}, false),
+    spec("history", ["room"], {room: $TEXT, limit: {type: "integer", minimum: 1, maximum: 100}}, true),
+    spec("timeline", ["room"], {room: $TEXT, limit: {type: "integer", minimum: 1, maximum: 100}, before: $TEXT}, true),
+    spec("read", ["room", "event"], {room: $TEXT, event: $TEXT}, false),
+    spec("react", ["room", "event", "key"], {room: $TEXT, event: $TEXT, key: $TEXT}, false),
+    spec("status", [], {}, true)
+  ]
+end
+fn check_params($id, $params)
+  $matches = filter(list(), fn($a) = $a.id == $id)
+  if len($matches) != 1 then raise("UNKNOWN_ACTION", "unknown matrix action") end
+  if type($params) != "map" then raise("ARGUMENT", "params must be an object") end
+  $s = $matches[0].schema
+  for $k in keys($params)
+    if not has_key($s.properties, $k) then raise("ARGUMENT", "unknown action parameter") end
+    if $k == "limit" then
+      if type($params[$k]) != "number" or floor($params[$k]) != $params[$k] or $params[$k] < 1 or $params[$k] > 100 then raise("ARGUMENT", "limit must be an integer from 1 to 100") end
+    elif type($params[$k]) != "string" or trim($params[$k]) == "" then
+      raise("ARGUMENT", "action parameters must be nonempty strings")
+    end
+  end
+  for $k in $s.required
+    if not has_key($params, $k) then raise("ARGUMENT", "required action parameter missing") end
+  end
+  if $id == "dm" and (not starts_with($params.user, "@") or not contains($params.user, ":")) then raise("ARGUMENT", "user must be a Matrix user ID") end
+end
+
+fn check_origin($id, $headers)
+  if contains(["history", "timeline", "read"], $id) and $headers.broker_origin != "local" then
+    raise("FORBIDDEN", "action requires the local operator")
+  end
+end

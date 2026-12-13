@@ -19,6 +19,7 @@ warnings = "allow"
 mod_module_files = "deny"
 
 [dependencies]
+surfaces.workspace = true
 ui-surface.workspace = true
 tracing.workspace = true
 decor = { workspace = true }

@@ -6,7 +6,6 @@
     "libgcc",
     "libinput",
     "libpipewire",
-    "libpulse",
     "libstdc++",
     "libxkbcommon",
     "mesa",

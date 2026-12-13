@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `wallpaper.*`: backdrop's authority (ruling 6), and Prefs' own lists.
 use super::{Reader, View, family};
 use std::collections::BTreeMap;

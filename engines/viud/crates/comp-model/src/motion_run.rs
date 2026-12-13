@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.motion.run`: one Bus call carries a whole move (plan rule: one call,
 //! one complex move). Phase 3 accepts exactly one target, a pointer or a
 //! window.

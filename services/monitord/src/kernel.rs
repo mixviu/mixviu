@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! What the kernel says, read from `/proc` and `/sys` under a root
 //! directory: `/` in production, a fixture tree in tests. Each parser takes
 //! the file's text, so it is tested without a filesystem at all.

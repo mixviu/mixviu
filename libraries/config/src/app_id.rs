@@ -2,6 +2,11 @@
 //! Compatibility keys at lookup boundaries; live window IDs stay authored.
 
 pub fn canonical(id: &str) -> String {
+    if let Some(tail) = id.strip_prefix("dev.mixos")
+        && matches!(tail, "" | "-symbolic" | ".svg" | ".png" | "-symbolic.svg")
+    {
+        return format!("dev.mix{tail}");
+    }
     // gallery-reference owns mixviu.gallery.<mode>; it is not the Mix gallery.
     // Only desktop/icon filename extensions belong to the base gallery alias.
     if let Some(tail) = id.strip_prefix("mixviu.gallery.")
@@ -36,6 +41,11 @@ pub fn canonical(id: &str) -> String {
 pub fn candidates(id: &str) -> Vec<String> {
     let key = canonical(id);
     let mut out = vec![key.clone()];
+    if let Some(tail) = key.strip_prefix("dev.mix")
+        && matches!(tail, "" | "-symbolic" | ".svg" | ".png" | "-symbolic.svg")
+    {
+        out.push(format!("dev.mixos{tail}"));
+    }
     if let Some(rest) = key.strip_prefix("dev.mix.") {
         out.push(format!("dev.mixos.{rest}"));
         let mixed = format!("mixviu.{rest}");
@@ -58,6 +68,12 @@ mod tests {
     use super::*;
     #[test]
     fn canonical_keys_preserve_secondary_windows_and_vendor_ids() {
+        for tail in ["", "-symbolic", ".svg", ".png", "-symbolic.svg"] {
+            let old = format!("dev.mixos{tail}");
+            let current = format!("dev.mix{tail}");
+            assert_eq!(canonical(&old), current);
+            assert!(candidates(&current).contains(&old));
+        }
         let cases: Vec<serde_json::Value> = strict::from_str(include_str!(
             "../../../engines/viud/tests/fixtures/apps/legacy-ids.conf.mix"
         ))
@@ -86,7 +102,6 @@ mod tests {
             "mixviu.term-mixer",
             "mixviu.gallery.native",
             "mixviu.gallery.light",
-            "dev.mixos",
             "/icons/dev.mixos.ced.svg",
         ] {
             assert_eq!(canonical(id), id);

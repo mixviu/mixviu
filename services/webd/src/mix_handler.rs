@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Embedded (trusted) Mix HTTP handlers for webd — slice #3 of the
 //! maild/webd trust-split ADR (`_decisions/2026-06-04-maild-webd-trust-split.md`).
 //!
@@ -14,7 +14,7 @@
 //! Handler scripts are **trusted/operator-authored** (ADR: in-process
 //! embed is trusted-only; untrusted multi-tenant code is slice #4's
 //! out-of-process worker pool). Even so, the embed applies the
-//! mixos-lib-mix 0.14 self-protection knobs so a buggy handler can't
+//! mix-lib-mix 0.14 self-protection knobs so a buggy handler can't
 //! take the daemon down:
 //!
 //! * **Capability gate** — `CategoryAllowList::new(&[FsRead])` allows
@@ -22,8 +22,8 @@
 //!   and `Network` is denied unless the matched route declares the `net`
 //!   capability. This covers builtins *and* Mix's shell syntax (`sh "…"`,
 //!   `$(…)` substitution, `… | cmd` pipes), which spawn `/bin/sh` and
-//!   are gated as `Process` (requires `mixos-lib-mix ≥ 0.14.1` — see
-//!   `CapabilityPolicy::check_class`), and — since mixos-lib-mix 0.89.0 —
+//!   are gated as `Process` (requires `mix-lib-mix ≥ 0.14.1` — see
+//!   `CapabilityPolicy::check_class`), and — since mix-lib-mix 0.89.0 —
 //!   the bare `send`/`emit` broker forms too, gated `Bus` (Bus is not in
 //!   the allowlist and no handler is installed): a catchable
 //!   `CAPABILITY_DENIED`, not the pre-0.89 silent no-op.
@@ -628,7 +628,7 @@ pub async fn run_with_caps(
     // as `$SESSION.kind`; Mix caps a "customer" session at rank-1.
     session_kind: Option<String>,
     // The double-submit CSRF token for this request, injected to the handler as
-    // `$CSRF` (the value the caller mirrored into the readable `mixos_csrf`
+    // `$CSRF` (the value the caller mirrored into the readable `mix_csrf`
     // cookie). Lets a Mix-rendered form (e.g. the login modal) embed a hidden
     // `csrf` field that matches the cookie — CSRF generation stays Rust-owned;
     // the handler only consumes the token.
@@ -767,13 +767,13 @@ async fn run_with_limits(
             // Set the script's resolved path so `include "lib.mix"`
             // resolves relative to the handler (under www_dir), not
             // webd's CWD — lets handlers share a layout/partials lib.
-            // `include` is FsRead-gated (mixos-lib-mix ≥ 0.15.3), which
+            // `include` is FsRead-gated (mix-lib-mix ≥ 0.15.3), which
             // the handler profile grants; a Pure-only profile denies it.
             eval.set_file(script_path.to_string_lossy());
             eval.set_limits(limits);
             // Pure + FsRead (+ Db when wants_db), minus `sleep` (see
             // HandlerCapabilityPolicy). Shell syntax (sh/$()/pipe) is
-            // Process-gated by the policy's check_class (mixos-lib-mix
+            // Process-gated by the policy's check_class (mix-lib-mix
             // ≥ 0.14.1); since 0.89.0 the bare send/emit broker forms
             // are Bus-gated too (and Bus here is granted only for
             // bus:<command> routes — those handlers get a catchable
@@ -862,7 +862,7 @@ async fn run_with_limits(
             .unwrap_or(Value::Nil);
             eval.set_global("SESSION", session_value);
             // `$CSRF` — the per-request double-submit token (matches the readable
-            // `mixos_csrf` cookie the caller set). A handler embeds it as a hidden
+            // `mix_csrf` cookie the caller set). A handler embeds it as a hidden
             // form field so a same-origin POST to a Rust `/auth/*` endpoint passes
             // the double-submit check. Empty string when the route carried none.
             eval.set_global("CSRF", Value::String(csrf.unwrap_or_default()));

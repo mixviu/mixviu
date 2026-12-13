@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Stateful pw-dump/wpctl fixture. Real argv goes to raw.jsonl; semantic
+-- operations go to calls.jsonl so UI assertions use stable device names.
+$dir=env("PIPEWIRE_STATE")
+$converter=require(env("PIPEWIRE_CONVERTER"))
+$argv=args()
+fn read_graph()
+  if is_file($dir.."/down") then eprint("can't connect: Host is down"); exit(1) end
+  return $converter.graph(json_parse(read_file($dir.."/state.json")))
+end
+if basename(script_path())=="pw-dump" then
+  if contains($argv,"--monitor") then
+    append_file($dir.."/calls.jsonl",json_encode(["subscribe"])..chr(10))
+    print(json_encode(read_graph()))
+    $seen=0
+    while true
+      $events=if is_file($dir.."/events") then read_lines($dir.."/events") else [] end
+      if len($events)>$seen then print(json_encode(read_graph())); $seen=len($events) end
+      sleep(0.01)
+    end
+  end
+  append_file($dir.."/calls.jsonl",json_encode(["read"])..chr(10))
+  print(json_encode(read_graph()))
+  exit(0)
+end
+append_file($dir.."/raw.jsonl",json_encode($argv)..chr(10))
+$s=json_parse(read_file($dir.."/state.json"))
+$op=$argv[0]
+if $op=="set-volume" then
+  if not deep_eq(slice($argv,1,3),["--limit","1.5"]) then raise("FIXTURE","Expected volume limit") end
+  $argv=concat([$op],slice($argv,3))
+end
+$found=false
+for $list in ["sinks","sources","sink_inputs"]
+  $items=$s[$list]
+  for $i=0 to len($items)-1
+    $d=$items[$i]
+    if to_string($d.index)!=$argv[1] then continue end
+    $found=true
+    $kind=if $list=="sink_inputs" then "sink-input" elif $list=="sources" then "source" else "sink" end
+    $key=if $list=="sink_inputs" then to_string($d.index) else $d.name end
+    $semantic=if $op=="set-default" then ["set-default-"..$kind,$key] else ["set-"..$kind..(if $op=="set-volume" then "-volume" else "-mute" end),$key,$argv[2]] end
+    append_file($dir.."/calls.jsonl",json_encode($semantic)..chr(10))
+    if is_file($dir.."/fail") then eprint("Failure: Access denied"); exit(1) end
+    if $op=="set-default" then
+      if $list=="sinks" then $s.info.default_sink_name=$d.name else $s.info.default_source_name=$d.name end
+    elif $op=="set-mute" then
+      $d.mute=if $argv[2]=="toggle" then not $d.mute else $argv[2]=="1" end
+    elif $op=="set-volume" then
+      for $ch in keys($d.volume)
+        $d.volume[$ch].value=round(to_number(replace($argv[2],"%",""))*65536/100)
+      end
+    else
+      raise("FIXTURE","Unexpected wpctl operation")
+    end
+    $items[$i]=$d
+  end
+  $s[$list]=$items
+end
+if not $found then raise("FIXTURE","Write did not resolve a live node") end
+write_file($dir.."/state.json",json_encode($s))

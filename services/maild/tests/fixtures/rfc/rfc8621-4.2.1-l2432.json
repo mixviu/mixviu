@@ -1,0 +1,31 @@
+[
+  [
+    "Email/get",
+    {
+      "accountId": "abc",
+      "bodyProperties": [
+        "partId",
+        "blobId",
+        "size",
+        "type"
+      ],
+      "fetchHTMLBodyValues": true,
+      "ids": [
+        "f123u456",
+        "f123u457"
+      ],
+      "maxBodyValueBytes": 256,
+      "properties": [
+        "threadId",
+        "mailboxIds",
+        "from",
+        "subject",
+        "receivedAt",
+        "header:List-POST:asURLs",
+        "htmlBody",
+        "bodyValues"
+      ]
+    },
+    "#1"
+  ]
+]
