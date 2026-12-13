@@ -3,12 +3,17 @@
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/notes/behaviour.mix")
 $code = "fn disarm()" .. before(after($src, "fn disarm()"), "\non notes.arm_end async")
+$code = $code .. "\nfn snapshot()" .. before(after($src, "fn snapshot()"), "\non refresh async")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
 $setup = '
 $now = 100
 $calls = []
 $timers = []
 $NOTIFY = "notify"
+$ctx = {host: "shell"}
+$panel = {visible: true, page: "scene-notes"}
+$listing = []
+$spy = {model: nil}
 $state = {notes: [{id: 1, summary: "Question", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]}], live: true, armed: nil, arm_token: 0, settle_until: 101}
 fn clock() = $now
 fn schedule() end
@@ -19,11 +24,18 @@ fn check($ok, $why)
   if not $ok then raise("NOTES_GUARD", $why) end
 end
 fn rpc($to, $command, $body)
+  if $command == "notify.list" then return {ok: true, value: $listing} end
+  if $command == "shell.panel.state" then return {ok: true, value: $panel} end
   push($calls, {command: $command, body: $body})
   check(not $state.live, "input blocked during yielding RPC")
   return {ok: false, rc: 15}
 end
-$r = {call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}}
+fn publish_model($ctx, $model)
+  check(not $state.live, "input blocked during publish")
+  $spy.model = $model
+  return {ok: true}
+end
+$r = {call: fn($to, $c, $b) = rpc($to, $c, $b), failure: fn($c, $m) = {ok: false, code: $c}, ensure_ready: fn($ctx, $ready) = true, publish_model: fn($ctx, $model) = publish_model($ctx, $model)}
 '
 $checks = '
 press("1", 0)
@@ -58,6 +70,26 @@ check($model.rows[0].shown[3] and $model.rows[0].labels[3] == "Confirm: D", "fou
 $question.outcome = {kind: "dismissed"}
 $model = $m.notes([$question])
 check($model.history[0].cells[2] == "one\ntwo & three" and not $model.history[0].shown[0], "history keeps body without buttons")
+$question.outcome = nil
+$listing = [$question]
+$state = {ready: true, sequence: 0, notes: [], snapshot: "", rendered: "", armed: nil, arm_token: 0, live: false, panel_visible: false, settle_until: 0}
+refresh()
+check($state.live and $state.settle_until == 103, "new open list starts settle after publication")
+$now = 103
+refresh()
+check($state.settle_until == 103, "unchanged refresh does not extend settle")
+$listing[0].actions[3].confirm = true
+refresh()
+$now = 104
+press("3", 3)
+refresh()
+check($spy.model.rows[0].labels[3] == "Confirm: D", "real refresh publishes fourth Confirm label")
+$panel.visible = false
+refresh()
+check($state.armed == nil and not $state.live, "panel exit disarms and blocks actions")
+$panel.visible = true
+refresh()
+check($state.armed == nil and $spy.model.rows[0].labels[3] == "D", "no Confirm crosses surfaces")
 print("notes guard: OK")
 '
 $tmp = env("TMPDIR", "/tmp") .. "/notes-guard-" .. uuid() .. ".mix"
