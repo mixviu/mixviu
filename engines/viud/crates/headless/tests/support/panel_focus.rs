@@ -154,7 +154,10 @@ fn two_seat_panel_proof(case: u8) {
             json!({"seat":"agent","button":"left","action":"click"}),
         );
         bus.call("comp.input.key", json!({"seat":"agent","key":"a"}));
-        assert!(!seat_focus(&bus, "agent").is_null(), "Agent panel input was not delivered");
+        assert!(
+            !seat_focus(&bus, "agent").is_null(),
+            "Agent panel input was not delivered"
+        );
         assert_eq!(
             human_authority(&process),
             before,
@@ -234,7 +237,10 @@ fn two_seat_panel_proof(case: u8) {
         );
         let agent = seat_focus(&bus, "agent");
         assert!(!agent.is_null(), "Agent keyboard must start elsewhere");
-        assert_eq!(agent["id"], agent_row["id"], "Agent keyboard missed its window");
+        assert_eq!(
+            agent["id"], agent_row["id"],
+            "Agent keyboard missed its window"
+        );
         reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
         assert_eq!(
             seat_focus(&bus, "agent"),
@@ -253,7 +259,11 @@ fn two_seat_panel_proof(case: u8) {
         "comp.input.pointer.button",
         json!({"seat":"agent","button":"left","action":"click"}),
     );
-    assert_eq!(seat_focus(&bus, "agent")["id"], agent_row["id"], "Agent window action did not focus its own keyboard");
+    assert_eq!(
+        seat_focus(&bus, "agent")["id"],
+        agent_row["id"],
+        "Agent window action did not focus its own keyboard"
+    );
     assert_eq!(
         seat_focus(&bus, "human"),
         human,

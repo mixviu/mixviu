@@ -534,20 +534,22 @@ fn placement_focus_09_content_press_and_typing_do_not_raise() {
     f.button("human", "release");
     f.focus("a", true);
 
-    let _app = TitlebarApp(std::process::Command::new(bus::binary("mix"))
-        .arg("--serve")
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/support/focus_titlebar.mix"),
-        )
-        .args(["--name", "focus-a"])
-        .env("MIX_NODED_URL", &f.bus.url)
-        .env("MIX_RUN", f.bus.root().join("run"))
-        .env("MIX_ETC", f.bus.root().join("etc"))
-        .env("MIX_VAR", f.bus.root().join("var"))
-        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-        .spawn()
-        .unwrap());
+    let _app = TitlebarApp(
+        std::process::Command::new(bus::binary("mix"))
+            .arg("--serve")
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/support/focus_titlebar.mix"),
+            )
+            .args(["--name", "focus-a"])
+            .env("MIX_NODED_URL", &f.bus.url)
+            .env("MIX_RUN", f.bus.root().join("run"))
+            .env("MIX_ETC", f.bus.root().join("etc"))
+            .env("MIX_VAR", f.bus.root().join("var"))
+            .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
+            .spawn()
+            .unwrap(),
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let reply = f.bus.request("focus-a", "fixture.state", json!({}));
