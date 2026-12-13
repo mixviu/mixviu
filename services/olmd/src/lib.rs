@@ -7,3 +7,5 @@ mod requests;
 pub mod store;
 mod daemon;
 pub use daemon::main;
+#[cfg(test)]
+mod crypto_tests;

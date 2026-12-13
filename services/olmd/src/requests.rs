@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use matrix_sdk_crypto::{OlmMachine, types::requests::AnyOutgoingRequest};
-use ruma::api::{OutgoingRequest, IncomingResponse, MatrixVersion, SendAccessToken};
+use ruma::api::{OutgoingRequest, OutgoingRequestExt, IncomingResponseExt, MatrixVersion, SupportedVersions, auth_scheme::{SendAccessToken, AuthScheme}, path_builder::VersionHistory};
 use ruma::api::client::{keys::{upload_keys, get_keys, claim_keys, upload_signatures}, to_device::send_event_to_device};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy)]
 pub enum Kind { Upload, Query, Claim, Device, Signatures }
-pub fn wire<R: OutgoingRequest>(id: &str, request: R) -> Result<Value, &'static str> {
-    let http = request.try_into_http_request::<Vec<u8>>("https://example.invalid", SendAccessToken::Always("placeholder"), &[MatrixVersion::V1_11]).map_err(|_| "REQUEST")?;
+pub fn wire<R>(id: &str, request: R) -> Result<Value, &'static str>
+where R: OutgoingRequest<PathBuilder = VersionHistory>, for<'a> R::Authentication: AuthScheme<Input<'a> = SendAccessToken<'a>> {
+    let versions = SupportedVersions { versions: [MatrixVersion::V1_11].into(), features: Default::default() };
+    let http = request.try_into_http_request::<Vec<u8>>("https://example.invalid", SendAccessToken::Always("placeholder"), std::borrow::Cow::Borrowed(&versions)).map_err(|_| "REQUEST")?;
     let body = if http.body().is_empty() { json!({}) } else { serde_json::from_slice(http.body()).map_err(|_| "REQUEST")? };
     Ok(json!({"id":id, "method":http.method().as_str(), "path":http.uri().path_and_query().ok_or("REQUEST")?.as_str(), "body":body}))
 }
