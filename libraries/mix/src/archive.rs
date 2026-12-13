@@ -356,7 +356,9 @@ impl<R: Read> Read for TarRead<R> {
 }
 
 enum VerifiedDecode {
-    Xz { dec: Box<lzma_rust2::XzReader<BufReader<File>>> },
+    Xz {
+        dec: Box<lzma_rust2::XzReader<BufReader<File>>>,
+    },
     Zstd {
         dec: Box<
             structured_zstd::decoding::StreamingDecoder<

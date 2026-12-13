@@ -15,7 +15,11 @@ One-line help for each builtin is `mix builtins tar_list` (or `tar_unpack`,
 ## Codecs and the artifact profile
 
 `codec` is explicit on every entry point: `"zstd"` (default), `"gzip"`,
-`"none"`. The builtin decoder is the universal reader, so the artifact
+`"none"`, and decode-only `"xz"`. Xz uses lzma-rust2 0.24.0
+(Apache-2.0, pure Rust, `std` and `xz` features only; no build script,
+encoder or unsafe optimisation feature). Its checksum and footer are verified;
+one stream is accepted, with a 256 MiB decoder memory cap. Trailing raw
+input is refused. The builtin decoder is the universal reader, so the artifact
 profile below is a contract that any encoder must satisfy:
 
 - **one tar, one zstd frame** — `tar_unpack`/`tar_list` drain the stream to
