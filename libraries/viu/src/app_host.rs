@@ -531,7 +531,9 @@ impl Host {
         }
     }
     fn request(&mut self, mut r: Request, ctx: &egui::Context) {
-        if !r.dispatch.begin() { return; }
+        if !r.dispatch.begin() {
+            return;
+        }
         if r.command == self.widget_command {
             if let Err(message) = crate::widget_rects::validate(&r.args) {
                 let _ = r
@@ -1576,7 +1578,8 @@ impl Host {
                 }
             }
             for answer in done.deferred_answers {
-                if let Some((generation, _, reply, _)) = self.deferred_replies.remove(&answer.token) {
+                if let Some((generation, _, reply, _)) = self.deferred_replies.remove(&answer.token)
+                {
                     if generation == done.generation {
                         self.calls
                             .finish(&reply, answer.reply.rc, answer.reply.body, false);
@@ -1661,7 +1664,12 @@ impl Host {
                 );
             }
         }
-        if let Some(deadline) = self.deferred_replies.values().map(|(_, at, _, _)| *at).min() {
+        if let Some(deadline) = self
+            .deferred_replies
+            .values()
+            .map(|(_, at, _, _)| *at)
+            .min()
+        {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if let Some(saved) = &mut self.saved {

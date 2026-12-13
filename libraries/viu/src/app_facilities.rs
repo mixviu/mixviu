@@ -207,7 +207,9 @@ impl Facilities {
         }
         if self.publishing.is_none()
             && let Some((_, row)) = self.crashes.front()
-            && bus.hint(format!("{}.history", self.app), row.clone()).is_ok()
+            && bus
+                .hint(format!("{}.history", self.app), row.clone())
+                .is_ok()
         {
             self.publishing_crash = true;
             self.publishing = Some((format!("{}.history", self.app), row.clone()));
@@ -260,7 +262,9 @@ impl Facilities {
         {
             let (_, body) = self.publishing.take().unwrap();
             if std::mem::take(&mut self.publishing_crash) {
-                if args["ok"] == true && let Some((path, _)) = self.crashes.pop_front() {
+                if args["ok"] == true
+                    && let Some((path, _)) = self.crashes.pop_front()
+                {
                     crate::app_crash::acknowledged(&path);
                 }
                 (self.wake)();
@@ -293,7 +297,9 @@ impl Facilities {
         }
     }
     pub fn request(&mut self, mut r: Request, ctx: &egui::Context) -> Option<Request> {
-        if !r.dispatch.begin() { return None; }
+        if !r.dispatch.begin() {
+            return None;
+        }
         if self
             .surface
             .as_ref()

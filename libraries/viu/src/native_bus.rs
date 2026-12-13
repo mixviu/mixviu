@@ -38,11 +38,15 @@ pub struct Request {
 pub struct Dispatch(AtomicU8);
 impl Dispatch {
     pub fn begin(&self) -> bool {
-        self.0.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        self.0
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
             || self.0.load(Ordering::Acquire) == 1
     }
     fn expire(&self) -> bool {
-        self.0.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_err()
+        self.0
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
             && self.0.load(Ordering::Acquire) == 1
     }
 }
@@ -368,7 +372,11 @@ impl Endpoint {
         let service_name = name.clone();
         let stats: Arc<Mutex<BTreeMap<String, egui::Context>>> = Arc::default();
         let passive_stats = stats.clone();
-        let read_commands: std::collections::BTreeSet<_> = commands.iter().filter(|d| d.read_only).map(|d| d.name.clone()).collect();
+        let read_commands: std::collections::BTreeSet<_> = commands
+            .iter()
+            .filter(|d| d.read_only)
+            .map(|d| d.name.clone())
+            .collect();
         let stats_commands: std::collections::BTreeSet<_> = commands
             .iter()
             .filter(|d| d.read_only && d.name.ends_with(".ui.stats"))
@@ -992,7 +1000,10 @@ mod tests {
             let worker = {
                 let state = state.clone();
                 let barrier = barrier.clone();
-                std::thread::spawn(move || { barrier.wait(); state.begin() })
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    state.begin()
+                })
             };
             barrier.wait();
             let dispatched = state.expire();
@@ -1001,7 +1012,10 @@ mod tests {
             for reads in [false, true] {
                 let body = timeout_body("TIMEOUT", dispatched, reads);
                 assert_eq!(body["safe_to_retry"], !dispatched || reads);
-                assert_eq!(body["outcome"], if dispatched { "may_apply" } else { "dropped" });
+                assert_eq!(
+                    body["outcome"],
+                    if dispatched { "may_apply" } else { "dropped" }
+                );
             }
         }
     }

@@ -4,9 +4,21 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, sync::Once};
 
 fn directory(app: &str) -> Option<PathBuf> {
-    if app.is_empty() || !app.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        || app == "." || app == ".." { return None; }
-    Some(paths::path(paths::Dir::Var).join("apps").join(app).join("crashes"))
+    if app.is_empty()
+        || !app
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        || app == "."
+        || app == ".."
+    {
+        return None;
+    }
+    Some(
+        paths::path(paths::Dir::Var)
+            .join("apps")
+            .join(app)
+            .join("crashes"),
+    )
 }
 
 fn record(app: &str, trace: String) -> Value {
@@ -20,49 +32,80 @@ fn record(app: &str, trace: String) -> Value {
 
 pub fn install(app: &str) {
     static INSTALL: Once = Once::new();
-    let Some(dir) = directory(app) else { return; };
+    let Some(dir) = directory(app) else {
+        return;
+    };
     let app = app.to_owned();
     INSTALL.call_once(move || {
         // Do not chain the default hook: it prints the unredacted panic payload.
         std::panic::set_hook(Box::new(move |_| {
-            let _ = save(&dir, &record(&app, std::backtrace::Backtrace::force_capture().to_string()));
-            let _ = writeln!(std::io::stderr().lock(), "internal error; local crash record requested");
+            let _ = save(
+                &dir,
+                &record(&app, std::backtrace::Backtrace::force_capture().to_string()),
+            );
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "internal error; local crash record requested"
+            );
         }));
     });
 }
 
 fn save(dir: &std::path::Path, value: &Value) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let name = format!("{}-{}.pending.json", std::process::id(), datetime::Utc::now().timestamp_micros());
-    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(dir.join(name))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let name = format!(
+        "{}-{}.pending.json",
+        std::process::id(),
+        datetime::Utc::now().timestamp_micros()
+    );
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join(name))?;
     serde_json::to_writer(&mut file, value)?;
     file.sync_all()
 }
 
 pub fn pending(app: &str) -> std::collections::VecDeque<(PathBuf, Value)> {
-    directory(app).map(|dir| pending_in(app, &dir)).unwrap_or_default()
+    directory(app)
+        .map(|dir| pending_in(app, &dir))
+        .unwrap_or_default()
 }
 
 fn pending_in(app: &str, dir: &std::path::Path) -> std::collections::VecDeque<(PathBuf, Value)> {
     let mut result = std::collections::VecDeque::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return result; };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return result;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.to_string_lossy().ends_with(".pending.json") { continue; }
+        if !path.to_string_lossy().ends_with(".pending.json") {
+            continue;
+        }
         // Never project arbitrary log fields or text into disclosure metadata.
         if let Ok(file) = std::fs::File::open(&path)
-            && let Ok(value) = serde_json::from_reader::<_, Value>(std::io::Read::take(file, 1024 * 1024))
+            && let Ok(value) =
+                serde_json::from_reader::<_, Value>(std::io::Read::take(file, 1024 * 1024))
             && value["row"]["source"] == app
             && value["row"]["kind"] == "crash"
         {
             let row = &value["row"];
-            result.push_back((path, json!({"ts_utc":row["ts_utc"],"node":row["node"],
+            result.push_back((
+                path,
+                json!({"ts_utc":row["ts_utc"],"node":row["node"],
                 "source":app,"seq":row["seq"],"kind":"crash","class":"operator",
-                "ref":null,"data":{"pid":row["data"]["pid"].as_u64()}})));
+                "ref":null,"data":{"pid":row["data"]["pid"].as_u64()}}),
+            ));
         }
     }
-    result.make_contiguous().sort_by_key(|(_, row)| row["seq"].as_i64().unwrap_or(0));
+    result
+        .make_contiguous()
+        .sort_by_key(|(_, row)| row["seq"].as_i64().unwrap_or(0));
     result
 }
 
@@ -99,8 +142,19 @@ mod tests {
         assert_eq!(pending_in("example", dir.path()).len(), 1, "no ack, retry");
         acknowledged(path);
         assert!(pending_in("example", dir.path()).is_empty());
-        assert!(std::fs::read_to_string(path.with_extension("reported")).unwrap().contains("private backtrace"));
+        assert!(
+            std::fs::read_to_string(path.with_extension("reported"))
+                .unwrap()
+                .contains("private backtrace")
+        );
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(path.with_extension("reported")).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(path.with_extension("reported"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 }
