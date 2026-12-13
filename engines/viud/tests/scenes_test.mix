@@ -422,16 +422,22 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   -- All shipped templates use the desk loader's admission. The host RPC is
   -- injected above; the Rust store tests independently exercise its real port.
   $shipped = dirname(script_path()) .. "/../../../share/scenes"
+  check(is_dir($shipped), "source tree missing: " .. $shipped)
   $template_count = 0
   for $template in sort(ls($shipped))
-    if is_file($shipped .. "/" .. $template .. "/scene.mix") then
+    -- lib is shared behaviour code, not an installable scene template.
+    if is_dir($shipped .. "/" .. $template) and $template != "lib" then
+      check(is_file($shipped .. "/" .. $template .. "/scene.mix"), $template .. " is missing scene.mix")
       $template_count = $template_count + 1
       $admission = se_fresh("shipped-" .. $template, $shipped)
       $admission = $l.request($admission, "install", {template:$template})
       check($admission.rc == 0, $template .. " install admission: " .. json_encode($admission.response))
       $name = $l.document(read_file($shipped .. "/" .. $template .. "/scene.mix")).name
-      $admission = $l.request($admission, $template == "editor" ? "editor.open" : "enable", {name:$name})
-      check($admission.rc == 0 and $admission.scenes[$name].mounted, $template .. " enable admission: " .. json_encode($admission.response))
+      if $admission.rc == 0 then
+        -- request() reserves the editor by authored/installation name.
+        $admission = $l.request($admission, $name == "editor" ? "editor.open" : "enable", {name:$name})
+        check($admission.rc == 0 and $admission.scenes[$name].mounted, $template .. " enable admission: " .. json_encode($admission.response))
+      end
     end
   end
   check($template_count > 0, "shipped templates discovered")
@@ -440,8 +446,16 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   mkdir($bad_templates)
   tpl_fixture($bad_templates, "bad-app", "{title:'Bad app'}", false, '{"kind":"dialog","w":400,"h":300}')
   $admission = se_fresh("bad-admission", $bad_templates)
-  $admission = refused($admission, "install", {template:"bad-app", enable:true}, "SCENES_RESERVED")
+  $admission = refused($admission, "install", {template:"bad-app", enable:false}, "SCENES_RESERVED")
   check(contains($admission.response.message, "dialog"), "bad-app admission names dialog: " .. json_encode($admission.response))
+  -- Also pin enable admission after a previously installed app changes kind.
+  install_fixture($bad_templates, "changed-app", false)
+  $admission = $l.request($admission, "install", {template:"changed-app", enable:false})
+  check($admission.rc == 0, "disabled app installs: " .. json_encode($admission.response))
+  $path = $admission.root .. "/changed-app/scene.mix"
+  write_file($path, replace(read_file($path), '{"kind":"edge","edge":"right"}', '{"kind":"dialog","w":400,"h":300}'))
+  $admission = refused($admission, "enable", {name:"changed-app"}, "SCENES_RESERVED")
+  check(contains($admission.response.message, "dialog"), "changed-app enable admission names dialog: " .. json_encode($admission.response))
 
   write_file($log, "")
   $s = $l.initial($tmp .. "/scenes", $tmp .. "/templates", "test-shell", "test-scenes", $io)
