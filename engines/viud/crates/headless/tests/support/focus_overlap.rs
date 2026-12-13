@@ -30,7 +30,14 @@ fn device_move(f: &Fixture, x: i32, y: i32) -> Value {
 }
 
 pub(super) fn run() {
-    let mut f = Fixture::with_policy("focus-overlap", None);
+    // Keep the same logical output geometry across the two scales.
+    run_on_output("1280x720", 1.0);
+    run_on_output("3200x1800", 2.5);
+}
+
+fn run_on_output(size: &str, scale: f64) {
+    eprintln!("FOCUS_OVERLAP_SCALE={scale}");
+    let mut f = Fixture::with_policy("focus-overlap", None, size, scale);
     let root = &f.process.root;
     let prefix = root.join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();

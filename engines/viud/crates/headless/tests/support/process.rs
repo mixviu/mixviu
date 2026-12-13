@@ -666,6 +666,8 @@ pub fn spawn_focus_policy(
     bus: &str,
     root: &std::path::Path,
     keymap: &std::path::Path,
+    size: &str,
+    scale: f64,
 ) -> Process {
     spawn_options(Options {
         label,
@@ -674,6 +676,8 @@ pub fn spawn_focus_policy(
         keymap: Some(keymap),
         seat: Some("transitions"),
         osd: label == "focus_background",
+        size,
+        scale,
         ..Options::default()
     })
 }

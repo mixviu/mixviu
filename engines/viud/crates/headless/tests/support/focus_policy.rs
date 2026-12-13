@@ -88,10 +88,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new(label: &str, follows: bool, delay: u32, raise: &str) -> Self {
-        Self::with_policy(label, Some((follows, delay, raise)))
+        Self::with_policy(label, Some((follows, delay, raise)), "1280x720", 1.0)
     }
 
-    fn with_policy(label: &str, policy: Option<(bool, u32, &str)>) -> Self {
+    fn with_policy(label: &str, policy: Option<(bool, u32, &str)>, size: &str, scale: f64) -> Self {
         // Z1 admits the session user, never root or a mesh-origin caller.
         assert_ne!(
             unsafe { libc::geteuid() },
@@ -146,7 +146,7 @@ impl Fixture {
         }
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
-        let process = process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap);
+        let process = process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale);
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
         // Ordinary --headless intentionally has no Human input sources.
