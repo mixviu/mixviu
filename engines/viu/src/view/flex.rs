@@ -36,6 +36,8 @@
 //!   gives up its width), each down to its instance's floor: an explicit
 //!   `min_width` or a fixed width keeps its width. Each cell holds one
 //!   instance of the row template.
+//!   With `row_fit: true`, vertical `scroll: false` lists instead measure
+//!   their cells at the available width, with `row_height` as a minimum.
 //! - Hidden nodes and their subtrees are left out (reported hidden, zero
 //!   size). The panel's recovered glyphs are the one exception (see
 //!   `crate::images::panel_fallback`).
@@ -702,6 +704,7 @@ impl<'a> Builder<'a> {
         }
         let data = self.content.lists.get(id)?;
         let horizontal = port_text(node, "flow") == "horizontal";
+        let row_fit = flag(node, "row_fit") && !horizontal && !super::list_scrolls(node);
         let template = port_text(node, "row").to_owned();
         let row_height = number(node, "row_height").unwrap_or(24.0);
         let gap = number(node, "gap").unwrap_or(0.0);
@@ -763,6 +766,14 @@ impl<'a> Builder<'a> {
                 let mut inner_style = self.tree.style(content).ok()?.clone();
                 inner_style.min_size.width = lpa(floor);
                 self.tree.set_style(content, inner_style).ok()?;
+            } else if row_fit {
+                cell_style.min_size.height = lpa(row_height);
+                // The template owns its height even when authored with fill.
+                let mut inner_style = self.tree.style(content).ok()?.clone();
+                inner_style.flex_grow = 0.0;
+                inner_style.flex_shrink = 0.0;
+                inner_style.flex_basis = Dimension::auto();
+                self.tree.set_style(content, inner_style).ok()?;
             } else {
                 cell_style.size.height = len(row_height);
             }
@@ -819,11 +830,15 @@ impl<'a> Builder<'a> {
                 style.flex_grow = 0.0;
                 style.flex_shrink = 0.0;
                 style.flex_basis = Dimension::auto();
-                style.min_size.height = lpa(super::list_height(node));
+                style.min_size.height = if row_fit {
+                    lpa(0.0)
+                } else {
+                    lpa(super::list_height(node))
+                };
                 style.max_size.height = LengthPercentageAuto::auto();
                 style.size.height = Dimension::auto();
             }
-            if style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
+            if !row_fit && style.size.height == Dimension::auto() && style.flex_grow == 0.0 {
                 style.size.height = len(super::list_height(node));
             }
         }

@@ -226,10 +226,12 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 11] = [
+    static LIST: [Port; 12] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
         pn("row_height", true, Some(0.0)),
+        // Absence preserves existing resolved documents and fixed rows.
+        p("row_fit", "bool", false, None),
         pnd("gap", "0", None),
         pn("max_rows", false, Some(1.0)),
         p("fill", "bool", false, Some("false")),
