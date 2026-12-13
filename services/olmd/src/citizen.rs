@@ -123,6 +123,11 @@ impl Citizen {
         Ok(json!({"user_id":user,"device_id":device}))
     }
     async fn drain(&mut self) -> Result<Vec<Value>> {
+        // SDK upload requests can receive a fresh ID on each drain. Retain one
+        // outstanding batch until acknowledged, including after HTTP errors.
+        if !self.pending.is_empty() {
+            return Ok(self.pending.values().map(|(_, value)| value.clone()).collect());
+        }
         for request in self
             .machine()?
             .outgoing_requests()
