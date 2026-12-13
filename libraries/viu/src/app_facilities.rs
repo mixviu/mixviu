@@ -11,6 +11,8 @@ use std::{
 };
 type Reply = tokio::sync::oneshot::Sender<(u8, Value)>;
 pub struct Facilities {
+    crashes: std::collections::VecDeque<(std::path::PathBuf, Value)>,
+    publishing_crash: bool,
     app: String,
     service: String,
     app_commands: std::collections::BTreeSet<String>,
@@ -138,6 +140,8 @@ impl Facilities {
         });
         let (complete, completed) = mpsc::channel();
         Self {
+            crashes: crate::app_crash::pending(&app),
+            publishing_crash: false,
             app,
             service: std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| manifest.service.clone()),
             ui: manifest.native_ui || manifest.native_drive,
@@ -202,6 +206,13 @@ impl Facilities {
                 .push(format!("{}.macros.finished", self.service), body, 0);
         }
         if self.publishing.is_none()
+            && let Some((_, row)) = self.crashes.front()
+            && bus.hint(format!("{}.history", self.app), row.clone()).is_ok()
+        {
+            self.publishing_crash = true;
+            self.publishing = Some((format!("{}.history", self.app), row.clone()));
+        }
+        if self.publishing.is_none()
             && let Some((topic, body)) = self.events.front()
             && bus.hint(topic.clone(), body.clone()).is_ok()
         {
@@ -248,6 +259,13 @@ impl Facilities {
                 .is_some_and(|(topic, _)| args["topic"] == topic.as_str())
         {
             let (_, body) = self.publishing.take().unwrap();
+            if std::mem::take(&mut self.publishing_crash) {
+                if args["ok"] == true && let Some((path, _)) = self.crashes.pop_front() {
+                    crate::app_crash::acknowledged(&path);
+                }
+                (self.wake)();
+                return;
+            }
             if args["ok"] != true {
                 self.events.failed(&body);
             }
@@ -275,6 +293,7 @@ impl Facilities {
         }
     }
     pub fn request(&mut self, mut r: Request, ctx: &egui::Context) -> Option<Request> {
+        if !r.dispatch.begin() { return None; }
         if self
             .surface
             .as_ref()

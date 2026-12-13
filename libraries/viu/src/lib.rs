@@ -13,6 +13,7 @@ pub fn registration_provenance() -> bus::RegisterProvenance {
 pub mod annotation;
 pub mod app_facilities;
 pub mod app_host;
+mod app_crash;
 pub mod appearance;
 pub mod bundle;
 pub mod capture;

@@ -83,7 +83,7 @@ struct Host {
     service: String,
     settings_reload: u64,
     session_update: Option<Value>,
-    deferred_replies: BTreeMap<String, (u64, Instant, String)>,
+    deferred_replies: BTreeMap<String, (u64, Instant, String, bool)>,
     drive_replies: BTreeMap<u64, Reply>,
     drive_answers: std::collections::VecDeque<toolkit::drive::Answer>,
     drive_serial: u64,
@@ -531,6 +531,7 @@ impl Host {
         }
     }
     fn request(&mut self, mut r: Request, ctx: &egui::Context) {
+        if !r.dispatch.begin() { return; }
         if r.command == self.widget_command {
             if let Err(message) = crate::widget_rects::validate(&r.args) {
                 let _ = r
@@ -1575,7 +1576,7 @@ impl Host {
                 }
             }
             for answer in done.deferred_answers {
-                if let Some((generation, _, reply)) = self.deferred_replies.remove(&answer.token) {
+                if let Some((generation, _, reply, _)) = self.deferred_replies.remove(&answer.token) {
                     if generation == done.generation {
                         self.calls
                             .finish(&reply, answer.reply.rc, answer.reply.body, false);
@@ -1613,6 +1614,7 @@ impl Host {
                                 done.generation,
                                 Instant::now() + Duration::from_secs(90),
                                 reply,
+                                self.read_only.contains(&done.command),
                             ),
                         );
                     }
@@ -1646,20 +1648,20 @@ impl Host {
         let expired: Vec<_> = self
             .deferred_replies
             .iter()
-            .filter(|(_, (_, at, _))| *at <= Instant::now())
+            .filter(|(_, (_, at, _, _))| *at <= Instant::now())
             .map(|(key, _)| key.clone())
             .collect();
         for key in expired {
-            if let Some((_, _, reply)) = self.deferred_replies.remove(&key) {
+            if let Some((_, _, reply, reads)) = self.deferred_replies.remove(&key) {
                 self.calls.finish(
                     &reply,
                     20,
-                    json!({"error_code":"TIMEOUT","message":"deferred request expired"}),
+                    crate::native_bus::timeout_body("TIMEOUT", true, reads),
                     false,
                 );
             }
         }
-        if let Some(deadline) = self.deferred_replies.values().map(|(_, at, _)| *at).min() {
+        if let Some(deadline) = self.deferred_replies.values().map(|(_, at, _, _)| *at).min() {
             ctx.request_repaint_after(deadline.saturating_duration_since(Instant::now()));
         }
         if let Some(saved) = &mut self.saved {
@@ -2365,7 +2367,7 @@ impl Drop for Host {
     fn drop(&mut self) {
         self.runtime.shutdown();
         self.terminals.shutdown();
-        for (_, (_, _, reply)) in std::mem::take(&mut self.deferred_replies) {
+        for (_, (_, _, reply, _)) in std::mem::take(&mut self.deferred_replies) {
             self.calls.finish(
                 &reply,
                 20,
@@ -2979,6 +2981,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         eprintln!("viu: {e}");
         std::process::exit(2)
     });
+    crate::app_crash::install(preview.manifest.app());
     let mut logging_args = std::iter::once("viu".to_owned())
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();

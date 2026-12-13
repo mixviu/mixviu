@@ -18,6 +18,7 @@ use std::{
 use tokio::sync::oneshot;
 
 pub struct Request {
+    pub dispatch: Arc<Dispatch>,
     pub from: String,
     pub command: String,
     pub args: Value,
@@ -31,6 +32,25 @@ pub struct Request {
     pub delivery: Arc<AtomicU8>,
     /// A Mix owner may retain this request beyond its callback/admission timeout.
     pub deferred: Arc<AtomicBool>,
+}
+/// The owner and its deadline settle admission exactly once.
+#[derive(Default)]
+pub struct Dispatch(AtomicU8);
+impl Dispatch {
+    pub fn begin(&self) -> bool {
+        self.0.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()
+            || self.0.load(Ordering::Acquire) == 1
+    }
+    fn expire(&self) -> bool {
+        self.0.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire).is_err()
+            && self.0.load(Ordering::Acquire) == 1
+    }
+}
+pub(crate) fn timeout_body(code: &str, dispatched: bool, reads: bool) -> Value {
+    json!({"error_code":code,"dispatched":dispatched,
+        "outcome":if dispatched {"may_apply"} else {"dropped"},
+        "effect":if reads {"reads"} else {"may_apply"},
+        "safe_to_retry":!dispatched || reads})
 }
 pub struct Notice {
     pub command: String,
@@ -348,6 +368,7 @@ impl Endpoint {
         let service_name = name.clone();
         let stats: Arc<Mutex<BTreeMap<String, egui::Context>>> = Arc::default();
         let passive_stats = stats.clone();
+        let read_commands: std::collections::BTreeSet<_> = commands.iter().filter(|d| d.read_only).map(|d| d.name.clone()).collect();
         let stats_commands: std::collections::BTreeSet<_> = commands
             .iter()
             .filter(|d| d.read_only && d.name.ends_with(".ui.stats"))
@@ -423,14 +444,16 @@ impl Endpoint {
                     let close_after_reply=Arc::new(AtomicBool::new(false));
                     let delivery=Arc::new(AtomicU8::new(0));
                     let deferred=Arc::new(AtomicBool::new(false));
-                    let request=Request{from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
+                    let dispatch=Arc::new(Dispatch::default());
+                    let reads=read_commands.contains(&routed);
+                    let request=Request{dispatch:dispatch.clone(),from:command.from.clone(),command:routed,args:if command.body.is_empty(){json!({})}else{command.args.clone()},body:command.body.clone(),headers:command.headers.clone(),reply,close_after_reply:close_after_reply.clone(),delivery:delivery.clone(),deferred:deferred.clone()};
                     let admitted=tx.try_send(request).is_ok();
                     if admitted{wake();}
                     let native=native.clone();let wake=wake.clone();let close=close.clone();let quit=command.command==quit_command;let service=name.clone();
                     responses.spawn(async move{
                         let ack=Delivery{state:delivery,wake:wake.clone()};
                         let mut response=response;
-                        let answer=if admitted{match tokio::time::timeout(timeout,&mut response).await{Ok(Ok(value))=>value,Err(_) if deferred.load(Ordering::Acquire)=>response.await.unwrap_or((20,json!({"error_code":"OWNER_CLOSED"}))),_=>(20,json!({"error_code":"OWNER_TIMEOUT"}))}}else{(10,json!({"error_code":"BUSY"}))};
+                        let answer=if admitted{match tokio::time::timeout(timeout,&mut response).await{Ok(Ok(value))=>value,Err(_) if deferred.load(Ordering::Acquire)=>response.await.unwrap_or((20,json!({"error_code":"OWNER_CLOSED"}))),_=>(20,timeout_body("OWNER_TIMEOUT",dispatch.expire(),reads))}}else{(10,json!({"error_code":"BUSY"}))};
                         toolkit::debug::answered(&service,&command.command,answer.0);
 
                         let sent=matches!(tokio::time::timeout(Duration::from_secs(2),native.respond(&command,answer.0,&wire_body(&answer.1,text_replies))).await,Ok(Ok(())));
@@ -961,6 +984,27 @@ pub fn activate_existing_commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timeout_and_dispatch_agree_under_a_race() {
+        for _ in 0..128 {
+            let state = Arc::new(Dispatch::default());
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker = {
+                let state = state.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || { barrier.wait(); state.begin() })
+            };
+            barrier.wait();
+            let dispatched = state.expire();
+            assert_eq!(worker.join().unwrap(), dispatched);
+            assert_eq!(state.begin(), dispatched);
+            for reads in [false, true] {
+                let body = timeout_body("TIMEOUT", dispatched, reads);
+                assert_eq!(body["safe_to_retry"], !dispatched || reads);
+                assert_eq!(body["outcome"], if dispatched { "may_apply" } else { "dropped" });
+            }
+        }
+    }
     #[test]
     fn explicitly_offline_subscriptions_fail_without_waiting_for_registration() {
         let endpoint = Endpoint::offline();

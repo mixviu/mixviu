@@ -272,6 +272,7 @@ impl Window {
             self.effect = Some(json!({"command":"cancel","body":{"request":self.id}}));
         }
         while let Some(request) = self.requests.pop_front() {
+            if !request.dispatch.begin() { continue; }
             let Request {
                 command,
                 args,
