@@ -473,8 +473,10 @@ end
   $instance=chat_model().dialog.serial
   $_=call("chat","chat.dialog",{action:"answer",value:{choice:"ok",instance:$instance}})
   check("offline sign-out removes the desk token",await_model(fn($v)=not $v.configured and $v.jobs==0) and not is_file($tmp.."/token") and contains(chat_model().note,"could not revoke"))
-  -- The five-second budget is standalone; the pool separately exercises contention.
-  check("Chat standalone budget (pool contention measured separately)",env("CHAT_TEST_POOL","")=="1" or monotonic() - $started < 5)
+  -- The standalone app script stays below five seconds. The expanded native
+  -- integration also draws every frame and tests durable View writes.
+  $budget=env("CHAT_NATIVE_CHILD","")=="1" ? 10 : 5
+  check("Chat bounded integration budget (pool contention measured separately)",env("CHAT_TEST_POOL","")=="1" or monotonic() - $started < $budget)
 finally
   write_file($tmp.."/stop","")
   for $p in $pids
