@@ -59,6 +59,11 @@ check(len(filter($http, fn($r) = contains($r.url, "/joined_members"))) == 1, "me
 $before = len($calls)
 $_ = $crypto.prepare($c, $client.initial(), {next_batch: "empty"}, $client.api)
 check(len($calls) == $before, "empty crypto batch skips Bus call")
+$cached = $client.initial()
+$cached.crypto_counts = {signed_curve25519: 50}
+$cached.crypto_fallback = ["signed_curve25519"]
+$empty = $crypto.prepare($c, $cached, {next_batch: "empty-again"}, $client.api)
+check(len($calls) == $before and deep_eq($empty.state.crypto_counts, $cached.crypto_counts) and deep_eq($empty.state.crypto_fallback, $cached.crypto_fallback), "omitted key counts are not a change and preserve the checkpoint")
 for $id in ["send", "react"]
   $_ = $client.perform($c, $state, $id, {room: "!secret:example.test", text: "hello", event: "$good", key: "ok"})
 end

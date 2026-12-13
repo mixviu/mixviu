@@ -72,15 +72,17 @@ fn prepare($c, $s, $batch, $api)
   $lists = $batch.device_lists ?? {}
   $counts = $batch.device_one_time_keys_count ?? {}
   $fallback = $batch.device_unused_fallback_key_types
-  $count_change = json_encode($counts) != json_encode($s.crypto_counts ?? {}) or json_encode($fallback) != json_encode($s.crypto_fallback)
+  $has_counts = has_key($batch, "device_one_time_keys_count")
+  $has_fallback = has_key($batch, "device_unused_fallback_key_types")
+  $count_change = ($has_counts and json_encode($counts) != json_encode($s.crypto_counts ?? {})) or ($has_fallback and json_encode($fallback) != json_encode($s.crypto_fallback))
   $nonempty = len($to_device) > 0 or len($lists.changed ?? []) > 0 or len($lists.left ?? []) > 0 or $count_change or len($input) > 0 or $room_changes
   $results = []
   if up($c) and $nonempty then
     $result = $c.olm("olm.sync", {to_device: $to_device, device_lists: $lists, otk_counts: $counts, fallback_keys: $fallback, rooms: $rooms, next_batch: $batch.next_batch})
     requests($c, $result.requests ?? [])
     $results = $result.events ?? []
-    $s.crypto_counts = $counts
-    $s.crypto_fallback = $fallback
+    if $has_counts then $s.crypto_counts = $counts end
+    if $has_fallback then $s.crypto_fallback = $fallback end
   end
   $by_id = {}
   for $event in $results
