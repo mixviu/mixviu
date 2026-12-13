@@ -1308,6 +1308,7 @@
     ]
   },
   "extra": [
+    "tools/olmd-NOTICES",
     "provenance/opus-codecs.LICENSE",
     "vendor/msedit/LICENSE",
     "vendor/msedit/buffer/LICENSE"
