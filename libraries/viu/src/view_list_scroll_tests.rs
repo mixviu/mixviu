@@ -34,7 +34,10 @@ fn scene_key_survives_layout_change_and_drives_the_scene_button() {
                     .iter()
                     .any(|n| n["key"] == "pick")
             );
-            assert!(toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick","trace":true})).is_none());
+            assert!(
+                toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick","trace":true}))
+                    .is_none()
+            );
         }
     }
     assert!(
