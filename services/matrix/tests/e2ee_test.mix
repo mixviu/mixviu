@@ -84,6 +84,12 @@ check(filter($http, fn($r) = contains($r.url, "/createRoom"))[-1].body.initial_s
 $history = $client.perform($c, $state, "timeline", {room: "!secret:example.test"}).result
 check($history.rows[0].text == "history text" and $history.rows[0].trust == "verified", "history decrypts only supplied ciphertext")
 $wire_calls = []
+$bad_http = $c
+$bad_http.http = fn($method,$url,$body,$headers,$opts) = {status: 503, body: "{}"}
+$before = len($calls)
+$transport_failure = false
+try $crypto.requests($bad_http, [{id: "pending", method: "PUT", path: "/_matrix/client/v3/keys/upload", body: {}}]) catch $message, $err $transport_failure = $err.code == "OLM_HTTP" end
+check($transport_failure and len($calls) == $before, "failed crypto HTTP stays pending without a fatal olm acknowledgement")
 $wire_script = []
 $wire_position = 0
 fn wire($verb, $value)

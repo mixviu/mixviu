@@ -55,6 +55,9 @@ fn requests($c, $requests)
       {Authorization: "Bearer " .. $c.token, "Content-Type": "application/json"}, {timeout: 40, max_redirects: 0})
     $body = {}
     try $body = json_parse($r.body ?? "{}") catch $message raise("OLM_RESPONSE", "invalid crypto response") end
+    -- HTTP failure is transport policy, not an olm caller/configuration
+    -- refusal. Leave the request pending and let the poll backoff retry it.
+    if $r.status < 200 or $r.status >= 300 then raise("OLM_HTTP", "crypto HTTP request failed") end
     $c.olm("olm.sent", {id: $request.id, status: $r.status, body: $body})
   end
 end
