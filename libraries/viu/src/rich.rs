@@ -621,14 +621,21 @@ pub(crate) fn draw(
     projected["field"] = local["field"].clone();
     if let Some(rows) = projected["fields"].as_array_mut() {
         for row in rows {
-            if let Some(saved) = local["fields"].as_array().and_then(|rows| rows.iter().find(|r| r["id"] == row["id"])) {
+            if let Some(saved) = local["fields"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["id"] == row["id"]))
+            {
                 row["value"] = saved["value"].clone();
             }
         }
     }
-    if widget.properties["required"] == true && local["field"].as_str().is_some_and(|s| s.trim().is_empty()) {
+    if widget.properties["required"] == true
+        && local["field"].as_str().is_some_and(|s| s.trim().is_empty())
+    {
         for choice in projected["choices"].as_array_mut().into_iter().flatten() {
-            if choice["default"] == true { choice["enabled"] = json!(false); }
+            if choice["default"] == true {
+                choice["enabled"] = json!(false);
+            }
         }
     }
     projected["__focus_on_open"] = local["fresh"].clone();
@@ -637,28 +644,46 @@ pub(crate) fn draw(
     local["fresh"] = json!(false);
     for intent in &internal {
         if intent.action == "edit" {
-            if intent.value.is_string() { local["field"] = intent.value.clone(); }
-            else if let Some(rows) = local["fields"].as_array_mut() {
+            if intent.value.is_string() {
+                local["field"] = intent.value.clone();
+            } else if let Some(rows) = local["fields"].as_array_mut() {
                 for row in rows {
-                    if let Some(edit) = intent.value.get(text(row, "id")) { row["value"] = edit.clone(); }
+                    if let Some(edit) = intent.value.get(text(row, "id")) {
+                        row["value"] = edit.clone();
+                    }
                 }
             }
         }
     }
     for mut intent in internal {
-        if intent.action == "edit" && widget.properties["live"] != true && value["live"] != true { continue; }
+        if intent.action == "edit" && widget.properties["live"] != true && value["live"] != true {
+            continue;
+        }
         if intent.action == "answer" {
             let choice = find(&value["choices"], text(&intent.value, "choice"));
-            let cancel = choice.map_or_else(|| text(&intent.value, "choice") == "close", |c| c["cancel"] == true);
+            let cancel = choice.map_or_else(
+                || text(&intent.value, "choice") == "close",
+                |c| c["cancel"] == true,
+            );
             intent.value.as_object_mut().unwrap().remove("field");
             if !cancel {
-                if widget.properties["required"] == true && local["field"].as_str().is_some_and(|s| s.trim().is_empty()) && find(&value["choices"],text(&intent.value,"choice")).is_some_and(|c|c["default"]==true) { continue; }
+                if widget.properties["required"] == true
+                    && local["field"].as_str().is_some_and(|s| s.trim().is_empty())
+                    && find(&value["choices"], text(&intent.value, "choice"))
+                        .is_some_and(|c| c["default"] == true)
+                {
+                    continue;
+                }
                 if local["field"].is_string() {
                     intent.value["value"] = local["field"].clone();
                     intent.value["field"] = local["field"].clone();
                 }
                 if let Some(rows) = local["fields"].as_array() {
-                    intent.value["fields"] = Value::Object(rows.iter().map(|r|(text(r,"id").to_owned(),r["value"].clone())).collect());
+                    intent.value["fields"] = Value::Object(
+                        rows.iter()
+                            .map(|r| (text(r, "id").to_owned(), r["value"].clone()))
+                            .collect(),
+                    );
                 }
             }
         }
@@ -672,9 +697,12 @@ fn focus_dialog_field(ui: &Ui, response: &egui::Response, value: &Value, text: &
     if value["__focus_on_open"] == true {
         response.request_focus();
         if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()),
-            )));
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(text.chars().count()),
+                )));
             state.store(ui.ctx(), response.id);
         }
     }

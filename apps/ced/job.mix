@@ -62,7 +62,9 @@ on job.run
   elif $job.kind=="macro-panel" then
     $panel=$a.panel
     if $a.action=="open" then $panel=$macros.macro_catalogue($panel)
-    elif $a.action=="edit" then $panel.form.field=$a.value;if $panel.page=="catalogue" then $panel.filter=$a.value;$panel=$macros.macro_catalogue($panel) end
+    elif $a.action=="edit" then
+      $instance=$panel.form.instance;$panel.form.field=$a.value
+      if $panel.page=="catalogue" then $panel.filter=$a.value;$panel=$macros.macro_catalogue($panel);$panel.form.instance=$instance end
     else $panel.form.field=$a.value.field;$panel=$macros.macro_answer($panel,$a.value.choice) end
     reply(0,json_encode($panel));return
   elif $job.kind=="caret" then send "edit" "edit.select" body=$a timeout=5;reply($rc,json_encode($reply));return
