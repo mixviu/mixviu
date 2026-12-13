@@ -1,6 +1,42 @@
 {
   "sources": [
     {
+      "path": "share/licenses/olmd/eyeball.LICENSE",
+      "revision": "01594bb93fc7029b1ba0a2097080cfebf9ad1655",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "url": "https://github.com/jplatte/eyeball/blob/01594bb93fc7029b1ba0a2097080cfebf9ad1655/LICENSE"
+    },
+    {
+      "path": "share/licenses/olmd/eyeball-im.LICENSE",
+      "revision": "a821688be67c7573a19b6b145ff8678fece4d41b",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "url": "https://codeberg.org/jplatte/eyeball/src/commit/a821688be67c7573a19b6b145ff8678fece4d41b/LICENSE"
+    },
+    {
+      "path": "share/licenses/olmd/matrix-pickle.LICENSE",
+      "revision": "3eb007eae1ca87e3a3683c99a58fd19289abae52",
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "url": "https://github.com/matrix-org/matrix-pickle/blob/3eb007eae1ca87e3a3683c99a58fd19289abae52/LICENSE"
+    },
+    {
+      "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE",
+      "revision": "bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b",
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "url": "https://github.com/matrix-org/matrix-rust-sdk/blob/bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b/LICENSE"
+    },
+    {
+      "path": "share/licenses/olmd/readlock.LICENSE",
+      "revision": "4c54a425444b826a7c8b687a53cad547a1b5f20b",
+      "sha256": "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172",
+      "url": "https://codeberg.org/jplatte/readlock/src/commit/4c54a425444b826a7c8b687a53cad547a1b5f20b/LICENSE"
+    },
+    {
+      "path": "share/licenses/olmd/ruma.LICENSE",
+      "revision": "cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1",
+      "sha256": "89807acf2309bd285f033404ee78581602f3cd9b819a16ac2f0e5f60ff4a473e",
+      "url": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE"
+    },
+    {
       "path": "share/licenses/spdx/Apache-2.0.txt",
       "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/Apache-2.0.txt",
       "revision": "v3.27.0",

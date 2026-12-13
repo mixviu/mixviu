@@ -3,6 +3,405 @@
 {
   "fallback": [
     {
+      "attribution": {
+        "kind": "authors"
+      },
+      "copyright": "Copyright null (https://github.com/null8626)",
+      "crate": "decancer",
+      "evidence": "Published Cargo.toml authors: [\"null (https://github.com/null8626)\"]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/spdx/MIT.txt"
+        }
+      ],
+      "upstream": "https://github.com/null8626/decancer",
+      "version": "4.0.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "eyeball-im",
+      "evidence": "https://codeberg.org/jplatte/eyeball/src/commit/a821688be67c7573a19b6b145ff8678fece4d41b/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MPL-2.0",
+      "texts": [
+        {
+          "id": "MPL-2.0",
+          "path": "share/licenses/olmd/eyeball-im.LICENSE"
+        }
+      ],
+      "upstream": "https://codeberg.org/jplatte/eyeball",
+      "version": "0.9.1",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "eyeball",
+      "evidence": "https://github.com/jplatte/eyeball/blob/01594bb93fc7029b1ba0a2097080cfebf9ad1655/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MPL-2.0",
+      "texts": [
+        {
+          "id": "MPL-2.0",
+          "path": "share/licenses/olmd/eyeball.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/jplatte/eyeball",
+      "version": "0.8.8",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "matrix-pickle-derive",
+      "evidence": "https://github.com/matrix-org/matrix-pickle/blob/3eb007eae1ca87e3a3683c99a58fd19289abae52/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-pickle.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-pickle",
+      "version": "0.2.3",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "matrix-pickle",
+      "evidence": "https://github.com/matrix-org/matrix-pickle/blob/3eb007eae1ca87e3a3683c99a58fd19289abae52/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-pickle.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-pickle",
+      "version": "0.2.3",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "authors"
+      },
+      "copyright": "Copyright Damir Jelić <poljar@termina.org.uk>",
+      "crate": "matrix-sdk-base",
+      "evidence": "Published Cargo.toml authors: [\"Damir Jelić <poljar@termina.org.uk>\"]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-rust-sdk",
+      "version": "0.20.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "authors"
+      },
+      "copyright": "Copyright Damir Jelić <poljar@termina.org.uk>",
+      "crate": "matrix-sdk-common",
+      "evidence": "Published Cargo.toml authors: [\"Damir Jelić <poljar@termina.org.uk>\"]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-rust-sdk",
+      "version": "0.20.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "authors"
+      },
+      "copyright": "Copyright Damir Jelić <poljar@termina.org.uk>",
+      "crate": "matrix-sdk-crypto",
+      "evidence": "Published Cargo.toml authors: [\"Damir Jelić <poljar@termina.org.uk>\"]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-rust-sdk",
+      "version": "0.20.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "matrix-sdk-sqlite",
+      "evidence": "https://github.com/matrix-org/matrix-rust-sdk/blob/bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-rust-sdk",
+      "version": "0.20.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "matrix-sdk-store-encryption",
+      "evidence": "https://github.com/matrix-org/matrix-rust-sdk/blob/bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "Apache-2.0",
+      "texts": [
+        {
+          "id": "Apache-2.0",
+          "path": "share/licenses/olmd/matrix-rust-sdk.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/matrix-org/matrix-rust-sdk",
+      "version": "0.20.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "readlock-tokio",
+      "evidence": "https://codeberg.org/jplatte/readlock/src/commit/4c54a425444b826a7c8b687a53cad547a1b5f20b/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MPL-2.0",
+      "texts": [
+        {
+          "id": "MPL-2.0",
+          "path": "share/licenses/olmd/readlock.LICENSE"
+        }
+      ],
+      "upstream": "https://codeberg.org/jplatte/readlock",
+      "version": "0.1.6",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "readlock",
+      "evidence": "https://codeberg.org/jplatte/readlock/src/commit/4c54a425444b826a7c8b687a53cad547a1b5f20b/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MPL-2.0",
+      "texts": [
+        {
+          "id": "MPL-2.0",
+          "path": "share/licenses/olmd/readlock.LICENSE"
+        }
+      ],
+      "upstream": "https://codeberg.org/jplatte/readlock",
+      "version": "0.1.11",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-client-api",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.26.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-common",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.21.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-events",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.36.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-federation-api",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.17.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-html",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.10.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-identifiers-validation",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.14.1",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-macros",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.20.3",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma-signatures",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.23.0",
+      "when_member": "olmd"
+    },
+    {
+      "attribution": {
+        "kind": "none"
+      },
+      "copyright": "none stated upstream",
+      "crate": "ruma",
+      "evidence": "https://github.com/ruma/ruma/blob/cc0bdeae8043f07d8c2232a4e8a3d6030f3255e1/LICENSE; root licence has no attribution line; published authors=[]",
+      "reason": "published package omits licence text; retain upstream terms and manifest attribution",
+      "spdx": "MIT",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "share/licenses/olmd/ruma.LICENSE"
+        }
+      ],
+      "upstream": "https://github.com/ruma/ruma",
+      "version": "0.18.0",
+      "when_member": "olmd"
+    },
+    {
       "crate": "rio-graphics",
       "version": "0.5.27",
       "spdx": "MIT",
