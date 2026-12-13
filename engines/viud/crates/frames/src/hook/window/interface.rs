@@ -496,8 +496,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         if visible && !pointer_focus {
             activate_window(state, window.clone());
         } else if visible {
-            state.inner.raise_window(&window, false);
-            state.inner.comp.mark_input_geometry_dirty();
+            world::state::raise_window(state, &window, false);
         }
     }
 

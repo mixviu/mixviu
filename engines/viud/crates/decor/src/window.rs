@@ -51,8 +51,17 @@ pub fn focus_generation() -> u64 {
 /// Bind only to the declaring service's app-id namespace. Forms cannot name a window.
 pub fn chrome_service(window: &Window) -> Option<String> {
     let app = app_id(window)?;
-    let service = app.strip_prefix("dev.mix.")?.split('.').next()?;
-    MENU_SERVICES.with_borrow(|live| live.contains(service).then(|| service.to_owned()))
+    titlebar_target(&app).map(|(service, _)| service.to_owned())
+}
+
+fn titlebar_target(app: &str) -> Option<(&str, &str)> {
+    // The generic viu host and shipped bundles use these app-id namespaces.
+    let name = app
+        .strip_prefix("dev.mix.")
+        .or_else(|| app.strip_prefix("mixviu."))
+        .or_else(|| app.strip_prefix("dev.mixviu."))?;
+    let (service, viewport) = name.split_once('.').unwrap_or((name, ""));
+    MENU_SERVICES.with_borrow(|live| live.contains(service).then_some((service, viewport)))
 }
 
 pub fn update_title_bands(service: &str, bands: BTreeMap<String, f64>) {
@@ -69,10 +78,9 @@ pub fn update_title_bands(service: &str, bands: BTreeMap<String, f64>) {
 }
 
 pub fn title_band(window: &Window) -> Option<f64> {
-    let service = chrome_service(window)?;
     let app = app_id(window)?;
-    let viewport = menu_viewport(&app).unwrap_or("");
-    TITLE_BANDS.with_borrow(|all| all.get(&service)?.get(viewport).copied())
+    let (service, viewport) = titlebar_target(&app)?;
+    TITLE_BANDS.with_borrow(|all| all.get(service)?.get(viewport).copied())
 }
 
 type MenuEmit = Rc<dyn Fn(&str, Option<&str>, design::MenuSide, f32) -> bool>;
@@ -613,6 +621,20 @@ mod tests {
         for id in ["ced", "org.example.ced", "dev.mix.", "dev.mix.term"] {
             assert_eq!(menu_service(id, &services), None);
         }
+    }
+
+    #[test]
+    fn titlebar_bands_bind_to_the_live_service_and_viewport() {
+        menu_services(BTreeSet::from(["calc".into()]));
+        for app in ["dev.mix.calc", "mixviu.calc", "dev.mixviu.calc"] {
+            assert_eq!(titlebar_target(app), Some(("calc", "")));
+            assert_eq!(
+                titlebar_target(&format!("{app}.details")),
+                Some(("calc", "details"))
+            );
+        }
+        assert_eq!(titlebar_target("mixviu.calculator"), None);
+        assert_eq!(titlebar_target("org.example.calc"), None);
     }
 
     #[test]

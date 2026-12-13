@@ -1186,7 +1186,7 @@ pub fn apply_interactive(lp: &mut Loop) {
         return;
     };
     if grab.start.is_none() {
-        lp.inner.raise_window(&window, true);
+        world::state::raise_window(lp, &window, true);
     }
     let Some(owner) = lp.inner.world_of_window(&window) else {
         lp.inner.comp.drag = None;

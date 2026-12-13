@@ -339,11 +339,13 @@ impl Fixture {
     fn stack_orders(&self) -> [Value; 2] {
         [
             self.bus.call(COMP, "viud.truth", json!({}))["engine"]["space_order"].clone(),
-            self.bus.call(COMP, "comp.props.get", json!({"path":"stack"})),
+            self.bus
+                .call(COMP, "comp.props.get", json!({"path":"stack"})),
         ]
     }
     fn human_pointer(&self) -> Value {
-        self.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}))["human"]
+        self.bus
+            .call(COMP, "comp.props.get", json!({"path":"input.seats"}))["human"]
             .clone()
     }
     fn declare_titlebar(&mut self) -> TitlebarApp {
@@ -1050,13 +1052,20 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
     let mut f = Fixture::new("focus-title-click", true, 30, "titlebar");
     let check_click = |f: &Fixture, id: &Value, label: &str| {
         let before = f.stack_orders();
-        assert!(before.iter().all(|order| order[0] != *id), "{label}: {before:?}");
+        assert!(
+            before.iter().all(|order| order[0] != *id),
+            "{label}: {before:?}"
+        );
         let pointer = f.human_pointer()["pointer"].clone();
         f.button("human", "press");
         let pressed = f.stack_orders();
         f.button("human", "release");
         let released = f.stack_orders();
-        assert_eq!(f.human_pointer()["pointer"], pointer, "{label} pointer moved");
+        assert_eq!(
+            f.human_pointer()["pointer"],
+            pointer,
+            "{label} pointer moved"
+        );
         assert!(
             pressed.iter().all(|order| order[0] == *id),
             "{label} did not raise on press in Space and draw order: {pressed:?}; after release: {released:?}"
@@ -1092,26 +1101,29 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
     let app_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/calc");
     let root = &f.process.root;
     let mut calc = TitlebarApp(
-        std::process::Command::new(bus::test_binaries::binary("viu", env!("CARGO_MANIFEST_DIR")))
-            .arg("run")
-            .arg(app_dir)
-            .env("WAYLAND_DISPLAY", "wayland-headless-test")
-            .env("XDG_RUNTIME_DIR", root)
-            .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("XDG_STATE_HOME", root.join("state"))
-            .env("XDG_CACHE_HOME", root.join("cache"))
-            .env("HOME", root)
-            .env("MIX_DECORATIONS", "csd")
-            .env("MIX_COMP_SERVICE", COMP)
-            .env("MIX_SETTINGS_INSTANCE", "headless-test")
-            .env("MIX_NODED_URL", &f.bus.url)
-            .env("MIX_BUS_SOCKET", f.bus.root().join("run/noded/bus.sock"))
-            .env("MIX_RUN", f.bus.root().join("run"))
-            .env("MIX_ETC", f.bus.root().join("etc"))
-            .env("MIX_VAR", f.bus.root().join("var"))
-            .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
-            .spawn()
-            .unwrap(),
+        std::process::Command::new(bus::test_binaries::binary(
+            "viu",
+            env!("CARGO_MANIFEST_DIR"),
+        ))
+        .arg("run")
+        .arg(app_dir)
+        .env("WAYLAND_DISPLAY", "wayland-headless-test")
+        .env("XDG_RUNTIME_DIR", root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_CACHE_HOME", root.join("cache"))
+        .env("HOME", root)
+        .env("MIX_DECORATIONS", "csd")
+        .env("MIX_COMP_SERVICE", COMP)
+        .env("MIX_SETTINGS_INSTANCE", "headless-test")
+        .env("MIX_NODED_URL", &f.bus.url)
+        .env("MIX_BUS_SOCKET", f.bus.root().join("run/noded/bus.sock"))
+        .env("MIX_RUN", f.bus.root().join("run"))
+        .env("MIX_ETC", f.bus.root().join("etc"))
+        .env("MIX_VAR", f.bus.root().join("var"))
+        .env("MIX_NODE_CONFIG", f.bus.root().join("etc/node.conf.mix"))
+        .spawn()
+        .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(15);
     let row = loop {
@@ -1122,7 +1134,10 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
             }
         }
         assert_eq!(calc.0.try_wait().unwrap(), None, "viu Calculator exited");
-        assert!(Instant::now() < deadline, "viu Calculator did not map or register");
+        assert!(
+            Instant::now() < deadline,
+            "viu Calculator did not map or register"
+        );
         f.pump_for(20);
     };
     let mut place = target(&row);
@@ -1136,17 +1151,19 @@ fn placement_focus_12_titlebar_click_raises_on_press_without_motion() {
         truth["chrome"]["windows"][row["id"].to_string()].is_null(),
         "Calculator must draw its own title bar"
     );
-    let form = f.bus.request("calc", "calc.ui.titlebar.form", json!({}));
-    let y = form["body"]["bands"][""]
-        .as_f64()
-        .filter(|height| *height > 0.0)
-        .map_or(15.0, |height| height * 0.5);
+    let form = f.bus.call("calc", "calc.ui.titlebar.form", json!({}));
+    assert_eq!(form["service"], "calc");
+    let height = form["bands"][""].as_f64().unwrap();
+    assert!(height > 0.0);
     f.bus.call(
         COMP,
         "comp.input.pointer.move",
-        json!({"seat":"human","window":target(&row),"x":190,"y":y}),
+        json!({"seat":"human","window":target(&row),"x":190,"y":height * 0.5}),
     );
-    assert_eq!(f.human_pointer()["pointer_focus"]["id"], row["id"]);
+    f.pump_for(100);
+    let human = f.human_pointer();
+    assert_eq!(human["pointer_focus"]["id"], row["id"]);
+    assert_eq!(human["keyboard_focus"]["id"], row["id"]);
     check_click(&f, &row["id"], &format!("viu CSD, titlebar form {form}"));
 }
 

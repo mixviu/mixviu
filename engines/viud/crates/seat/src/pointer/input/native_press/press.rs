@@ -10,7 +10,6 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 use world::surface::interface::hit::SurfaceHit;
-// Trait import: provides `uuid()` / `is_fullscreen()` on `Window` below.
 use protocols::window::ident;
 use protocols::window::shell;
 
@@ -240,7 +239,7 @@ pub fn apply_focus_on(
                 || matches!(hit, SurfaceHit::WindowChrome { .. })
                 || band
             {
-                _loop.inner.raise_window(window, true);
+                world::state::raise_window(_loop, window, true);
             } else {
                 _loop.inner.keep_fullscreen_above(window);
             }
