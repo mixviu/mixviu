@@ -25,7 +25,7 @@ n_app: {"color":"panel.muted","elide":true,"size":11,"text":"= $item.cells[0]","
 n_sum: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"= $item.cells[1]","widget":"text"}
 n_body: {"wrap":true,"max_lines":3,"color":"panel.muted","elide":true,"size":12,"text":"= $item.cells[2]","widget":"text"}
 n_empty: {"color":"panel.muted","hidden":"= not $model.empty","size":13,"text":"No new notifications","widget":"text"}
-n_dismiss: {widget:"row",on_click:"note_close",width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
+n_dismiss: {widget:"row",on_click:"note_close",min_width:24,max_width:24,height:24,hover:"panel.hover",children:["n_dismiss_t"]}
 n_dismiss_t: {widget:"text",text:"×",color:"panel.foreground",size:14}
 n_button0: {widget:"row",on_click:"notes.press0",hidden:"= not $item.shown[0]",height:30,padding:6,radius:6,background:"panel.selected",hover:"panel.hover",children:["n_button0_t"]}
 n_button0_t: {widget:"text",text:"= $item.labels[0]",color:"panel.selected-foreground",size:12,elide:true}
