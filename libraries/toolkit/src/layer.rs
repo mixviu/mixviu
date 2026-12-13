@@ -101,6 +101,9 @@ pub trait LayerProgram {
     /// Service behaviour after an event/deadline, including with zero outputs.
     /// This hook does not draw or request a frame callback.
     fn service(&mut self) {}
+    /// A changed one-shot presentation request. Forward through the host's
+    /// authenticated panel Bus contract; this never changes interactivity.
+    fn keyboard_request(&mut self, _surface: &SurfaceInfo, _acquire: bool) {}
     /// The compositor completed this surface's frame callback.
     fn frame(&mut self, _surface: &SurfaceInfo, _time_ms: u32) {}
     /// Client presentation requested after a repaint wake, before any draw.
@@ -147,6 +150,9 @@ pub trait LayerProgram {
 
 #[derive(Clone, Debug)]
 pub struct LayerPresentation {
+    /// One-shot keyboard request/release through `keyboard_request`. Repeated
+    /// identical values are coalesced; None rearms the next request.
+    pub keyboard_request: Option<bool>,
     /// Empty Wayland input region, for passive cards drawn above other clients.
     pub input_passthrough: bool,
     /// Optional output-local logical pointer rectangles. An empty list passes
@@ -161,6 +167,7 @@ pub struct LayerPresentation {
 impl Default for LayerPresentation {
     fn default() -> Self {
         Self {
+            keyboard_request: None,
             input_passthrough: false,
             input_regions: None,
             visible: true,

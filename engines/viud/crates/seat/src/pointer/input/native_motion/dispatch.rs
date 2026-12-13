@@ -10,10 +10,12 @@ use world::surface::interface::hit::SurfaceHit;
 use world::surface::interface::hit::{self, surface_under_filtered};
 use world::window::interface::draw::visible::DrawWindow;
 
+/// Some(user_serial) requires a real delivered motion/button/tablet event.
+/// Geometry repair, warp and grab-end reconciliation must pass None.
 pub fn dispatch(
     _loop: &mut Loop,
     event_time: u32,
-    serial: Serial,
+    user_serial: Option<Serial>,
     pointer: PointerHandle<Dispatch>,
     position_normalized: Point<f64, Logical>,
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
@@ -22,7 +24,7 @@ pub fn dispatch(
     dispatch_on(
         _loop,
         event_time,
-        serial,
+        user_serial,
         pointer,
         position_normalized,
         delta,
@@ -36,7 +38,7 @@ pub fn dispatch(
 pub fn dispatch_on(
     _loop: &mut Loop,
     event_time: u32,
-    serial: Serial,
+    user_serial: Option<Serial>,
     pointer: PointerHandle<Dispatch>,
     position_normalized: Point<f64, Logical>,
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
@@ -49,6 +51,8 @@ pub fn dispatch_on(
         )>,
     >,
 ) {
+    let _input = (seat == surfaces::SeatKind::Agent).then(|| world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Motion, seat));
+    let serial = user_serial.unwrap_or_else(|| smithay::utils::SERIAL_COUNTER.next_serial());
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
@@ -187,6 +191,21 @@ pub fn dispatch_on(
         // tracing::warn!("delta was None — relative_motion skipped");
     }
 
+    if user_serial.is_some()
+        && !hand
+        && (!was_constrain_locked || delta.is_some())
+        && let Some(surface) = pointer.current_focus()
+    {
+        if (prev_focus.as_ref() != Some(&surface)
+            && world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Motion))
+            || world::comp::panels::input::kind()
+                == Some(world::comp::panels::input::Kind::Operator)
+        {
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+        } else {
+            world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);
+        }
+    }
     pointer.frame(&mut _loop.state);
 
     if seat == surfaces::SeatKind::Human {
@@ -215,3 +234,4 @@ pub fn dispatch_on(
         world::comp::fullscreen::reveal::service(_loop);
     }
 }
+

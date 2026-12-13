@@ -490,6 +490,7 @@ impl LayerProgram for Program {
             state.wake();
         }
         LayerPresentation {
+            keyboard_request: None,
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
