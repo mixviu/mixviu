@@ -505,6 +505,8 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
 #[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
 fn placement_focus_07_keyboard_choice_cancels_pending_and_nudge_keeps_it() {
     let mut f = Fixture::new("focus-precedence", true, 150, "titlebar");
+    f.focus("b", true);
+    f.motion("human", "a", 50, 80);
     f.motion("human", "b", 50, 80);
     f.keyboard_switch();
     f.pump_for(200);

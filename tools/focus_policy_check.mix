@@ -46,7 +46,17 @@ if trim(run_argv_must(["id","-u"]))=="0" then
   $group_arg=if length($groups)>0 then "--groups="..join(unique($groups),",") else "--clear-groups" end
   $runner=["setpriv","--reuid=65534","--regid=65534",$group_arg]
 end
-checked(concat($runner,[$exe,"focus_policy::placement_focus_","--ignored","--test-threads=1"]))
+$proofs=[]
+for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"]))
+  if starts_with($line,"focus_policy::placement_focus_") and ends_with($line,": test") then
+    push($proofs,substr($line,0,length($line)-6))
+  end
+end
+if length($proofs)!=10 then raise("FOCUS_PROOFS","expected all ten proofs in the capture target") end
+for $proof in sort($proofs)
+  checked(concat($runner,[$exe,$proof,"--ignored","--exact","--test-threads=1"]))
+end
+print("FOCUS_PROOFS=10")
 if contains(args(),"--negative-control") then
   $path="engines/viud/crates/seat/src/pointer/input.rs"
   $original=read_file($path)
