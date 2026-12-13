@@ -30,6 +30,7 @@ rusqlite = { version = "=0.41.1", default-features = false }
 blake3.workspace = true
 bus = { workspace = true, features = ["client"] }
 logging.workspace = true
+datetime.workspace = true
 paths = { path = "../../libraries/paths" }
 config.workspace = true
 buildinfo.workspace = true

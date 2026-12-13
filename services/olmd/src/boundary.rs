@@ -49,7 +49,7 @@ impl Boundary {
             self.history.pop_front();
         }
         self.history
-            .push_back(json!({"sequence": self.seq, "kind": kind, "metadata": metadata}));
+            .push_back(json!({"ts_utc": datetime::Utc::now().to_rfc3339(), "node": self.node, "source": "olm", "seq": self.seq, "kind": kind, "class": "operator", "ref": {}, "data": metadata}));
     }
     pub fn history(&self) -> Value {
         json!({"rows": self.history})
@@ -159,7 +159,7 @@ mod tests {
             .iter()
             .find(|r| r["kind"] == "owner-changed")
             .unwrap();
-        assert_eq!(changed["metadata"], json!({"old_pid":10,"new_pid":11}));
+        assert_eq!(changed["data"], json!({"old_pid":10,"new_pid":11}));
         assert!(Boundary::new(1000, "example".into(), HexBytes([1; 16]), "grant").is_err());
         assert!(Boundary::new(1000, "example".into(), HexBytes([1; 16]), "unknown").is_err());
     }

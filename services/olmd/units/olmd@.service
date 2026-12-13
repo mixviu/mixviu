@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu Matrix cryptography for session %i
+After=noded@%i.service noded.service
+Before=matrix@%i.service
+PartOf=session@%i.target
+
+[Service]
+Type=simple
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=@{prefix}/bin/olmd serve
+UMask=0077
+Restart=on-failure
+RestartSec=2
+# Optional Matrix role only; no Install target or automatic enablement.
