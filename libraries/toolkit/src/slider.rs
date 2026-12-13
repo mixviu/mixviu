@@ -375,7 +375,12 @@ impl Widget for Slider<'_> {
                     // Even an unused wheel turn separates two clicks. Keep
                     // that reset-gesture rule without taking the scroll.
                     if hovered && delta.y != 0.0 {
-                        gesture.feed_with_tokens(time, Input::Interrupt, &mut effects, &Chrome::of(ui.ctx()).style);
+                        gesture.feed_with_tokens(
+                            time,
+                            Input::Interrupt,
+                            &mut effects,
+                            &Chrome::of(ui.ctx()).style,
+                        );
                     }
                     if !latch.feed(time, *phase, hovered && focused && wheel.is_some())
                         || !focused

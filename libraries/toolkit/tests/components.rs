@@ -666,7 +666,6 @@ struct Level {
 
 #[test]
 fn sliders_follow_the_pointer_reset_on_double_click_and_step_on_the_wheel() {
-    use egui_kittest::kittest::NodeT;
     let mut h = pro(
         Level {
             value: 20.0,
