@@ -192,7 +192,13 @@ mod tests {
             p.validate().unwrap();
         }
         for (label, caller, protected, own_uid, expected) in [
-            ("no principal", None, true, 1000, Err(Refusal::CallerUnverified)),
+            (
+                "no principal",
+                None,
+                true,
+                1000,
+                Err(Refusal::CallerUnverified),
+            ),
             (
                 "TCP recipient",
                 Some(&local),
@@ -200,7 +206,13 @@ mod tests {
                 1000,
                 Err(Refusal::CallerUnverified),
             ),
-            ("other uid", Some(&other), true, 1000, Err(Refusal::CallerUid)),
+            (
+                "other uid",
+                Some(&other),
+                true,
+                1000,
+                Err(Refusal::CallerUid),
+            ),
             ("root", Some(&root), true, 1000, Err(Refusal::CallerUid)),
             ("local", Some(&local), true, 1000, Ok(())),
             ("session", Some(&session), true, 1000, Ok(())),
