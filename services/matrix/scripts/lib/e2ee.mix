@@ -1,5 +1,39 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Crypto-blind transport adapter. HTTP and membership remain citizen policy.
+-- A pure control state makes reconnect/contended paths scriptable without a
+-- real broker or waiting for backoff clocks in tests.
+fn invoke($wire, $state, $verb, $value, $identity, $now)
+  if $state.fatal == true then return {state: $state, error: "OLM_CONFIGURATION"} end
+  if ($state.contended == true and $verb == "olm.encrypt") or ($state.retry_at ?? 0) > $now then return {state: $state, error: "OLM_CONTENDED"} end
+  $r = nil
+  $reopened = false
+  if $state.reopen == true and $verb != "olm.open" then
+    $r = $wire("olm.open", $identity)
+    if $r.rc == 0 then $r = nil; $reopened = true end
+  end
+  if $r == nil then $r = $wire($verb, $value) end
+  if not $reopened and $r.rc == 10 and ($r.data ?? {}).error_code == "NOT_OWNER" then
+    $r = $wire("olm.open", $identity)
+    if $r.rc == 0 then $r = $wire($verb, $value) end
+  end
+  if $r.rc == 0 then
+    return {state: {ready: true, reopen: false, fatal: false, contended: false, attempt: (if $verb == "olm.open" then $state.attempt ?? 0 else 0 end), retry_at: 0}, result: $r.data}
+  end
+  $state.ready = false
+  $state.reopen = true
+  if $r.rc == 10 and ($r.data ?? {}).error_code == "NOT_OWNER" then
+    $delay = [1, 2, 4, 8, 16, 32, 60][min(6, $state.attempt ?? 0)]
+    $state.attempt = min(6, ($state.attempt ?? 0) + 1)
+    $state.retry_at = $now + $delay
+    $state.contended = true
+    return {state: $state, error: "OLM_CONTENDED"}
+  end
+  if $r.rc == 10 then
+    $state.fatal = true
+    return {state: $state, error: "OLM_CONFIGURATION"}
+  end
+  return {state: $state, error: "OLM_UNAVAILABLE"}
+end
 fn up($c)
   return $c.crypto_ready == true and $c.olm != nil
 end
@@ -77,6 +111,8 @@ fn prepare($c, $s, $batch, $api)
   $count_change = ($has_counts and json_encode($counts) != json_encode($s.crypto_counts ?? {})) or ($has_fallback and json_encode($fallback) != json_encode($s.crypto_fallback))
   $nonempty = len($to_device) > 0 or len($lists.changed ?? []) > 0 or len($lists.left ?? []) > 0 or $count_change or len($input) > 0 or $room_changes
   $results = []
+  if $nonempty and ($c.crypto_state ?? {}).fatal == true then raise("OLM_CONFIGURATION", "olm configuration refused") end
+  if $nonempty and ($c.crypto_state ?? {}).contended == true then raise("OLM_CONTENDED", "olm ownership is contended") end
   if up($c) and $nonempty then
     $result = $c.olm("olm.sync", {to_device: $to_device, device_lists: $lists, otk_counts: $counts, fallback_keys: $fallback, rooms: $rooms, next_batch: $batch.next_batch})
     requests($c, $result.requests ?? [])

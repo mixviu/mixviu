@@ -15,16 +15,20 @@ $C.token = $config.token($C)
 $C.http = fn($method, $url, $body, $headers, $opts) = $transport.http($method, $url, $body, $headers, $opts)
 $C.wait = fn($seconds) = sleep($seconds)
 $C.crypto_ready = false
+$C.crypto_state = {ready: false, reopen: true, attempt: 0}
+fn olm_wire($verb, $value)
+  send olm $verb body=json_encode($value) timeout=40
+  if $rc < 0 then return {rc: $rc, data: {}} end
+  try return {rc: $rc, data: (if type($result) == "string" then json_parse($result) else $result end)} catch $message return {rc: 10, data: {error_code: "INVALID_RESPONSE"}} end
+end
 $C.olm = fn($verb, $value)
   global $C
-  send olm $verb body=json_encode($value) timeout=40
-  if $rc < 0 then $C.crypto_ready = false; raise("OLM", "olm unavailable") end
-  $out = if type($result) == "string" then json_parse($result) else $result end
-  if $rc != 0 then
-    if $rc < 0 or ($out ?? {}).error_code == "NOT_OPEN" then $C.crypto_ready = false end
-    raise((if ($out ?? {}).error_code == "NOT_OWNER" then "NOT_OWNER" else "OLM" end), "olm unavailable or refused")
-  end
-  return $out
+  $r = $e2ee.invoke(fn($v, $b) = olm_wire($v, $b), $C.crypto_state, $verb, $value,
+    {user_id: $C.user_id, device_id: $C.device_id}, time())
+  $C.crypto_state = $r.state
+  $C.crypto_ready = $r.state.ready == true
+  if $r.error != nil then raise($r.error, "olm unavailable or refused") end
+  return $r.result
 end
 $STATE = (env("XDG_STATE_HOME", env("HOME") .. "/.local/state") .. "/mix/matrix/state.json")
 $S = $client.restore($STATE)
@@ -54,7 +58,11 @@ fn answer($id, $params)
     if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
     if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
-    if $id == "status" then $out.result.logged_in = $verified end
+    if $id == "status" then
+      $out.result.logged_in = $verified
+      if $C.crypto_state.fatal == true then $out.result.sync_state = "olm-fatal"; $out.result.last_error = "OLM_CONFIGURATION"
+      elif $C.crypto_state.contended == true then $out.result.sync_state = "olm-contended" end
+    end
     $S = $out.state
     if not contains(["status", "rooms", "history", "timeline", "read"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
@@ -131,6 +139,8 @@ on matrix.poll async
       $C.device_id = $who.device_id
     end
     if not $C.crypto_ready then $C.crypto_ready = $e2ee.open($C) end
+    if $C.crypto_state.fatal == true then raise("OLM_CONFIGURATION", "olm configuration refused") end
+    if $C.crypto_state.contended == true then raise("OLM_CONTENDED", "olm ownership is contended") end
     $verified = true
     $poll_direct = json_encode($S.direct)
     $POLL = merge($client.poll($C, $S.since), {verified: true})
@@ -146,6 +156,8 @@ on matrix.poll
       $retry_delay = $client.delay($POLL, $attempt)
       $S.last_error = $client.error_code($POLL)
       $S.sync_state = "backoff"
+      if $C.crypto_state.fatal == true then $S.sync_state = "olm-fatal"
+      elif $C.crypto_state.contended == true then $S.sync_state = "olm-contended" end
       $attempt = min(5, $attempt + 1)
     else
       $batch = $POLL.data
@@ -161,6 +173,8 @@ on matrix.poll
   catch $message, $err
     $S.last_error = $err.code ?? "MATRIX"
     $S.sync_state = "backoff"
+    if $C.crypto_state.fatal == true then $S.sync_state = "olm-fatal"
+    elif $C.crypto_state.contended == true then $S.sync_state = "olm-contended" end
     $retry_delay = min(30, [1, 2, 4, 8, 16, 30][$attempt])
     $attempt = min(5, $attempt + 1)
   end
@@ -181,6 +195,8 @@ on matrix.stop desc "save state and request graceful shutdown"
   quit()
 end
 on bus.connected
+  $C.crypto_ready = false
+  $C.crypto_state.reopen = true
   if not $running then
     $running = true
     task_start("matrix.poll", "{}")

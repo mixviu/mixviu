@@ -83,4 +83,48 @@ $_ = $client.perform($c, $client.initial(), "dm", {user: "@new:example.test"})
 check(filter($http, fn($r) = contains($r.url, "/createRoom"))[-1].body.initial_state == nil, "new room encryption configurable")
 $history = $client.perform($c, $state, "timeline", {room: "!secret:example.test"}).result
 check($history.rows[0].text == "history text" and $history.rows[0].trust == "verified", "history decrypts only supplied ciphertext")
+$wire_calls = []
+$wire_script = []
+$wire_position = 0
+fn wire($verb, $value)
+  global $wire_calls, $wire_position
+  push($wire_calls, $verb)
+  $r = $wire_script[$wire_position] ?? {rc: 0, data: {}}
+  $wire_position = $wire_position + 1
+  return $r
+end
+$identity = {user_id: $c.user_id, device_id: $c.device_id}
+$controller = $crypto.invoke(fn($v,$b) = wire($v,$b), {reopen: true}, "olm.sync", {}, $identity, 100)
+check(deep_eq($wire_calls, ["olm.open", "olm.sync"]) and $controller.state.ready, "reconnect opens before sync")
+$wire_calls = []
+$wire_position = 0
+$wire_script = [{rc: 10, data: {error_code: "NOT_OWNER"}}, {rc: 0, data: {}}, {rc: 0, data: {}}]
+$controller = $crypto.invoke(fn($v,$b) = wire($v,$b), {}, "olm.sync", {}, $identity, 100)
+check(deep_eq($wire_calls, ["olm.sync", "olm.open", "olm.sync"]) and $controller.state.ready, "owner refusal reopens once and retries once")
+$wire_calls = []
+$wire_position = 0
+$wire_script = [{rc: 10, data: {error_code: "NOT_OWNER"}}, {rc: 0, data: {}}, {rc: 10, data: {error_code: "NOT_OWNER"}}]
+$controller = $crypto.invoke(fn($v,$b) = wire($v,$b), {}, "olm.sync", {}, $identity, 100)
+check($controller.error == "OLM_CONTENDED" and $controller.state.retry_at == 101 and len($wire_calls) == 3, "second refusal enters one-second backoff")
+$before = len($wire_calls)
+$_ = $crypto.invoke(fn($v,$b) = wire($v,$b), $controller.state, "olm.sync", {}, $identity, 100.5)
+$_ = $crypto.invoke(fn($v,$b) = wire($v,$b), $controller.state, "olm.encrypt", {}, $identity, 102)
+check(len($wire_calls) == $before, "backoff makes no calls and contended sends stay refused")
+for $delay in [2, 4, 8, 16, 32, 60, 60]
+  $now = $controller.state.retry_at
+  $wire_position = 0
+  $wire_script = [{rc: 0, data: {}}, {rc: 10, data: {error_code: "NOT_OWNER"}}]
+  $controller = $crypto.invoke(fn($v,$b) = wire($v,$b), $controller.state, "olm.sync", {}, $identity, $now)
+  check($controller.state.retry_at == $now + $delay and $wire_position == 2, "contention doubles to sixty seconds without a retry loop")
+end
+$wire_position = 0
+$wire_script = [{rc: 10, data: {error_code: "FORBIDDEN"}}]
+$fatal = $crypto.invoke(fn($v,$b) = wire($v,$b), {}, "olm.sync", {}, $identity, 100)
+check($fatal.error == "OLM_CONFIGURATION" and $fatal.state.fatal, "rc ten is fatal configuration")
+$_ = $crypto.invoke(fn($v,$b) = wire($v,$b), $fatal.state, "olm.sync", {}, $identity, 1000)
+check($wire_position == 1, "fatal configuration never retries")
+$wire_position = 0
+$wire_script = [{rc: -1, data: {}}]
+$missing = $crypto.invoke(fn($v,$b) = wire($v,$b), {}, "olm.sync", {}, $identity, 100)
+check($missing.error == "OLM_UNAVAILABLE" and $missing.state.reopen and $missing.state.fatal != true, "absent service can reconnect")
 print("Matrix E2EE scripted transcript passed")
