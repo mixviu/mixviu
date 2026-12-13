@@ -61,10 +61,9 @@ end
 fn form_intent($a)
   global $mail_form
   if $mail_form==nil then return wire_refuse("NOT_FOUND","No form is open") end
-  if $a.action=="edit" then
+  if $a.action=="answer" and $a.value.choice!="cancel" and type($a.value.fields)=="map" then
     if $mail_form.busy then return wire_refuse("BUSY","Saving…") end
-    for $field in keys($a.value) if contains(["title","start","end","location","name","email","phone","organization"],$field) then $mail_form[$field]=$a.value[$field] end end
-    return {rc:0,body:{}}
+    for $field in keys($a.value.fields) if contains(["title","start","end","location","name","email","phone","organization"],$field) then $mail_form[$field]=$a.value.fields[$field] end end
   end
   if $a.value.choice=="cancel" then $mail_form=nil;return {rc:0,body:{}} end
   return form_submit($a.value.choice)

@@ -1204,6 +1204,8 @@ impl Widgets {
     ) {
         let id = &widget.id;
         if widget.kind == "dialog-form" && value["open"] != true {
+            let key = egui::Id::unique((ui.ctx().viewport_id(), id, "dialog-text"));
+            ui.ctx().data_mut(|d| d.remove::<Value>(key));
             return;
         }
         let mut changed = None;

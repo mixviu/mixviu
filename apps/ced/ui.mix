@@ -160,9 +160,9 @@ fn ced_ui_intent($s,$a)
     else $id=if $a.action=="next" then "search.find_next" elif $a.action=="prev" then "search.find_prev" elif $a.action=="replace-all" then "search.replace_all" else "search.replace" end;$s=$ced_actions.do_action($s,$id,$s.find).state end
   elif $a.id=="save-dialog" or $a.id=="goto-dialog" then
     $save=$a.id=="save-dialog";$key=if $save then "save_path" else "goto_text" end
-    $s[$key]=if $a.action=="edit" then $a.value else $a.value.field end
     if $a.action=="answer" then
       if $a.value.choice=="ok" then
+        $s[$key]=$a.value.field
         $args=if $save then {path:$s[$key]} else {line:to_number(split($s[$key],":")[0]),col:to_number(split($s[$key],":")[1] ?? "1")} end
         $action=if $save then $s.save_action ?? "file.save_as" else "search.goto_line" end
         if $action=="file.close" then $args.save=true end

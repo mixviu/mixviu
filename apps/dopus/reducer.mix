@@ -282,7 +282,7 @@ fn dp_action($s,$contract,$id,$params)
   elif $id=="view.search" then
     if $s.form.open then raise("BUSY","Answer the current dialog first") end
     $s=dp_form($s,"search","Search commands","","",{})
-    $s.form.choice_layout="list";$s.form.choices=dp_search_choices($s,$contract)
+    $s.form.live=true;$s.form.choice_layout="list";$s.form.choices=dp_search_choices($s,$contract)
   elif $id=="app.quit" then $s=dp_persist($s)
   else raise("UNKNOWN_ACTION",$id) end
   return $s
@@ -296,7 +296,9 @@ fn dp_intent($s,$contract,$a)
       $s.form.field=$value
       if $s.reservation.kind=="search" then $s.form.choices=dp_search_choices($s,$contract) end
       return $s
-    elif $action=="answer" then return dp_handle_answer($s,$contract,if $value.choice=="close" then "cancel" else $value.choice end) end
+    elif $action=="answer" then
+      if $value.field!=nil then $s.form.field=$value.field end
+      return dp_handle_answer($s,$contract,if $value.choice=="close" then "cancel" else $value.choice end) end
   elif $id=="panes" then $s.split=clamp($value,0.2,0.8);return $s
   elif $id=="root" then
     if $value.child=="places-pane" then $s.places_width=clamp($value.fraction,0.1,0.3)

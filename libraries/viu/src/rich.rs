@@ -609,6 +609,84 @@ pub(crate) fn draw(
     events: &mut Vec<Intent>,
     images: &mut crate::image_view::Images,
 ) -> egui::Response {
+    if widget.kind != "dialog-form" || widget.properties["style"] == "command-search" {
+        return draw_inner(ui, widget, value, geometry, events, images);
+    }
+    let key = egui::Id::unique((ui.ctx().viewport_id(), &widget.id, "dialog-text"));
+    let previous = ui.ctx().data(|d| d.get_temp::<Value>(key));
+    let mut local = previous.filter(|p| p["instance"] == value["instance"]).unwrap_or_else(|| {
+        json!({"instance":value["instance"],"field":value["field"],"fields":value["fields"],"fresh":true})
+    });
+    let mut projected = value.clone();
+    projected["field"] = local["field"].clone();
+    if let Some(rows) = projected["fields"].as_array_mut() {
+        for row in rows {
+            if let Some(saved) = local["fields"].as_array().and_then(|rows| rows.iter().find(|r| r["id"] == row["id"])) {
+                row["value"] = saved["value"].clone();
+            }
+        }
+    }
+    if widget.properties["required"] == true && local["field"].as_str().is_some_and(|s| s.trim().is_empty()) {
+        for choice in projected["choices"].as_array_mut().into_iter().flatten() {
+            if choice["default"] == true { choice["enabled"] = json!(false); }
+        }
+    }
+    projected["__focus_on_open"] = local["fresh"].clone();
+    let mut internal = Vec::new();
+    let response = draw_inner(ui, widget, &projected, geometry, &mut internal, images);
+    local["fresh"] = json!(false);
+    for intent in &internal {
+        if intent.action == "edit" {
+            if intent.value.is_string() { local["field"] = intent.value.clone(); }
+            else if let Some(rows) = local["fields"].as_array_mut() {
+                for row in rows {
+                    if let Some(edit) = intent.value.get(text(row, "id")) { row["value"] = edit.clone(); }
+                }
+            }
+        }
+    }
+    for mut intent in internal {
+        if intent.action == "edit" && widget.properties["live"] != true && value["live"] != true { continue; }
+        if intent.action == "answer" {
+            let cancel = text(&intent.value, "choice") == "close" || find(&value["choices"], text(&intent.value, "choice")).is_some_and(|c| c["cancel"] == true);
+            intent.value.as_object_mut().unwrap().remove("field");
+            if !cancel {
+                if widget.properties["required"] == true && local["field"].as_str().is_some_and(|s| s.trim().is_empty()) && find(&value["choices"],text(&intent.value,"choice")).is_some_and(|c|c["default"]==true) { continue; }
+                if local["field"].is_string() {
+                    intent.value["value"] = local["field"].clone();
+                    intent.value["field"] = local["field"].clone();
+                }
+                if let Some(rows) = local["fields"].as_array() {
+                    intent.value["fields"] = Value::Object(rows.iter().map(|r|(text(r,"id").to_owned(),r["value"].clone())).collect());
+                }
+            }
+        }
+        events.push(intent);
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, local));
+    response
+}
+
+fn focus_dialog_field(ui: &Ui, response: &egui::Response, value: &Value, text: &str) {
+    if value["__focus_on_open"] == true {
+        response.request_focus();
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()),
+            )));
+            state.store(ui.ctx(), response.id);
+        }
+    }
+}
+
+fn draw_inner(
+    ui: &mut Ui,
+    widget: &Widget,
+    value: &Value,
+    geometry: &mut BTreeMap<String, Rect>,
+    events: &mut Vec<Intent>,
+    images: &mut crate::image_view::Images,
+) -> egui::Response {
     let id = &widget.id;
     if widget.kind == "dialog-form" && widget.properties["style"] == "command-search" {
         let marker = egui::Id::unique((ui.ctx().viewport_id(), id, "search-instance"));
@@ -1168,6 +1246,7 @@ pub(crate) fn draw(
                                     f32::INFINITY
                                 }),
                         );
+                        focus_dialog_field(ui, &response, value, path);
                         geometry.insert(format!("{id}.field"), response.rect);
                         submitted =
                             response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -1233,6 +1312,7 @@ pub(crate) fn draw(
                                 .id(egui::Id::unique((ui.ctx().viewport_id(), id, "field")))
                                 .desired_width(ui.available_width()),
                         );
+                        focus_dialog_field(ui, &response, value, text);
                         geometry.insert(format!("{id}.field"), response.rect);
                         let marker = egui::Id::unique((
                             ui.ctx().viewport_id(),
@@ -1347,6 +1427,7 @@ fn gold_dialog(
             } else {
                 toolkit::field::text(ui,field,text(value,"body"),420.0)
             };
+            focus_dialog_field(ui,&response,value,field);
             geometry.insert(format!("{id}.field"),response.rect);
             if response.lost_focus() && ui.input(|i|i.key_pressed(egui::Key::Enter)){accept=true;}
             else if !response.has_focus() && ui.memory(|m| m.focused().is_none()){response.request_focus();}

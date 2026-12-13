@@ -22,7 +22,7 @@ fn macro_catalogue($s)
   $matches=filter($catalogue.macros,fn($m)=contains(lower($m.title.." "..$m.id),lower($s.filter)))
   for $m in slice($matches,0,200) push($choices,macro_choice("select:"..$m.id,$m.title.."  ["..$m.tier.."]")) end
   $s=macro_form($s,"catalogue","Macros",to_string(len($catalogue.macros)).." macros. Filter by title or ID. Showing up to 200 matches.\n"..to_string(len($catalogue.diagnostics)).." catalogue diagnostics.",$s.filter,$choices)
-  $s.form.choice_layout="list"
+  $s.form.live=true;$s.form.choice_layout="list"
   return $s
 end
 fn macro_detail($s)
