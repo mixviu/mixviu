@@ -195,10 +195,11 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("hidden", "bool", false, Some("false")),
         pe("align", "\"left\"", &["left", "center", "right"]),
     ];
-    static FIELD: [Port; 6] = [
+    static FIELD: [Port; 7] = [
         p("value", "string", true, None),
         p("placeholder", "string", false, None),
         pn("width", false, None),
+        p("fill", "bool", false, Some("false")),
         p("password", "bool", false, Some("false")),
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
