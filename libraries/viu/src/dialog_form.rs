@@ -80,10 +80,10 @@ fn close(ctx: &Context, key: Id) {
         Dialog::reset(ctx, draft.dialog);
         // A replacement dialog may already have taken focus this pass.
         let focused = ctx.memory(|m| m.focused());
-        if focused.is_none_or(|id| draft.owned.contains(&id)) {
-            if let Some(opener) = draft.opener {
-                ctx.memory_mut(|m| m.request_focus(opener));
-            }
+        if focused.is_none_or(|id| draft.owned.contains(&id))
+            && let Some(opener) = draft.opener
+        {
+            ctx.memory_mut(|m| m.request_focus(opener));
         }
     }
 }
@@ -212,8 +212,9 @@ fn field(
         focus.owned.insert(response.id);
         if response.enabled() && focus.field.is_none() {
             focus.field = Some(response.id);
-            if opening {
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+            if opening
+                && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+            {
                     state
                         .cursor
                         .set_char_range(Some(egui::text::CCursorRange::two(
@@ -221,7 +222,6 @@ fn field(
                             egui::text::CCursor::new(buffer.chars().count()),
                         )));
                     state.store(ui.ctx(), response.id);
-                }
             }
         }
         let submit = (response.has_focus() || response.lost_focus())
@@ -267,20 +267,19 @@ fn choice(value: &Value) -> Choice {
 }
 
 fn reason(draft: &Draft, value: &Value, primary: &Value) -> Option<String> {
-    if let Some(field) = &draft.field {
-        if let Some(reason) = field_reason(field, primary) {
-            return Some(reason);
-        }
+    if let Some(field) = &draft.field
+        && let Some(reason) = field_reason(field, primary)
+    {
+        return Some(reason);
     }
     for row in value["fields"].as_array().into_iter().flatten() {
-        if row["enabled"] != false {
-            if let Some(reason) = draft
+        if row["enabled"] != false
+            && let Some(reason) = draft
                 .fields
                 .get(text(row, "id"))
                 .and_then(|s| field_reason(s, row))
-            {
-                return Some(reason);
-            }
+        {
+            return Some(reason);
         }
     }
     None
@@ -390,10 +389,10 @@ pub(crate) fn draw(
                 .id_salt(draft.dialog.with("body"))
                 .max_height(body_height(ui))
                 .show(ui, |ui| {
-                    if draft.field.is_none() || widget.properties["presentation"] == "form" {
-                        if !text(value, "body").is_empty() {
-                            ui.add(egui::Label::new(text(value, "body")).wrap());
-                        }
+                    if (draft.field.is_none() || widget.properties["presentation"] == "form")
+                        && !text(value, "body").is_empty()
+                    {
+                        ui.add(egui::Label::new(text(value, "body")).wrap());
                     }
                     if !text(value, "note").is_empty() {
                         ui.weak(text(value, "note"));

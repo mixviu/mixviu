@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Dialog contract tests address fields and choices by accessible name.
 use egui::{Event, Key, Modifiers};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{Harness, kittest::{NodeT, Queryable}};
 use serde_json::{Value, json};
 use viu::widgets::{Intent, Widget, Widgets};
 
