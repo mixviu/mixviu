@@ -69,7 +69,12 @@ mod tests {
         assert!(authorised(root, 1001, 123));
         assert!(authorised(root, 1000, 1000));
         assert!(!authorised(root, 1001, 1000));
-        for group in ["other:x:123:user\n", "hostd:x:bad:user\n", "hostd:x:123\n", "hostd:x:123:user\nbad\n"] {
+        for group in [
+            "other:x:123:user\n",
+            "hostd:x:bad:user\n",
+            "hostd:x:123\n",
+            "hostd:x:123:user\nbad\n",
+        ] {
             std::fs::write(root.join("etc/group"), group).unwrap();
             assert!(!authorised(root, 1000, 123));
         }

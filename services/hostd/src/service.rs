@@ -264,6 +264,11 @@ async fn serve(
     if command_name.tier != Tier::Read && !origin.is_local() {
         return Err(refuse("local_only", name));
     }
+    // Refuse ungranted writes before decoding their bodies. The writer still
+    // checks the grant before queueing and again with its lock held.
+    if command_name.tier == Tier::Write {
+        gate(host, name, origin, false)?;
+    }
     match name {
         "host.info" => {
             let root = host.root.clone();
@@ -513,10 +518,10 @@ fn freeze_command(host: &Host, body: &Value, origin: &Origin) -> Result<Value, V
 }
 
 fn thaw_command(host: &Host, body: &Value, origin: &Origin) -> Result<Value, Value> {
-    let _: Empty = decode(body)?;
     if !origin.authorised(&host.root) {
         return Err(refuse("not_authorised", "hostd.thaw"));
     }
+    let _: Empty = decode(body)?;
     control_rate(host, "hostd.thaw", origin)?;
     freeze::thaw(&host.state)
         .map(|thawed| json!({"thawed": thawed}))
@@ -607,7 +612,11 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, Host) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("etc")).unwrap();
-        std::fs::write(dir.path().join("etc/passwd"), "user:x:1000:1000::/:/bin/false\n").unwrap();
+        std::fs::write(
+            dir.path().join("etc/passwd"),
+            "user:x:1000:1000::/:/bin/false\n",
+        )
+        .unwrap();
         std::fs::write(dir.path().join("etc/group"), "hostd:x:123:user\n").unwrap();
         let host = Host::fixture(dir.path());
         (dir, host)
@@ -685,10 +694,14 @@ mod tests {
     async fn ungranted_socket_and_all_bus_writes_are_refused() {
         let (_dir, host) = fixture();
         let mut ungranted = socket_caller();
-        if let Origin::Local(caller) = &mut ungranted { caller.uid = 1001; }
+        if let Origin::Local(caller) = &mut ungranted {
+            caller.uid = 1001;
+        }
         for origin in [ungranted, local_bus()] {
             for command in COMMANDS.iter().filter(|c| c.tier == Tier::Write) {
-                let error = dispatch(&host, command.name, &json!({}), &origin).await.unwrap_err();
+                let error = dispatch(&host, command.name, &json!({}), &origin)
+                    .await
+                    .unwrap_err();
                 assert_eq!(error["status"], "not_authorised", "{}", command.name);
             }
         }
@@ -726,10 +739,22 @@ mod tests {
                 gate(&host, "net.link.apply", &socket_caller(), true).unwrap_err()["status"],
                 "frozen"
             );
-            assert_eq!(dispatch(&host, "hostd.thaw", &json!({}), &local_bus()).await.unwrap_err()["status"], "not_authorised");
+            assert_eq!(
+                dispatch(&host, "hostd.thaw", &json!({}), &local_bus())
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
             let mut denied = socket_caller();
-            if let Origin::Local(caller) = &mut denied { caller.uid = 1001; }
-            assert_eq!(dispatch(&host, "hostd.thaw", &json!({}), &denied).await.unwrap_err()["status"], "not_authorised");
+            if let Origin::Local(caller) = &mut denied {
+                caller.uid = 1001;
+            }
+            assert_eq!(
+                dispatch(&host, "hostd.thaw", &json!({}), &denied)
+                    .await
+                    .unwrap_err()["status"],
+                "not_authorised"
+            );
             let other = socket_caller();
             let thawed = dispatch(&host, "hostd.thaw", &json!({}), &other)
                 .await
@@ -871,9 +896,13 @@ mod tests {
         let queued = {
             let host = host.clone();
             tokio::spawn(async move {
-                write(&host, &socket_caller(), None, "net.link.apply", |_, _| async {
-                    Ok(json!({"ran":true}))
-                })
+                write(
+                    &host,
+                    &socket_caller(),
+                    None,
+                    "net.link.apply",
+                    |_, _| async { Ok(json!({"ran":true})) },
+                )
                 .await
             })
         };

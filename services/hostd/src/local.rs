@@ -170,7 +170,11 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let gid = unsafe { libc::getgid() };
         std::fs::create_dir(root.join("etc")).unwrap();
-        std::fs::write(root.join("etc/passwd"), format!("tester:x:{uid}:{gid}::/:/bin/false\n")).unwrap();
+        std::fs::write(
+            root.join("etc/passwd"),
+            format!("tester:x:{uid}:{gid}::/:/bin/false\n"),
+        )
+        .unwrap();
         std::fs::write(root.join("etc/group"), "hostd:x:123:tester\n").unwrap();
         let bound = listener(&socket).unwrap();
         let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
@@ -200,14 +204,22 @@ mod tests {
         std::fs::write(denied_root.join("etc/passwd"), "").unwrap();
         std::fs::write(denied_root.join("etc/group"), "hostd:x:123:\n").unwrap();
         let denied_socket = dir.path().join("denied.sock");
-        tokio::spawn(serve(listener(&denied_socket).unwrap(), Host::fixture(&denied_root)));
+        tokio::spawn(serve(
+            listener(&denied_socket).unwrap(),
+            Host::fixture(&denied_root),
+        ));
         if uid == 0 {
             use std::os::unix::process::CommandExt;
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.args(["--exact", "local::tests::ungranted_socket_probe"])
-                .env("HOSTD_DENIED_SOCKET", &denied_socket).uid(65534).gid(65534);
-            let status = tokio::task::spawn_blocking(move || child.status().unwrap()).await.unwrap();
+            child
+                .args(["--exact", "local::tests::ungranted_socket_probe"])
+                .env("HOSTD_DENIED_SOCKET", &denied_socket)
+                .uid(65534)
+                .gid(65534);
+            let status = tokio::task::spawn_blocking(move || child.status().unwrap())
+                .await
+                .unwrap();
             assert!(status.success());
         } else {
             let (rc, body) = call(&denied_socket, "hostd.thaw", json!({})).await.unwrap();
@@ -217,8 +229,12 @@ mod tests {
 
     #[tokio::test]
     async fn ungranted_socket_probe() {
-        let Some(socket) = std::env::var_os("HOSTD_DENIED_SOCKET") else { return; };
-        let (rc, body) = call(Path::new(&socket), "hostd.thaw", json!({})).await.unwrap();
+        let Some(socket) = std::env::var_os("HOSTD_DENIED_SOCKET") else {
+            return;
+        };
+        let (rc, body) = call(Path::new(&socket), "hostd.thaw", json!({}))
+            .await
+            .unwrap();
         assert_eq!((rc, &body["status"]), (10, &json!("not_authorised")));
     }
 
