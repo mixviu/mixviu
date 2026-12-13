@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- CBC-only native focus proofs. No review, ship, merge or deployment.
 $test_env = {}
+$options=getopt(args(),{all:{},"negative-control":{},from:{arg:true}})
+if len($options.errors)>0 or len($options.rest)>0 then raise("USAGE","focus_policy_check.mix [--all [--from PACKAGE]] [--negative-control]") end
 function checked($argv)
   global $test_env
   print(join($argv," "))
@@ -36,10 +38,14 @@ if contains(args(),"--all") then
     end
   end
   print({changed_and_direct_dependants:$packages})
+  $started=$options.opts.from==nil
   for $package in $packages
+    if $package==$options.opts.from then $started=true end
+    if not $started then continue end
     checked(["cargo","clippy","--locked","-p",$package,"--all-targets"])
     checked(["cargo","test","--locked","-p",$package,"--all-targets"])
   end
+  if not $started then raise("PACKAGE","unknown starting package: "..$options.opts.from) end
 end
 $test=["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture"]
 $build=run_argv_must(concat($test,["--no-run","--message-format","json"]),{timeout:3600,stderr:"inherit"})
