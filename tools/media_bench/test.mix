@@ -91,7 +91,8 @@ check($c.media_dir({media:"/m"},"pipeline")=="/m/pipeline")
 $refused=false
 try $c.media_dir({},"pipeline") catch $error $refused=true end
 check($refused)
-check($c.needs_media("episode") and $c.needs_media("opus") and not $c.needs_media("av1enc") and not $c.needs_media("av1dec"))
+check($c.options([]).media==nil)
+check($c.needs_media("episode") and $c.needs_media("opus") and $c.needs_media("loudness") and $c.needs_media("encode") and not $c.needs_media("av1enc") and not $c.needs_media("av1dec"))
 check($c.absolute_path("./out","/tmp/work")=="/tmp/work/out")
 for $cwd in ["/tmp/has'quote","/tmp/has:colon","/tmp/has space"]
   $refused=false
