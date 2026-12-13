@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure presentation and validation shared by menus, dialogs and Bus actions.
+$base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
+fn menus($s)
+  $out=[]
+  for $group in ["Room","Message","Notifications","View","Account"]
+    $rows=[]
+    for $a in $base
+      if $a.menu!=$group then continue end
+      $row={id:$a.id,label:$a.label,enabled:$s.configured==true,checked:nil}
+      if $group=="View" then $row.enabled=true;$row.checked=($s.settings ?? {})[split($a.id,".")[1]]==true end
+      if $group=="Notifications" then $row.enabled=$s.room!=nil;$row.checked=($s.notifications ?? {})[$s.room]==split($a.id,".")[1] end
+      if contains(["room.leave","room.invite","room.info"],$a.id) then $row.enabled=$s.room!=nil end
+      if $group=="Message" then $row.enabled=$s.message!=nil and $s.encrypted!=true end
+      push($rows,$row)
+    end
+    push($out,{id:$group,label:if $group=="Notifications" then "Notifications ("..(($s.notifications ?? {})[$s.room] ?? "default")..")" else $group end,enabled:true,children:$rows})
+  end
+  return $out
+end
+fn dialog($s)
+  $d=$s.dialog
+  if $d==nil then return [] end
+  $v={open:true,instance:$d.serial,title:$d.title,body:$d.body ?? "",choices:[{id:"ok",label:"Continue",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true,default:true}]}
+  if $d.field!=nil then $v.field=$d.value ?? "";$v.field_label=$d.field;$v.hint=$d.hint ?? "" end
+  if $d.id=="room.info" then $v.choices=[{id:"cancel",label:"Done",enabled:true,default:true}] end
+  return [{command:"chat.dialog",definition:{id:"chat-options",kind:"dialog-form",label:"",initial:$v,properties:{style:"gold"}}}]
+end
+fn message_row($row,$settings)
+  return {id:$row.event_id,cells:[$row.sender_name ?? $row.sender,if $settings.timestamps then date_format($row.ts/1000,"%H:%M") else "" end,$row.text],color:if $row.own then "design.accent_text" else "design.text" end}
+end
+fn info_text($v)
+  $text=$v.name.."\n"..$v.topic.."\nAlias: "..$v.alias.."\nEncrypted: "..to_string($v.encrypted).."\nMembers: "..to_string($v.member_count)
+  for $m in $v.members $text=$text.."\n"..$m.name.." ("..$m.user..")" end
+  return $text
+end

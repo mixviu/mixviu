@@ -1,4 +1,416 @@
 [
-  {"id":"open","label":"Open room","enabled":true,"class":"intent","schema":{"type":"object","required":["room"],"properties":{"room":{"type":"string"},"event_id":{"type":"string"},"thread":{"type":"string"},"service":{"type":"string"}}}},
-  {"id":"state","label":"Chat state","enabled":true,"class":"query","schema":{"type":"object","properties":{}}}
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "open",
+    "label": "Open room",
+    "schema": {
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "room": {
+          "type": "string"
+        },
+        "service": {
+          "type": "string"
+        },
+        "thread": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "room"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "class": "query",
+    "enabled": true,
+    "id": "state",
+    "label": "Chat state",
+    "schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.join",
+    "label": "Join room…",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.leave",
+    "label": "Leave room…",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.invite",
+    "label": "Invite user…",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.dm",
+    "label": "Start direct message…",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.read_all",
+    "label": "Mark all as read",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "room.info",
+    "label": "Room info",
+    "menu": "Room",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "message.reply",
+    "label": "Reply",
+    "menu": "Message",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "message.react",
+    "label": "React 👍",
+    "menu": "Message",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "message.copy",
+    "label": "Copy text",
+    "menu": "Message",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "message.link",
+    "label": "Copy matrix.to link",
+    "menu": "Message",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "notifications.all",
+    "label": "All messages",
+    "menu": "Notifications",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "notifications.mentions",
+    "label": "Mentions only",
+    "menu": "Notifications",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "notifications.mute",
+    "label": "Mute",
+    "menu": "Notifications",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "view.events",
+    "label": "Show membership and name events",
+    "menu": "View",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "view.compact",
+    "label": "Compact layout",
+    "menu": "View",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "view.timestamps",
+    "label": "Show timestamps",
+    "menu": "View",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "account.name",
+    "label": "Set display name…",
+    "menu": "Account",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "account.logout",
+    "label": "Sign out of this desk…",
+    "menu": "Account",
+    "schema": {
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  }
 ]
