@@ -53,8 +53,11 @@ pub enum FocusDirective {
     /// Move keyboard focus into this panel and keep it there until the
     /// directive is cleared (Escape, the cycle moving on, or focus leaving).
     Panel(Edge),
-    /// Give keyboard focus back: every panel refuses it until the host
-    /// reports that no panel holds it any more.
+    /// Give keyboard focus back. Release ends only when the host confirms
+    /// the panel no longer holds the keyboard (None after an observed Some),
+    /// or when the cancelled request provably never landed. Interim None
+    /// is status quo, not confirmation. A holder's release stays sticky if
+    /// its host stops reporting; silence cannot prove the keyboard was freed.
     Release,
 }
 
@@ -70,9 +73,149 @@ impl FocusDirective {
     }
 }
 
+/// Shared focus membership and directives for hosts with native edge surfaces.
+/// Geometry, mapping and reveal decisions stay with the panel state machines.
+#[derive(Clone, Debug, Default)]
+pub struct KeyboardFocus {
+    pub(crate) current: Option<Edge>,
+    pub(crate) reported: bool,
+    pub(crate) directive: FocusDirective,
+}
+
+impl KeyboardFocus {
+    pub const fn current(&self) -> Option<Edge> {
+        self.current
+    }
+    pub const fn directive(&self) -> FocusDirective {
+        self.directive
+    }
+    pub const fn reported(&self) -> bool {
+        self.reported
+    }
+
+    /// Returns whether membership changed, for idempotent native holder reports.
+    pub fn observe(&mut self, edge: Option<Edge>) -> bool {
+        let previous = std::mem::replace(&mut self.current, edge);
+        self.reported = true;
+        self.directive = match self.directive {
+            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
+                FocusDirective::Follow
+            }
+            FocusDirective::Release if edge.is_none() && previous.is_some() => {
+                FocusDirective::Follow
+            }
+            directive => directive,
+        };
+        previous != edge
+    }
+
+    pub fn request(&mut self, edge: Edge) {
+        self.directive = FocusDirective::Panel(edge);
+    }
+    pub fn release(&mut self) {
+        self.directive = self.release_directive();
+    }
+    /// End an ungranted request or its cancellation at the host's deadline.
+    /// Hosts must stop that deadline once any grant is observed during Release.
+    pub fn expire_request(&mut self) {
+        self.directive = FocusDirective::Follow;
+    }
+    pub(crate) fn release_directive(&self) -> FocusDirective {
+        // Cancel an outstanding native grant even before membership lands.
+        // Otherwise Escape during entrance lets the late grant steal focus.
+        if self.current.is_some() || self.directive != FocusDirective::Follow {
+            FocusDirective::Release
+        } else {
+            FocusDirective::Follow
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_directive_table() {
+        use FocusDirective::{Follow, Panel, Release};
+        for (current, directive, expected) in [
+            (None, Follow, Follow),
+            (None, Panel(Edge::Left), Release),
+            (None, Panel(Edge::Right), Release),
+            (None, Release, Release),
+            (Some(Edge::Left), Follow, Release),
+            (Some(Edge::Left), Panel(Edge::Left), Release),
+            (Some(Edge::Left), Panel(Edge::Right), Release),
+            (Some(Edge::Left), Release, Release),
+        ] {
+            let mut focus = KeyboardFocus {
+                current,
+                directive,
+                ..KeyboardFocus::default()
+            };
+            assert_eq!(
+                focus.release_directive(),
+                expected,
+                "{current:?}/{directive:?}"
+            );
+            focus.release();
+            assert_eq!(focus.directive(), expected);
+        }
+    }
+
+    #[test]
+    fn pending_grant_escape_releases_until_native_focus_leaves() {
+        let mut focus = KeyboardFocus::default();
+        focus.request(Edge::Top);
+        // The host can report no membership while the request is in flight.
+        assert!(!focus.observe(None));
+        assert_eq!(focus.directive(), FocusDirective::Panel(Edge::Top));
+        focus.release();
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        focus.release();
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        assert!(!focus.observe(None));
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        // A late grant must not clear the cancellation.
+        assert!(focus.observe(Some(Edge::Top)));
+        assert_eq!(focus.directive(), FocusDirective::Release);
+        assert!(!focus.observe(Some(Edge::Top)));
+        assert!(focus.observe(None));
+        assert_eq!(focus.directive(), FocusDirective::Follow);
+    }
+
+    #[test]
+    fn observed_directive_table() {
+        use FocusDirective::{Follow as F, Panel, Release as R};
+        let left = Some(Edge::Left);
+        let right = Some(Edge::Right);
+        let l = Panel(Edge::Left);
+        let r = Panel(Edge::Right);
+        // Columns: Follow, Panel(Left), Panel(Right), Release.
+        for (previous, next, expected) in [
+            (None, None, [F, l, r, R]),
+            (None, left, [F, l, r, R]),
+            (None, right, [F, l, r, R]),
+            (left, None, [F, F, r, F]),
+            (left, left, [F, l, r, R]),
+            (left, right, [F, F, r, R]),
+            (right, None, [F, l, F, F]),
+            (right, left, [F, l, F, R]),
+            (right, right, [F, l, r, R]),
+        ] {
+            for (directive, expected) in [F, l, r, R].into_iter().zip(expected) {
+                let mut focus = KeyboardFocus {
+                    current: previous,
+                    directive,
+                    ..KeyboardFocus::default()
+                };
+                assert_eq!(focus.observe(next), previous != next);
+                assert_eq!(focus.current(), next);
+                assert!(focus.reported());
+                assert_eq!(focus.directive(), expected);
+            }
+        }
+    }
 
     #[test]
     fn keyboard_targets_focused_window_output_else_pointer() {
