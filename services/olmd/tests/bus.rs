@@ -23,8 +23,9 @@ async fn native(
         _ => panic!("test needs a verified Unix connection"),
     }
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_native_feeders() {
+    tokio::task::LocalSet::new().run_until(async {
     let broker = test_broker::Broker::start();
     let directory = tempfile::tempdir().unwrap();
     let secrets = directory.path().join("credentials");
@@ -46,7 +47,7 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
         directory.path().join("crypto"),
         uid,
     );
-    let task = tokio::spawn(async move {
+    let task = tokio::task::spawn_local(async move {
         while let Some(delivery) = server.recv_shared().await {
             let c = delivery.command();
             let (rc, value) = citizen
@@ -129,4 +130,5 @@ async fn every_verb_refuses_tcp_even_with_a_forged_principal_and_fences_other_na
     a.client().close().await;
     b.client().close().await;
     tcp.close().await;
+    }).await;
 }
