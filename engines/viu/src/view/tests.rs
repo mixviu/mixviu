@@ -337,8 +337,15 @@ fn filled_field_takes_column_width_while_unfilled_field_keeps_default() {
             let rt = runtime(&source, (width, 200));
             let column = rect_of(&rt, "root");
             let field = rect_of(&rt, "child");
-            let expected = if fill == Some(true) { column.width() - 24.0 } else { 160.0 };
-            assert!((field.width() - expected).abs() < 0.1, "{width}/{fill:?}: {field:?}");
+            let expected = if fill == Some(true) {
+                column.width() - 24.0
+            } else {
+                160.0
+            };
+            assert!(
+                (field.width() - expected).abs() < 0.1,
+                "{width}/{fill:?}: {field:?}"
+            );
         }
     }
 }
