@@ -137,7 +137,10 @@ end
   push($pids, spawn([$bins.binary("mix"), "--serve", $tmp .. "/chat.mix", "--name", "chat"],
     {env: $env, die_with_parent: true, stdout: {file: $tmp .. "/chat.log"}, stderr: "stdout"}))
   end
-  check("real Chat app behaviour registered", await_service("chat", "chat.state"))
+  $registered=await_service("chat", "chat.state")
+  -- Startup precedes creating the Matrix credential or delivering any message.
+  if not $registered and is_file($tmp.."/chat.log") then print(read_file($tmp.."/chat.log")) end
+  check("real Chat app behaviour registered", $registered)
   $contract = json_parse(read_file($root .. "/apps/chat/contract.json")).host
   check("normal app identity", $contract.app_id == "mixviu.chat" and $contract.service == "chat")
   check("shared gold window frame", $contract.frame == "gold")
