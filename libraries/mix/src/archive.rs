@@ -102,7 +102,7 @@ fn parse_codec(caller: &str, v: Option<&Value>) -> Result<Codec, MixError> {
         other => Err(opt_invalid(
             caller,
             format!(
-                "codec must be \"zstd\" (default), \"gzip\" or \"none\", got {}",
+                "codec must be \"zstd\" (default), \"gzip\", \"xz\" or \"none\", got {}",
                 other.map(Value::type_name).unwrap_or("nil")
             ),
         )),

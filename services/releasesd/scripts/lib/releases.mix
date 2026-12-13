@@ -98,6 +98,12 @@ fn mozilla_prefix($app, $top)
   if not is_file($exe) or stat($exe, {follow_symlinks: false}).is_symlink then raise("LAYOUT", "missing Mozilla executable") end
   $icon = if $p == "firefox" then "browser/chrome/icons/default/default128.png" else "chrome/icons/default/default128.png" end
   if not is_file($top .. "/" .. $icon) then raise("LAYOUT", "missing Mozilla icon") end
+  -- Generated files must land at their fixed paths, never through an
+  -- archive-supplied symlink, even one contained within the prefix.
+  for $rel in ["bin", "distribution", "distribution/policies.json", "share", "share/applications", "share/icons", "share/icons/hicolor", "share/icons/hicolor/128x128", "share/icons/hicolor/128x128/apps"]
+    $path = $top .. "/" .. $rel
+    if exists($path, {follow_symlinks:false}) and stat($path, {follow_symlinks:false}).is_symlink then raise("LAYOUT", "Mozilla generated path is a symlink: " .. $rel) end
+  end
   mkdir($top .. "/bin", {parents: true})
   symlink("../" .. $p, $top .. "/bin/" .. $p)
   mkdir($top .. "/distribution", {parents: true})
