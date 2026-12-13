@@ -10,6 +10,7 @@ fn checked($argv)
 end
 fn measured($name,$argv)
   print("MEASURE "..$name)
+  if $name=="baseline-sftp-list" then $argv=concat(["--quiet"],$argv) end
   $r=run_argv(concat([$base.."measure"],$argv),{timeout:600,max_output:1000000})
   print(join(filter(split($r.stdout,"\n"),fn($line)=re_match($line,"^(connect_ms|list_ms|up_bytes|down_bytes|measure |curl )")),"\n"));print($r.stderr)
   return $r.ok
@@ -52,6 +53,7 @@ try
     end
     checked(["cmp",$root.."/payload",$root.."/baseline-download"])
     checked(["cmp",$root.."/payload",$root.."/baseline-upload"])
+    checked(["rm","--",$root.."/baseline-download",$root.."/baseline-upload"])
     for $mode in ["ftp","explicit","implicit"]
       $port=if $mode=="implicit" then "32220" else "32221" end
       $scheme=if $mode=="implicit" then "ftps" else "ftp" end
@@ -63,6 +65,7 @@ try
         if not measured("baseline-curl-"..$mode.."-"..$op,concat($args,$opargs)) then $failures=$failures+1 end
         if $op=="get" then checked(["cmp",$root.."/payload",$root.."/curl-output"]) end
         if $op=="put" then checked(["cmp",$root.."/payload",$root.."/baseline-upload"]) end
+        checked(["rm","-f","--",$root.."/curl-output",$root.."/baseline-upload"])
       end
     end
   end

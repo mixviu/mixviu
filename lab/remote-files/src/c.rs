@@ -14,7 +14,7 @@ fn main()->R<()> {let a:Vec<_>=std::env::args().collect();let mut roots=rustls::
  let config=rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();let connector=RustlsConnector::from(Arc::new(config));let t=Instant::now();
  #[allow(deprecated)]
  let mut s=match a[1].as_str(){"ftp"=>RustlsFtpStream::connect(&a[2])?,"explicit"=>RustlsFtpStream::connect(&a[2])?.into_secure(connector,"localhost")?,"implicit"=>RustlsFtpStream::connect_secure_implicit(&a[2],connector,"localhost")?,_=>return Err("protocol".into())};
- s.login("anonymous","lab@example.invalid")?;s.transfer_type(FileType::Binary)?;s.set_mode(if a.get(5).map(String::as_str)==Some("pasv"){Mode::Passive}else{Mode::ExtendedPassive});println!("connect_ms={}",t.elapsed().as_secs_f64()*1000.);
+ if a[1]=="implicit" {s.custom_command("PBSZ 0",&[suppaftp::Status::CommandOk])?;s.custom_command("PROT P",&[suppaftp::Status::CommandOk])?;}s.login("anonymous","lab@example.invalid")?;s.transfer_type(FileType::Binary)?;s.set_mode(if a.get(5).map(String::as_str)==Some("pasv"){Mode::Passive}else{Mode::ExtendedPassive});println!("connect_ms={}",t.elapsed().as_secs_f64()*1000.);
  let t=Instant::now();let rows=s.list(Some("entries"))?;assert_eq!(rows.len(),10000);for row in &rows {let _=suppaftp::list::File::try_from(row.as_str())?;}println!("list_ms={}",t.elapsed().as_secs_f64()*1000.);
  s.mkdir("scratch")?;s.rename("scratch","renamed")?;s.rmdir("renamed")?;assert_eq!(s.size("payload")?,1_000_000_000);let _mtime=s.mdtm("payload")?;
  for upload in [false,true]{let t=Instant::now();let n=transfer(&mut s,if upload{"upload-c"}else{"payload"},&a[4],upload,&mut |_|true)?;println!("{}_bytes={n} seconds={}",if upload{"up"}else{"down"},t.elapsed().as_secs_f64());}

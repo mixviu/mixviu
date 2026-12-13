@@ -1,20 +1,26 @@
 $manifest="lab/remote-files/Cargo.toml"
 for $feature in ["", "b", "c", "fixture"]
   print("AUDIT BEGIN " .. $feature)
-  $args=["cargo","tree","--manifest-path",$manifest,"--no-default-features"]
+  $args=["cargo","tree","--manifest-path",$manifest,"--no-default-features","--target","all"]
   if $feature!="" then $args=concat($args,["--features",$feature]) end
   print(run_argv($args,{max_output:1000000}).stdout)
-  $args=["cargo","metadata","--manifest-path",$manifest,"--format-version","1","--no-default-features"]
+  $args=["cargo","metadata","--manifest-path",$manifest,"--format-version","1","--no-default-features","--filter-platform","x86_64-unknown-linux-gnu"]
   if $feature!="" then $args=concat($args,["--features",$feature]) end
   $r=run_argv($args,{max_output:16000000})
   if not $r.ok then print($r);exit(1) end
   $m=json_parse($r.stdout)
+  $names={}
+  for $p in $m.packages $names[$p.id]=$p.name end
+  $policy=load_data("tools/foreign.conf.mix").foreign
   for $p in $m.packages
-    print({package:$p.name,version:$p.version,license:$p.license,build:any($p.targets,fn($t)=contains($t.kind,"custom-build"))})
+    $node=filter($m.resolve.nodes,fn($n)=$n.id==$p.id)[0]
+    $helpers=map(filter($node.deps,fn($d)=contains(["cc","cmake","bindgen","pkg-config","system-deps","vcpkg","nasm-rs"],$names[$d.pkg]) and any($d.dep_kinds,fn($k)=$k.kind=="build")),fn($d)=$names[$d.pkg])
+    print(json_encode({package:$p.name,version:$p.version,license:$p.license,build:any($p.targets,fn($t)=contains($t.kind,"custom-build")),foreign_helpers:$helpers,policy:if len($helpers)==0 then "pure/no foreign helper" elif $policy.allow[$p.name]!=nil then "allow" elif $policy.debt[$p.name]!=nil then "debt" elif $policy.admitted[$p.name]!=nil then "admitted" else "UNLISTED" end}))
   end
   print("AUDIT END " .. $feature)
 end
 $r=run_argv(["cargo","build","--release","--manifest-path",$manifest,"--all-features"],{timeout:1800,max_output:1000000})
 print($r.stdout);print($r.stderr)
+for $bin in ["a","b","c","fixture"] print(run_argv(["ldd","lab/remote-files/target/release/"..$bin])) end
 print("LOCK BEGIN");print(read_file("lab/remote-files/Cargo.lock"));print("LOCK END")
 exit($r.exit_code)
