@@ -344,29 +344,35 @@ fn walk(
 /// Safety net after the authored ramp is exhausted. Preserve OKLCH hue and
 /// chroma subject to gamut mapping, measuring every candidate as drawn bytes.
 /// Adapted from craft-libs; see provenance/craft-contrast.md.
+// Adapted from craft-libs crates/theme/src/contrast.rs @2d21b372f
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
 fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -> LinearRgba {
-    use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
-    let score = |colour| {
+    repair_lightness(source, |colour| {
         backgrounds
             .iter()
-            .map(|bg| ratio(colour, *bg))
+            .map(|bg| ratio(colour, *bg) / floor)
             .fold(f64::INFINITY, f64::min)
-    };
-    if score(source) >= floor {
+    })
+}
+
+/// Normalised score: every required floor passes at one or above.
+fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> LinearRgba {
+    use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
+    if score(source) >= 1.0 {
         return source;
     }
     let (lightness, chroma, hue) = linear_srgb_to_oklch(source);
     let at = |l| oklch_to_linear_srgb(l, chroma, hue, 1.0).expect("finite ramp colour");
     let mut best: Option<(f64, LinearRgba)> = None;
     for target in [0.0, 1.0] {
-        if score(at(target)) < floor {
+        if score(at(target)) < 1.0 {
             continue;
         }
         // Keep a passing endpoint despite sRGB8 quantisation at the boundary.
         let (mut failing, mut passing) = (lightness, target);
         for _ in 0..40 {
             let mid = (failing + passing) * 0.5;
-            if score(at(mid)) >= floor {
+            if score(at(mid)) >= 1.0 {
                 passing = mid;
             } else {
                 failing = mid;
@@ -384,6 +390,26 @@ fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -
             LinearRgba::BLACK
         }
     })
+}
+
+/// Preview the complete post-walk floor pass before changing shipped pixels.
+/// Group all constraints for a foreground so one fix honours every background.
+#[cfg(test)]
+fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) {
+    let mut seen = std::collections::BTreeSet::new();
+    for pair in PAIRS {
+        if !seen.insert(pair.foreground) {
+            continue;
+        }
+        let requirements: Vec<_> = PAIRS.iter().filter(|p| p.foreground == pair.foreground).collect();
+        let source = values[pair.foreground].colour;
+        let repaired = repair_lightness(source, |colour| {
+            requirements.iter().map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast)).fold(f64::INFINITY, f64::min)
+        });
+        if repaired != source {
+            values.insert(pair.foreground, fixed(repaired));
+        }
+    }
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that
