@@ -320,6 +320,10 @@ end
   check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
   check("reply action quotes selected text",call("chat","chat.execute",{id:"message.reply",params:{event:"$sent"}}).rc==0 and starts_with(chat_model().draft,"> from composer") and chat_model().reply_to=="$sent")
   check("reply send uses Matrix relation",call("chat","chat.send",{value:"reply body"}).rc==0 and any(requests(),fn($v)=(($v.body["m.relates_to"] ?? {})["m.in_reply_to"] ?? {}).event_id=="$sent"))
+  $_=call("chat","chat.execute",{id:"account.name"})
+  $_=call("chat","chat.dialog",{action:"edit",value:"Edited display name"})
+  check("gold dialog edits carry a scalar string",chat_model().dialog.value=="Edited display name")
+  $_=call("chat","chat.dialog",{action:"answer",value:{choice:"close",instance:chat_model().dialog.serial}})
   check("leave action requires confirmation",call("chat","chat.execute",{id:"room.leave"}).rc==0 and not any(requests(),fn($v)=ends_with($v.path,"/leave")))
   $instance=chat_model().dialog.serial
   $_=call("chat","chat.dialog",{action:"answer",value:{choice:"close",instance:$instance}})
@@ -454,6 +458,12 @@ end
   $_ = call("matrix", "fixture.logged", {value: false})
   check("not logged in is the same empty state", call("chat", "chat.refresh").rc == 0 and chat_model().empty == "Matrix is not configured on this desk" and len(chat_model().rooms) == 0)
   check("app owner received live model publications", publications() > 5)
+  if env("CHAT_NATIVE_CHILD","")=="1" then
+    for $key in ["timestamps","compact","events"]
+      $before=chat_model().settings[$key]
+      check("view action persists "..$key,call("chat","chat.execute",{id:"view."..$key}).rc==0 and chat_model().settings[$key]!= $before and load_data($tmp.."/config/mix/chat.conf.mix")[$key]==not $before)
+    end
+  end
   $_=call("matrix","fixture.logged",{value:true})
   $_=call("chat","chat.refresh")
   $_=call("chat","chat.execute",{id:"account.logout"})
