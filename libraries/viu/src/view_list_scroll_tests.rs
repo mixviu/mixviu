@@ -8,6 +8,7 @@ fn scene_key_survives_layout_change_and_drives_the_scene_button() {
     toolkit::drive::install(&ctx, "fixture");
     let mut view = SceneView::new(source).unwrap();
     let mut picked = false;
+    let mut answers = Vec::new();
     for frame in 0..12 {
         ctx.run_ui(
             egui::RawInput {
@@ -23,6 +24,7 @@ fn scene_key_survives_layout_change_and_drives_the_scene_button() {
             },
         )
         .drop_without_applying_deltas();
+        answers.extend(toolkit::drive::logic(&ctx));
         if frame == 2 {
             let tree = toolkit::drive::request(&ctx, 1, "ui.tree", &json!({})).unwrap();
             assert!(
@@ -32,12 +34,12 @@ fn scene_key_survives_layout_change_and_drives_the_scene_button() {
                     .iter()
                     .any(|n| n["key"] == "pick")
             );
-            assert!(toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick"})).is_none());
+            assert!(toolkit::drive::request(&ctx, 2, "ui.click", &json!({"key":"pick","trace":true})).is_none());
         }
     }
     assert!(
         picked,
-        "stable scene key must produce the native button event"
+        "stable scene key must produce the native button event: {answers:?}"
     );
 }
 
