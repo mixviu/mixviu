@@ -72,7 +72,7 @@ fn shipped_roles_golden() {
     // paths, modes, contrasts and offered strengths for all six schemes.
     assert_eq!(
         format!("{:x}", digest.finalize()),
-        "3b52861ba5dc17a43ce7b6094812199beffe1c328c1026170cea6fc2975bff89"
+        "26172e85d083e70a85cfc33b56a5a2bdade17c35891f11dcea5c17577134b0c3"
     );
 }
 
@@ -192,7 +192,7 @@ fn unauthored_base_hue_chroma_sweep_meets_every_role_pair() {
                     let accent = d.colours.primitives["palette.accent.default"];
                     let roles =
                         Roles::resolve(d, mode, contrast, crate::scale::DEFAULT_STRENGTH, accent)
-                            .unwrap();
+                            .unwrap_or_else(|error| panic!("h={hue} c={chroma} {mode:?} {contrast:?}: {error}"));
                     for pair in PAIRS {
                         let actual = pair.measure(
                             roles.values[pair.foreground].colour,

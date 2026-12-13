@@ -365,11 +365,19 @@ fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> Li
     let at = |l| oklch_to_linear_srgb(l, chroma, hue, 1.0).expect("finite ramp colour");
     let mut best: Option<(f64, LinearRgba)> = None;
     for target in [0.0, 1.0] {
-        if score(at(target)) < 1.0 {
-            continue;
-        }
         // Keep a passing endpoint despite sRGB8 quantisation at the boundary.
         let (mut failing, mut passing) = (lightness, target);
+        if score(at(target)) < 1.0 {
+            // Opposing constraints can leave a legal interior band while
+            // both extremes fail. Find a passing bracket before bisection.
+            let Some(step) = (1..=256).find(|step| {
+                score(at(lightness + (target - lightness) * f64::from(*step) / 256.0)) >= 1.0
+            }) else {
+                continue;
+            };
+            failing = lightness + (target - lightness) * f64::from(step - 1) / 256.0;
+            passing = lightness + (target - lightness) * f64::from(step) / 256.0;
+        }
         for _ in 0..40 {
             let mid = (failing + passing) * 0.5;
             if score(at(mid)) >= 1.0 {
@@ -394,7 +402,10 @@ fn repair_lightness(source: LinearRgba, score: impl Fn(LinearRgba) -> f64) -> Li
 
 /// Complete post-walk floor pass.
 /// Group all constraints for a foreground so one fix honours every background.
-fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) -> Result<(), &'static str> {
+fn repair_pairs(
+    values: &mut BTreeMap<&'static str, Role>,
+    contrast: Contrast,
+) -> Result<(), &'static str> {
     let mut seen = std::collections::BTreeSet::new();
     for pair in PAIRS {
         if !seen.insert(pair.foreground) {
@@ -421,20 +432,34 @@ fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) -
     for _ in 0..PAIRS.len() {
         let mut changed = false;
         for pair in PAIRS {
-            if pair.measure(values[pair.foreground].colour, values[pair.background].colour)
-                >= pair.floor_at(contrast) {
+            if pair.measure(
+                values[pair.foreground].colour,
+                values[pair.background].colour,
+            ) >= pair.floor_at(contrast)
+            {
                 continue;
             }
             for name in [pair.background, pair.foreground] {
                 let source = values[name].colour;
-                let score = |colour| PAIRS.iter()
-                    .filter(|p| p.foreground == name || p.background == name)
-                    .map(|p| {
-                        let foreground = if p.foreground == name { colour } else { values[p.foreground].colour };
-                        let background = if p.background == name { colour } else { values[p.background].colour };
-                        p.measure(foreground, background) / p.floor_at(contrast)
-                    })
-                    .fold(f64::INFINITY, f64::min);
+                let score = |colour| {
+                    PAIRS
+                        .iter()
+                        .filter(|p| p.foreground == name || p.background == name)
+                        .map(|p| {
+                            let foreground = if p.foreground == name {
+                                colour
+                            } else {
+                                values[p.foreground].colour
+                            };
+                            let background = if p.background == name {
+                                colour
+                            } else {
+                                values[p.background].colour
+                            };
+                            p.measure(foreground, background) / p.floor_at(contrast)
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                };
                 let repaired = repair_lightness(source, score);
                 if score(repaired) >= 1.0 && repaired != source {
                     values.insert(name, fixed(repaired));
@@ -443,7 +468,10 @@ fn repair_pairs(values: &mut BTreeMap<&'static str, Role>, contrast: Contrast) -
                 }
             }
         }
-        if PAIRS.iter().all(|p| p.measure(values[p.foreground].colour, values[p.background].colour) >= p.floor_at(contrast)) {
+        if PAIRS.iter().all(|p| {
+            p.measure(values[p.foreground].colour, values[p.background].colour)
+                >= p.floor_at(contrast)
+        }) {
             return Ok(());
         }
         if !changed {
@@ -926,6 +954,30 @@ fn selection_with_policy(
             }
         }
     }
+    // An unauthored base can exhaust all three fill/ink candidates. Repair
+    // their lightness continuously before rejecting the selection solve.
+    if solution.is_none() {
+        let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+        for ink in [terminal(mode), terminal(if mode == Mode::Dark { Mode::Light } else { Mode::Dark })] {
+            let score = |fill| (ratio(surface, fill) / 1.2).min(ratio(ink.colour, fill) / floor);
+            let fill = repair_lightness(scale.accent[2], score);
+            if score(fill) < 1.0 {
+                continue;
+            }
+            let over_score = |over| (ratio(fill, over) / 1.1)
+                .min(ratio(ink.colour, over) / floor)
+                .min(ratio(surface, over) / (ratio(surface, fill) + 1e-6));
+            let over = repair_lightness(scale.accent[3], over_score);
+            if over_score(over) >= 1.0 {
+                solution = Some((fixed(fill), fixed(over), ink, false));
+                break;
+            }
+            if contrast == Contrast::High {
+                solution = Some((fixed(fill), fixed(fill), ink, true));
+                break;
+            }
+        }
+    }
     // Free-form sources are outside the shipped look contract. Retain the
     // existing three candidate pairs, choose the greatest fill separation
     // (then hover separation), and expose the missed floors to the caller.
@@ -960,6 +1012,10 @@ fn selection_with_policy(
     let border = (5..11)
         .map(|i| Role::at(&scale.accent, i))
         .find(|border| ratio(surface, border.colour) >= 3.0 && ratio(hover, border.colour) >= 3.0)
+        .or_else(|| {
+            let colour = ensure_contrast(scale.accent[5], &[surface, hover], 3.0);
+            (ratio(surface, colour) >= 3.0 && ratio(hover, colour) >= 3.0).then(|| fixed(colour))
+        })
         .ok_or("no selected.border step meets 3:1 against surface and hover")?;
     let relation = if ratio(hover, fill.colour) < 1.1 {
         "border-only"

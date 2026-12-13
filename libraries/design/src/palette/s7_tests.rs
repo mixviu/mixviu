@@ -16,7 +16,8 @@ fn s7_export_projection_preserves_keys_and_names_every_look_change() {
     // Mark approved the post-walk contrast repair on 2026-12-13.
     let repaired: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/contrast-repair-approved.json"
-    )).unwrap();
+    ))
+    .unwrap();
     let document = crate::parse_design_source(
         crate::SourceIdentity::new("embedded"),
         crate::EMBEDDED_DEFAULT_SOURCE,

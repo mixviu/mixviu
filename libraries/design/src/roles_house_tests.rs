@@ -303,7 +303,8 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
     // Mark approved these post-walk contrast changes on 2026-12-13.
     let repaired: serde_json::Value = serde_json::from_str(include_str!(
         "../tests/fixtures/contrast-repair-approved.json"
-    )).unwrap();
+    ))
+    .unwrap();
     let fitted: serde_json::Value =
         serde_json::from_str(include_str!("../tests/fixtures/day2-export-changes.json")).unwrap();
     let doc = crate::parse_design_source(
@@ -451,8 +452,15 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                         .0;
                 }
                 if let Some(change) = repaired[&key].get(&pointer) {
-                    assert_eq!(expected, crate::Colour8::from_hex(change[0].as_str().unwrap()).unwrap().0);
-                    expected = crate::Colour8::from_hex(change[1].as_str().unwrap()).unwrap().0;
+                    assert_eq!(
+                        expected,
+                        crate::Colour8::from_hex(change[0].as_str().unwrap())
+                            .unwrap()
+                            .0
+                    );
+                    expected = crate::Colour8::from_hex(change[1].as_str().unwrap())
+                        .unwrap()
+                        .0;
                 }
                 if actual
                     .iter()
