@@ -2225,7 +2225,7 @@ fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> Con
                 },
             );
         }
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        lp.state.focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
         return ControlReply::Body(serde_json::json!({"seat":"agent", "focused":true}));
     }
     window(lp, op).unwrap_or(ControlReply::Busy)
