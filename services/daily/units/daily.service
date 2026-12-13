@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # The daily media pipeline's Bus citizen. A user unit: it reads the
-# maintainer's hub (MIX_DAILY_HUB, default ~/.viu), a checkout of the
+# maintainer's hub (MIX_DAILY_HUB, default ~/.local/share/mix/daily), a checkout of the
 # repository and the gh login, so it runs as that user, not a dynamic one.
 [Unit]
 Description=MixViu daily media pipeline
