@@ -126,7 +126,7 @@ impl Broker {
 }
 
 /// One broker, or a mesh of brokers that admit each other by a signed
-/// inventory.
+/// inventory. Evidence is kept when a test fails.
 struct Fixture {
     root: tempfile::TempDir,
     brokers: Vec<Broker>,
@@ -135,6 +135,13 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         for broker in &mut self.brokers {
             broker.process.stop();
+        }
+        if std::thread::panicking() {
+            self.root.disable_cleanup(true);
+            eprintln!(
+                "settings bus evidence retained at {}",
+                self.root.path().display()
+            );
         }
     }
 }
