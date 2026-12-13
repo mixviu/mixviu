@@ -18,6 +18,7 @@ $C.crypto_ready = false
 $C.olm = fn($verb, $value)
   global $C
   send olm $verb body=json_encode($value) timeout=40
+  if $rc < 0 then $C.crypto_ready = false; raise("OLM", "olm unavailable") end
   $out = if type($result) == "string" then json_parse($result) else $result end
   if $rc != 0 then
     if $rc < 0 or ($out ?? {}).error_code == "NOT_OPEN" then $C.crypto_ready = false end
