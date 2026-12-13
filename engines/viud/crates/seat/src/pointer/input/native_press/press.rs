@@ -103,7 +103,7 @@ pub fn input_received<I: InputBackend>(
             &hit,
             keyboard,
             serial,
-            true,
+            Some(pointer.current_location()),
         );
     }
 
@@ -156,6 +156,7 @@ pub fn apply_focus(
     hit: &SurfaceHit,
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
+    position: smithay::utils::Point<f64, smithay::utils::Logical>,
 ) {
     apply_focus_on(
         _loop,
@@ -163,7 +164,7 @@ pub fn apply_focus(
         hit,
         keyboard,
         serial,
-        false,
+        Some(position),
     );
 }
 
@@ -173,7 +174,7 @@ pub fn apply_focus_on(
     hit: &SurfaceHit,
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
-    pointer_press: bool,
+    press_position: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
 ) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
@@ -221,26 +222,13 @@ pub fn apply_focus_on(
             if let Some(surface) = protocols::window::ident::surface(window) {
                 protocols::window::ident::allow_fullscreen_cover(&surface, true);
             }
-            let band = if pointer_press && seat == surfaces::SeatKind::Human {
+            let band = if let Some(press_position) = press_position.filter(|_| seat == surfaces::SeatKind::Human) {
                 match hit {
                     SurfaceHit::Window {
                         surface, position, ..
-                    } if ident::surface(window).as_ref() == Some(surface) => {
-                        let point = _loop
-                            .state
-                            .seat
-                            .seat
-                            .get_pointer()
-                            .unwrap()
-                            .current_location()
-                            - *position;
-                        let geometry = window.geometry();
-                        let x = point.x - f64::from(geometry.loc.x);
-                        let y = point.y - f64::from(geometry.loc.y);
-                        x >= 0.0
-                            && x < f64::from(geometry.size.w)
-                            && y >= 0.0
-                            && decor::window::title_band(window).is_some_and(|height| y < height)
+                    } => {
+                        let point = press_position - *position;
+                        in_title_band(window, surface, point)
                     }
                     _ => false,
                 }
@@ -356,6 +344,33 @@ pub fn apply_focus_on(
     {
         registry.set_keyboard_focus(ui_focus);
     }
+}
+
+/// Translate a subsurface hit into the declaring toplevel's geometry. Popups
+/// have no compositor parent chain to that root and cannot impersonate its band.
+fn in_title_band(
+    window: &smithay::desktop::Window,
+    surface: &WlSurface,
+    mut point: smithay::utils::Point<f64, smithay::utils::Logical>,
+) -> bool {
+    use smithay::wayland::compositor::{SubsurfaceCachedState, get_parent, with_states};
+    let Some(root) = ident::surface(window) else { return false };
+    let mut current = surface.clone();
+    for _ in 0..64 {
+        if current == root {
+            let geometry = window.geometry();
+            let x = point.x - f64::from(geometry.loc.x);
+            let y = point.y - f64::from(geometry.loc.y);
+            return x >= 0.0 && x < f64::from(geometry.size.w) && y >= 0.0
+                && decor::window::title_band(window).is_some_and(|height| y < height);
+        }
+        let Some(parent) = get_parent(&current) else { return false };
+        point += with_states(&current, |states| {
+            states.cached_state.get::<SubsurfaceCachedState>().current().location.to_f64()
+        });
+        current = parent;
+    }
+    false
 }
 
 /// The clicked surface, if it is a TRACKED X11 POPUP — the one thing that takes keyboard

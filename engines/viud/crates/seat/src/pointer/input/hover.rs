@@ -23,13 +23,22 @@ fn target(lp: &Loop) -> Option<smithay::desktop::Window> {
     }
 }
 
+fn pointer_grabbed(lp: &Loop) -> bool {
+    lp.state.seat.seat.get_pointer().is_none_or(|p| p.is_grabbed())
+        || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
+        || matches!(lp.inner.canvas().grab, world::canvas::input::state::CanvasGrab::Active(_))
+        || lp.inner.output_views().separator_drag.is_some()
+        || lp.inner.output_views().floating_drag.is_some()
+        || lp.inner.surface().registry.as_ref().is_some_and(|r| r.pointer_grab().is_some())
+}
+
 fn guarded(lp: &Loop) -> bool {
     use smithay::wayland::input_method::InputMethodKeyboardGrab;
     world::comp::session_lock::active(lp)
         || matches!(lp.inner.status_session, world::state::StatusSession::Paused)
         || super::constraint::constraint_active(lp)
         || super::constraint::hand_active(lp)
-        || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
+        || pointer_grabbed(lp)
         || lp
             .inner
             .comp
@@ -39,22 +48,25 @@ fn guarded(lp: &Loop) -> bool {
             .is_some_and(|run| run.result.is_none())
         || lp.state.exclusive_latch.is_some()
         || super::native_press::press::exclusive_layer(lp).is_some()
-        || lp
-            .inner
-            .surface()
-            .registry
-            .as_ref()
-            .is_some_and(|r| r.pointer_grab().is_some())
-        || lp
-            .state
-            .seat
-            .seat
-            .get_pointer()
-            .is_none_or(|p| p.is_grabbed())
         || lp.state.seat.seat.get_keyboard().is_none_or(|k| {
             k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
                 .unwrap_or(false)
         })
+}
+
+/// The world/UI consumed real motion before native pointer delivery. Such a
+/// non-target must retire a pending proposal, even though the seat pointer did
+/// not move. Grabs and constraints still freeze the remembered edge.
+pub fn consumed_motion(lp: &mut Loop) {
+    lp.state.hover.cancel();
+    if world::comp::session_lock::active(lp) {
+        lp.state.hover.clear();
+    } else if !super::constraint::constraint_active(lp)
+        && !super::constraint::hand_active(lp)
+        && !pointer_grabbed(lp)
+    {
+        lp.state.hover.target = None;
+    }
 }
 
 /// An edge, including background, is remembered even when a keyboard modal vetoes it.
@@ -64,15 +76,7 @@ pub fn motion(lp: &mut Loop) {
         return;
     }
     // A pointer grab/constraint freezes the target, rather than following the drag.
-    if super::constraint::constraint_active(lp)
-        || lp
-            .state
-            .seat
-            .seat
-            .get_pointer()
-            .is_none_or(|p| p.is_grabbed())
-        || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
-    {
+    if super::constraint::constraint_active(lp) || pointer_grabbed(lp) {
         lp.state.hover.cancel();
         return;
     }

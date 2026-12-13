@@ -873,6 +873,17 @@ impl Pattern {
         self._top._move(&seat, serial.wrapping_add(offset));
         self.conn.flush().unwrap();
     }
+    pub fn request_foreign_move(&mut self, other: &Pattern) {
+        let serial = other.state.last_press.as_ref().expect("foreign press").0;
+        let seat = self.state.last_press.as_ref().expect("own seat").1.clone();
+        self._top._move(&seat, serial);
+        self.conn.flush().unwrap();
+    }
+    pub fn request_resize(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top.resize(&seat, serial.wrapping_add(offset), wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight);
+        self.conn.flush().unwrap();
+    }
 
     pub fn fullscreen(&mut self, on: bool) {
         if on {

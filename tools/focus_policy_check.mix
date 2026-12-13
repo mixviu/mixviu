@@ -11,7 +11,9 @@ checked(["mix","tools/ci/window_motion_format.mix"])
 checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix"])
 checked(["cargo","build","--locked","-p","viud","--features","test-support"])
+checked(["cargo","build","--locked","-p","viu","--bin","viu"])
 $test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpath("target/debug/mix"),MIX_TEST_VIUD_EXE:realpath("target/debug/viud")}
+$test_env.MIX_TEST_VIU_EXE=realpath("target/debug/viu")
 if contains(args(),"--all") then
   $metadata=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
   $changed=["settings","toolkit","lib-viu","viud","seat","decor","dispatcher","policy-host","comp-service","headless"]

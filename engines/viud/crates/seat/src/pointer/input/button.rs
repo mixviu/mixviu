@@ -291,7 +291,7 @@ fn agent_button<I: InputBackend>(
             &hit,
             &keyboard,
             SERIAL_COUNTER.next_serial(),
-            true,
+            Some(pointer.current_location()),
         );
     }
     pointer.button(
