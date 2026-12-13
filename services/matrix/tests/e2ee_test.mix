@@ -43,6 +43,7 @@ fn announce($command, $value)
   global $published
   check(any($calls, fn($c) = $c.verb == "olm.sync"), "sync before publish")
   push($published, $value)
+  return true
 end
 $c = {homeserver: "https://matrix.example.test", token: "synthetic", user_id: "@fixture:example.test", device_id: "FIXTURE", rooms: {}, http: fn($method,$url,$body,$headers,$opts) = http($method,$url,$body,$headers,$opts), wait: fn($n) = nil, olm: fn($verb,$value) = olm($verb,$value), crypto_ready: true}
 check($crypto.open($c), "open scripted crypto")
