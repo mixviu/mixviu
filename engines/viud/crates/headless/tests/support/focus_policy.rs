@@ -203,6 +203,28 @@ impl Fixture {
             json!({"seat":"human","key":"F5","action":"tap"}),
         );
     }
+    fn show_osd(&self) {
+        // OSD mutations require a named citizen, unlike the session-uid Human
+        // input port. Use the same supervised Mix caller as the OSD acceptance suite.
+        let args = json!({"id":"focus-proof","scene":{"kind":"card","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}});
+        let script = self.bus.root().join("focus-osd-call.mix");
+        std::fs::write(&script, format!(
+            "send \"osd-comp-headless\" \"osd.show\" timeout=10 body={}\nprint(json_encode({{rc:$rc,body:$result}}))\nexit(0)\n",
+            serde_json::to_string(&args.to_string()).unwrap()
+        )).unwrap();
+        let output = std::process::Command::new(bus::test_binaries::binary("mixd", env!("CARGO_MANIFEST_DIR")))
+            .arg("--serve").arg(script).args(["--name", "focus-osd-owner"])
+            .env("MIX_NODED_URL", &self.bus.url)
+            .env("MIX_RUN", self.bus.root().join("run"))
+            .env("MIX_ETC", self.bus.root().join("etc"))
+            .env("MIX_VAR", self.bus.root().join("var"))
+            .env("MIX_NODE_CONFIG", self.bus.root().join("etc/node.conf.mix"))
+            .output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let reply: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        assert_eq!(reply["rc"], 0, "{reply}");
+    }
     fn wait_policy(&mut self, follows: bool, delay: u32, raise: &str) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -451,7 +473,7 @@ fn placement_focus_04_stationary_pointer_cannot_steal_keyboard() {
     assert_eq!(
         pointer["human"]["pointer_focus"]["id"],
         f.row("c")["id"],
-        "new C must map under the standing pointer"
+        "new C must map under the standing pointer: {pointer}; {}", f.bus.call(COMP, "viud.truth", json!({}))
     );
     f.place("c", 500, 100);
     c.allow_resize();
@@ -505,7 +527,7 @@ fn placement_focus_05_background_never_clears_keyboard() {
         assert!(Instant::now() < deadline, "OSD did not register");
         f.pump_for(20);
     }
-    f.bus.call("osd-comp-headless","osd.show",json!({"id":"focus-proof","scene":{"kind":"caption","text":"Focus","width":240,"height":100},"pointer_input":true,"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}));
+    f.show_osd();
     f.pump_for(100);
     f.bus.call(
         COMP,
@@ -514,6 +536,8 @@ fn placement_focus_05_background_never_clears_keyboard() {
     );
     f.pump_for(100);
     f.assert_focus("a");
+    let pointer = f.bus.call(COMP, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(!pointer["human"]["pointer_focus"].is_null(), "the OSD proof must hit a mapped surface: {pointer}");
     use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
     for namespace in ["viu-panel-bottom", "focus-topbar"] {
         let (surface, role) = f.a.layer(namespace, Layer::Top, 0xff222222);
@@ -636,12 +660,13 @@ fn placement_focus_06_implicit_grab_freezes_target_and_release_does_not_commit()
     f.pump_for(100);
     f.assert_focus("b");
 
+    let a_target = target(&f.row("a"));
     let lock = f.a.lock_session();
     let before = f.bus.call(COMP, "viud.truth", json!({}))["focus"].clone();
     let _ = f.bus.request(
         COMP,
         "comp.input.pointer.move",
-        json!({"seat":"human","window":target(&f.row("a")),"x":50,"y":80}),
+        json!({"seat":"human","window":a_target,"x":50,"y":80}),
     );
     f.pump_for(100);
     assert_eq!(f.bus.call(COMP, "viud.truth", json!({}))["focus"], before);

@@ -495,6 +495,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
                 .is_some();
         if visible && !pointer_focus {
             activate_window(state, window.clone());
+        } else if visible {
+            state.inner.space_state_mut().state.raise_element(&window, false);
         }
     }
 
