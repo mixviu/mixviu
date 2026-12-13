@@ -125,7 +125,7 @@ of the new renderer witness were fixed without changing assertions.
 ## Round two — 2026-11-07: historical, superseded
 
 This checkpoint was **NOT ACCEPTED**. Its live-prefs question is now resolved
-by Mark's standing mandate, “Live prefs beats gold”: retain the live follower
+by Mark's standing mandate, “Live Prefs beats gold”: retain the live follower
 as a Mark-mandated improvement and compare pixels at matched settings.
 Round three below replaces the open acceptance findings in this section.
 
