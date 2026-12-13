@@ -354,7 +354,9 @@ pub async fn api(
                 }
                 // Mail mutations are announced by the committed store transaction.
                 // PIM/submission types still use their legacy changelog.
-                if (method.ends_with("/set") || method.ends_with("/import") || method == "ContactCard/copy")
+                if (method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy")
                     && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
