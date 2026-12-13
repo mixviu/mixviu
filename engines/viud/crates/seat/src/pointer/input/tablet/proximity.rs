@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `zwp_tablet_tool_v2` proximity in/out. Registers the tablet + tool lazily (both
 //! idempotent), then — on `In` over a tablet-aware window — forwards `proximity_in`
 //! so the client gets hover (brush preview / hover cursor). Hover is never a pan.
@@ -14,6 +14,11 @@ use smithay::utils::SERIAL_COUNTER;
 use world::state::Loop;
 
 pub fn proximity<I: InputBackend>(event: &I::TabletToolProximityEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
+    );
     let tool = event.tool();
     let device = event.device();
     let tablet = TabletDescriptor::from(&device);

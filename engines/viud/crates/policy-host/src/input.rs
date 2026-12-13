@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.input.*` single commands.
 //!
 //! - HUMAN seat: an injected event goes through the engine's own pointer and keyboard
@@ -185,7 +185,8 @@ pub fn clear_agent(lp: &mut Loop) {
                 },
             );
         }
-        keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
     }
     pointer_off(lp);
     lp.inner.comp.bindings.clear_agent();
@@ -949,7 +950,8 @@ fn agent_targeted(
             if focus_keyboard
                 && let (Some(keyboard), Some(surface)) = (agent.get_keyboard(), surface)
             {
-                keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
             }
             if move_pointer && let (Some(hit), Some(position)) = (hit, position) {
                 agent_motion(lp, Some(hit), position, now_ms(lp));
@@ -1519,6 +1521,11 @@ fn agent_target(lp: &Loop, surface: &WlSurface) -> Option<AgentTarget> {
 // ── delivery ─────────────────────────────────────────────────────────────────
 
 fn inject_button(lp: &mut Loop, seat: SeatKind, button: u32, pressed: bool, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     if swallow_blank(
         lp,
         seat,
@@ -1549,6 +1556,11 @@ fn inject_scroll(
     v120: (Option<i32>, Option<i32>),
     time: u32,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     if swallow_blank(lp, seat, world::comp::blank::Edge::Other) {
         return;
     }
@@ -1666,6 +1678,11 @@ fn inject_key(
     pressed: bool,
     time: u32,
 ) -> (bool, Option<(u64, u64)>) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     if swallow_blank(
         lp,
         seat,
@@ -1742,7 +1759,8 @@ fn dismiss_agent_popups(lp: &mut Loop) {
         keyboard.unset_grab(&mut lp.state);
         // PopupKeyboardGrab::unset does not restore focus. Match Smithay's
         // normal popup dismissal, returning it to the parent without keys up.
-        keyboard.set_focus(&mut lp.state, root, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, root, SERIAL_COUNTER.next_serial());
     }
     if let Some(pointer) = agent.get_pointer()
         && pointer
@@ -1757,6 +1775,7 @@ fn dismiss_agent_popups(lp: &mut Loop) {
 /// Release the given holds the seat still has pressed: keys newest code
 /// first, then buttons (policy `release_order`).
 fn release_holds(lp: &mut Loop, seat: SeatKind, holds: Vec<Hold>, time: u32) {
+    let _cleanup = world::comp::panels::input::Scope::repair();
     let Some(handle) = seat_of(lp, seat) else {
         return;
     };
@@ -2004,7 +2023,8 @@ pub fn hide_window(lp: &mut Loop, id: SurfaceId) {
         if keyboard_here {
             if let Some(keyboard) = handle.get_keyboard() {
                 keyboard.unset_grab(&mut lp.state);
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
         if pointer_here {

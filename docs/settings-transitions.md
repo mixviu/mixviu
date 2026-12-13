@@ -1,5 +1,14 @@
 # Registry data migration and integrity rules
 
+Registry 7 → 8 makes absent `window.gaps` and the bottom, left and right
+`shell.panels.<panel>.gap` keys Auto. Stored values equal to the previous
+defaults (0 and false) migrate to absence; other explicit values remain.
+After migration, explicit 0 and false are stored and override density.
+Compact and comfortable resolve Auto to 0 / false; spacious resolves to
+8 / true. The table lives in `libraries/settings/src/view/appearance.rs`.
+Panel gaps use the effective window gap when positive, otherwise 8 logical
+pixels. Top-panel keys retain their scene-owned retirement policy.
+
 `libraries/settings/src/registry/transitions.rs` is the append-only transition
 table beside the registry. Every registry version bump declares one transition
 from the preceding version. For example, registry 2 → 3 declares

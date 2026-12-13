@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bus-injected input (`comp.input.*`), with explicit seat ownership.
 //!
 //! An injected human event is delivered exactly as a device event, so it
@@ -203,6 +203,11 @@ impl InputBackend for Injected {
 /// Move the human cursor to `position`, physical pixels on the output it is
 /// on (the same space as a real absolute device).
 pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
+    );
     let (width, height) = lp.size_ctx_all().screen_size_physical;
     let event = Abs {
         time,
@@ -214,6 +219,11 @@ pub fn pointer_to(lp: &mut Loop, position: Point<f64, Physical>, time: u32) {
 
 /// Move the human cursor by a relative device delta.
 pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
+    );
     crate::pointer::input::motion::relative::<Injected>(&Rel { time, dx, dy }, lp);
 }
 
@@ -231,6 +241,11 @@ pub fn pointer_at_on(
     relative: Option<Point<f64, smithay::utils::Logical>>,
     time: u32,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer())
     else {
         return;
@@ -256,7 +271,7 @@ pub fn pointer_at_on(
     crate::pointer::input::native_motion::dispatch::dispatch_on(
         lp,
         time,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        Some(world::comp::panels::input::serial()),
         pointer,
         position,
         relative.map(|delta| (delta, delta)),
@@ -264,6 +279,9 @@ pub fn pointer_at_on(
         seat,
         Some(focus),
     );
+    if seat == surfaces::SeatKind::Human {
+        crate::pointer::input::hover::motion(lp);
+    }
 }
 
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
@@ -271,6 +289,11 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
 }
 
 pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let state = if pressed {
         ButtonState::Pressed
     } else {
@@ -288,6 +311,11 @@ pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: 
 }
 
 pub fn scroll(lp: &mut Loop, scroll: Scroll) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        surfaces::SeatKind::Human,
+    );
     crate::pointer::input::axis::axis::<Injected>(&scroll, lp);
 }
 
@@ -296,6 +324,11 @@ pub fn key(lp: &mut Loop, code: Keycode, pressed: bool, time: u32) {
 }
 
 pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: bool, time: u32) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut lp.inner.comp,
+        world::comp::panels::input::Kind::Operator,
+        seat,
+    );
     let state = if pressed {
         KeyState::Pressed
     } else {

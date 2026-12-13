@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The set-request gate, panel request refusals, publisher loss, the property
 // reducer, the topic wire and corner validation, rfc3339, the gap message and
 // the topic bodies. `wire()` is a TopicMessage (`get` on headers); the
@@ -12,7 +12,7 @@ fn extension_topics_have_gap_tracking_without_changing_the_frozen_catalogue() {
     for topic in EXTENSION_TOPIC_SUFFIXES {
         affected.insert(topic);
     }
-    assert_eq!(affected.bits(), 0x3c000);
+    assert_eq!(affected.bits(), 0x7c000);
     assert_eq!(
         affected.iter().collect::<Vec<_>>(),
         EXTENSION_TOPIC_SUFFIXES
@@ -267,6 +267,19 @@ fn panel_request_refusals_name_the_offending_argument() {
     }
 }
 
+#[test]
+fn one_shot_panel_focus_is_human_only() {
+    let args =
+        json!({"output":"example-output","edge":"bottom","surface":"example-panel","acquire":true});
+    assert!(PanelRequest::parse("comp.panel.focus", &args).is_ok());
+    let mut agent = args.clone();
+    agent["seat"] = json!("agent");
+    assert!(PanelRequest::parse("comp.panel.focus", &agent).is_err());
+    agent.as_object_mut().unwrap().remove("acquire");
+    agent["mode"] = json!("pinned");
+    assert!(PanelRequest::parse("comp.panel.mode", &agent).is_ok());
+}
+
 /// A hidden panel as Quoin reports it, with the pointer engaged on its
 
 #[test]
@@ -357,7 +370,7 @@ fn exact_topic_commands_and_flat_bodies() {
         foreign_id: Some("f_7".into()),
         window: SurfaceEdgeWindow {
             generation: 3,
-            app_id: Some("dev.mixos.Probe".into()),
+            app_id: Some("dev.mix.Probe".into()),
             title: None,
         },
         event_seq: 9,
@@ -375,7 +388,7 @@ fn exact_topic_commands_and_flat_bodies() {
             "id": 7,
             "role": "toplevel",
             "generation": 3,
-            "app_id": "dev.mixos.Probe",
+            "app_id": "dev.mix.Probe",
             "title": null,
             "foreign_id": "f_7",
             "event_seq": 9,

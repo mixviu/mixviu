@@ -6,7 +6,7 @@
 -- snapshots is now "make model serial @connector:NAME", e.g.
 -- "Example Panel 42 @connector:DP-1". Treat it as an opaque preference token:
 -- echo the snapshot value for mode/profile requests; never parse or construct it.
--- Legacy EDID-only preference keys remain readable, including "MixOS Headless
+-- Legacy EDID-only preference keys remain readable, including "Mix Headless
 -- Unknown" for headless-0 only. Runtime output routing uses connector/protocol
 -- names; public comp output slugs are unchanged. An unqualified touch claim on
 -- duplicated EDIDs prefers libinput's associated output, otherwise the first
@@ -19,7 +19,7 @@
 -- dispatch validates the edge even for queries. Failures generally rc10, error_code or error,
 -- and/or diagnostics; successful acceptance does not prove surface presentation.
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Accepted Bus command registry, schema 5. Each component registers its commands
 -- here when it enters the tree (AGENTS.md §5). tools/command_registry.mix keeps
 -- it canonical: one entry per line, fields in the order name, owner,
@@ -689,6 +689,7 @@
     {name:"comp.input.sequence", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.motion.run", owner:"viud", version:"0.2.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.panel.hold", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.panel.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.panel.mode", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.info", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.session.get", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
@@ -707,6 +708,9 @@
     {name:"comp.window.minimize", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.restore", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.placement_menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.keep_above", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.all_workspaces", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.raise", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.close", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},

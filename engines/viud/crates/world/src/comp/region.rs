@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.region.select`, the modal part.
 //!
 //! While a selection runs, the HUMAN seat belongs to it: every button and key
@@ -138,7 +138,8 @@ pub fn begin(lp: &mut Loop, mut run: Run) {
     let time = crate::seat::event_time_ms();
     if let Some(keyboard) = seat.get_keyboard() {
         run.prior_focus = keyboard.current_focus();
-        keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard_guarded(&keyboard, None, SERIAL_COUNTER.next_serial());
         let held: Vec<u32> = keyboard
             .pressed_keys()
             .into_iter()
@@ -181,7 +182,8 @@ pub fn finish(lp: &mut Loop, outcome: Outcome) {
         surface.is_alive()
     });
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        keyboard.set_focus(&mut lp.state, prior, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard_guarded(&keyboard, prior, SERIAL_COUNTER.next_serial());
     }
     lp.state.schedule_redraw(RedrawReason::Capture);
 }

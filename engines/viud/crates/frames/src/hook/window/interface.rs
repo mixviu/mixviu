@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use protocols::window::find;
@@ -84,7 +84,7 @@ fn activate_window(_loop: &mut Loop, window: Window) {
     }
     if let Some(keyboard) = _loop.state.seat.seat.get_keyboard() {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(&mut _loop.state, surface, serial);
+        _loop.state.focus_keyboard(&keyboard, surface, serial);
     }
 }
 

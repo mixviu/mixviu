@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Per-frame resolution: which section governs, and what it decides.
 
 use model::environment::tearing::config::{Config, Pacing, Tearing};

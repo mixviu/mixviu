@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `LaunchWorker`: the handle held in the executor for off-thread launches.
 
 //! The off-thread launch worker. Mirrors the sampler: a std mpsc carries

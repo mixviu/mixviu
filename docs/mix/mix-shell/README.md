@@ -6,7 +6,7 @@ Mix programs. The executable itself is the `mix` engine (`engines/mix`),
 which runs the shell; the `mixd` engine runs it with the service profile.
 In the `bus <- mix <- cos` dependency chain it occupies the Mix layer: it
 depends on Bus protocol, client, logging, build-information, and property
-crates, and on the `mixos-lib-mix` language runtime, but it does not depend on
+crates, and on the `mix-lib-mix` language runtime, but it does not depend on
 the Cos daemon layer.
 
 ## Synopsis
@@ -23,8 +23,8 @@ mix --serve script.mix [--name SERVICE] [--no-prelude]
 ```
 
 The Cargo package produces one binary named `mix`. It does not expose a Rust
-library target. References to `mixos_mix` in its source name the
-`mixos-lib-mix` dependency, not this package.
+library target. References to `mix_mix` in its source name the
+`mix-lib-mix` dependency, not this package.
 
 See [Command-line interface](cli.md) for modes, options, subcommands, files,
 and environment variables. See [Serve mode](serve-mode.md) for the supervised
@@ -75,7 +75,7 @@ and collection limits remain unset. The process runs evaluation on a dedicated
 | `main` | Process entry, option parsing, script execution, syntax checking, and serve lifecycle. |
 | `bus` | Transient and supervised implementations of the language runtime's `BusHandler`. |
 | `completion` | Readline completion for variables, aliases, Mix words, subcommands, and commands on `PATH`. |
-| `mixos_paths` | Cached resolution of source, configuration, and binary directories. |
+| `mix_paths` | Cached resolution of source, configuration, and binary directories. |
 | `exec` | Shell tokenisation, expansion, pipelines, redirection, command lists, process launch, and `cd`. |
 | `jobs` | REPL background-job tracking and foreground selection. |
 | `lint` | `mix lint` argument parsing, report formatting, and analyser invocation. |
@@ -112,20 +112,20 @@ and replays its topic subscriptions. It does not use the local-socket shortcut.
 The package declares no Cargo features. It ships one binary flavour with Bus
 client and citizen support always enabled.
 
-The `mixos-lib-mix` dependency enables its JSON, regular-expression, TOML,
+The `mix-lib-mix` dependency enables its JSON, regular-expression, TOML,
 date/time, URL, cryptography, HTTP, SQLite, Tokio sleep, DKIM, serde, Markdown,
 Datastar, and XML capabilities. Other direct dependencies provide:
 
 | Group | Crates |
 |---|---|
-| Bus | `mixos-lib-bus`, `mixos-lib-client`, `mixos-lib-buildinfo`, `mixos-lib-props-core`, `mixos-lib-log` |
+| Bus | `mix-lib-bus`, `mix-lib-client`, `mix-lib-buildinfo`, `mix-lib-props-core`, `mix-lib-log` |
 | Interactive shell | `rustyline`, `dirs`, `libc` |
 | Async runtime | `tokio`, `tokio-util` |
 | Data and utilities | `serde`, `serde_json`, `glob`, `indexmap`, `chrono`, `ureq`, `tracing` |
 | Tests | `proptest` |
 
-`mixos-lib-props-core` is built with its `bus` feature and without default
-features. `mixos-lib-client` is built with its `native` feature.
+`mix-lib-props-core` is built with its `bus` feature and without default
+features. `mix-lib-client` is built with its `native` feature.
 
 ## Build information
 
@@ -136,7 +136,7 @@ binary version.
 
 ## Limits
 
-- The package has no embeddable library API; use `mixos-lib-mix` to embed the
+- The package has no embeddable library API; use `mix-lib-mix` to embed the
   language.
 - The local node configuration reader is deliberately narrow and read-only.
 - Serve mode provides property conformance through L1. It does not provide

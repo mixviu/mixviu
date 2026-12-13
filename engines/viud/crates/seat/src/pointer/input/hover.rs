@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Only real Human motion proposes a keyboard target. Geometry retargets never enter here.
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::utils::SERIAL_COUNTER;
+use world::state::Loop;
+use world::surface::interface::hit::{SurfaceHit, surface_under_filtered};
+use world::window::interface::draw::visible::DrawWindow;
+
+fn target(lp: &Loop) -> Option<smithay::desktop::Window> {
+    let pointer = lp.state.seat.seat.get_pointer()?;
+    let hit = surface_under_filtered(lp, pointer.current_location(), &|hit| {
+        hit.window().is_none_or(|w| w.visible(lp))
+    })?;
+    match hit {
+        SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. }
+            if !window
+                .x11_surface()
+                .is_some_and(|x| x.is_override_redirect()) =>
+        {
+            Some(window)
+        }
+        _ => None,
+    }
+}
+
+fn guarded(lp: &Loop) -> bool {
+    use smithay::wayland::input_method::InputMethodKeyboardGrab;
+    world::comp::session_lock::active(lp)
+        || matches!(lp.inner.status_session, world::state::StatusSession::Paused)
+        || super::constraint::constraint_active(lp)
+        || super::constraint::hand_active(lp)
+        || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
+        || lp
+            .inner
+            .comp
+            .region
+            .run
+            .as_ref()
+            .is_some_and(|run| run.result.is_none())
+        || lp.state.exclusive_latch.is_some()
+        || super::native_press::press::exclusive_layer(lp).is_some()
+        || lp
+            .inner
+            .surface()
+            .registry
+            .as_ref()
+            .is_some_and(|r| r.pointer_grab().is_some())
+        || lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|p| p.is_grabbed())
+        || lp.state.seat.seat.get_keyboard().is_none_or(|k| {
+            k.with_grab(|_, grab| !grab.is::<InputMethodKeyboardGrab>())
+                .unwrap_or(false)
+        })
+}
+
+/// An edge, including background, is remembered even when a keyboard modal vetoes it.
+pub fn motion(lp: &mut Loop) {
+    if world::comp::session_lock::active(lp) {
+        lp.state.hover.clear();
+        return;
+    }
+    // A pointer grab/constraint freezes the target, rather than following the drag.
+    if super::constraint::constraint_active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|p| p.is_grabbed())
+        || lp.state.dnd.for_seat(surfaces::SeatKind::Human).active
+    {
+        lp.state.hover.cancel();
+        return;
+    }
+    let window = target(lp);
+    let surface = window.as_ref().and_then(protocols::window::ident::surface);
+    if lp.state.hover.target == surface {
+        return;
+    }
+    lp.state.hover.target = surface;
+    lp.state.hover.cancel();
+    let policy = decor::window::focus_policy();
+    if !policy.follows || window.is_none() || guarded(lp) {
+        return;
+    }
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(policy.delay_ms.into());
+    let generation = decor::window::focus_generation();
+    lp.state.hover.pending = Some(deadline);
+    if policy.delay_ms == 0 {
+        fire(lp, deadline, generation);
+    } else if lp
+        .loop_handle
+        .insert_source(
+            Timer::from_deadline(deadline),
+            move |_, _, lp: &mut Loop| {
+                fire(lp, deadline, generation);
+                TimeoutAction::Drop
+            },
+        )
+        .is_err()
+    {
+        lp.state.hover.cancel();
+    }
+}
+
+fn fire(lp: &mut Loop, deadline: std::time::Instant, generation: u64) {
+    if lp.state.hover.pending != Some(deadline) {
+        return;
+    }
+    lp.state.hover.cancel();
+    if generation != decor::window::focus_generation()
+        || !decor::window::focus_policy().follows
+        || guarded(lp)
+    {
+        return;
+    }
+    let Some(window) = target(lp) else { return };
+    if protocols::window::ident::surface(&window) != lp.state.hover.target {
+        return;
+    }
+    commit(lp, &window);
+}
+
+/// The sole hover commit: activate and focus, with no stacking operation.
+fn commit(lp: &mut Loop, window: &smithay::desktop::Window) {
+    for w in lp.inner.space_state().state.elements() {
+        w.set_activated(w == window);
+        protocols::window::shell::send_pending(w);
+    }
+    if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
+        lp.state.focus_keyboard(
+            &keyboard,
+            protocols::window::ident::surface(window),
+            SERIAL_COUNTER.next_serial(),
+        );
+    }
+}

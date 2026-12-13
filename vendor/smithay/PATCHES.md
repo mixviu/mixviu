@@ -37,6 +37,14 @@ To re-check: `git diff 7ddcd1736b47 <tree> -- src` must list only the files belo
 
 ## Inherited local edits
 
+### Protocol input provenance (2026-12-13)
+
+`VirtualKeyboardUserData::seat()` and `InputMethodUserData::keyboard()` expose
+the handles already retained at creation. viud's request interposer uses them
+to fence panel input revocation to the Human seat. Agent protocol requests
+remain deliverable without touching Human panel authority. These are read-only
+accessors; protocol delivery, dependencies and licences are unchanged.
+
 ### Full-width horizontal panels (2026-12-12)
 
 `desktop/wayland/layer.rs` reserves horizontal panels before side panels,

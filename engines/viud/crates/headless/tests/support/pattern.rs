@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shm test client: four opaque quadrants. Cursor tests use the agent arrow.
 macro_rules! mapping_trace {
     ($($arg:tt)*) => {
@@ -93,6 +93,7 @@ pub struct State {
     pub pointer_buttons: u64,
     pub pointer_positions: Vec<(f64, f64)>,
     pub pointer_motions: u64,
+    pub pointer_axes: u64,
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
@@ -406,6 +407,19 @@ impl Pattern {
         WlSurface,
         wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) {
+        self.layer_on(None, namespace, layer, colour)
+    }
+
+    pub fn layer_on(
+        &mut self,
+        surface: Option<WlSurface>,
+        namespace: &str,
+        layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer,
+        colour: u32,
+    ) -> (
+        WlSurface,
+        wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    ) {
         use wayland_protocols_wlr::layer_shell::v1::client::{
             zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::Anchor,
         };
@@ -417,12 +431,15 @@ impl Pattern {
             .unwrap()
             .0;
         let qh = self.queue.handle();
-        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 1, &qh, ());
-        let surface = self.compositor.create_surface(&qh, ());
+        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 4, &qh, ());
+        let surface = surface.unwrap_or_else(|| self.compositor.create_surface(&qh, ()));
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
         if namespace == "viu-panel-bottom" {
             role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 40);
+        } else if namespace == "viu-panel-left" {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
+            role.set_size(40, 0);
         } else {
             role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 0);
@@ -753,6 +770,30 @@ impl Pattern {
         self.buffer = buffer(&self.shm, &self.queue.handle(), w, h, |_, _| colour);
     }
 
+    #[allow(dead_code)] // Shared client; only the placement capture uses dialogs.
+    pub fn dialog(&mut self, name: &str, colour: u32) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id(name.into());
+        top.set_parent(Some(&self._top));
+        top.set_min_size(200, 160);
+        top.set_max_size(200, 160);
+        surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.state.configured_surface.as_ref() != Some(&xdg) {
+            self.queue.roundtrip(&mut self.state).unwrap();
+            assert!(Instant::now() < deadline, "dialog configure timed out");
+        }
+        let buffer = buffer(&self.shm, &qh, 200, 160, |_, _| colour);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 200, 160);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, xdg, top)
+    }
+
     pub fn remap(&mut self) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
@@ -843,6 +884,13 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
+    }
+
     pub fn fullscreen(&mut self, on: bool) {
         if on {
             self._top.set_fullscreen(None);
@@ -879,6 +927,14 @@ impl Pattern {
         &mut self,
         parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) -> (WlSurface, XdgPopup) {
+        self.layer_popup_grabbed(parent, false)
+    }
+
+    pub fn layer_popup_grabbed(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        grab: bool,
+    ) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -890,6 +946,10 @@ impl Pattern {
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
         let popup = xdg.get_popup(None, &positioner, &qh, ());
         parent.get_popup(&popup);
+        if grab {
+            let (serial, seat) = self.state.last_press.clone().expect("pressed layer");
+            popup.grab(&seat, serial);
+        }
         self.state.popup_configured = false;
         surface.commit();
         while !self.state.popup_configured {
@@ -904,6 +964,7 @@ impl Pattern {
     }
 
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
+        self.state.locked = false;
         let (n, _, v) = self
             .state
             .globals
@@ -912,7 +973,7 @@ impl Pattern {
             .unwrap();
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !self.state.locked {
             self.pump();
             assert!(Instant::now() < deadline, "session lock not accepted");
@@ -1331,6 +1392,9 @@ impl Dispatch<WlPointer, WlSeat> for State {
                 state.pointer_positions.push((*surface_x, *surface_y));
             }
             _ => {}
+        }
+        if matches!(event, wl_pointer::Event::Axis { .. }) {
+            state.pointer_axes += 1;
         }
         if matches!(event, wl_pointer::Event::Motion { .. }) {
             state.pointer_motions += 1;

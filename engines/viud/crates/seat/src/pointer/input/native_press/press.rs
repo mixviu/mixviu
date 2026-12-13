@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::Dispatch;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::{ButtonEvent, PointerHandle};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::Serial;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 use world::surface::interface::hit::SurfaceHit;
@@ -24,7 +24,7 @@ use world::window::interface::record::window::LoopWindow;
 //         });
 //
 //         // Deactivate keyboard focus
-//         keyboard.set_focus(&mut _loop.state, Option::<WlSurface>::None, serial);
+//         _loop.state.focus_keyboard(&keyboard, Option::<WlSurface>::None, serial);
 //         pointer.button(
 //             _loop,
 //             &ButtonEvent {
@@ -55,7 +55,7 @@ fn layer_keyboard_interactivity(
 /// The topmost mapped Top/Overlay layer surface that requested `Exclusive` keyboard
 /// interactivity, if any. While one exists it owns the keyboard (wlr layer-shell), so a click
 /// elsewhere must not steal focus from it.
-fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
+pub(crate) fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
     for output in _loop.inner.space_state().state.outputs() {
         let map = layer_map_for_output(output);
         for band in [Layer::Overlay, Layer::Top] {
@@ -91,13 +91,20 @@ pub fn input_received<I: InputBackend>(
     button_state: ButtonState,
     grabbed: bool,
 ) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let button = event.button_code();
 
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
     if !grabbed {
-        apply_focus(_loop, &hit, keyboard, serial);
+        apply_focus_on(
+            _loop,
+            surfaces::SeatKind::Human,
+            &hit,
+            keyboard,
+            serial,
+            true,
+        );
     }
 
     pointer.button(
@@ -109,6 +116,12 @@ pub fn input_received<I: InputBackend>(
             time: event.time_msec(),
         },
     );
+    if let Some(surface) = pointer.current_focus() {
+        // The event serial predates apply_focus's focus change above. Equal
+        // serials cannot authorise a request, so a focus-moving press alone
+        // does not grant one-shot keyboard authority.
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     // Server-side chrome (decor): a primary press on a chrome part starts a
@@ -150,7 +163,14 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
-    apply_focus_on(_loop, surfaces::SeatKind::Human, hit, keyboard, serial);
+    apply_focus_on(
+        _loop,
+        surfaces::SeatKind::Human,
+        hit,
+        keyboard,
+        serial,
+        false,
+    );
 }
 
 pub fn apply_focus_on(
@@ -159,6 +179,7 @@ pub fn apply_focus_on(
     hit: &SurfaceHit,
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
+    pointer_press: bool,
 ) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
@@ -206,13 +227,44 @@ pub fn apply_focus_on(
             if let Some(surface) = protocols::window::ident::surface(window) {
                 protocols::window::ident::allow_fullscreen_cover(&surface, true);
             }
-            _loop
-                .inner
-                .space_state_mut()
-                .state
-                .raise_element(window, true);
-            if let Some(uuid) = window.uuid() {
-                _loop.inner.raise_drawable(uuid);
+            let band = if pointer_press && seat == surfaces::SeatKind::Human {
+                match hit {
+                    SurfaceHit::Window {
+                        surface, position, ..
+                    } if ident::surface(window).as_ref() == Some(surface) => {
+                        let point = _loop
+                            .state
+                            .seat
+                            .seat
+                            .get_pointer()
+                            .unwrap()
+                            .current_location()
+                            - *position;
+                        let geometry = window.geometry();
+                        let x = point.x - f64::from(geometry.loc.x);
+                        let y = point.y - f64::from(geometry.loc.y);
+                        x >= 0.0
+                            && x < f64::from(geometry.size.w)
+                            && y >= 0.0
+                            && decor::window::title_band(window).is_some_and(|height| y < height)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !decor::window::focus_policy().titlebar
+                || matches!(hit, SurfaceHit::WindowChrome { .. })
+                || band
+            {
+                _loop
+                    .inner
+                    .space_state_mut()
+                    .state
+                    .raise_element(window, true);
+                if let Some(uuid) = window.uuid() {
+                    _loop.inner.raise_drawable(uuid);
+                }
             }
 
             for w in _loop.inner.space_state().state.elements() {
@@ -299,7 +351,7 @@ pub fn apply_focus_on(
     // swallowed the click first, so those still own the keyboard while active.
     let focus_surface = exclusive_layer(_loop).or(focus_surface);
 
-    keyboard.set_focus(&mut _loop.state, focus_surface, serial);
+    _loop.state.focus_keyboard(&keyboard, focus_surface, serial);
 
     let ui_focus = match hit {
         SurfaceHit::UI { handle, .. } => Some(*handle),

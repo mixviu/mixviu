@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! [`Harness`]: one viud engine and its clients, pumped in one thread.
 
 use std::os::unix::net::UnixStream;
@@ -893,4 +893,254 @@ fn isolate_config() {
         // this `Once` before reading the environment.
         unsafe { std::env::set_var("XDG_CONFIG_HOME", &dir) };
     });
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use smithay::wayland::seat::WaylandFocus;
+    #[test]
+    fn agent_delivery_records_neither_credit_nor_revocation() {
+        use surfaces::{SeatKind, SurfaceRole};
+        use world::comp::panels::{
+            self,
+            input::{Kind, Scope},
+        };
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let surface = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        let mut comp = CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(SurfaceHandle::wl(&surface), SurfaceRole::Layer, None)
+            .unwrap();
+        comp.registry.set_mapped(id, true).unwrap();
+        {
+            let _human = Scope::begin(&mut comp, Kind::Deliberate, SeatKind::Human);
+            panels::note_input(&mut comp, &surface, panels::input::serial());
+        }
+        let before = format!("{:?}", comp.panels);
+        for kind in [Kind::Motion, Kind::Deliberate, Kind::Operator, Kind::Revoke] {
+            let _agent = Scope::begin(&mut comp, kind, SeatKind::Agent);
+            let serial = panels::input::serial();
+            panels::note_input(&mut comp, &surface, serial);
+            panels::note_delivery(&mut comp, &surface, serial);
+            panels::note_routed_input(&mut comp, serial);
+            panels::note_protocol_input(&mut comp, serial);
+            assert_eq!(
+                format!("{:?}", comp.panels),
+                before,
+                "Agent delivery touched Human authority"
+            );
+        }
+    }
+    #[test]
+    fn agent_hook_leaves_human_panels_and_barrier_identical() {
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let server = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        h.wire
+            .inner
+            .comp
+            .panels
+            .input_authority
+            .insert(surfaces::SurfaceId(1), (1, 17.into()));
+        h.wire
+            .inner
+            .comp
+            .panels
+            .keyboard_returns
+            .insert(surfaces::SurfaceId(1), (1, Some(surfaces::SurfaceId(2))));
+        let before = format!("{:?}", h.wire.inner.comp.panels);
+        let barrier = h.wire.state.keyboard_focus_serial;
+        let guarded = h.wire.state.guarded_focus;
+        let keyboard = h
+            .wire
+            .state
+            .seat
+            .agent
+            .as_ref()
+            .unwrap()
+            .get_keyboard()
+            .unwrap();
+        h.wire.state.focus_keyboard_guarded(
+            &keyboard,
+            Some(server.clone()),
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
+        h.wire.flush_surface_events();
+        assert_eq!(keyboard.current_focus(), Some(server));
+        assert_eq!(
+            h.wire.state.keyboard_focus_serial, barrier,
+            "Agent hook advanced Human barrier"
+        );
+        assert_eq!(h.wire.state.guarded_focus, guarded);
+        assert_eq!(
+            format!("{:?}", h.wire.inner.comp.panels),
+            before,
+            "Agent hook changed Panels"
+        );
+    }
+    #[test]
+    fn same_serial_delivery_cannot_resurrect_an_earlier_grant() {
+        use smithay::wayland::seat::WaylandFocus;
+        use world::comp::panels::*;
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let panel = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        let _second = h.mapped_toplevel(32, 24);
+        let other = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find_map(|w| {
+                let s = w.wl_surface()?.into_owned();
+                (s != panel).then_some(s)
+            })
+            .unwrap();
+        for elsewhere in [Some(&other), None] {
+            let mut comp = world::comp::CompState::default();
+            let (id, _) = comp
+                .registry
+                .take_role(
+                    dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                    surfaces::SurfaceRole::Layer,
+                    None,
+                )
+                .unwrap();
+            comp.registry.set_mapped(id, true).unwrap();
+            {
+                let _grant = input::Scope::begin(
+                    &mut comp,
+                    input::Kind::Deliberate,
+                    surfaces::SeatKind::Human,
+                );
+                note_input(&mut comp, &panel, input::serial());
+            }
+            assert!(input_is_current(&panel, &comp, None));
+            let _event =
+                input::Scope::begin(&mut comp, input::Kind::Revoke, surfaces::SeatKind::Human);
+            let serial = input::serial();
+            if let Some(other) = elsewhere {
+                note_delivery(&mut comp, other, serial);
+            } else {
+                note_protocol_input(&mut comp, serial);
+            }
+            let _nested =
+                input::Scope::begin(&mut comp, input::Kind::Motion, surfaces::SeatKind::Human);
+            note_delivery(&mut comp, &panel, serial);
+            assert!(
+                !input_is_current(&panel, &comp, None),
+                "same-serial delivery resurrected earlier grant"
+            );
+        }
+    }
+
+    #[test]
+    fn collapsed_serial_grant_before_elsewhere_stays_revoked() {
+        collapsed_serial_grant_stays_revoked(true);
+    }
+
+    #[test]
+    fn collapsed_serial_grant_after_elsewhere_stays_revoked() {
+        collapsed_serial_grant_stays_revoked(false);
+    }
+
+    fn collapsed_serial_grant_stays_revoked(grant_first: bool) {
+        use smithay::wayland::seat::WaylandFocus;
+        use world::comp::panels::*;
+        let mut h = Harness::new();
+        let _window = h.mapped_toplevel(64, 48);
+        let panel = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
+        let _second = h.mapped_toplevel(32, 24);
+        let other = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find_map(|w| {
+                let s = w.wl_surface()?.into_owned();
+                (s != panel).then_some(s)
+            })
+            .unwrap();
+        let mut comp = world::comp::CompState::default();
+        let (id, _) = comp
+            .registry
+            .take_role(
+                dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                surfaces::SurfaceRole::Layer,
+                None,
+            )
+            .unwrap();
+        comp.registry.set_mapped(id, true).unwrap();
+        {
+            let _event = input::Scope::begin(
+                &mut comp,
+                input::Kind::Deliberate,
+                surfaces::SeatKind::Human,
+            );
+            let serial = input::serial();
+            if grant_first {
+                note_input(&mut comp, &panel, serial);
+                assert!(input_is_current(&panel, &comp, None));
+                note_delivery(&mut comp, &other, serial);
+            } else {
+                note_delivery(&mut comp, &other, serial);
+                note_input(&mut comp, &panel, serial);
+            }
+            assert!(!input_is_current(&panel, &comp, None));
+        }
+        {
+            let _motion =
+                input::Scope::begin(&mut comp, input::Kind::Motion, surfaces::SeatKind::Human);
+            note_delivery(&mut comp, &panel, input::serial());
+            assert!(
+                !input_is_current(&panel, &comp, None),
+                "collapsed-serial grant resurrected after panel motion: grant_first={grant_first}"
+            );
+        }
+    }
 }

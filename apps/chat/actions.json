@@ -1,0 +1,4 @@
+[
+  {"id":"open","label":"Open room","enabled":true,"class":"intent","schema":{"type":"object","required":["room"],"properties":{"room":{"type":"string"},"event_id":{"type":"string"},"thread":{"type":"string"},"service":{"type":"string"}}}},
+  {"id":"state","label":"Chat state","enabled":true,"class":"query","schema":{"type":"object","properties":{}}}
+]

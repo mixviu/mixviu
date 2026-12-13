@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Live staging probe: `activation_probe background|stale|foreign|unknown|handoff`.
 //! Mapping gives this fixture focus. The operator uses comp.window.focus to
 //! return focus to the witness during the announced five-second preparation.

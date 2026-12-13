@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The comp control commands viud answers, and the executor for the policy
 //! effects they return.
 //!
@@ -192,6 +192,8 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::PlacementMenu { id }
+        | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
         | WindowOp::Action { id, .. }
         | WindowOp::Close { id, .. }
@@ -220,6 +222,52 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::PlacementFlag { id, keep_above, on } => {
+            let sid = SurfaceId(*id);
+            let record = match lp.inner.comp.registry.resolve_window_target(*id, None) {
+                Ok(record) => record,
+                Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
+            };
+            let old = if *keep_above {
+                record.keep_above()
+            } else {
+                record.all_workspaces()
+            };
+            let value = on.unwrap_or(!old);
+            if *keep_above {
+                let _ = lp.inner.comp.registry.set_keep_above(sid, value);
+            } else {
+                // Turning stickiness off keeps the window on the visible workspace.
+                if old && !value {
+                    let current = lp.inner.comp.current_workspace();
+                    let _ = lp.inner.comp.registry.set_workspace(sid, current);
+                }
+                let _ = lp.inner.comp.registry.set_all_workspaces(sid, value);
+            }
+            lp.inner.comp.settings_changed("windows", "comp.window");
+            world::comp::visibility::sync_hidden(lp);
+            lp.state
+                .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+            Some(match crate::remember::snapshot(lp) {
+                Ok(()) => ControlReply::Body(serde_json::json!({
+                    "id": id,
+                    "keep_above": lp.inner.comp.registry.get(sid).unwrap().keep_above(),
+                    "all_workspaces": lp.inner.comp.registry.get(sid).unwrap().all_workspaces(),
+                })),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason": error}))
+                }
+            })
+        }
+        WindowOp::PlacementMenu { id } => Some(
+            match lp.inner.comp.registry.resolve_window_target(*id, None) {
+                Err(error) => ControlReply::WindowTarget { id: *id, error },
+                Ok(_) => match world::comp::placement_menu::request(lp, SurfaceId(*id)) {
+                    Some(payload) => ControlReply::Body(payload),
+                    None => ControlReply::refused("unavailable", serde_json::json!({"id":id})),
+                },
+            },
+        ),
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
             Err(error) => {
@@ -397,6 +445,12 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Some(match outcome {
                 Ok((reply, effects)) => {
                     execute(lp, effects);
+                    if let Err(error) = crate::remember::snapshot(lp) {
+                        return Some(ControlReply::refused(
+                            "persist_failed",
+                            serde_json::json!({"reason":error}),
+                        ));
+                    }
                     reply
                 }
                 Err(refusal) => refusal,
@@ -729,7 +783,8 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        let serial = SERIAL_COUNTER.next_serial();
+        lp.state.focus_keyboard(&keyboard, Some(surface), serial);
     }
 }
 
@@ -1131,6 +1186,31 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.inner.comp.drag = None;
         return;
     };
+    if grab.start.is_none() {
+        lp.inner
+            .space_state_mut()
+            .state
+            .raise_element(&window, true);
+        if let Some(uuid) = window.uuid() {
+            lp.inner.raise_drawable(uuid);
+        }
+        let fullscreen = lp
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .find(|w| w.is_fullscreen() && *w != &window)
+            .cloned();
+        if let Some(fullscreen) = fullscreen {
+            lp.inner
+                .space_state_mut()
+                .state
+                .raise_element(&fullscreen, false);
+            if let Some(uuid) = fullscreen.uuid() {
+                lp.inner.raise_drawable(uuid);
+            }
+        }
+    }
     let Some(owner) = lp.inner.world_of_window(&window) else {
         lp.inner.comp.drag = None;
         return;
@@ -1894,6 +1974,7 @@ fn bring_into_view(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     let default_output = comp.default_output.clone();
     let allowed = comp.registry.get(id).and_then(|record| {
         policy::workspaces::switch_allowed_for(
+            &comp.registry,
             record,
             SwitchGates {
                 session_lock: locked,
@@ -2169,7 +2250,8 @@ fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> Con
                 },
             );
         }
-        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
         return ControlReply::Body(serde_json::json!({"seat":"agent", "focused":true}));
     }
     window(lp, op).unwrap_or(ControlReply::Busy)
@@ -2371,7 +2453,7 @@ fn cycle_window_on(lp: &mut Loop, seat: surfaces::SeatKind, reverse: bool) {
             record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
+                && policy::workspaces::on_workspace(&comp.registry, record, current)
         })
         .map(|record| (record.id().0, record.generation()))
         .collect();
@@ -2533,7 +2615,8 @@ fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: Activati
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
     }

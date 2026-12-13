@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::constraint::apply_pointer_constraint;
 use crate::pointer::input::extent;
 use crate::pointer::input::native_motion;
@@ -13,6 +13,12 @@ pub fn absolute<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionAbsoluteEvent,
     _loop: &mut Loop,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Motion,
+        surfaces::SeatKind::Human,
+    );
+
     // Absolute devices bypass confinement; discard any relative edge claim.
     world::comp::fullscreen::reveal::absolute(_loop);
     // Compute the physical screen position (`raw_pos`) and the normalized world
@@ -249,6 +255,12 @@ pub fn relative<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionEvent,
     _loop: &mut Loop,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Motion,
+        surfaces::SeatKind::Human,
+    );
+
     // Full-output context for the physical-accumulator clamp bounds.
     let screen = _loop.size_ctx_all();
 

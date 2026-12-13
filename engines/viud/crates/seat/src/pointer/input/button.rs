@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
-use smithay::utils::{Physical, Point, SERIAL_COUNTER};
+use smithay::utils::{Physical, Point, Serial};
 use world::state::CoordinateTrait;
 use world::state::{Loop, Transform};
 use world::surface::interface::hit::surface_under_filtered;
@@ -20,7 +20,7 @@ use world::window::interface::draw::visible::DrawWindow;
 /// Not mid-grab (the grab owns routing) and not while the focused client holds
 /// an active lock or confine (the pointer is the client's; a replayed crossing
 /// would release its lock).
-fn refresh_pointer_focus(_loop: &mut Loop, time: u32) {
+fn refresh_pointer_focus(_loop: &mut Loop, time: u32, serial: Serial) {
     let Some(pointer) = _loop.state.seat.seat.get_pointer() else {
         return;
     };
@@ -31,7 +31,7 @@ fn refresh_pointer_focus(_loop: &mut Loop, time: u32) {
     crate::pointer::input::native_motion::dispatch::dispatch(
         _loop,
         time,
-        SERIAL_COUNTER.next_serial(),
+        Some(serial),
         pointer,
         location,
         None,
@@ -48,9 +48,18 @@ pub fn button_on<I: InputBackend>(
     _loop: &mut Loop,
     seat: surfaces::SeatKind,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+        seat,
+    );
+    let serial = world::comp::panels::input::serial();
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);
         return;
+    }
+    if event.state() == ButtonState::Pressed {
+        _loop.state.hover.cancel();
     }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
@@ -99,14 +108,14 @@ pub fn button_on<I: InputBackend>(
     // A popup grab (a menu) owns the pointer: forward the raw button so smithay's popup
     // grab routes it into the menu chain (or dismisses on an outside press), then STOP —
     // the world bus + native_press must not fight it. Scoped by `in_popup_grab` so the
-    // DnD grab keeps its own path; the flag resets once the seat is no longer grabbed.
+    // DnD grab keeps its own path; the live popup stack also sees dismissal by key.
     {
         let pointer = _loop.state.seat.seat.get_pointer().unwrap();
-        if !pointer.is_grabbed() {
-            _loop.state.in_popup_grab = false;
-        }
-        if _loop.state.in_popup_grab && pointer.is_grabbed() {
-            let serial = SERIAL_COUNTER.next_serial();
+        if _loop.state.in_popup_grab() && pointer.is_grabbed() {
+            let keyboard = _loop.state.seat.seat.get_keyboard();
+            let before = keyboard
+                .as_ref()
+                .and_then(|keyboard| keyboard.current_focus());
             pointer.button(
                 &mut _loop.state,
                 &ButtonEvent {
@@ -116,6 +125,9 @@ pub fn button_on<I: InputBackend>(
                     time: event.time_msec(),
                 },
             );
+            if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
+                _loop.state.note_keyboard_focus(serial);
+            }
             pointer.frame(&mut _loop.state);
             return;
         }
@@ -215,7 +227,7 @@ pub fn button_on<I: InputBackend>(
     // After the world bus passed the press (a canvas tool that consumes it owns
     // the pointer too), before the hit-test that delivers it.
     if event.state() == ButtonState::Pressed {
-        refresh_pointer_focus(_loop, event.time_msec());
+        refresh_pointer_focus(_loop, event.time_msec(), serial);
     }
     let event = &event;
 
@@ -287,13 +299,14 @@ fn agent_button<I: InputBackend>(
             seat,
             &hit,
             &keyboard,
-            SERIAL_COUNTER.next_serial(),
+            world::comp::panels::input::serial(),
+            true,
         );
     }
     pointer.button(
         &mut lp.state,
         &ButtonEvent {
-            serial: SERIAL_COUNTER.next_serial(),
+            serial: world::comp::panels::input::serial(),
             time: event.time_msec(),
             button: event.button_code(),
             state: event.state(),

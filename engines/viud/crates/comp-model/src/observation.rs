@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // `ObservationRecord::wire` returns a transport-free [`TopicMessage`]
 // (headers + body) rather than a `BusMessage`; the header map is a BTreeMap
 // exactly like BusMessage's, so header order is the same. `rfc3339_millis` is
@@ -28,6 +28,7 @@ pub const SURFACE_MAPPED_TOPIC_SUFFIX: &str = "surface.mapped";
 pub const SURFACE_UNMAPPED_TOPIC_SUFFIX: &str = "surface.unmapped";
 pub const FOCUS_TOPIC_SUFFIX: &str = "focus.changed";
 pub const PLACEMENT_TOPIC_SUFFIX: &str = "window.placement.changed";
+pub const PLACEMENT_REQUESTED_TOPIC_SUFFIX: &str = "window.placement_requested";
 pub const OUTPUT_TOPIC_SUFFIX: &str = "output.changed";
 pub const CORNER_ENTERED_TOPIC_SUFFIX: &str = "corner.entered";
 pub const CORNER_LEFT_TOPIC_SUFFIX: &str = "corner.left";
@@ -69,11 +70,12 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 4] = [
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 5] = [
     "corner.input",
     "chrome.action.hover",
     "record.state",
     "agent.stopped",
+    PLACEMENT_REQUESTED_TOPIC_SUFFIX,
 ];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
@@ -96,6 +98,9 @@ pub const PANEL_ARGS: &[&str] = &[
 pub struct PanelRequest {
     /// Seat that initiated a mode transition; omitted by older human callers.
     pub seat: Option<String>,
+    /// Parsed command kind, never supplied by the caller.
+    #[serde(skip)]
+    pub keyboard: bool,
     pub output: String,
     pub edge: String,
     pub surface: String,
@@ -149,7 +154,9 @@ impl PanelRequest {
                 return Err(invalid(name));
             }
         }
-        let request: Self = serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
+        let mut request: Self =
+            serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
+        request.keyboard = command_name == "comp.panel.focus";
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
@@ -158,7 +165,7 @@ impl PanelRequest {
                 request
                     .seat
                     .as_deref()
-                    .is_none_or(|seat| matches!(seat, "human" | "agent")),
+                    .is_none_or(|seat| seat == "human" || (!request.keyboard && seat == "agent")),
             ),
             ("output", bounded(&request.output)),
             ("surface", bounded(&request.surface)),
@@ -177,10 +184,13 @@ impl PanelRequest {
                     request.holder.is_none()
                 },
             ),
-            ("acquire", request.acquire.is_some() == hold),
+            (
+                "acquire",
+                request.acquire.is_some() == (hold || request.keyboard),
+            ),
             (
                 "mode",
-                if hold {
+                if hold || request.keyboard {
                     request.mode.is_none()
                 } else {
                     matches!(
@@ -410,6 +420,10 @@ impl TopicMessage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObservationRecord {
+    PlacementRequested {
+        payload: Value,
+        event_seq: u64,
+    },
     AgentStopped {
         event_seq: u64,
     },
@@ -533,6 +547,7 @@ pub enum ObservationRecord {
 impl ObservationRecord {
     pub fn event_seq(&self) -> u64 {
         match self {
+            Self::PlacementRequested { event_seq, .. } => *event_seq,
             Self::AgentStopped { event_seq } => *event_seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -558,6 +573,7 @@ impl ObservationRecord {
     /// the outbox numbers each one as it is offered (`offer_next`).
     pub fn with_event_seq(mut self, seq: u64) -> Self {
         match &mut self {
+            Self::PlacementRequested { event_seq, .. } => *event_seq = seq,
             Self::AgentStopped { event_seq } => *event_seq = seq,
             Self::RecordState { event_seq, .. }
             | Self::ChromeHover { event_seq, .. }
@@ -586,6 +602,7 @@ impl ObservationRecord {
             Self::RecordState { .. } => "record.state",
             Self::ChromeHover { .. } => "chrome.action.hover",
             Self::CornerInput { .. } => "corner.input",
+            Self::PlacementRequested { .. } => PLACEMENT_REQUESTED_TOPIC_SUFFIX,
             Self::PlacementChanged { .. } => PLACEMENT_TOPIC_SUFFIX,
             Self::SessionChanged { .. } => SESSION_TOPIC_SUFFIX,
             Self::PanelCommand { .. } => PANEL_COMMAND_TOPIC_SUFFIX,
@@ -611,6 +628,7 @@ impl ObservationRecord {
         message.set("command", self.topic_suffix());
         message.set("event_seq", &self.event_seq().to_string());
         message.body = match self {
+            Self::PlacementRequested { payload, event_seq } => { let mut body = payload.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::AgentStopped { event_seq } => json!({"seat":"agent", "event_seq":event_seq}).to_string(),
             Self::RecordState { state, event_seq } => { let mut body = state.clone(); body["event_seq"] = json!(event_seq); body.to_string() },
             Self::ChromeHover { hover, event_seq } => json!({"version":1,"hover":hover,"event_seq":event_seq}).to_string(),

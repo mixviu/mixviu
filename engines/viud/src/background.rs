@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Start the render-node desk before acquiring a VT-bound seat.
 use smithay::reexports::calloop::EventLoop;
 mod activation;

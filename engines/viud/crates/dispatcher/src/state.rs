@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 // #![feature(trait_alias)]
 
@@ -19,7 +19,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::Weak;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::CompositorHandler;
 use smithay::wayland::dmabuf::DmabufHandler;
@@ -70,6 +70,7 @@ pub trait DispatchWire:
 // required at the struct definition). ALL the other smithay handler impls also
 // live in this crate (orphan rule — see the `handler_impls` module below).
 pub struct Dispatch {
+    pub hover: crate::hover::Hover,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
@@ -167,6 +168,10 @@ pub struct Dispatch {
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
+    /// Newest serial used for a primary keyboard focus change.
+    pub keyboard_focus_serial: Option<Serial>,
+    /// Scoped provenance for focus moved by an active grab.
+    pub guarded_focus: bool,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
     /// queue, because separate ones can only be drained in a fixed sequence and that
@@ -202,14 +207,13 @@ pub struct Dispatch {
     // before the initial configure), and that handler can't reach the world Space —
     // so the rim mirrors it here. Cheap: one or two outputs.
     pub outputs_snapshot: Vec<(smithay::output::Output, Rectangle<i32, Logical>)>,
-    // True while an xdg-popup explicit grab (a menu) holds the seat. Set by
-    // `establish_popup_grab`, cleared by the seat press path when the seat is no longer
-    // grabbed. Lets that path drive THIS grab's buttons without touching the DnD grab
-    // (which never sets this).
-    pub in_popup_grab: bool,
+    // Primary popup stack, installed by `establish_popup_grab`. Query its
+    // live ended state: Escape and client dismissal need no later button
+    // to stop guarding focus. This also distinguishes it from DnD.
+    pub popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     /// The agent seat's live popup grab, kept so
     /// `release_all` and a lost input authority can dismiss the agent's popups.
-    /// `in_popup_grab` stays the primary seat's.
+    /// `popup_grab` stays the primary seat's.
     pub agent_popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     // Pointer-constraint restoration tokens (seat warp); drain performs them.
     // Syncobj fence sources recorded by the pre-commit hook (which has no
@@ -224,6 +228,85 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// Read the live popup stack: Escape and client dismissal end it without
+    /// waiting for a later button event. No seat mutex is acquired here.
+    pub fn in_popup_grab(&mut self) -> bool {
+        // This handle has no Drop side effect; active keyboard/pointer grabs
+        // retain their own clones. Release our ended bookkeeping handle.
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+        }
+        self.popup_grab
+            .as_ref()
+            .is_some_and(|grab| !grab.has_ended())
+    }
+
+    /// A modal policy's entry or restore remains guarded even after its latch
+    /// or grab has been unset. Preserve that cause through the queued event.
+    pub fn focus_keyboard_guarded(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        if self.seat.seat.get_keyboard().as_ref() != Some(keyboard) {
+            self.focus_keyboard(keyboard, focus, serial);
+            return;
+        }
+        let previous = self.guarded_focus;
+        self.guarded_focus = true;
+        self.focus_keyboard(keyboard, focus, serial);
+        self.guarded_focus = previous;
+    }
+
+    pub fn note_keyboard_focus(&mut self, serial: Serial) {
+        // An input wrapper may observe a change later with an older event
+        // serial. Keep the strongest native barrier, including across wrap.
+        if self.keyboard_focus_serial.is_none_or(|last| serial > last) {
+            self.keyboard_focus_serial = Some(serial);
+        }
+    }
+
+    /// All future focus-moving paths must use this hook, including activation.
+    /// Record the actual serial only after a primary keyboard focus change;
+    /// no keyboard lock is held while recording recency.
+    pub fn focus_keyboard(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        use smithay::wayland::input_method::InputMethodSeat as _;
+        let human = self.seat.seat.get_keyboard().as_ref() == Some(keyboard);
+        let guarded = if human {
+            Some(self.guarded_focus)
+        } else {
+            None
+        };
+        if human {
+            self.guarded_focus |=
+                keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
+        }
+        trace!(
+            "keyboard focus seat={} serial={serial:?}",
+            if human { "human" } else { "agent" }
+        );
+        let before = keyboard.current_focus();
+        keyboard.set_focus(self, focus, serial);
+        if let Some(guarded) = guarded {
+            self.guarded_focus = guarded;
+        }
+        if self.seat.seat.get_keyboard().as_ref() == Some(keyboard)
+            && keyboard.current_focus() != before
+        {
+            self.note_keyboard_focus(serial);
+        }
+    }
+
     /// Animation continuation: keep an already-running cycle going for the next
     /// frame. Called from inside the scene build by perpetual sources — the
     /// parallax background re-arms this on EVERY composited frame, which is what
@@ -374,7 +457,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        keyboard.set_focus(dispatch, grab.current_grab(), serial);
+        dispatch.focus_keyboard_guarded(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
@@ -392,7 +475,8 @@ pub fn establish_popup_grab(
         dispatch.schedule_redraw(RedrawReason::Popup);
         return;
     }
-    dispatch.in_popup_grab = true;
+    dispatch.popup_grab = Some(grab);
+    dispatch.hover.cancel();
     dispatch.schedule_redraw(RedrawReason::Popup);
 }
 
@@ -882,6 +966,9 @@ impl SeatHandler for Dispatch {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if *seat == self.seat.seat {
+            self.hover.cancel();
+        }
         let client = focused
             .and_then(|s| self.output.display_handle.get_client(s.id()).ok())
             // X11 PRIMARY/CLIPBOARD are global, not per-seat. Only the primary
@@ -928,9 +1015,18 @@ impl SeatHandler for Dispatch {
             protocols::window::ident::set_keyboard_focused(surface, true);
         }
         self.seat.fullscreen_focus_root = root;
-        self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
-            focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
-        ));
+        let target = focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve);
+        // Capture provenance now: a grab may end before the world drains this event.
+        let event = if self.guarded_focus
+            || self.session_lock.phase().active()
+            || self.exclusive_latch.is_some()
+            || self.in_popup_grab()
+        {
+            crate::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(target)
+        } else {
+            crate::wire::trait_::surface_event::SurfaceEvent::Focus(target)
+        };
+        self.push_surface_event(event);
         // The X11 half of focus. `KeyboardFocus` here is the plain `WlSurface`, so
         // smithay's `KeyboardTarget for X11Surface` — which does this for a compositor
         // whose focus target is an enum — is never reached, and without it the X server
@@ -1035,7 +1131,7 @@ impl SeatHandler for Dispatch {
 // the handler bodies are INLINED here, depending only on the per-protocol state
 // (`*.base`) crates this crate already owns + leaf helpers (no `*.dispatch`
 // crate, which would form a cycle).
-smithay::delegate_dispatch2!(Dispatch);
+smithay::delegate_dispatch2!(@interpose Dispatch);
 
 mod color_impls {
     use super::Dispatch;
@@ -2211,6 +2307,19 @@ mod handler_impls {
                 &surface,
             ));
         }
+        fn parent_changed(&mut self, surface: ToplevelSurface) {
+            self.push_surface_event(
+                crate::wire::trait_::surface_event::SurfaceEvent::TransientFor {
+                    handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(
+                        surface.wl_surface(),
+                    ),
+                    owner: surface
+                        .parent()
+                        .as_ref()
+                        .map(crate::wire::trait_::surface_event::SurfaceHandle::wl),
+                },
+            );
+        }
         fn new_toplevel(&mut self, surface: ToplevelSurface) {
             self.push_surface_event(
                 crate::wire::trait_::surface_event::SurfaceEvent::RoleTaken {
@@ -2984,6 +3093,9 @@ mod handler_impls {
                     };
                     self.dnd.for_seat_mut(kind).icon = icon;
                     self.dnd.for_seat_mut(kind).active = true;
+                    if kind == surfaces::SeatKind::Human {
+                        self.hover.cancel();
+                    }
                     let grab =
                         DnDGrab::new_pointer(&self.output.display_handle, start_data, source, seat);
                     match attached {
@@ -3243,7 +3355,7 @@ pub mod xwm_impls {
                 && keyboard.current_focus().is_none()
             {
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                keyboard.set_focus(self, Some(surface.clone()), serial);
+                self.focus_keyboard(&keyboard, Some(surface.clone()), serial);
             }
             xwayland_focus::index(&surface, window);
             self.schedule_redraw(RedrawReason::Map);

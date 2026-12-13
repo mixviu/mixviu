@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Keyboard access to the shell: output targeting, the focus cycle through
 //! persistent panels, and the directive a host turns into layer-shell
 //! keyboard interactivity.
@@ -56,6 +56,18 @@ pub enum FocusDirective {
     /// Give keyboard focus back: every panel refuses it until the host
     /// reports that no panel holds it any more.
     Release,
+}
+
+impl FocusDirective {
+    /// One-shot native layer request for this edge. Hosts feed observed
+    /// focus back to ShellModel, which ends the directive after it lands.
+    pub fn keyboard_request(self, edge: Edge) -> Option<bool> {
+        match self {
+            Self::Panel(target) if target == edge => Some(true),
+            Self::Release => Some(false),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]

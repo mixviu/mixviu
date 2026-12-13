@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- exportd's COSMIC exporter without a Bus: the plan from the design
--- library's palette golden, checked against the theme-model spec's worked
+-- library's retained COSMIC projection, checked against the theme-model spec's worked
 -- numbers, then a write, an idempotent rerun and both undos in a scratch
 -- tree. Run from the checkout root:
 --   mix services/exportd/tests/cosmic_test.mix
@@ -9,7 +9,8 @@ $here = dirname(realpath($0))
 $map = require($here .. "/../scripts/lib/cosmic_map.mix")
 $store = require($here .. "/../scripts/lib/cosmic_store.mix")
 $ron = require($here .. "/../scripts/lib/ron.mix")
-$golden = $here .. "/../../../libraries/design/tests/fixtures/palette/mixos.json"
+-- Fixed renderer input: only COSMIC and font fields, no retired chrome palette.
+$golden = $here .. "/fixtures/cosmic-palette.json"
 $pal = json_parse(read_file($golden))
 $failures = 0
 

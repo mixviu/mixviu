@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Private Bus helper using the checkout's binaries or explicit test overrides.
 #[path = "owned_bus.rs"]
 mod owned_bus;
@@ -29,6 +29,9 @@ pub struct Bus {
 }
 
 impl Bus {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
     #[allow(dead_code)] // Only the input integration target uses subscriptions.
     pub fn observe(&self) -> Observer {
         let child = Command::new(mix_binary())

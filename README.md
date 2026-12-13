@@ -14,7 +14,8 @@
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/bus-contract.md">Bus contract</a> ·
   <a href="docs/mix/README.md">The Mix language</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="CONTRIBUTING.md">Contributing</a> ·
+  <a href="https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA">Videos</a>
 </p>
 
 ---
@@ -29,6 +30,11 @@ button is.
 It is built in the open by one human maintainer working with several AI
 agents. Application behaviour is written in Mix, MixViu's own shell language.
 Rust holds the native foundations.
+
+To see it running, watch the
+[MixViu channel on YouTube](https://www.youtube.com/channel/UCQnAzIaRydbPasYv38OI0KA):
+a short Changelog episode each day shows what changed, with live demos on a
+real MixViu desktop.
 
 ## The four engines
 
@@ -160,6 +166,15 @@ not needed. Build `viu` beside it before bundling, from the same committed
 revision. The first build needs network access for Rust and dependencies;
 bundling also needs the network to fetch pinned fonts and wallpapers into
 the asset cache and verify their hashes.
+
+**Time and disk.** A cold release build of the four engines took about 38
+minutes on a machine with 18 logical CPUs capped at three parallel jobs
+(`CARGO_BUILD_JOBS=3`): `mix` 5 minutes, `mixd` 13, `viu` 13, `viud` 7, plus
+under 2 minutes of crate downloads. Machines with fewer cores or a slower
+disk take longer. Allow about 4 GB of free disk: 2.4 GB for `target/`,
+1.2 GB for the Cargo cache (`~/.cargo`) and 124 MB for the checkout, not
+counting the Rust toolchain in `~/.rustup`. Measured at commit `1e4b65676`
+with Rust 1.97.1.
 
 ```bash
 git clone https://github.com/mixviu/mixviu mixviu

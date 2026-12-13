@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! A synthetic `InputBackend` that lets touch reuse the whole pointer pipeline.
 //!
 //! Touchscreen parity (for now) mirrors the trackpad by driving the pointer: the
@@ -84,6 +84,12 @@ impl AbsolutePositionEvent<TouchEmu> for AbsEvent {
     }
 }
 impl PointerMotionAbsoluteEvent<TouchEmu> for AbsEvent {}
+impl smithay::backend::input::TouchEvent<TouchEmu> for AbsEvent {
+    fn slot(&self) -> smithay::backend::input::TouchSlot {
+        Some(0).into()
+    }
+}
+impl smithay::backend::input::TouchMotionEvent<TouchEmu> for AbsEvent {}
 
 /// Button event: a touch tap emulates a pointer button press/release. `button` is
 /// `BTN_LEFT` for the primary finger and `BTN_RIGHT` for a 2-finger tap.
@@ -205,7 +211,7 @@ impl InputBackend for TouchEmu {
     type GestureHoldEndEvent = UnusedEvent;
     type TouchDownEvent = UnusedEvent;
     type TouchUpEvent = UnusedEvent;
-    type TouchMotionEvent = UnusedEvent;
+    type TouchMotionEvent = AbsEvent;
     type TouchCancelEvent = UnusedEvent;
     type TouchFrameEvent = UnusedEvent;
     type TabletToolAxisEvent = UnusedEvent;

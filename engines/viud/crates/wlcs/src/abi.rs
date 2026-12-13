@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! C layout of the public wlcs integration ABI (display server v2, input v1).
 //! No wlcs code is linked into the adapter.
 use std::ffi::{c_char, c_int, c_void};

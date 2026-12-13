@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `zwp_tablet_tool_v2` axis events (motion + pressure/distance/tilt/rotation/
 //! slider/wheel). Changed axes are queued and flushed on the next motion (protocol
 //! requirement); motion + axes forward to the tablet-aware surface under the pen.
@@ -21,6 +21,11 @@ use smithay::utils::SERIAL_COUNTER;
 use world::state::Loop;
 
 pub fn axis<I: InputBackend>(event: &I::TabletToolAxisEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
+    );
     let tool = event.tool();
     let device = event.device();
     let tablet = TabletDescriptor::from(&device);

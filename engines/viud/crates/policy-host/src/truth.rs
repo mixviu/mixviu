@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `viud.truth`: viud's own view, for the Bus-truth
 //! comparator. Read straight from `CompState` and the engine, deliberately
 //! NOT through [`crate::project`], so a projection bug cannot agree with
@@ -263,6 +263,11 @@ pub fn truth(lp: &Loop) -> Value {
         "focus": {
             "keyboard": comp.focused().map(|id| id.0),
             "window": focus_window,
+        },
+        "focus_policy": {
+            "follows": decor::window::focus_policy().follows,
+            "delay_ms": decor::window::focus_policy().delay_ms,
+            "raise_on_click": if decor::window::focus_policy().titlebar { "titlebar" } else { "anywhere" },
         },
         "corners": corners(lp),
         "input": {
