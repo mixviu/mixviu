@@ -2578,12 +2578,12 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
             sink.lock().unwrap().push((command.to_owned(), body));
         }
     });
-    let apps = rect_of(&rt, "apps_btn").center();
+    let notes = rect_of(&rt, "st_notes").center();
     let clock = rect_of(&rt, "clock").center();
     for (at, pressed) in [
-        (apps, None),
-        (apps, Some(true)),
-        (apps, Some(false)),
+        (notes, None),
+        (notes, Some(true)),
+        (notes, Some(false)),
         (clock, None),
     ] {
         rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
@@ -2599,16 +2599,16 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
                 seen.lock()
                     .unwrap()
                     .iter()
-                    .any(|(c, b)| c == "apps" && b["activation"] == "pointer")
+                    .any(|(c, b)| c == "notes" && b["activation"] == "pointer")
             );
         }
     }
     let events = seen.lock().unwrap();
-    assert_eq!(events.iter().filter(|(c, _)| c == "apps").count(), 1);
+    assert_eq!(events.iter().filter(|(c, _)| c == "notes").count(), 1);
     for (command, node) in [
-        ("popup_hover", "apps_btn"),
+        ("popup_hover", "st_notes"),
         ("popup_hover", "clock"),
-        ("popup_leave", "apps_btn"),
+        ("popup_leave", "st_notes"),
     ] {
         assert!(
             events
