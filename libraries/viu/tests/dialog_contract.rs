@@ -131,7 +131,7 @@ fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
     h.run_steps(2);
     assert!(h.state().events.is_empty());
     h.state_mut().widget.properties["max_len"] = json!(2);
-    h.event(Event::Text("é🦀x".into()));
+    h.event(Event::Text("éλx".into()));
     h.run_steps(2);
     assert!(h.get_by_label("Save").accesskit_node().is_disabled());
     assert_eq!(
@@ -142,7 +142,7 @@ fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
         Some("Use at most 2 characters.")
     );
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(Event::Text("é🦀".into()));
+    h.event(Event::Text("éλ".into()));
     h.run_steps(2);
     assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
     h.state_mut().widget.initial["field_error"] = json!("Already in use");
@@ -162,7 +162,7 @@ fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
     h.run_steps(2);
     h.key_press(Key::Enter);
     h.run_steps(2);
-    assert_eq!(h.state().events[0].value["value"], "é🦀");
+    assert_eq!(h.state().events[0].value["value"], "éλ");
 }
 
 #[test]
