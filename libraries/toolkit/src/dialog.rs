@@ -48,6 +48,10 @@ pub struct Choice {
     pub label: String,
     pub role: Role,
     pub enabled: bool,
+    /// Destructive choices are never activated by Enter.
+    pub destructive: bool,
+    /// Explanation offered by a disabled choice.
+    pub disabled_reason: Option<String>,
 }
 
 impl Choice {
@@ -56,12 +60,44 @@ impl Choice {
             label: label.into(),
             role,
             enabled: true,
+            destructive: false,
+            disabled_reason: None,
         }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
+    }
+
+    pub fn destructive(mut self, destructive: bool) -> Self {
+        self.destructive = destructive;
+        self
+    }
+
+    pub fn disabled_reason(mut self, reason: Option<String>) -> Self {
+        self.disabled_reason = reason;
+        self
+    }
+
+    /// Draw a choice outside the standard footer, with identical activation
+    /// and refusal semantics (for example in a scrolling command list).
+    pub fn show(&self, ui: &mut Ui, min_width: f32) -> egui::Response {
+        let button = match self.role {
+            Role::Default => PushButton::primary(&self.label),
+            Role::Cancel | Role::Other => PushButton::secondary(&self.label),
+        };
+        let response = ui.add_enabled(self.enabled, button.min_width(min_width));
+        if let Some(reason) = &self.disabled_reason {
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(reason.clone()));
+            response.on_disabled_hover_text(reason)
+        } else {
+            response
+        }
+    }
+
+    pub fn activated(&self, ui: &Ui, response: &egui::Response) -> bool {
+        response.clicked() && !(self.destructive && ui.input(|i| i.key_pressed(Key::Enter)))
     }
 }
 
@@ -91,6 +127,8 @@ pub struct DialogResponse<R> {
     pub rect: egui::Rect,
     /// Native button rectangles, keyed by the supplied choice index.
     pub buttons: Vec<(usize, egui::Rect)>,
+    /// Native focus targets, in supplied choice order.
+    pub button_ids: Vec<(usize, Id)>,
 }
 
 /// Where a dialog sits: unplaced until it has been shown centred once.
@@ -156,12 +194,18 @@ impl Dialog {
     }
 
     pub fn show<R>(self, ctx: &Context, body: impl FnOnce(&mut Ui) -> R) -> DialogResponse<R> {
+        self.show_with_choices(ctx, |ui, _| body(ui))
+    }
+
+    /// The body may update choice validity after editing a local draft and
+    /// before the footer is drawn in this same pass.
+    pub fn show_with_choices<R>(self, ctx: &Context, body: impl FnOnce(&mut Ui, &mut [Choice]) -> R) -> DialogResponse<R> {
         let Self {
             id,
             title,
             width,
             resize,
-            choices,
+            mut choices,
             enabled,
         } = self;
         let tokens = Chrome::of(ctx).style;
@@ -199,6 +243,7 @@ impl Dialog {
         let focused_before = ctx.memory(|m| m.focused()).is_some();
         let mut chosen = None;
         let mut buttons = Vec::new();
+        let mut button_ids = Vec::new();
         let mut title_drag = Vec2::ZERO;
         let modal = Modal::new(id)
             .area(area)
@@ -258,11 +303,11 @@ impl Dialog {
                             .auto_shrink(resize.is_none())
                             .show(ui, |ui| {
                                 ui.set_max_size(body_max);
-                                body(ui)
+                                body(ui, &mut choices)
                             })
                             .inner
                     } else {
-                        body(ui)
+                        body(ui, &mut choices)
                     }
                 };
                 let inner = match resize {
@@ -283,7 +328,7 @@ impl Dialog {
                 };
                 if !choices.is_empty() {
                     ui.add_space(crate::chrome::Chrome::of(ctx).style.dialog_above_buttons as f32);
-                    chosen = button_row(ui, &choices, os, &mut buttons);
+                    chosen = button_row(ui, &choices, os, &mut buttons, &mut button_ids);
                 }
                 inner
             });
@@ -299,7 +344,7 @@ impl Dialog {
 
         let mut dismissed = false;
         if enabled && chosen.is_none() && modal.is_top_modal && !modal.any_popup_open {
-            let find = |role: Role| choices.iter().position(|c| c.role == role && c.enabled);
+            let find = |role: Role| choices.iter().position(|c| c.role == role && c.enabled && (role != Role::Default || !c.destructive));
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 chosen = find(Role::Cancel);
                 dismissed = chosen.is_none();
@@ -316,6 +361,7 @@ impl Dialog {
             dismissed,
             rect,
             buttons,
+            button_ids,
         }
     }
 }
@@ -326,6 +372,7 @@ fn button_row(
     choices: &[Choice],
     os: OperatingSystem,
     buttons: &mut Vec<(usize, egui::Rect)>,
+    button_ids: &mut Vec<(usize, Id)>,
 ) -> Option<usize> {
     let font = crate::fonts::bound(
         ui.ctx(),
@@ -354,17 +401,12 @@ fn button_row(
     let mut chosen = None;
     for (&index, width) in ordered.iter().zip(&widths) {
         let choice = &choices[index];
-        let button = match choice.role {
-            Role::Default => PushButton::primary(&choice.label),
-            Role::Cancel | Role::Other => PushButton::secondary(&choice.label),
-        };
         let rect = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*width, height));
         buttons.push((index, rect));
         let mut cell = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        if !choice.enabled {
-            cell.disable();
-        }
-        if cell.add(button.min_width(*width)).clicked() {
+        let response = choice.show(&mut cell, *width);
+        button_ids.push((index, response.id));
+        if choice.activated(&cell, &response) {
             chosen = Some(index);
         }
         x += width + crate::chrome::Chrome::of(ui.ctx()).style.dialog_button_gap as f32;

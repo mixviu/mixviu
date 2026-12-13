@@ -25,6 +25,7 @@ pub mod composition;
 mod cuboids;
 
 pub mod debug;
+mod dialog_form;
 mod debug_recent;
 pub mod design_admission;
 mod design_style;

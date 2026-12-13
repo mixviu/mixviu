@@ -900,6 +900,9 @@ impl Widget {
         model["values"].get(&self.id).unwrap_or(&self.initial)
     }
     pub fn validate_model(&self, model: &Value) -> Result<(), String> {
+        if self.kind == "dialog-form" {
+            crate::dialog_form::validate_options(&self.properties)?;
+        }
         if self.kind == "button"
             && self.text("style") == "icon"
             && crate::icons::Icon::from_name(self.text("icon")).is_none()
@@ -1011,6 +1014,7 @@ impl Intent {
 
 #[derive(Default)]
 pub struct Widgets {
+    dialogs: crate::dialog_form::Dialogs,
     edits: BTreeMap<String, (String, std::collections::VecDeque<String>)>,
     native_menu: crate::native_menu::NativeMenu,
     gold_menus: bool,
@@ -1063,6 +1067,7 @@ impl Widgets {
     /// Begin exactly once before drawing an application frame. Geometry is
     /// retained after finish_frame for automation until the next begin_frame.
     pub fn begin_frame(&mut self) {
+        self.dialogs.begin_frame();
         self.visible_compositions.clear();
         self.terminal_views.begin_frame();
         self.geometry.clear();
@@ -1144,6 +1149,7 @@ impl Widgets {
     /// Call once after drawing an application frame (including individual
     /// `widget` calls). A disappeared target must not latch future replies.
     pub fn finish_frame(&mut self) -> Result<(), String> {
+        self.dialogs.finish_frame();
         self.compositions
             .retain(|id, _| self.visible_compositions.contains(id));
         self.terminal_views.finish_frame();
@@ -1204,9 +1210,11 @@ impl Widgets {
     ) {
         let id = &widget.id;
         if widget.kind == "dialog-form" && value["open"] != true {
-            let key = egui::Id::unique((ui.ctx().viewport_id(), id, "dialog-text"));
-            ui.ctx().data_mut(|d| d.remove::<Value>(key));
+            self.dialogs.hide(ui.ctx(), id);
             return;
+        }
+        if widget.kind == "dialog-form" && widget.properties["style"] != "command-search" {
+            self.dialogs.track(ui.ctx(), id);
         }
         let mut changed = None;
         let response = match widget.kind.as_str() {
