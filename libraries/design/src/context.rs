@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
-/// The MixViu colour schemes: six hues, five chrome schemes whose
-/// light and dark modes step the brightness (`pro`: Pro and Pro Medium Gray;
-/// `studio`: Studio and Studio Light; `classic`: Classic in both; Breeze and
-/// Adwaita each have light and dark palettes), and `mixos`, the one derived
-/// scheme: authored as seeds, its roles computed by [`crate::derive`]
-/// ([`crate::seeds`]). The default is `studio`.
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+/// The six current MixViu colour families default to `mono`. Historical
+/// chrome variants remain for saved sources and fixtures until S8b; settings
+/// migrate their names to `mono`. The internal `mix` derivation and its
+/// scheme-driven tint plumbing remain in use ([`crate::desktop_tint`]).
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Scheme {
     Ocean,
@@ -13,50 +11,47 @@ pub enum Scheme {
     Stone,
     Forest,
     Sunset,
+    #[default]
     Mono,
     Pro,
-    #[default]
     Studio,
     Classic,
     Breeze,
     Adwaita,
-    Mixos,
+    Mix,
 }
 
 impl Scheme {
-    pub const ALL: [Self; 12] = [
+    /// Retired built-in dictionaries are compatibility names for Mono.
+    pub const fn current(self) -> Self {
+        match self {
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita => Self::Mono,
+            _ => self,
+        }
+    }
+
+    pub const ALL: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
-        Self::Mixos,
     ];
 
-    /// The schemes authored as 31 roles, every scheme but `mixos`.
-    pub const AUTHORED: [Self; 11] = [
+    /// The schemes authored as 31 roles, every scheme but `mix`.
+    pub const AUTHORED: [Self; 6] = [
         Self::Ocean,
         Self::Crimson,
         Self::Stone,
         Self::Forest,
         Self::Sunset,
         Self::Mono,
-        Self::Pro,
-        Self::Studio,
-        Self::Classic,
-        Self::Breeze,
-        Self::Adwaita,
     ];
 
     /// The scheme is authored as seeds, so the tints have a slot in it.
     pub const fn is_derived(self) -> bool {
-        matches!(self, Self::Mixos)
+        matches!(self, Self::Mix)
     }
 
     /// The six hue schemes of design revision one. Tests that pin revision
@@ -75,7 +70,7 @@ impl Scheme {
     pub const fn is_chrome_scheme(self) -> bool {
         matches!(
             self,
-            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mixos
+            Self::Pro | Self::Studio | Self::Classic | Self::Breeze | Self::Adwaita | Self::Mix
         )
     }
 
@@ -92,12 +87,22 @@ impl Scheme {
             Self::Classic => "classic",
             Self::Breeze => "breeze",
             Self::Adwaita => "adwaita",
-            Self::Mixos => "mixos",
+            Self::Mix => "mix",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|scheme| scheme.name() == name)
+        match name {
+            // Parsing historical design sources preserves their authored axes.
+            // Native desktop selection and S6 settings migration own aliases.
+            "pro" => Some(Self::Pro),
+            "studio" => Some(Self::Studio),
+            "classic" => Some(Self::Classic),
+            "breeze" => Some(Self::Breeze),
+            "adwaita" => Some(Self::Adwaita),
+            "mix" | "mixos" => Some(Self::Mix),
+            _ => Self::ALL.into_iter().find(|scheme| scheme.name() == name),
+        }
     }
 }
 
@@ -185,11 +190,11 @@ impl Swatch {
     }
 }
 
-/// The accent axis (`appearance.accent`): the scheme's own, a swatch
+/// An internal accent seed: the scheme's own, a swatch
 /// resolved per mode, or one opaque colour for both modes.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum AccentChoice {
-    /// The scheme's authored accent; for `mixos`, the palette's blue.
+    /// The scheme's authored accent; for `mix`, the palette's blue.
     #[default]
     Auto,
     Swatch(Swatch),
@@ -230,18 +235,18 @@ impl AccentChoice {
     }
 }
 
-/// The four tint axes: seeds of the derived scheme, ignored under an
-/// authored one (`None` is `auto`). The two backgrounds keep their alpha;
-/// the two tints are opaque.
+/// Internal seeds for the retained tint derivation (`None` is `auto`).
+/// Live desktop families supply them; historical compilation still interprets
+/// the retired user tint keys. Backgrounds keep alpha; text/control are opaque.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Tints {
-    /// `appearance.window_bg`.
+    /// Window neutral seed.
     pub window_bg: Option<Colour8>,
-    /// `appearance.container_bg`.
+    /// Container neutral seed.
     pub container_bg: Option<Colour8>,
-    /// `appearance.text_tint`.
+    /// Foreground tint seed.
     pub text_tint: Option<Colour8>,
-    /// `appearance.control_tint`.
+    /// Control accent seed.
     pub control_tint: Option<Colour8>,
 }
 
@@ -302,12 +307,15 @@ impl Contrast {
     }
 }
 
-/// The chrome style axis: how the chrome is shaped, independent of the
-/// scheme's colours. Each names a style the design authors in its style
-/// family; [`DesignContext::style`] `None` takes the scheme's own.
+/// The compiler's token-bundle selection, independent of the scheme's colours.
+/// Current sessions select a built-in [`crate::form::Form`]. Historical
+/// variants remain for saved sources and legacy fixtures until S8b.
+/// [`DesignContext::style`] `None` takes the source's scheme binding.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Style {
-    /// The hue schemes' own style: pair-based widgets.
+    /// The built-in house form. Legacy variants remain for saved sources.
+    Mixviu,
+    /// Historical pair-based widgets.
     Plain,
     Pro,
     Studio,
@@ -317,6 +325,8 @@ pub enum Style {
 }
 
 impl Style {
+    /// Historical styles for compatibility tests and saved source resolution.
+    /// Current settings select [`crate::form::Form`] instead.
     pub const ALL: [Self; 6] = [
         Self::Plain,
         Self::Pro,
@@ -328,6 +338,7 @@ impl Style {
 
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Mixviu => "mixviu",
             Self::Plain => "plain",
             Self::Pro => "pro",
             Self::Studio => "studio",
@@ -338,6 +349,9 @@ impl Style {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        if name == "mixviu" {
+            return Some(Self::Mixviu);
+        }
         Self::ALL.into_iter().find(|style| style.name() == name)
     }
 }
@@ -468,7 +482,7 @@ macro_rules! window_styles {
             #[default]
             Mac => ("mac", "look-window-style-mac", mac_preset, Center),
             Win11 => ("win11", "look-window-style-win11", win11_preset, Left),
-            Mixos => ("mixos", "look-window-style-mixos", mixos, Center),
+            Mix => ("mix", "look-window-style-mix", mix, Center),
         }
     };
 }
@@ -626,6 +640,7 @@ impl MenuStyle {
 
 impl WindowStyle {
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = if name == "mixos" { "mix" } else { name };
         Self::ALL.into_iter().find(|style| style.name() == name)
     }
 
@@ -650,9 +665,10 @@ fn valid_appearance_name(name: &str) -> bool {
 /// The compile-time selection used to flatten a design source.
 ///
 /// Per-app overlays are compile-time selections, never runtime fallbacks.
-/// The default is studio, dark, normal contrast, the scheme's own style, no
-/// app. The scheme chooses the colours and the style the chrome's forms, so
-/// any scheme can take any style.
+/// The default is mono, dark, normal contrast, the scheme's own form, no
+/// app. The scheme chooses the colours; current sessions take their geometry
+/// and widget grammar from the form. Historical source contexts retain their
+/// independent style selection for compatibility.
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DesignContext {
     pub scheme: Scheme,
@@ -668,6 +684,8 @@ pub struct DesignContext {
     pub accent: AccentChoice,
     /// The derived scheme's seeds; every authored scheme ignores them.
     pub tints: Tints,
+    /// Live semantic ink and outline chroma, independent of legacy seeds.
+    pub role_tints: crate::role_tint::Controls,
 }
 
 impl DesignContext {
@@ -677,7 +695,7 @@ impl DesignContext {
     /// against it.
     pub const fn revision_one() -> Self {
         Self {
-            scheme: Scheme::Ocean,
+            scheme: Scheme::Mono,
             mode: Mode::Light,
             contrast: Contrast::Normal,
             style: None,
@@ -689,6 +707,7 @@ impl DesignContext {
                 text_tint: None,
                 control_tint: None,
             },
+            role_tints: crate::role_tint::Controls::ZERO,
         }
     }
 }
@@ -699,6 +718,8 @@ mod window_style_tests {
 
     #[test]
     fn registry_names_labels_and_fallback() {
+        assert_eq!(WindowStyle::from_name("mixos"), Some(WindowStyle::Mix));
+        assert_eq!(super::Scheme::from_name("mixos"), Some(super::Scheme::Mix));
         for style in WindowStyle::ALL {
             assert!(WindowStyle::valid_name(style.name()));
             assert_eq!(WindowStyle::from_name(style.name()), Some(style));

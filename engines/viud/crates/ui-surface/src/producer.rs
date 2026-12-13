@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Erased GPU surface source. Typed program storage never crosses this seam.
 use crate::{HandleId, input::Input};
 use graphics::surface::{SurfaceError, WgpuGlContext};

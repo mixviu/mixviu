@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Synthetic input injection into the focused client, for pen/pad action bindings:
 //! keyboard combos (bound buttons) and a modifier + mouse-wheel scroll (the dial
 //! remap for apps without tablet-v2, e.g. `Alt`+Wheel for brush size). Built on the
@@ -43,6 +43,7 @@ pub fn combo(_loop: &mut Loop, bind: &KeyBind, edge_pressed: bool, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     if bind.key == 0 {
         return;
@@ -73,6 +74,7 @@ pub fn wheel(_loop: &mut Loop, mods: &[u32], v120: i32, time: u32) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     for &m in mods {
         key(_loop, m, true, time);

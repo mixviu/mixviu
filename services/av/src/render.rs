@@ -268,11 +268,40 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Timeline {
     version: u32,
     duration_s: f64,
+    /// Optional named chapter starts in seconds; the first must be zero.
+    #[serde(default)]
+    chapters: Vec<Chapter>,
     video: Video,
     audio: Audio,
     encode: Encode,
     #[serde(skip)]
     limits: Limits,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chapter {
+    t: f64,
+    title: String,
+}
+fn chapter_ns(t: f64) -> u64 {
+    (t * 1e9).round() as u64
+}
+fn validate_chapters(chapters: &[Chapter], duration: f64) -> Result<()> {
+    for (i, c) in chapters.iter().enumerate() {
+        if i == 0 && c.t != 0.0 {
+            return refuse("chapters: first t must be 0");
+        }
+        if !c.t.is_finite() || c.t < 0.0 || c.t >= duration {
+            return refuse("chapters: each t must be finite, nonnegative and less than duration_s");
+        }
+        if i > 0 && (c.t <= chapters[i - 1].t || chapter_ns(c.t) <= chapter_ns(chapters[i - 1].t)) {
+            return refuse("chapters: t must be strictly ascending at nanosecond precision");
+        }
+        if c.title.trim().is_empty() {
+            return refuse("chapters: title must be non-empty after trim");
+        }
+    }
+    Ok(())
 }
 #[derive(Clone, Copy, Default)]
 struct Limits {
@@ -457,6 +486,7 @@ impl Timeline {
         if !time(self.duration_s) || frame(self.duration_s) == 0 {
             return refuse("duration_s");
         }
+        validate_chapters(&self.chapters, self.duration_s)?;
         for duration in [v.fade_in_s, v.fade_out_s] {
             if !time(duration)
                 || duration > self.duration_s
@@ -1274,6 +1304,15 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
             input_sample_rate: a.head.input_sample_rate,
         }),
     )?);
+    writer.as_mut().ok_or("missing_muxer")?.set_chapters(
+        &t.chapters
+            .iter()
+            .map(|c| media_webm::Chapter {
+                start_ns: chapter_ns(c.t),
+                title: c.title.clone(),
+            })
+            .collect::<Vec<_>>(),
+    )?;
     for _ in 0..video.packets {
         let mut header = [0u8; 17];
         spool_reader.read_exact(&mut header)?;

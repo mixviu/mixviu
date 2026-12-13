@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The frame executor: runs the compositor-issued FramePlan against the
 //! hosted pipe. (Ex draw.scene/scene.rs `scene()`, now plan-driven — the pass
 //! presence/ordering comes from `frames::draw::plan::frame`, not from a
@@ -302,16 +302,22 @@ fn capture_windows_offscreen(ctx_rc: &Rc<RefCell<NativeRenderContext>>, state: &
         screencopy::offscreen::capture_windows(
             renderer,
             &pipe.output,
-            |renderer, target, recording| {
-                let window = world::window::draw::frame::scene::capture_window(
-                    state,
-                    target.id,
-                    target.generation,
-                )
-                .map_err(|error| screencopy::file::ControlReply::WindowTarget {
-                    id: target.id,
-                    error,
-                })?;
+            |renderer, target, recording, thumbnail| {
+                let window = if thumbnail {
+                    world::window::draw::frame::scene::thumbnail_window(state, target)?
+                } else {
+                    world::window::draw::frame::scene::capture_window(
+                        state,
+                        target.id,
+                        target.generation,
+                    )
+                    .map_err(|error| {
+                        screencopy::file::ControlReply::WindowTarget {
+                            id: target.id,
+                            error,
+                        }
+                    })?
+                };
                 if recording {
                     recorder::interface::render::bus_window_elements(renderer, &window, scale)
                 } else {

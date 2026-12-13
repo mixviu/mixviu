@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SPEC 13 §9a D2 broker admission — transcript + verify primitives.
 //!
@@ -81,7 +81,7 @@ pub const D2_CRED_KIND: &str = "d2";
 /// Dedicated, independently rotated TLS transport credential.
 pub const BUS_TLS_CRED_KIND: &str = "bus-tls";
 /// The credential `kind` that carries the D0 WireGuard transport key (§6.1) —
-/// the X25519 public key `mixos-wgd` derives its intended kernel peer set
+/// the X25519 public key `mix-wgd` derives its intended kernel peer set
 /// from. Consumed by the WG control plane, never by D2 admission.
 pub const WG_CRED_KIND: &str = "wg";
 
@@ -230,7 +230,7 @@ fn select_signing_pubkeys(member: &Value, current_epoch: u64, kind: &str) -> Vec
 /// (§6.1) instead of the D2 admission one.
 ///
 /// This is the single audited parse site for turning an opaque signed-inventory
-/// member record into its WireGuard public identity, so `mixos-wgd`'s
+/// member record into its WireGuard public identity, so `mix-wgd`'s
 /// derive-from-inventory path (and any future consumer, e.g. dnsd synthesising
 /// peer DNS) share one credential-selection semantics rather than each
 /// re-walking the untyped `credentials[]` JSON. A member in a **rotation
@@ -238,7 +238,7 @@ fn select_signing_pubkeys(member: &Value, current_epoch: u64, kind: &str) -> Vec
 /// as an accepted transport identity for that member at this epoch.
 ///
 /// Returns raw X25519 bytes (base64-decoded); the caller reconstructs a typed
-/// `WgPublicKey` (e.g. `mixos_wg::WgPublicKey::from_base64` after re-encoding,
+/// `WgPublicKey` (e.g. `mix_wg::WgPublicKey::from_base64` after re-encoding,
 /// or a `from_bytes` constructor). Bytes — not the base64 string — so the
 /// selection semantics are byte-identical to the d2 path and a downstream
 /// dedup/diff keys on canonical 32-byte values, not on base64 spelling.
@@ -356,7 +356,11 @@ mod tests {
     use serde_json::json;
 
     fn keypair() -> (SigningKey, String) {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         (sk.clone(), B64.encode(sk.verifying_key().to_bytes()))
     }
 
@@ -623,7 +627,11 @@ mod tests {
         // 2-b prover + 2-a gate end-to-end: the node signs with its d2 PRIVATE
         // key via sign_admission_transcript; the broker admits via admit(). No
         // manual sk.sign — proves the two helpers cover identical bytes.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let d2_pub = B64.encode(sk.verifying_key().to_bytes());
         let seed = sk.to_bytes(); // 32-byte d2 private key the node holds
         let t = transcript("delta");
@@ -636,7 +644,11 @@ mod tests {
     fn prover_signature_is_session_bound() {
         // A signature the prover made for one session must NOT admit another
         // (different session_id) — the transcript binds the proof to a session.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let d2_pub = B64.encode(sk.verifying_key().to_bytes());
         let seed = sk.to_bytes();
         let signed = transcript("delta");

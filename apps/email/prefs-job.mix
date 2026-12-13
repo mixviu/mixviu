@@ -9,7 +9,7 @@ on job.run
     if $rc==0 then reply(0,"{}");return end
     if not missing($result) then reply(10,json_encode({message:"Prefs did not open its Email settings"}));return end
     try
-      send "apps" "apps.launch" body={id:"dev.mixos.prefs"} timeout=30
+      send "apps" "apps.launch" body={id:"dev.mix.prefs"} timeout=30
       if $rc!=0 then reply(10,json_encode({message:"Can't open Prefs: no launcher"}));return end
     catch $message
       if not contains(lower($message),"outcome unknown") then reply(10,json_encode({message:"Can't open Prefs: no launcher"}));return end

@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 if platform().os != "linux" then
   print("SKIP ACP lifetime: requires Linux /proc and parent-death signals")
@@ -29,7 +30,7 @@ fn members($only_workers = false)
 end
 
 try
-  $bus = $pb.start({dir: $tmp .. "/bus", name: "acp-lifetime", noded: env("MIX_TEST_NODED_EXE", mix_path("prefix", "bin/noded"))})
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "acp-lifetime", noded: $test_bins.binary("noded")})
   for $mode in ["normal", "panic", "direct-kill"]
     $ready = $tmp .. "/" .. $mode .. ".ready"
     $env = merge($pb.client_env($bus), {MIX_TEST_MIX_EXE: $mix, ACP_TEST_ADAPTER: $here .. "/../scripts/acp.mix",

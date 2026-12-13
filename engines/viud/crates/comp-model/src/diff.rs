@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The snapshot and occlusion types are this crate's; the prop helpers and
 // `queue_prop_change` are `crate::observation`'s; `collect_snapshot_diff` is
 // public (the engine runs it).
@@ -517,6 +517,16 @@ fn diff_surface_row(
             PropValue::Bool(new.minimized),
         ),
         (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
+        ),
+        (
             "workspace",
             prop_opt_u32(old.workspace),
             prop_opt_u32(new.workspace),
@@ -696,6 +706,16 @@ fn diff_window_row(
             PropValue::Bool(new.minimized),
         ),
         (
+            "keep_above",
+            PropValue::Bool(old.keep_above),
+            PropValue::Bool(new.keep_above),
+        ),
+        (
+            "all_workspaces",
+            PropValue::Bool(old.all_workspaces),
+            PropValue::Bool(new.all_workspaces),
+        ),
+        (
             "output",
             prop_opt_string(old.output.as_deref()),
             prop_opt_string(new.output.as_deref()),
@@ -734,6 +754,16 @@ fn diff_window_row(
             "visible",
             PropValue::Bool(old.visible),
             PropValue::Bool(new.visible),
+        ),
+        (
+            "wayland_surface_id",
+            PropValue::U32(old.wayland_surface_id),
+            PropValue::U32(new.wayland_surface_id),
+        ),
+        (
+            "content_clipped",
+            PropValue::Bool(old.content_clipped),
+            PropValue::Bool(new.content_clipped),
         ),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Buttons (chrome specification §3.8, §3.13): square icon buttons for bars,
 //! the title bar and the icon rail; the default-action ("primary") and
 //! secondary push buttons of dialogs; and a frameless text link.
@@ -51,6 +51,7 @@ pub struct IconButton {
     selected: bool,
     kind: IconKind,
     tooltip: Option<String>,
+    titlebar: bool,
 }
 
 impl IconButton {
@@ -61,6 +62,7 @@ impl IconButton {
             selected: false,
             kind: IconKind::Bar,
             tooltip: None,
+            titlebar: false,
         }
     }
 
@@ -73,6 +75,12 @@ impl IconButton {
     /// Toggled on.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Title-band actions share the menu titles' ink, retaining their fills.
+    pub fn titlebar(mut self) -> Self {
+        self.titlebar = true;
         self
     }
 
@@ -97,9 +105,13 @@ impl Widget for IconButton {
             selected,
             kind,
             tooltip,
+            titlebar,
         } = self;
         let size = size.unwrap_or(Chrome::of(ui.ctx()).style.icon_button as f32);
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::splat(size),
+            crate::titlebar::sense(ui, Sense::click()),
+        );
         let name = tooltip.clone().unwrap_or_else(|| icon.name().to_owned());
         response
             .widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, &name));
@@ -119,6 +131,7 @@ impl Widget for IconButton {
                 IconKind::Rail if hot => (Some(p.hover), None, p.text),
                 IconKind::Rail => (None, None, p.text_faint),
             };
+            let tint = if titlebar { p.text_dim } else { tint };
             let radius = chrome.metrics.radius_sm;
             let painter = ui.painter();
             if let Some(fill) = fill {
@@ -227,7 +240,8 @@ impl Widget for PushButton {
                 .max(self.min_width),
             height,
         );
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &self.label));
         if !ui.is_rect_visible(rect) {
             return response;
@@ -378,7 +392,8 @@ impl Widget for Link {
                 + galley.size().x,
             ui.spacing().interact_size.y,
         );
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
             let p = Chrome::of(ui.ctx()).palette;
@@ -585,11 +600,11 @@ mod tests {
         };
         assert_eq!(
             (
-                height(Scheme::Pro),
-                height(Scheme::Studio),
-                height(Scheme::Classic)
+                height(Scheme::Ocean),
+                height(Scheme::Forest),
+                height(Scheme::Mono)
             ),
-            (28.0, 30.0, 30.0)
+            (30.0, 30.0, 30.0)
         );
     }
 

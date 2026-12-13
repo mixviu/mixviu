@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild.bayesian.*` Bus action handlers.
 //!
@@ -1825,6 +1825,7 @@ mod tests {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            inbound_filter: None,
             blob_dir: std::env::temp_dir(),
         }
     }

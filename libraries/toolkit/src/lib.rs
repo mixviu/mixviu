@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! toolkit: the shared shell for MixViu egui applications (AGENTS.md §4.1).
 //!
 //! - [`theme`]: the resolved design for one scheme, mode and contrast;
@@ -105,6 +105,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     scene_motion::install(ctx);
     egui_extras::install_image_loaders(ctx);
     style::apply(ctx, theme);
+    titlebar::install(ctx);
 }
 
 /// Widget and runtime keys shared by one viewport, never its siblings.
@@ -118,3 +119,13 @@ pub(crate) fn window_id(
 #[cfg(test)]
 #[path = "../tests/support/harness.rs"]
 mod test_harness;
+
+/// Dialog contract snapshots keep their historical Studio geometry and colours.
+/// These fixtures test interaction/layout, not the current default selection.
+#[cfg(test)]
+pub(crate) fn historical_snapshot_theme() -> Theme {
+    Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Studio,
+        ..Default::default()
+    })
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 // Façade re-exports: keep the old module paths working for any caller.
 /// Re-export the old `pub mod delegate` path (callers used ::delegate::).
@@ -54,7 +54,10 @@ use smithay::wayland::seat::WaylandFocus;
 /// Whether a surface's last processed commit carried a buffer: the edge that
 /// tells an xdg toplevel's unmap (attached -> null) from its initial bufferless
 /// commit.
-struct HadBuffer(std::cell::Cell<bool>);
+struct HadBuffer {
+    attached: std::cell::Cell<bool>,
+    role: std::cell::RefCell<Option<smithay::reexports::wayland_server::backend::ObjectId>>,
+}
 
 // ── Wire type ────────────────────────────────────────────────────────────────
 
@@ -133,6 +136,7 @@ pub fn new_dispatch(
         _,
     >(display_handle, Some(&primary_selection), |_| true);
     Dispatch {
+        hover: Default::default(),
         primary_selection,
         wlr_data_control,
         ext_data_control,
@@ -345,30 +349,27 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// only by a physical button release. This path therefore lands on `cancel()`
     /// and can never emit `dnd_drop_performed`, which is owed to real drops alone.
     fn abort_toplevel_drag(&mut self) {
-        let Some(carried) = self.state.toplevel_drag.carried_surface() else {
+        self.state.toplevel_drag.abandoned.clear();
+        for kind in [surfaces::SeatKind::Human, surfaces::SeatKind::Agent] {
+            self.abort_seat_toplevel_drag(kind);
+        }
+    }
+
+    fn abort_seat_toplevel_drag(&mut self, kind: surfaces::SeatKind) {
+        let Some(carried) = self.state.toplevel_drag.carried_surface(kind) else {
             return;
         };
-        let Some(pointer) = self.state.seat.seat.get_pointer() else {
+        let seat = match kind {
+            surfaces::SeatKind::Human => Some(&self.state.seat.seat),
+            surfaces::SeatKind::Agent => self.state.seat.agent.as_ref(),
+        };
+        let Some(pointer) = seat.and_then(|s| s.get_pointer()) else {
             return;
         };
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.state.compositor.clock.now().as_millis();
         info!("toplevel drag: world switched mid-carry — cancelling the drag");
-        // Both of these are recorded BEFORE cancelling, while the carry is still a
-        // fact. This path is the mirror of a physical drop: there the inner
-        // `DnDGrab` unsets itself first, so `dropped` still sees a live carry and
-        // reads it straight out of the handler. Here the pointer unsets the
-        // INSTALLED grab, whose `unset` clears `active` before `cancelled` runs —
-        // so the handler read comes back empty and the facts must be taken here.
-        //
-        // The settle keeps the window's placeholder at the position the carry left
-        // it at, for a client that holds on to the window.
-        self.state.toplevel_drag.settled.push(carried.clone());
-        self.state.arm_drain();
-        // The abandon verdict is for a client that does the usual thing instead
-        // and deletes the toplevel: the destroy then arrives after the carry has
-        // ended, too late to ask whether it was being carried.
-        self.state.toplevel_drag.abandoned.clear();
+        // Latch abandonment before cancellation; the callback settles the carry.
         self.state.toplevel_drag.abandoned.push(carried);
         pointer.unset_grab(&mut self.state, serial, time);
     }
@@ -416,8 +417,20 @@ impl<A: WireTrait + 'static> Wire<A> {
     }
 
     pub fn apply_constraint_restoration(&mut self, token: (WlSurface, Point<f64, Logical>)) {
+        self.apply_constraint_restoration_on(surfaces::SeatKind::Human, token);
+    }
+
+    fn apply_constraint_restoration_on(
+        &mut self,
+        seat: surfaces::SeatKind,
+        token: (WlSurface, Point<f64, Logical>),
+    ) {
         let (hint_surface, hint_surface_local) = token;
-        let Some(pointer) = self.state.seat.seat.get_pointer() else {
+        let handle = match seat {
+            surfaces::SeatKind::Human => Some(self.state.seat.seat.clone()),
+            surfaces::SeatKind::Agent => self.state.seat.agent.clone(),
+        };
+        let Some(pointer) = handle.and_then(|seat| seat.get_pointer()) else {
             return;
         };
         // The hint is surface-local; where it SHOWS is through the window's fit
@@ -447,7 +460,10 @@ impl<A: WireTrait + 'static> Wire<A> {
             },
         );
         pointer.frame(&mut self.state);
-        self.inner.apply_pointer(warp_world);
+        match seat {
+            surfaces::SeatKind::Human => self.inner.apply_pointer(warp_world),
+            surfaces::SeatKind::Agent => self.inner.apply_agent_pointer(warp_world),
+        }
         self.state.schedule_redraw(RedrawReason::Cursor);
     }
 
@@ -464,6 +480,26 @@ impl<A: WireTrait + 'static> Wire<A> {
     }
 
     pub fn drain_protocol(&mut self) {
+        // Disconnect hooks run under the Wayland backend lock. Remove their late
+        // shell globals here, after dispatch, with no client-map lock held.
+        let disconnected: Vec<_> = {
+            let clients = self.state.seat.agent_clients.lock().unwrap();
+            self.state
+                .seat
+                .agent_shell_globals
+                .keys()
+                .filter(|id| !clients.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        for id in disconnected {
+            if let Some(global) = self.state.seat.agent_shell_globals.remove(&id) {
+                self.state
+                    .output
+                    .display_handle
+                    .remove_global::<crate::state::Dispatch>(global);
+            }
+        }
         // Consumed, not merely read: whoever drains satisfies the marker, so the loop's
         // end-of-iteration drain skips an iteration the syncobj flush already emptied.
         self.state.protocol_pending = false;
@@ -511,7 +547,25 @@ impl<A: WireTrait + 'static> Wire<A> {
                     // its surface can. Without this, a map and its association arriving in the
                     // same drain minted a second popup node for one menu.
                     let window = match mapped {
-                        deferred::Mapped::Xdg(window) => window,
+                        deferred::Mapped::Xdg(window) => {
+                            // Initialise once per resource identity, not per map
+                            // notification: a same-role remap must retain its edge.
+                            let top = window.toplevel().expect("xdg Window has a toplevel");
+                            let role = top.xdg_toplevel().id();
+                            compositor::with_states(top.wl_surface(), |states| {
+                                states.data_map.insert_if_missing(|| HadBuffer {
+                                    attached: std::cell::Cell::new(false),
+                                    role: std::cell::RefCell::new(Some(role.clone())),
+                                });
+                                let had = states.data_map.get::<HadBuffer>().unwrap();
+                                let mut previous = had.role.borrow_mut();
+                                if previous.as_ref() != Some(&role) {
+                                    *previous = Some(role);
+                                    had.attached.set(false);
+                                }
+                            });
+                            window
+                        }
                         deferred::Mapped::X11(x11) => match self.inner.owning_x11_window(&x11) {
                             // Already a live Space element: a second entry for one map, or a
                             // window that mapped anyway. Its placement, uuid and slot are correct.
@@ -693,6 +747,36 @@ impl<A: WireTrait + 'static> Wire<A> {
                     layer,
                     namespace,
                 } => {
+                    // Registry visibility was decided before this client had a
+                    // layer role. Advertise the existing agent seat now; keep
+                    // app-window eligibility in the original decision map.
+                    use smithay::reexports::wayland_server::Resource;
+                    if let Some(client) = surface.wl_surface().client() {
+                        let id = client.id();
+                        let ordinary = client.get_data::<protocols::wayland::connection::record::WaylandClientSession>().is_some();
+                        let offered = self
+                            .state
+                            .seat
+                            .agent_clients
+                            .lock()
+                            .unwrap()
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(false);
+                        if ordinary
+                            && !offered
+                            && !self.state.seat.agent_shell_globals.contains_key(&id)
+                        {
+                            if let Some(agent) = self.state.seat.agent.as_ref() {
+                                let target = id.clone();
+                                let global = agent.advertise_with_filter(
+                                    &self.state.output.display_handle,
+                                    move |candidate| candidate.id() == target,
+                                );
+                                self.state.seat.agent_shell_globals.insert(id, global);
+                            }
+                        }
+                    }
                     let current_output = self.inner.active_output();
                     crate::wayland::layershell::dispatch::wire::new_layer_surface(
                         self.inner.host_space(),
@@ -786,8 +870,8 @@ impl<A: WireTrait + 'static> Wire<A> {
                     }
                 },
                 // Pointer-constraint restorations (seat warp + space read).
-                Deferred::PointerRestore { surface, at } => {
-                    self.apply_constraint_restoration((surface, at));
+                Deferred::PointerRestore { seat, surface, at } => {
+                    self.apply_constraint_restoration_on(seat, (surface, at));
                 }
             }
         }
@@ -808,6 +892,9 @@ impl<A: WireTrait + 'static> Wire<A> {
             use crate::wayland::compositor::dispatch::wire as commit;
             let committed = find::in_space(&self.inner.owning_space(surface).state, surface);
             let initial = committed.is_some() && commit::awaits_initial_configure(surface);
+            if initial && let Some(window) = committed.as_ref() {
+                self.inner.prepare_initial_placement(window);
+            }
             let restore_size = initial
                 .then(|| self.inner.session_restore_size(surface))
                 .flatten();
@@ -841,13 +928,14 @@ impl<A: WireTrait + 'static> Wire<A> {
             // the attached -> null EDGE: a new toplevel's first bufferless commit was
             // just configured and must stay that way.
             let had_buffer = compositor::with_states(surface, |states| {
-                states
-                    .data_map
-                    .insert_if_missing(|| HadBuffer(std::cell::Cell::new(false)));
+                states.data_map.insert_if_missing(|| HadBuffer {
+                    attached: std::cell::Cell::new(false),
+                    role: std::cell::RefCell::new(None),
+                });
                 states
                     .data_map
                     .get::<HadBuffer>()
-                    .is_some_and(|had| had.0.replace(attached))
+                    .is_some_and(|had| had.attached.replace(attached))
             });
             if had_buffer && !attached {
                 compositor::with_states(surface, |states| {

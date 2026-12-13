@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! SQLite database layer (rusqlite).
 
@@ -118,6 +118,7 @@ pub struct Db {
     pub sieve_external_domains: Arc<Vec<String>>,
     pub sieve_vacation_external: bool,
     pub sieve_hostname: Arc<String>,
+    pub inbound_filter: Option<String>,
 }
 
 impl Db {
@@ -144,6 +145,7 @@ impl Db {
             sieve_external_domains: Arc::new(Vec::new()),
             sieve_vacation_external: true,
             sieve_hostname: Arc::new("localhost".into()),
+            inbound_filter: None,
         })
     }
 

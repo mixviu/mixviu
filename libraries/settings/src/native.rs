@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Optional native executor over the host's EXISTING supervised connection.
 //! It never connects, takes the incoming receiver, spawns a task or polls.
 use crate::{
@@ -350,6 +350,7 @@ mod tests {
         let values = registry::Values::from([("window.gaps".into(), serde_json::json!(8))]);
         let snapshot = Snapshot {
             schema: SCHEMA,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: binding(),
             incarnation: "inc".into(),
             revision: Revision(1),

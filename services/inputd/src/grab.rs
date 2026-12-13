@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The VT-aware grab: when to hold `EVIOCGRAB`, and what to do with each
 //! event while it is held.
 //!
@@ -9,8 +9,8 @@
 //! - [`GrabDevice`]: the keyboard being intercepted (grab, held modifiers,
 //!   discard queued events);
 //! - [`Emit`]: the uinput re-emitter, created **once** at startup and kept
-//!   for the life of the process (a compositor inside a container cannot
-//!   see a device created after it started);
+//!   for the life of the process, avoiding device churn on VT switches
+//!   (container device access must allow the compositor to discover it);
 //! - [`Console`]: which VT is active.
 //!
 //! With a VT set, inputd grabs only while the active console is one of

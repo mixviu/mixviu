@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The desktop's appearance context. The 0.8.0 portal projection that lived
 //! here is gone: portald reads the `values` view and `settings.palette`.
 

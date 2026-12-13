@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Resolve v2: the effective map from the authored [`Values`] (key space v2,
 //! R5 as amended). Validation is the registry's ([`registry::validate`]);
 //! the inputs are the [`Look`] view; the mode is resolved first, so no
 //! context ever carries `auto`.
 //!
-//! The look (§3.2, §3.3, §4.3): each context compiles its scheme (`mixos`
-//! as the derived scheme) with the accent and, under `mixos`, the four tints
+//! The look (§3.2, §3.3, §4.3): each context compiles its scheme (`mix`
+//! as the derived scheme) with the accent and, under `mix`, the four tints
 //! ([`look_context`]). The accent it draws is sealed into its [`Effective`],
 //! with the roundness and the authored `tune.*`, so the effective digest
 //! covers the resolved accent, the resolved mode and the geometry inputs.
@@ -136,6 +136,8 @@ fn look_context(axes: &Axes) -> Result<design::DesignContext, Diagnostic> {
         app: axes.app.map(str::to_owned),
         accent,
         tints,
+        role_tints: design::role_tint::Controls::new(appearance.ink_tint, appearance.border_tint)
+            .ok_or_else(|| error("appearance", "Tint must be finite and in 0..1"))?,
     })
 }
 
@@ -163,7 +165,29 @@ pub fn resolve_interpreted(
     values: &Values,
     embedded_source: &str,
 ) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
-    let look = Look::of(values);
+    let mut look = Look::of(values);
+    // Interpretation revision 1 sealed the house form as Adwaita. S8a's
+    // live Look uses the MixViu form, but changing either this selection
+    // (including authored style modifiers) or its Effective wire spelling
+    // would invalidate existing stores. Keep the revision-1 interpretation;
+    // followers and palette() still compile the current form from Look.
+    look.appearance.style = Some("adwaita".into());
+    resolve_look(look, embedded_source)
+}
+
+/// Authenticated historical records only: preserve retired inputs for seal verification.
+#[doc(hidden)]
+pub fn resolve_historical(
+    values: &Values,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
+    resolve_look(Look::historical(values), embedded_source)
+}
+
+fn resolve_look(
+    look: Look,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     let appearance = &look.appearance;
     let (mode, mode_from) = effective_mode(&appearance.mode, &look.state).map_err(|e| vec![e])?;
 
@@ -239,6 +263,8 @@ pub fn resolve_interpreted(
             title_align,
         } = look.framing.clone();
         let effective = Effective {
+            ink_tint: appearance.ink_tint,
+            border_tint: appearance.border_tint,
             scheme: axes.scheme,
             style: appearance.style.clone(),
             mode: axes.mode.name().into(),
@@ -278,12 +304,22 @@ pub fn resolve_interpreted(
 /// `settings.palette` (§5.2, ruling 1): the desktop context's look in both
 /// modes, or in `mode` alone, from `values` with the profile's pinned
 /// `embedded_source`, through `design::palette`. The geometry is the look's;
-/// the frosted inputs are `appearance.frosted.*` (the thickness is the blur
-/// step).
+/// frosted inputs are the fixed legacy defaults (thickness is the blur step).
+/// Built-in families supply the live tint; pinned custom sources keep their
+/// authored compilation.
 pub fn palette(
     values: &Values,
     embedded_source: &str,
     mode: Option<Mode>,
+) -> Result<serde_json::Map<String, serde_json::Value>, Vec<Diagnostic>> {
+    palette_with_detail(values, embedded_source, mode, false)
+}
+
+pub fn palette_with_detail(
+    values: &Values,
+    embedded_source: &str,
+    mode: Option<Mode>,
+    detail: bool,
 ) -> Result<serde_json::Map<String, serde_json::Value>, Vec<Diagnostic>> {
     registry::validate(values)?;
     let look = Look::of(values);
@@ -313,15 +349,27 @@ pub fn palette(
             app: None,
         })
         .map_err(|e| vec![e])?;
-        let mut palette = design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
-            .map_err(|diagnostics| {
-                diagnostics
-                    .into_iter()
-                    .map(|d| {
-                        Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
-                    })
-                    .collect::<Vec<_>>()
-            })?;
+        let palette = if detail {
+            design::palette::detail_palette(
+                &doc,
+                &context,
+                &look.geometry(),
+                &frosted,
+                appearance.source.is_none(),
+            )
+        } else if appearance.source.is_none() {
+            design::palette::desktop_palette(&doc, &context, &look.geometry(), &frosted)
+        } else {
+            design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
+        };
+        let mut palette = palette.map_err(|diagnostics| {
+            diagnostics
+                .into_iter()
+                .map(|d| {
+                    Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
+                })
+                .collect::<Vec<_>>()
+        })?;
         // The session's font choices over the design's, as the toolkit
         // draws them.
         palette.fonts = palette.fonts.with_choices(
@@ -337,5 +385,7 @@ pub fn palette(
     Ok(out)
 }
 
+#[cfg(test)]
+mod historical_tests;
 #[cfg(test)]
 mod tests;

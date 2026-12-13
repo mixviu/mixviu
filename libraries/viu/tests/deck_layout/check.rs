@@ -342,18 +342,18 @@ fn compact_cross_row_spacing_keeps_last_glyph_inside_cell() {
             out.textures_delta.clear();
             let mut found = false;
             for shape in &out.shapes {
-                if let egui::Shape::Text(t) = &shape.shape {
-                    if t.galley.job.text == "TAIL" {
-                        found = true;
-                        let right = t.pos.x + t.galley.rect.right();
-                        assert!(
-                            right <= shape.clip_rect.right() + 0.5,
-                            "{ports}: {right} {:?}",
-                            shape.clip_rect
-                        );
-                        assert!(right <= view.geometry["root"].right() + 0.5);
-                        assert!(right <= view.geometry["c"].right() + 0.5);
-                    }
+                if let egui::Shape::Text(t) = &shape.shape
+                    && t.galley.job.text == "TAIL"
+                {
+                    found = true;
+                    let right = t.pos.x + t.galley.rect.right();
+                    assert!(
+                        right <= shape.clip_rect.right() + 0.5,
+                        "{ports}: {right} {:?}",
+                        shape.clip_rect
+                    );
+                    assert!(right <= view.geometry["root"].right() + 0.5);
+                    assert!(right <= view.geometry["c"].right() + 0.5);
                 }
             }
             assert!(found, "missing last label");

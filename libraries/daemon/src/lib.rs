@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! Shared infrastructure for mixos daemon services.
+//! Shared infrastructure for mix daemon services.
 //!
 //! Provides common initialization patterns used by all 6 daemons:
 //! the log directory path, graceful shutdown signal, and optional TLS

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use indexmap::IndexMap;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1039,7 +1039,7 @@ fn push_through_path(
 ///
 /// This is the **neutral language-level event type**. Mix is a reusable
 /// scripting language and not every host of `mix` will be
-/// `mixos-noded` — a future host could be a test harness, a standalone CLI
+/// `mix-noded` — a future host could be a test harness, a standalone CLI
 /// tool, a different message bus, or something that doesn't yet exist. The
 /// trait boundary between `lib-mix` and its event source is the interface
 /// that lets alternative hosts plug in their own event stream implementations,
@@ -1788,7 +1788,7 @@ pub type DbFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// [`Evaluator::set_db_handler`].
 ///
 /// Methods are **async** (returning a [`DbFuture`]) on purpose: an
-/// in-process embedder (e.g. `mixos-webd`'s trusted handler) binds the
+/// in-process embedder (e.g. `mix-webd`'s trusted handler) binds the
 /// handler to a local `Connection` and resolves immediately, while an
 /// out-of-process worker can implement the same trait by RPC-ing the
 /// query back to its host — **the Mix script is identical either way**.
@@ -1835,7 +1835,7 @@ pub struct JmapCall {
 /// [`Evaluator::set_jmap_handler`].
 ///
 /// Async (returning a [`JmapFuture`]) for the same reason as
-/// [`DbHandler`]: an in-process embedder (e.g. `mixos-webd`) resolves it
+/// [`DbHandler`]: an in-process embedder (e.g. `mix-webd`) resolves it
 /// over its HTTP client to the vhost's configured maild upstream, while
 /// an out-of-process worker could RPC it — **the Mix script is identical
 /// either way**. Gated by [`crate::builtins::CapabilityClass::Jmap`], so
@@ -1890,7 +1890,7 @@ pub type BusCallFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 ///
 /// This is deliberately NOT [`BusHandler`] (`send`/`emit`): a sandboxed web
 /// handler must not get the raw broker. Instead the embedder (e.g.
-/// `mixos-webd`) bounds **which commands** are reachable (a per-route
+/// `mix-webd`) bounds **which commands** are reachable (a per-route
 /// exact-command allowlist) and injects the **delegation envelope** (the
 /// authenticated actor, vhost, route_id, csrf flag) from TRUSTED request
 /// state — the Mix script supplies only `command` + `args` and can name no
@@ -2204,7 +2204,7 @@ pub trait BusHandler {
     /// inbound command, `id` correlates the response, `rc` is the Bus
     /// return code, `body` the payload. The host adapts these neutral
     /// parts onto its transport's correlated-response primitive (for
-    /// `mix-shell`, `mixos-lib-client::NodedClient::respond_parts`).
+    /// `mix-shell`, `mix-lib-client::NodedClient::respond_parts`).
     ///
     /// No correlation is invented here: the evaluator supplies the parts
     /// it captured from the in-flight [`IncomingEvent`]; this method only
@@ -2286,7 +2286,7 @@ pub trait BusHandler {
     /// Drop any cached broker connection so the *next* outbound call
     /// re-dials (SPEC 18 §3.3 acceptance affordance; the
     /// `bus_reconnect()` builtin routes here). A `mix --serve` citizen
-    /// recovers from a `mixos-noded` bounce on its own via the
+    /// recovers from a `mix-noded` bounce on its own via the
     /// supervised client, but a plain `mix` *driver* (the WS8 acceptance
     /// harness) caches an anonymous broker client with no re-dial — when
     /// it induces the bounce it must be able to reset its own client.
@@ -2323,7 +2323,7 @@ pub trait BusHandler {
 /// not replace the commands.
 ///
 /// The trait is intentionally `&str`/`String`-only (no `serde_json`,
-/// no `mixos_props`): the prop-tree model and JSON encoding live in
+/// no `mix_props`): the prop-tree model and JSON encoding live in
 /// the citizen layer (`mix-shell`, which owns the citizen runtime),
 /// keeping `mix` core feature-clean per the core/citizen
 /// split — the same shape as [`BusHandler`].
@@ -2584,7 +2584,7 @@ impl DispatchScheduler {
     /// [`InvocationCtx::class_c_read_permit`] so that
     /// [`Evaluator::await_with_class_c_yield`] (C.7e) can `take()` it
     /// across every handler-body `.await` and reacquire afterwards.
-    /// Released across every yield point (`send`, `sleep_ms`, `reply`
+    /// Released across every yield point (`send`, `sleep`, `sleep_ms`, HTTP, `reply`
     /// send, future async builtins) via that helper, and per-entry
     /// transitions are re-acquired in `run_handlers_for` for
     /// subsequent entries. Multiple Class C readers may be admitted
@@ -4685,7 +4685,7 @@ mod dirroot {
             use std::sync::atomic::{AtomicU64, Ordering};
             static COUNTER: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!(
-                "mixos-dirroot-{tag}-{}-{}",
+                "mix-dirroot-{tag}-{}-{}",
                 std::process::id(),
                 COUNTER.fetch_add(1, Ordering::Relaxed)
             ));
@@ -5388,6 +5388,10 @@ pub(crate) struct EvaluatorGlobals {
     /// slice lets C.5 wrap `globals` without a follow-up reshape on
     /// `serve_runtime` if a future runtime command gains an async leg.
     serve_runtime: Option<Rc<dyn ServeRuntime>>,
+    /// One-way process shutdown, separate from reload and Ctrl-C evaluation
+    /// interrupts. HTTP invocations share this across activation records.
+    #[cfg(feature = "http")]
+    http_shutdown: tokio::sync::watch::Sender<bool>,
     native_events: crate::native_events::NativeEvents,
     /// The entry script's provenance — what `script_version()` returns.
     /// Lives in `globals`, so a `require`d module (same evaluator) and every
@@ -5549,6 +5553,8 @@ impl EvaluatorGlobals {
             bus_call_handler: None,
             shell_handler: None,
             serve_runtime: None,
+            #[cfg(feature = "http")]
+            http_shutdown: tokio::sync::watch::channel(false).0,
             native_events: crate::native_events::NativeEvents::default(),
             script_provenance: None,
             entry_script: None,
@@ -6282,6 +6288,20 @@ impl Evaluator {
         self.globals.borrow_mut().serve_runtime = Some(runtime);
     }
 
+    /// Stop HTTP waits before draining a terminating citizen. Does not affect
+    /// reload candidates or ordinary evaluator interruption/cleanup policy.
+    #[cfg(feature = "http")]
+    pub fn cancel_http_for_shutdown(&self) {
+        self.globals.borrow().http_shutdown.send_replace(true);
+    }
+
+    #[cfg(feature = "http")]
+    pub(crate) fn serve_http_shutdown(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        let globals = self.globals.borrow();
+        globals.serve_runtime.as_ref()?;
+        Some(globals.http_shutdown.subscribe())
+    }
+
     /// Mark this evaluator as a hot-reload candidate while its init body
     /// executes (SPEC 18 RELOAD, post-commit handover). The serve driver
     /// sets this on the replacement evaluator BEFORE `execute()` and clears
@@ -6570,6 +6590,10 @@ impl Evaluator {
         self.ctx.class_c_read_permit = Some(guard);
 
         Ok(out)
+    }
+
+    pub(crate) fn in_class_c_handler(&self) -> bool {
+        self.ctx.class_c_read_permit.is_some()
     }
 
     /// SPEC 18 Phase 2 WS3-C.7f — drain in-flight Class C tasks under
@@ -13908,11 +13932,51 @@ impl Evaluator {
                         "fs_wait is unavailable in serve mode; use on fs.changed",
                     ));
                 }
+                let deadline = crate::fs_watch::wait_deadline(eval_args.get(1))?;
                 let queue = self.globals.borrow().native_events.queue.clone();
-                let ev = self
-                    .await_with_class_c_yield(queue.next(Some(arg)))
+                let batch = self
+                    .await_with_class_c_yield(async {
+                        let ev = if let Some(deadline) = deadline {
+                            loop {
+                                // Tokio rounds timer deadlines up internally. Keep
+                                // the true (possibly maximal) deadline, but never
+                                // feed the clock limit into that rounding step.
+                                let interval = tokio::time::Instant::now()
+                                    .checked_add(std::time::Duration::from_secs(86400))
+                                    .unwrap_or(deadline)
+                                    .min(deadline);
+                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await
+                                {
+                                    Ok(ev) => break Some(ev?),
+                                    Err(_) if interval == deadline => break None,
+                                    Err(_) => continue,
+                                }
+                            }
+                        } else {
+                            Some(queue.next(Some(arg)).await?)
+                        };
+                        let mut batch = if let Some(ev) = &ev {
+                            let batch = parse_event_args(&ev.body);
+                            debug_assert!(
+                                matches!(batch, Value::Map(_)),
+                                "filesystem batch must be a map"
+                            );
+                            batch
+                        } else {
+                            Value::map(indexmap::indexmap! {
+                                "watch".into() => Value::String(arg.clone()),
+                                "changes".into() => Value::list(vec![]),
+                                "overflow".into() => Value::Bool(false),
+                            })
+                        };
+                        if let Value::Map(ref mut fields) = batch {
+                            std::rc::Rc::make_mut(fields)
+                                .insert("timed_out".into(), Value::Bool(ev.is_none()));
+                        }
+                        Ok::<_, crate::MixError>(batch)
+                    })
                     .await??;
-                return Ok(Some(parse_event_args(&ev.body)));
+                return Ok(Some(batch));
             }
             if matches!(
                 name,
@@ -15348,7 +15412,7 @@ impl Evaluator {
                     // bus_reconnect() — drop the cached broker client so
                     // the next send/emit re-dials (SPEC 18 §3.3
                     // acceptance affordance for a driver that induces a
-                    // `mixos-noded` bounce). DELIBERATELY does NOT
+                    // `mix-noded` bounce). DELIBERATELY does NOT
                     // hard-error when no handler is registered, unlike
                     // the siblings below: "no Bus wired" means "nothing
                     // cached to drop", which IS the requested
@@ -16554,12 +16618,12 @@ impl Evaluator {
                     })
             });
         }
-        if name == "has_builtin" && args.len() == 1 {
-            if let Value::String(target) = &args[0] {
-                if self.check_capability(target).is_err() {
-                    return Ok(Some(Value::Bool(false)));
-                }
-            }
+        if name == "has_builtin"
+            && args.len() == 1
+            && let Value::String(target) = &args[0]
+            && self.check_capability(target).is_err()
+        {
+            return Ok(Some(Value::Bool(false)));
         }
         builtins::call_builtin(name, args)
     }
@@ -18465,7 +18529,7 @@ impl Evaluator {
 
     /// `require(path)` — evaluate a Mix module ONCE in a fresh, fully
     /// isolated `Scope::new()` and return its exports (Card 3; spec:
-    /// mixos `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
+    /// mix `_plan/2026-07-06-mix-4-feature-rebuild.md` + the
     /// regenerated card3-require spec).
     ///
     /// FIX 1 (the load-bearing constraint): the module executes against

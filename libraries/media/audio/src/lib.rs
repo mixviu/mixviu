@@ -31,6 +31,7 @@ pub enum Error {
     FormatMismatch,
     Measurement(ebur128::Error),
     InputTooLarge { max_bytes: u64 },
+    InputTooManySamples { max_samples: u64 },
     OutputTooLong { max_frames: usize },
     InterpolationBounds,
     InvalidWritePosition,
@@ -57,6 +58,9 @@ impl std::fmt::Display for Error {
             Self::Measurement(e) => write!(f, "loudness measurement: {e}"),
             Self::InputTooLarge { max_bytes } => {
                 write!(f, "WAV exceeds {max_bytes} byte input limit")
+            }
+            Self::InputTooManySamples { max_samples } => {
+                write!(f, "WAV exceeds {max_samples} sample input limit")
             }
             Self::OutputTooLong { max_frames } => {
                 write!(f, "resampled audio exceeds {max_frames} frame limit")

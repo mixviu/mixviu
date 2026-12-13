@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The Bus command registry (`docs/docs/spec/bus/commands.conf.mix`, AGENTS.md §5)
 //! lists exactly the `shell.*` commands the scene host serves under its default
 //! service name: `SceneCommand::names`, which is also what `shell.info` lists.
@@ -36,7 +36,8 @@ fn class_of(name: &str) -> Option<&'static str> {
 fn every_served_command_is_registered_and_nothing_else() {
     assert_eq!(DEFAULT_SERVICE, "shell");
     let served: BTreeSet<String> = SceneCommand::names(DEFAULT_SERVICE).into_iter().collect();
-    assert_eq!(served.len(), 37);
+    assert_eq!(served.len(), 38);
+    assert!(served.contains("shell.panel.hold"));
     assert!(served.contains("shell.ui.stats"));
     assert_eq!(registered(), served);
 }

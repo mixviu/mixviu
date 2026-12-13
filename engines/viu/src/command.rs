@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The host's Bus commands.
 
 use crate::panels::PanelCommand;
@@ -41,7 +41,8 @@ pub enum SceneCommand {
     PanelPageSet,
     /// End loader popup ownership, fenced by the current snapshot.
     PanelPopupEnd,
-    /// `shell.panel.order {edges}`: conf.mix's declared page order (N2b).
+    PanelHold,
+    /// `shell.panel.order {edges}`: settingsd's managed panel page order.
     PanelOrder,
     /// `shell.panel.resize {edge, thickness_px}` (N2b).
     PanelResize,
@@ -118,6 +119,7 @@ impl SceneCommand {
             "panel.mode" => Self::PanelMode,
             "panel.page.set" => Self::PanelPageSet,
             "panel.popup.end" => Self::PanelPopupEnd,
+            "panel.hold" => Self::PanelHold,
             "panel.order" => Self::PanelOrder,
             "panel.resize" => Self::PanelResize,
             "corner.menu.open" => Self::MenuOpen,
@@ -187,6 +189,7 @@ impl SceneCommand {
                 | Self::PanelMode
                 | Self::PanelPageSet
                 | Self::PanelPopupEnd
+                | Self::PanelHold
                 | Self::PanelOrder
                 | Self::PanelResize
                 | Self::MenuOpen
@@ -221,6 +224,7 @@ impl SceneCommand {
             "panel.mode",
             "panel.page.set",
             "panel.popup.end",
+            "panel.hold",
             "panel.order",
             "panel.resize",
             "panel.show",

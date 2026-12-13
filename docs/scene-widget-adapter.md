@@ -48,6 +48,19 @@ not a complete viud renderer or compositor extraction.
 
 ## Identity, geometry and focus
 
+The native Viu app host forwards pressed, non-repeating logical keys as
+`viu.key` when the full model sets `keyboard_events:true`. With
+`keyboard_capture:true`, enabled owner key/text channels take input before
+widgets consume it, for app-owned modals; otherwise widgets take input first.
+Independently,
+`text_events:true` forwards native text as `viu.text`. Both carry `ctrl`,
+`alt`, `shift` and `typing`; the latter says a scene text input is active.
+Text events carry `text`, key events carry `key`, and native event order is
+preserved. Both flags default off and require full model publication to change.
+An owner opting into both channels must avoid processing the key and text
+halves of the same printable input twice. Characters without a native logical
+key variant, such as numpad `*`, arrive only through text.
+
 Direct Rust layouts call Widgets::begin_frame once, widget once per control,
 then finish_frame once. Geometry clears at begin_frame, and the completed map
 remains available until the next frame. SceneView performs that lifecycle.
@@ -153,7 +166,7 @@ selection, formatting, persistence and any larger-text paging policy.
 
 Embedded Mix can call `viu_http({url, method, body, headers, timeout, basic,
 ca_pem})`. Only `url` is required. Optional fields are typed: GET/POST method,
-UTF-8 body, string-valued headers, integer timeout 1..30 seconds (default 10),
+UTF-8 body, string-valued headers, integer timeout 1..300 seconds (default 10),
 `basic:{username,password}` and PEM trust text. HTTPS is required except for
 loopback HTTP. URL credentials/fragments, redirects and ambient proxies are
 refused/disabled. Request body/CA budgets are 1 MiB each; headers are at most
@@ -163,3 +176,48 @@ failures may leave delivery unknown; the primitive performs no app retries.
 Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
+
+`viu_http_stream(request)` returns a string id immediately and connects in the
+background. It shares `viu_http` request validation, TLS trust (`ca_pem`),
+headers and Basic authentication. Only GET is accepted; Accept is forced to
+`text/event-stream`. Redirects and proxies are disabled. The connect/header
+deadline is 15 seconds; there is no overall deadline. Request `timeout` is
+validated as for `viu_http` but does not limit stream lifetime.
+`viu_http_stream_close(id)` returns true once, false for unknown/closed ids.
+
+The native owner delivers `viu.http.stream` bodies in order:
+
+- `{id,kind:"open",status,content_type}` for every response status. Anything
+  other than 200 with `text/event-stream` then closes without reading its body.
+- `{id,kind:"event",event,data,last_id,retry?}` for dispatched SSE events.
+  `event` defaults to `message`; data lines join with LF; `last_id` persists
+  until replaced/reset. `retry` is unsigned milliseconds, present only when
+  a valid retry field was set in that event.
+- `{id,kind:"alive"}` for comment lines, coalesced to at most one per second.
+- `{id,kind:"closed",reason}` once: `eof`, `closed`, `error: <short text>`,
+  or `limit: line`, `limit: event`, `limit: delivery`. Error text excludes
+  server data, URLs and credentials.
+
+UTF-8 decoding replaces malformed sequences; a leading BOM is skipped. CR,
+LF and CRLF delimit lines. Empty-data events are suppressed. Partial events at EOF are discarded. Bounds are
+8 KiB per line (excluding terminators), 64 KiB of field bytes per event,
+four active streams per app, and 128 queued delivery messages (plus terminal
+messages for active streams). A stalled delivery closes the stream rather
+than growing memory. A full delivery queue refuses new streams. Evaluator
+retirement discards its queued events and cancels its streams; app exit
+also cancels them. No idle polling, reconnect or silence timer is added;
+those policies belong to the app.
+
+Scene roles `design.accent_button` and `design.accent_button_text` expose the design derivation’s strong accent button and its own ink, seeded with the installed theme’s resolved accent. They follow `appearance.accent` without changing `auto`. The existing row/column `outline` accepts these roles too.
+
+## Runtime catalogue tiles
+
+Embedded Mix `viu_icons()` accepts no arguments and returns every shared
+`Icon::ALL` catalogue name. It is read only; callers choose sorting and
+composition. The host rejects arguments rather than silently ignoring them.
+
+Scene lists accept `flow: "wrap"` to lay template instances across the
+available width, with `gap` between both columns and rows. Instances retain
+their natural width and wrap onto subsequent lines. Item-bound `control`
+definitions are validated after instantiation, including their node ID,
+widget properties and model. Every instance uses its own UI scope.

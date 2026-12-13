@@ -1,0 +1,120 @@
+#!/usr/bin/env mix
+-- version: 0.1.0
+-- Standalone capture lane. Cargo builds once before any fixture runs; replay
+-- uses the executable named by Cargo, never a guessed target/debug/deps glob.
+$o = getopt(args(), {shard: {arg: true}, engines: {arg: true}, list: {}, "prepare-only": {}})
+if len($o.errors) > 0 or len($o.rest) != 0 then
+  eprint("usage: mix tools/ci.mix capture [--shard I/N] [--engines DIR] [--list|--prepare-only]")
+  exit(64)
+end
+$plan = require("capture_plan.mix")
+$shard = $plan.shard($o.opts.shard ?? "1/1")
+
+fn checked($argv)
+  print("CAPTURE_BUILD " .. join($argv, " "))
+  return run_argv_must($argv, {timeout: 14400, stderr: "inherit", max_output: 64000000})
+end
+
+$started = monotonic()
+print(run_argv_must([which("mix"), path_join(dirname(script_path()), "capture_plan_test.mix")], {timeout: 60, stderr: "inherit"}))
+$external = $o.opts.engines != nil
+if not $external then
+  print(checked(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"]))
+  print(checked(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd", "--bins"]))
+  -- Workspace tests enable this through viu's self dev-dependency. The
+  -- standalone lane must also provide the panel-mode echo fixture hooks.
+  print(checked(["cargo", "build", "--locked", "-p", "viu", "--features", "test-support", "--bin", "viu"]))
+  print(checked(["cargo", "build", "--release", "--locked", "-p", "viud", "--no-default-features", "--features", "backend-native,test-support"]))
+end
+-- Client fixtures belong to the tested tree even with prebuilt engines.
+print(checked(["cargo", "build", "--locked", "-p", "testkit", "--bins"]))
+$build = checked(["cargo", "test", "--locked", "-p", "viud", "-p", "headless", "--features", "viud/test-support,headless/compositor-fixtures", "--test", "capture", "--no-run", "--message-format", "json"])
+$executables = []
+for $line in lines($build)
+  if starts_with($line, "{") then
+    $m = json_parse($line)
+    if $m.reason == "compiler-artifact" and $m.target.name == "capture" and $m.executable != nil then
+      push($executables, realpath($m.executable))
+    end
+  end
+end
+if len($executables) != 1 then raise("CAPTURE_BUILD", "expected exactly one capture test executable: " .. json_encode($executables)) end
+$exe = $executables[0]
+$bin = if $external then realpath($o.opts.engines) else dirname(dirname($exe)) end
+if $bin == nil then raise("CAPTURE_ENGINES", "--engines directory does not exist") end
+$test_env = {}
+for $name in ["mix", "mixd", "noded", "settingsd", "viu"]
+  $path = $bin .. "/" .. $name
+  if not is_file($path) or not access($path, "x") then raise("CAPTURE_ENGINES", "missing executable engine: " .. $path) end
+  $test_env["MIX_TEST_" .. upper($name) .. "_EXE"] = $path
+end
+$test_env.MIX_TEST_E2E_EXE = $bin .. "/mix"
+$test_env.MIX_TEST_VIUD_EXE = if $external then $bin .. "/viud" else realpath(dirname($bin) .. "/release/viud") end
+if not is_file($test_env.MIX_TEST_VIUD_EXE) or not access($test_env.MIX_TEST_VIUD_EXE, "x") then raise("CAPTURE_ENGINES", "missing executable test-support viud") end
+-- These fixtures used to return success when no render node was available.
+-- A dedicated capture lane must prove capture, rather than silently skip it.
+$test_env.MIX_TEST_REQUIRE_RECORD = "1"
+-- Use --ignored to identify and subtract ignored tests instead of depending
+-- on unstable libtest JSON output.
+$all = run_argv_must([$exe, "--list", "--format", "terse"], {timeout: 30})
+$ignored = run_argv_must([$exe, "--list", "--ignored", "--format", "terse"], {timeout: 30})
+$ignored_names = $plan.inventory($ignored, "")
+$ordinary = join(filter(lines($all), fn($l) = not contains($ignored_names, replace($l, ": test", ""))), "\n")
+$names = $plan.inventory($ordinary, $ignored)
+if len($names) == 0 then raise("CAPTURE_EMPTY", "libtest listed no capture fixtures") end
+$weights = require("capture_durations.mix").milliseconds
+$selected = $plan.assign($names, $shard.total, $weights)[$shard.index - 1]
+for $name in $selected print("CAPTURE_LIST " .. $name) end
+print("CAPTURE_SELECTION " .. json_encode({shard: $shard, fixtures: len($selected), total: len($names)}))
+if $o.opts.list or $o.opts["prepare-only"] then exit(0) end
+
+-- Short mktemp names also leave room for the fixture's Unix socket suffixes.
+-- Each invocation owns TMPDIR, runtime, HOME, XDG and Mix roots. Helpers add
+-- per-process/per-label compositor roots and private Bus owners (TCP port 0).
+$root = trim(run_argv_must(["mktemp", "-d", "/tmp/cap.XXXXXXXX"]))
+-- BUS-013 requires every socket ancestor to be traversable. State directories
+-- remain private; execute-only ancestors reveal no directory listings.
+chmod($root, 0o711)
+$failed = []
+$executed = 0
+-- This host-wide lock coordinates processes from the same tested checkout.
+-- Independent shards keep private state; only bounded resource measurements
+-- are serialised. Mix supplies flock on existing CBC installations.
+$fixture_lock = "/tmp/mixviu-capture-" .. hash_sha256(realpath(".")) .. ".lock"
+$serial_group = {"panel_snapshot::panel_modes_persist_through_settings_and_host_restart": "panel-settings-deadlines"}
+try
+  for $dir in ["tmp", "run", "home", "config", "state", "data", "cache", "etc", "var"]
+    mkdir($root .. "/" .. $dir)
+    chmod($root .. "/" .. $dir, if $dir == "tmp" then 0o711 else 0o700 end)
+  end
+  $test_env = merge($test_env, {TMPDIR: $root .. "/tmp", XDG_RUNTIME_DIR: $root .. "/run", HOME: $root .. "/home", XDG_CONFIG_HOME: $root .. "/config", XDG_STATE_HOME: $root .. "/state", XDG_DATA_HOME: $root .. "/data", XDG_CACHE_HOME: $root .. "/cache", MIX_RUN: $root .. "/run", MIX_ETC: $root .. "/etc", MIX_VAR: $root .. "/var", WAYLAND_DISPLAY: "capture-" .. $shard.index, MIX_BUS_SOCKET: $root .. "/run/absent.sock", MIX_NODED_URL: "ws://127.0.0.1:1", MIX_NODE_CONFIG: $root .. "/etc/absent.conf.mix"})
+  print("CAPTURE_RUNTIME " .. $root)
+  if env("MIX_TEST_CSD_CAPTURE_DIR") != "" then $test_env.MIX_TEST_CSD_CAPTURE_DIR = $root .. "/exports" end
+  $run_started = monotonic()
+  for $name in $selected
+    print("CAPTURE_START " .. $name)
+    $executed = $executed + 1
+    $group = $serial_group[$name]
+    if $group != nil then print("CAPTURE_SERIAL_GROUP " .. $group .. " " .. $name) end
+    if not flock($fixture_lock, {shared: $group == nil, wait: 3600}) then raise("CAPTURE_LOCK", "fixture coordination deadline: " .. $name) end
+    try
+      $r = run_argv([$exe, "--exact", $name, "--include-ignored", "--test-threads=1"], {cwd: realpath("engines/viud/crates/headless"), env: $test_env, timeout: 3600, stdout: "inherit", stderr: "inherit"})
+    finally
+      funlock($fixture_lock)
+    end
+    print("CAPTURE_FIXTURE " .. json_encode({name: $name, shard: $o.opts.shard ?? "1/1", duration_ms: $r.duration_ms, ok: $r.ok, rc: $r.exit_code, signal: $r.signal, timed_out: $r.timed_out, error: $r.error}))
+    if not $r.ok then
+      push($failed, $name)
+      print("::error::capture fixture failed: " .. $name)
+    end
+    if $r.interrupted or $r.signal == 2 or $r.signal == 15 then break end
+  end
+  print("CAPTURE_TOTAL " .. json_encode({shard: $o.opts.shard ?? "1/1", fixtures: len($selected), executed: $executed, run_seconds: monotonic() - $run_started, total_seconds: monotonic() - $started, failed: $failed}))
+finally
+  if len($failed) > 0 and env("MIX_TEST_CAPTURE_KEEP_FAILED") == "1" then
+    print("CAPTURE_RETAINED " .. $root)
+  else
+    remove_dir($root)
+  end
+end
+if len($failed) > 0 then exit(1) end

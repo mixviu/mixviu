@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Explicit inherited-descriptor fake seat. Only enabled by the registered
 //! test variable; it never opens a seat or performs a KMS ioctl. Renderer
 //! transfer, GPU_BINDING borrowing, frame timers and session edges are real.
@@ -55,6 +55,11 @@ fn activate(seat: &Rc<RefCell<Seat>>, state: &mut Loop, ack: u8) {
         return;
     }
     if fixture.binding.is_none() {
+        // Use the same chrome initialisation as native::wire::entry::wire.
+        // A seat attachment must retain the look already accepted offscreen.
+        decor::window::initialise(
+            decor::ChromeStyle::from_name(&state.inner.preference.chrome_style).unwrap_or_default(),
+        );
         let renderer =
             headless::wire::take_renderer().expect("fixture takes the original renderer once");
         let node = DrmNode::from_path(&fixture.render_node).expect("fixture render node");
@@ -118,6 +123,49 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
+                b'Q' => {
+                    state.flush_surface_events();
+                    let p = &state.inner.comp.panels;
+                    let snapshot = format!("{:?}", (&p.input_authority, &p.latest_input, &p.keyboard_returns, &p.protected_returns, &p.released_returns, &p.ended_return, &p.focus_changes, &p.last_focus_change, state.state.keyboard_focus_serial, state.state.guarded_focus));
+                    socket.send(snapshot.as_bytes()).unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b'T' => {
+                    use dispatcher::wire::trait_::wire_trait::WireTrait;
+                    // Existing inherited-fd fixture: real output layout, including
+                    // a duplicate zone to exercise each seat's placement ownership.
+                    use drivers::output::base::{
+                        CURSOR_PLACEMENT_MUT, Placement, TELEPORT_LAYOUT_MUT, TeleportLayout,
+                    };
+                    let mut keys: Vec<_> = state
+                        .inner
+                        .host_space()
+                        .state
+                        .outputs()
+                        .map(world::state::output_key)
+                        .collect();
+                    keys.sort();
+                    assert_eq!(keys.len(), 2);
+                    *state.inner.kernel.get_mut(&TELEPORT_LAYOUT_MUT) = TeleportLayout::new(
+                        [keys[0].clone(), keys[1].clone(), keys[0].clone()]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, key)| Placement {
+                                id: i as u64 + 1,
+                                key,
+                                x: i as f32,
+                                y: 0.0,
+                                w: 1.0,
+                                h: 1.0,
+                            })
+                            .collect(),
+                        false,
+                    );
+                    *state.inner.kernel.get_mut(&CURSOR_PLACEMENT_MUT) = None;
+                    state.inner.comp.injection.agent_placement = None;
+                }
+                #[cfg(feature = "test-support")]
                 b'e' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
                     use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
@@ -132,12 +180,12 @@ pub fn install(
                     let saved_input = state.inner.comp.panels.latest_input.clone();
                     let saved_authority = state.inner.comp.panels.input_authority.clone();
                     {
-                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator);
+                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator, surfaces::SeatKind::Human);
                         panels::note_input(&mut state.inner.comp, &panel, panels::input::serial());
                     }
                     assert!(panels::input_is_current(&panel, &state.inner.comp, None));
                     {
-                        let _event = Scope::begin(&mut state.inner.comp, Kind::Revoke);
+                        let _event = Scope::begin(&mut state.inner.comp, Kind::Revoke, surfaces::SeatKind::Human);
                         let serial = panels::input::serial();
                         panels::note_delivery(&mut state.inner.comp, &elsewhere, serial);
                         panels::note_delivery(&mut state.inner.comp, &panel, serial);
@@ -156,11 +204,11 @@ pub fn install(
                     let before = keyboard.current_focus();
                     assert_eq!(world::comp::session_lock::active(state), command[0] == b'z');
                     let (key, holder) = state.inner.comp.panels.holders.iter().next().unwrap();
-                    let (key, claim, id, mode) = (key.clone(), (holder.reporter.clone().unwrap(), holder.generation), holder.id.unwrap(), holder.mode.clone());
+                    let (key, claim, id, mode) = (key.clone(), (holder.reporter.clone().unwrap(), holder.generation, surfaces::SeatKind::Human), holder.id.unwrap(), holder.mode.clone());
                     let SurfaceHandle::Wl(object) = state.inner.comp.registry.get(id).unwrap().handle() else { panic!("layer handle") };
                     let surface = WlSurface::from_id(&state.state.output.display_handle, object.clone()).unwrap();
                     {
-                        let _input = world::comp::panels::input::Scope::begin(&mut state.inner.comp, world::comp::panels::input::Kind::Operator);
+                        let _input = world::comp::panels::input::Scope::begin(&mut state.inner.comp, world::comp::panels::input::Kind::Operator, surfaces::SeatKind::Human);
                         world::comp::panels::note_input(&mut state.inner.comp, &surface, world::comp::panels::input::serial());
                     }
                     state.inner.comp.panels.holders.get_mut(&key).unwrap().mode = "pinned".into();
@@ -219,7 +267,7 @@ pub fn install(
                         state.flush_surface_events();
                         // Enter the RPC handler before any service pass.
                         let (key, holder) = state.inner.comp.panels.holders.iter().find(|(_, h)| h.id == state.inner.comp.focused()).unwrap();
-                        let request = comp_model::observation::PanelRequest { keyboard:true, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap() };
+                        let request = comp_model::observation::PanelRequest { seat:None, keyboard:true, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap() };
                         policy_host::panel::request(state, &request);
                         assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "roundtrip retained stale saved return (release before service)");
                     }
@@ -406,7 +454,7 @@ pub fn install(
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]
-                b'T' => {
+                b't' => {
                     use seat::pointer::input::touch::{
                         backend::{AbsEvent, TouchEmu},
                         session,

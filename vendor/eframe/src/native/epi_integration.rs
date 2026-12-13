@@ -310,11 +310,30 @@ impl EpiIntegration {
         &mut self,
         window: &winit::window::Window,
         egui_winit: &mut egui_winit::State,
+        viewport: egui::ViewportId,
         event: &winit::event::WindowEvent,
     ) -> EventResponse {
         profiling::function_scope!(egui_winit::short_window_event_description(event));
 
         use winit::event::{ElementState, MouseButton, WindowEvent};
+
+        if let WindowEvent::KeyboardInput { event, .. } = event
+            && super::keyboard::group_action(
+                &self.egui_ctx,
+                viewport,
+                &event.logical_key,
+                event.physical_key,
+                event.state == ElementState::Pressed,
+            )
+        {
+            return EventResponse {
+                consumed: true,
+                repaint: true,
+            };
+        }
+        if matches!(event, WindowEvent::Focused(false)) {
+            super::keyboard::focus_lost(&self.egui_ctx, viewport);
+        }
 
         if let WindowEvent::MouseInput {
             button: MouseButton::Left,

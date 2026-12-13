@@ -11,6 +11,14 @@ fn stamp($ts)
   if type($ts)!="string" or not re_match($ts,"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}") then return nil end
   return to_number(substr($ts,11,2))*3600000+to_number(substr($ts,14,2))*60000+to_number(substr($ts,17,2))*1000+to_number(substr($ts,20,3))
 end
+fn local_time($ts)
+  if stamp($ts)==nil then return "" end
+  try
+    return date_format(date_parse($ts),"%H:%M:%S")..substr($ts,19,4)
+  catch $why
+    return ""
+  end
+end
 fn visible($r,$f)
   if not $f.own and own_traffic($r) then return false end
   if contains($f.hide,$r.from) or contains($f.hide,$r.to) then return false end
@@ -89,7 +97,7 @@ fn observed($s,$f,$now)
   $name=$service ?? "(anon)"
   if $s.counts[$name]!=nil or ($name!="(other)" and len($s.counts)<$s.limits.services-1) then $s.counts[$name]=($s.counts[$name] ?? 0)+1 else $s.counts["(other)"]=($s.counts["(other)"] ?? 0)+1 end
   if $s.paused then return $s end
-  $r={id:$s.seen,seq:$f.seq,ts:$f.ts,time:substr($f.ts ?? "",11,12),direction:$f.direction,from:who($f.from),to:who($f.to),command:$f.command,kind:if $request then "request" else "reply" end,rc:$f.rc,outcome:$f.outcome,latency_ms:$lat,size:$f.size,error:$f.outcome=="rejected" or ($f.rc ?? 0)>=10}
+  $r={id:$s.seen,seq:$f.seq,ts:$f.ts,time:local_time($f.ts),direction:$f.direction,from:who($f.from),to:who($f.to),command:$f.command,kind:if $request then "request" else "reply" end,rc:$f.rc,outcome:$f.outcome,latency_ms:$lat,size:$f.size,error:$f.outcome=="rejected" or ($f.rc ?? 0)>=10}
   $s.rows=push($s.rows,$r)
   if len($s.rows)>$s.limits.history then
     if $s.selected==to_string($s.rows[0].id) then $s.selected=nil end
@@ -99,16 +107,24 @@ fn observed($s,$f,$now)
 end
 fn remember_reply($s,$key,$now)
   if len($s.unmatched_replies)>=$s.limits.tombstones and $s.unmatched_replies[$key]==nil then
-    $s.unmatched_replies=delete($s.unmatched_replies,keys($s.unmatched_replies)[0])
+    $candidates=filter(keys($s.unmatched_replies),fn($k)=$s.pending[$k]==nil)
+    if len($candidates)==0 then return $s end
+    $s.unmatched_replies=delete($s.unmatched_replies,$candidates[0])
   end
   $s.unmatched_replies[$key]=$now
   return $s
 end
 fn reset_pairings($s)
   -- History/subscription changes must not erase connection-ID ambiguity.
+  -- Seed pending identities first, so unrelated tombstones cannot evict them.
+  $old=$s.unmatched_replies
+  $s.unmatched_replies={}
   for $key in keys($s.pending)
     $arrival=$s.pending[$key].arrival
-    $s=remember_reply($s,$key,max($arrival,$s.unmatched_replies[$key] ?? $arrival))
+    if len($s.unmatched_replies)<$s.limits.tombstones then $s.unmatched_replies[$key]=max($arrival,$old[$key] ?? $arrival) end
+  end
+  for $key in keys($old)
+    if len($s.unmatched_replies)<$s.limits.tombstones and $s.unmatched_replies[$key]==nil then $s.unmatched_replies[$key]=$old[$key] end
   end
   $s.pending={}
   return $s

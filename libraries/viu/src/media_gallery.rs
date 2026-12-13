@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Reusable data-authored media tiles, framed preview and native file picker.
 //! Categories, scans, persistence and selection policy belong to the caller.
 use crate::{settings_browser::Look, widgets::Intent};
@@ -218,11 +218,11 @@ pub(crate) fn draw(
     let key = text(row, "id");
     if row["kind"] == "file-pick" {
         let response = ui.button(text(row, "title"));
-        if response.clicked() {
-            if let Ok(request) = toolkit::choose::request(&row["request"].to_string()) {
-                state(ui, id).lock().unwrap().chooser =
-                    Some((key.into(), None, toolkit::choose::choose(request)));
-            }
+        if response.clicked()
+            && let Ok(request) = toolkit::choose::request(&row["request"].to_string())
+        {
+            state(ui, id).lock().unwrap().chooser =
+                Some((key.into(), None, toolkit::choose::choose(request)));
         }
         geometry.insert(format!("{id}.row.{key}.control"), response.rect);
         return response;

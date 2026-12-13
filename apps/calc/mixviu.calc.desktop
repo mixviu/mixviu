@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Standard MixViu calculator
+Exec=/opt/mix/bin/calc
+Icon=mixviu.calc-symbolic
+Terminal=false
+Categories=Utility;Calculator;
+StartupWMClass=mixviu.calc

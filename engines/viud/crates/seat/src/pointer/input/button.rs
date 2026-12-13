@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
@@ -40,11 +40,27 @@ fn refresh_pointer_focus(_loop: &mut Loop, time: u32, serial: Serial) {
 }
 
 pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, _loop: &mut Loop) {
+    button_on::<I>(event, _loop, surfaces::SeatKind::Human);
+}
+
+pub fn button_on<I: InputBackend>(
+    event: &I::PointerButtonEvent,
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
+        seat,
     );
     let serial = world::comp::panels::input::serial();
+    if seat == surfaces::SeatKind::Agent {
+        agent_button::<I>(event, _loop, seat);
+        return;
+    }
+    if event.state() == ButtonState::Pressed {
+        _loop.state.hover.cancel();
+    }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
     // A relative pointer's continuous pan is untouched — see `extent::release_absolute`.
@@ -251,4 +267,50 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
             )
         }
     }
+}
+
+/// The device-independent policy uses the invoking seat's focus and grabs.
+/// Primary-seat canvas tools and compositor UI own their separate input state.
+fn agent_button<I: InputBackend>(
+    event: &I::PointerButtonEvent,
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
+) {
+    let pressed = event.state() == ButtonState::Pressed;
+    if world::comp::corners::panel_button_on(lp, seat, event.button_code(), pressed)
+        || world::comp::corners::button_on(lp, seat, event.button_code(), pressed)
+    {
+        return;
+    }
+    let Some(handle) = world::comp::injection::seat(lp, seat) else {
+        return;
+    };
+    let (Some(pointer), Some(keyboard)) = (handle.get_pointer(), handle.get_keyboard()) else {
+        return;
+    };
+    if pressed
+        && !pointer.is_grabbed()
+        && let Some(hit) = surface_under_filtered(lp, pointer.current_location(), &|hit| {
+            hit.window().is_none_or(|window| window.visible(lp))
+        })
+    {
+        native_press::press::apply_focus_on(
+            lp,
+            seat,
+            &hit,
+            &keyboard,
+            world::comp::panels::input::serial(),
+            true,
+        );
+    }
+    pointer.button(
+        &mut lp.state,
+        &ButtonEvent {
+            serial: world::comp::panels::input::serial(),
+            time: event.time_msec(),
+            button: event.button_code(),
+            state: event.state(),
+        },
+    );
+    pointer.frame(&mut lp.state);
 }

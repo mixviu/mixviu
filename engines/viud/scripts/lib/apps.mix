@@ -49,7 +49,8 @@ fn token_valid($token)
 end
 
 fn start_valid($r)
-  $allowed = has_key($r, "id") ? ["id", "uris"] : ["argv", "name", "cwd"]
+  if has_key($r, "place") and not place_valid($r.place) then return false end
+  $allowed = has_key($r, "id") ? ["id", "uris", "place"] : ["argv", "name", "cwd"]
   if len(filter(keys($r), fn($k) = not contains($allowed, $k))) > 0 then return false end
   if has_key($r, "id") == has_key($r, "argv") or has_key($r, "env") then return false end
   if has_key($r, "id") then
@@ -78,6 +79,28 @@ fn start_valid($r)
     end
   end
   return true
+end
+
+fn place_valid($p)
+  if type($p) != "map" then return false end
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "keep_above", "all_workspaces"], $k))) > 0 then return false end
+  for $key in ["keep_above", "all_workspaces"]
+    if has_key($p, $key) and type($p[$key]) != "bool" then return false end
+  end
+  if has_key($p, "ordinal") and (not is_int($p.ordinal) or $p.ordinal < 1 or $p.ordinal > 8) then return false end
+  if has_key($p, "geometry") then
+    $g = $p.geometry
+    if type($g) != "map" or len(keys($g)) != 4 then return false end
+    for $k in ["x", "y", "w", "h"]
+      if not is_int($g[$k]) or $g[$k] < -2147483648 or $g[$k] > 2147483647 then return false end
+    end
+    if $g.w < 1 or $g.h < 1 then return false end
+  end
+  if has_key($p, "workspace") and (not is_int($p.workspace) or $p.workspace < 1 or $p.workspace > 16) then return false end
+  if has_key($p, "output") and (type($p.output) != "string" or $p.output == "") then return false end
+  if has_key($p, "placement") and not contains(["floating", "maximized", "tiled"], $p.placement) then return false end
+  if $p.placement == "tiled" then return contains(["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"], $p.slot) end
+  return not has_key($p, "slot")
 end
 
 fn stop_valid($r)
@@ -357,7 +380,7 @@ fn default_theme()
   -- The self-contained image supplies its own default; explicit preferences
   -- above still win when the registry runs beside an existing desktop.
   for each $directory in icon_dirs()
-    if is_file($directory .. "/mixos/index.theme") then return "mixos" end
+    if is_file($directory .. "/mix/index.theme") then return "mix" end
   end
   if is_dir("/usr/share/icons/breeze") then return "breeze" end
   return "hicolor"
@@ -400,6 +423,7 @@ fn parse_entry($path, $id, $locale, $desktop_name)
     categories: split_semis(get_or($g, "Categories", "")),
     mime_types: split_semis(get_or($g, "MimeType", "")),
     exec: $exec,
+    startup_wm_class: get_or($g, "StartupWMClass", ""),
     try_exec: $try_exec,
     terminal: to_bool(get_or($g, "Terminal", "false")),
     no_display: to_bool(get_or($g, "NoDisplay", "false")),
@@ -436,10 +460,61 @@ fn scan_apps($dirs, $locale, $desktop_name)
 end
 
 fn find_app($apps, $id)
-  for each $entry in $apps
-    if $entry.id == $id then return $entry end
+  for $candidate in app_id_candidates($id)
+    for each $entry in $apps
+      if $entry.id == $candidate then return $entry end
+    end
   end
   return nil
+end
+
+-- Menu policy is separate from desktop parsing and direct launch lookup.
+fn menu_visible($entry, $hidden)
+  return not $entry.no_display and not contains($hidden, $entry.id)
+end
+
+-- Keep in step with config::app_id: identity aliases, never launch policy.
+-- The old dev.mixos generation is an alias only: never rename it to dev.mix
+-- here, or the alias maps a name onto itself with the wrong offset.
+$BRAND_TAILS = ["", "-symbolic", ".svg", ".png", "-symbolic.svg"]
+fn canonical_app_id($id)
+  -- The brand mark: dev.mixos[tail] -> dev.mix[tail].
+  if starts_with($id, "dev.mixos") and contains($BRAND_TAILS, substr($id, 9)) then return "dev.mix" .. substr($id, 9) end
+  -- The reference gallery's mixviu.gallery.<mode> is a different application.
+  if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
+  if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
+  if starts_with($id, "mixviu.") then
+    $rest = substr($id, 7)
+    for $app in ["term-mix", "gallery-mix", "ced", "term", "deck", "bustap", "gallery"]
+      if starts_with($rest, $app) then
+        $tail = substr($rest, len($app))
+        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then
+          $service = ends_with($app, "-mix") ? substr($app, 0, len($app)-4) : $app
+          return "dev.mix." .. $service .. $tail
+        end
+      end
+    end
+  end
+  return $id
+end
+
+fn app_id_candidates($id)
+  $key = canonical_app_id($id)
+  $out = [$key]
+  if starts_with($key, "dev.mix") and contains($BRAND_TAILS, substr($key, 7)) then push($out, "dev.mixos" .. substr($key, 7)) end
+  if starts_with($key, "dev.mix.") then
+    $rest = substr($key, 8)
+    push($out, "dev.mixos." .. $rest)
+    $mixed = "mixviu." .. $rest
+    if canonical_app_id($mixed) == $key then push($out, $mixed) end
+    for $app in ["term", "gallery"]
+      if starts_with($rest, $app) then
+        $tail = substr($rest, len($app))
+        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then push($out, "mixviu." .. $app .. "-mix" .. $tail) end
+      end
+    end
+  end
+  return $out
 end
 
 fn mimeapps_paths()
@@ -456,6 +531,7 @@ fn mimeapps_paths()
     for $desktop in split(env("XDG_CURRENT_DESKTOP"), ":")
       -- Desktop names are filenames, never paths supplied by a caller.
       if re_match($desktop, "^[A-Za-z0-9_-]+$") then push($paths, $dir .. "/" .. lower($desktop) .. "-mimeapps.list") end
+      if lower($desktop) == "mix" then push($paths, $dir .. "/mixos-mimeapps.list") end
     end
     push($paths, $dir .. "/mimeapps.list")
   end
@@ -523,9 +599,49 @@ fn resolve_handler($apps, $mime, $paths)
   return nil
 end
 
-fn project_list($entry)
+-- Local per-user MRU state, separate from the operator history rows. Saves
+-- happen only on successful launches; loading never repairs or writes files.
+fn last_used_trim($history, $latest = nil)
+  -- Within one epoch second, retain the app that triggered this save.
+  $ids = sort_by(sort(keys($history)), fn($id) = $id == $latest ? 0 : 1)
+  $ids = sort_by($ids, fn($id) = 0 - $history[$id])
+  $out = {}
+  for $id in slice($ids, 0, 200)
+    $out[$id] = $history[$id]
+  end
+  return $out
+end
+
+fn last_used_load($path)
+  try
+    $history = json_parse(read_file($path))
+    if type($history) != "map" then return {} end
+    for $id, $ts in $history
+      if $id == "" or not is_int($ts) or $ts < 0 then return {} end
+    end
+    return last_used_trim($history)
+  catch $unreadable
+    return {}
+  end
+end
+
+fn last_used_record($path, $history, $id, $now)
+  $history[$id] = $now
+  $history = last_used_trim($history, $id)
+  try
+    mkdir(dirname($path), {parents: true})
+    write_atomic($path, json_encode($history), {durability: "full", mode: 0o600})
+  catch $why
+    -- A disk failure must not turn an already spawned app into a failed
+    -- launch. Retain this generation's updated state and diagnose locally.
+    eprint("apps: last-used save failed: " .. to_string($why))
+  end
+  return $history
+end
+
+fn project_list($entry, $last_used = nil)
   -- The apps.list projection: the launcher/taskbar fields.
-  return {
+  $out = {
     id: $entry.id,
     name: $entry.name,
     generic_name: $entry.generic_name,
@@ -536,6 +652,8 @@ fn project_list($entry)
     terminal: $entry.terminal,
     path: $entry.path
   }
+  if $last_used != nil then $out.last_used = $last_used end
+  return $out
 end
 
 fn match_query($entry, $query)
@@ -993,6 +1111,15 @@ fn theme_chain($ctx, $theme)
 end
 
 fn resolve_icon($ctx, $name, $size, $scale, $theme)
+  for $candidate in app_id_candidates($name)
+    $result = resolve_icon_exact($ctx, $candidate, $size, $scale, $theme)
+    $ctx = $result.ctx
+    if $result.hit != nil then return $result end
+  end
+  return {hit: nil, ctx: $ctx}
+end
+
+fn resolve_icon_exact($ctx, $name, $size, $scale, $theme)
   -- Resolve an icon name to a file. $name may be an absolute path (Icon=
   -- allows it): it is returned verbatim when it exists. That is a plain
   -- existence check outside the theme tree -- intentional (WONTFIX): the
@@ -1007,6 +1134,19 @@ fn resolve_icon($ctx, $name, $size, $scale, $theme)
       return {hit: {path: $name, size: $size, scale: $scale, theme: $theme, kind: $kind}, ctx: $ctx}
     end
     return {hit: nil, ctx: $ctx}
+  end
+  -- A selected theme can replace an app's artwork with a symbolic glyph.
+  -- Search this theme only: inherited/fallback aliases must not take over
+  -- an app that the selected theme has not explicitly aliased.
+  if not ends_with($name, "-symbolic") then
+    $loaded = load_theme($ctx, $theme)
+    $ctx = $loaded.ctx
+    if $loaded.meta != nil then
+      $hit = lookup_theme($ctx, $loaded.meta, $name .. "-symbolic", $size, $scale)
+      if $hit != nil then
+        return {hit: {path: $hit.path, size: $size, scale: $scale, theme: $theme, kind: $hit.kind}, ctx: $ctx}
+      end
+    end
   end
   $r = theme_chain($ctx, $theme)
   $ctx = $r.ctx

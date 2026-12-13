@@ -90,6 +90,59 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn deck_generated_constants_and_spans_preserve_literal_text() {
+        // Run the actual deck generator, then viu's scene binding evaluator
+        // and span painter. Do not duplicate the generator's quoting formula.
+        let literals = [
+            "= 'quoted' \\ path\n$x {x} ${model.secret}",
+            "= '\\' .. $model.secret .. '\\'",
+            "= trailing \\",
+            "== escaped-looking",
+            "=",
+        ];
+        let source = format!(
+            "{}\n$out=[]\nfor $literal in {}\n\
+             $deck=check_deck({{schema:\"deck.v1\",slides:[{{id:\"one\",steps:1,scene:{{root:{{widget:\"text\",text:$literal,spans:[{{text:$literal}}]}}}}}}]}})\n\
+             push($out,scene_source($deck.slides[0]))\nend\nprint(json_encode($out))",
+            include_str!("../../../apps/deck/core.mix"),
+            serde_json::to_string(&literals)
+                .unwrap()
+                .replace('$', "\\$"),
+        );
+        let (_, output, _) = mix::run_capturing(&source).await.unwrap();
+        let scenes: Vec<String> = serde_json::from_str(output.trim()).unwrap();
+        let ctx = egui::Context::default();
+        for (source, literal) in scenes.iter().zip(literals) {
+            let mut document = scene::parse(source).unwrap();
+            document.model = Some(json!({"secret":"MUST NOT APPEAR"}));
+            let bindings = scene::bindings::compile(&document).unwrap();
+            assert!(bindings.bindings["root.text"].roots().is_empty());
+            assert!(!bindings.bindings.contains_key("root.spans"));
+            let tree = scene::resolve(&document).unwrap();
+            let ports = &tree.nodes["root"].ports;
+            assert_eq!(ports["text"], literal);
+            assert_eq!(ports["spans"][0]["text"], literal);
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let job = job(
+                    ui,
+                    &ports["spans"],
+                    13.,
+                    false,
+                    false,
+                    Color32::WHITE,
+                    (None, 400., None),
+                );
+                assert_eq!(job.text, literal);
+                ui.label(job);
+            });
+            assert!(out.shapes.iter().any(|shape| matches!(
+                &shape.shape, egui::Shape::Text(t) if t.galley.job.text == literal
+            )));
+            out.drop_without_applying_deltas();
+        }
+    }
+
     #[test]
     fn runtime_bound_families_fall_back_at_paint_without_optional_bundle() {
         let ctx = egui::Context::default();

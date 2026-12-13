@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The canonical authored source of a document. A resolved tree is never
 //! serialised here: that would lose expressions, omitted defaults and
 //! template definitions.
@@ -46,6 +46,9 @@ pub fn to_source(document: &SceneDocument) -> String {
         document.name, document.citizen
     );
     // Headers hold JSON, not expressions.
+    if document.key_focus != crate::KeyFocus::Host {
+        wire.push_str("key_focus: \"app\"\n");
+    }
     for (key, value) in [
         ("window", &document.window),
         ("subscribe", &document.subscribe),

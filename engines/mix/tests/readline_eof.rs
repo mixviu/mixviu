@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `readline()` at end of input returns nil, and an empty line stays "".
 //! Before 2026-10-30 both were "", so a stdin loop could not tell a blank line
 //! from EOF and spun forever at EOF. Tested through the real binary's fd 0.

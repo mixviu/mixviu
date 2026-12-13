@@ -28,6 +28,7 @@ $probe = {epoch:uuid()}
 $real_rpc = $io.rpc
 fn probe_rpc($target, $command, $args)
   global $probe
+  if $probe.schema == true and contains(["shell.props.get","shell.panel.state"], $command) then raise("SCENES_SNAPSHOT", "controlled retry schema failure") end
   -- Service notices can cause extra reads during handover. Keep the fault
   -- active until this evaluator actually enters its native retry timer.
   if is_file($ROOT .. "/.timer-reload") and contains(["shell.props.get","shell.panel.state"], $command) and ($state.panel_retry_reads ?? 0) == 0 then
@@ -59,7 +60,15 @@ on fixture.arm
   reply(0, {armed:$state.panel_retry_armed,epoch:$probe.epoch})
 end
 on fixture.snapshot
-  reply(0, {epoch:$probe.epoch,initial_reads:$probe.initial_reads,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed})
+  reply(0, {epoch:$probe.epoch,initial_reads:$probe.initial_reads,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed,pending:$loader.panel_pending($state),armed:$state.panel_retry_armed,diagnostic:$state.diagnostic})
+end
+on fixture.schema
+  global $probe
+  $probe.schema = true
+  $state.sync_needed = false
+  $state.panel_retry_needed = true
+  $state = panel_progress($state)
+  reply(0, {reads:$state.panel_retry_reads ?? 0})
 end
 on fixture.generation
   global $probe
@@ -106,8 +115,24 @@ end
     sleep(0.025)
   end
   check($resynced, "idle generation change did not resync services on its timer")
+  $schema = call("fixture.schema")
+  $until = monotonic() + 10
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    if $now.reads > $schema.reads then break end
+    sleep(0.025)
+  end
+  check($now.reads > $schema.reads and not $now.pending and not $now.armed and ($now.diagnostic ?? {}).error_code == "SCENES_SNAPSHOT", "schema retry must stop after its first tick and retain its diagnostic")
+  $schema_reads = $now.reads
+  $until = monotonic() + 0.6
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    check($now.reads == $schema_reads and ($now.diagnostic ?? {}).error_code == "SCENES_SNAPSHOT", "schema retry must not tick again or overwrite its diagnostic")
+    sleep(0.025)
+  end
   print("PASS real pending timer fires after reload")
   print("PASS idle host incarnation change resyncs services")
+  print("PASS schema failure ends real timer retries")
 finally
   for $child in $children if process_alive($child) then kill($child, 9) end end
   $pb.stop($bus)

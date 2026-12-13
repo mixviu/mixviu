@@ -4,7 +4,7 @@
 use super::{Context, Plan, Vacation, compile, store};
 use crate::{
     db::{self, Db},
-    mailstore::{MailStore, MailboxRole, SqliteMailStore},
+    mailstore::{MailStore, SqliteMailStore},
 };
 use anyhow::{Result, ensure};
 use mail_parser::MessageParser;
@@ -31,16 +31,19 @@ pub(crate) fn strip_headers(data: &[u8], remove: impl Fn(&str) -> bool) -> Vec<u
 
 /// This private marker is never trusted as loop-control evidence.
 pub fn strip_hop(data: &[u8]) -> Vec<u8> {
-    strip_headers(data, |name| name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop"))
+    strip_headers(data, |name| {
+        name.eq_ignore_ascii_case("X-Mix-Sieve-Hop")
+            || name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop")
+    })
 }
 
 /// Remove sender-supplied verdicts before adding the daemon's own values.
 pub fn stamp_spam(data: &[u8], verdict: &str, score: f64) -> Vec<u8> {
     let mut bytes =
-        format!("X-Mixos-Spam-Verdict: {verdict}\r\nX-Mixos-Spam-Score: {score:.4}\r\n")
-            .into_bytes();
+        format!("X-Mix-Spam-Verdict: {verdict}\r\nX-Mix-Spam-Score: {score:.4}\r\n").into_bytes();
     bytes.extend(strip_headers(data, |name| {
-        name.to_ascii_lowercase().starts_with("x-mixos-spam-")
+        name.to_ascii_lowercase().starts_with("x-mix-spam-")
+            || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
     }));
     bytes
 }
@@ -459,9 +462,6 @@ async fn deliver_inner(
             let bytes = delivery.data;
             let result = async {
                 if let Some(account) = local {
-                    let inbox = ms
-                        .mailbox_by_role(account.id, MailboxRole::Inbox)?
-                        .ok_or_else(|| anyhow::anyhow!("redirect recipient has no Inbox"))?;
                     let (target, routed_data, spam) = if let Some(routing) = delivery.routing {
                         crate::smtp::inbound::route_sieve_redirect(
                             routing,
@@ -472,7 +472,16 @@ async fn deliver_inner(
                         )
                         .await?
                     } else {
-                        (inbox, bytes.to_vec(), delivery.spam)
+                        let target = crate::smtp::inbound::local_filter_target(
+                            db,
+                            ms,
+                            account.id,
+                            delivery.from,
+                            &destination,
+                            bytes,
+                        )
+                        .await?;
+                        (target, bytes.to_vec(), delivery.spam)
                     };
                     Box::pin(deliver_inner(
                         db,
@@ -502,7 +511,9 @@ async fn deliver_inner(
                     )
                     .into_bytes();
                     outgoing.extend(strip_headers(bytes, |name| {
-                        name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop")
+                        name.eq_ignore_ascii_case("X-Mix-Sieve-Hop")
+                            || name.eq_ignore_ascii_case("X-Mixos-Sieve-Hop")
+                            || name.to_ascii_lowercase().starts_with("x-mix-spam-")
                             || name.to_ascii_lowercase().starts_with("x-mixos-spam-")
                     }));
                     enqueue(db, ms, delivery.from, &destination, &outgoing).await?;

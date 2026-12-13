@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Touch session state machine. Routes every touch event by the session's role,
 //! decided at the first finger down:
 //!   * finger on a client surface  → forward to `wl_touch` (native multi-touch),
@@ -53,7 +53,9 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
+        surfaces::SeatKind::Human,
     );
+    _loop.state.hover.cancel();
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();
@@ -178,6 +180,7 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     let id = i32::from(event.slot());
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
@@ -220,6 +223,7 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
+        surfaces::SeatKind::Human,
     );
     let id = i32::from(event.slot());
     let time = event.time_msec();
@@ -283,6 +287,7 @@ pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
+        surfaces::SeatKind::Human,
     );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),

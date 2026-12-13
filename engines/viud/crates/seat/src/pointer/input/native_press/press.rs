@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use dispatcher::state::Dispatch;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
@@ -55,7 +55,7 @@ fn layer_keyboard_interactivity(
 /// The topmost mapped Top/Overlay layer surface that requested `Exclusive` keyboard
 /// interactivity, if any. While one exists it owns the keyboard (wlr layer-shell), so a click
 /// elsewhere must not steal focus from it.
-fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
+pub(crate) fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
     for output in _loop.inner.space_state().state.outputs() {
         let map = layer_map_for_output(output);
         for band in [Layer::Overlay, Layer::Top] {
@@ -97,7 +97,14 @@ pub fn input_received<I: InputBackend>(
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
     if !grabbed {
-        apply_focus(_loop, &hit, keyboard, serial);
+        apply_focus_on(
+            _loop,
+            surfaces::SeatKind::Human,
+            &hit,
+            keyboard,
+            serial,
+            true,
+        );
     }
 
     pointer.button(
@@ -156,6 +163,24 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
+    apply_focus_on(
+        _loop,
+        surfaces::SeatKind::Human,
+        hit,
+        keyboard,
+        serial,
+        false,
+    );
+}
+
+pub fn apply_focus_on(
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+    hit: &SurfaceHit,
+    keyboard: &KeyboardHandle<Dispatch>,
+    serial: Serial,
+    pointer_press: bool,
+) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
         && protocols::layershell::osd::marked(surface)
@@ -202,13 +227,44 @@ pub fn apply_focus(
             if let Some(surface) = protocols::window::ident::surface(window) {
                 protocols::window::ident::allow_fullscreen_cover(&surface, true);
             }
-            _loop
-                .inner
-                .space_state_mut()
-                .state
-                .raise_element(window, true);
-            if let Some(uuid) = window.uuid() {
-                _loop.inner.raise_drawable(uuid);
+            let band = if pointer_press && seat == surfaces::SeatKind::Human {
+                match hit {
+                    SurfaceHit::Window {
+                        surface, position, ..
+                    } if ident::surface(window).as_ref() == Some(surface) => {
+                        let point = _loop
+                            .state
+                            .seat
+                            .seat
+                            .get_pointer()
+                            .unwrap()
+                            .current_location()
+                            - *position;
+                        let geometry = window.geometry();
+                        let x = point.x - f64::from(geometry.loc.x);
+                        let y = point.y - f64::from(geometry.loc.y);
+                        x >= 0.0
+                            && x < f64::from(geometry.size.w)
+                            && y >= 0.0
+                            && decor::window::title_band(window).is_some_and(|height| y < height)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !decor::window::focus_policy().titlebar
+                || matches!(hit, SurfaceHit::WindowChrome { .. })
+                || band
+            {
+                _loop
+                    .inner
+                    .space_state_mut()
+                    .state
+                    .raise_element(window, true);
+                if let Some(uuid) = window.uuid() {
+                    _loop.inner.raise_drawable(uuid);
+                }
             }
 
             for w in _loop.inner.space_state().state.elements() {
@@ -301,7 +357,9 @@ pub fn apply_focus(
         SurfaceHit::UI { handle, .. } => Some(*handle),
         _ => None,
     };
-    if let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
+    if seat == surfaces::SeatKind::Human
+        && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()
+    {
         registry.set_keyboard_focus(ui_focus);
     }
 }

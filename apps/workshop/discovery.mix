@@ -106,10 +106,12 @@ fn received($s,$task,$d)
       if $local then $s.discovery.data.error="noded.list: "..$error end
     else
       $budget=max(0,$s.discovery.remaining)
-      $accepted=take($value,max(0,$budget-1))
+      $accepted=take($value,$budget)
+      $add_self=$budget>0 and not any($accepted,fn($i)=(if $local then $i.name else $i.name.."."..$task.node..".bus" end)==$task.service)
+      if $add_self then $accepted=take($accepted,$budget-1) end
       $original_count=len($accepted)
       if len($accepted)<len($value) then $s.discovery.nodes[$task.node].node.warning=to_string(len($value)-len($accepted)).." services omitted (global discovery limit)" end
-      if $budget>0 and not any($accepted,fn($i)=(if $local then $i.name else $i.name.."."..$task.node..".bus" end)==$task.service) then push($accepted,{name:if $local then $task.service else strip_suffix($task.service,"."..$task.node..".bus") end}) end
+      if $add_self then push($accepted,{name:if $local then $task.service else strip_suffix($task.service,"."..$task.node..".bus") end}) end
       -- Reserve globally now; expand only a fixed number on each owner turn.
       $s.discovery.remaining=$s.discovery.remaining-len($accepted)
       $s.discovery.nodes[$task.node].list_done=len($accepted)==0

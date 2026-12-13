@@ -1,0 +1,31 @@
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
+for $message in ["Select a process other than PID 1",repeat("Long status ",100)]
+  $model=$frame.apply({},{icon:"monitor",title:"Monitor",menus:[],toolbar:[],status:{left:"Live",message:$message,right:["1 process"],icon:"plug",error:true}})
+  $status=$model.values["gold-status-text"]
+  if $status.left!=$message or $status.message!=nil or $model.status_detail!=$message or not deep_eq($status.right,["1 process"]) or not $status.error then raise("STATUS","Message must use native end-truncating left field and preserve detail") end
+end
+-- Execute the real select handler with a local reply recorder; no Bus needed.
+$tmp=trim(run_argv_must(["mktemp","-d"]))
+try
+  $source=read_file(dirname(script_path()).."/app.mix")
+  $handler=split(split($source,"on monitor.select\n")[1],"\non monitor.intent")[0]
+  $handler=slice($handler,0,len($handler)-4)
+  $handler=replace($handler,"reply(","record_reply(")
+  $prefix='$state={processes:[{pid:1}],selected:nil}
+$event={args:{pid:1}}
+fn busy_monitor($s) = false
+fn record_reply($rc,$body)
+ if $rc==0 or json_parse($body).error_code!="PROTECTED" then raise("SELECT","PID 1 must refuse with nonzero rc") end
+ print("PASS PID 1 refusal")
+end
+fn publish_monitor($s)
+ raise("SELECT","Refused selection must not publish")
+end
+fn select_case()
+'
+  write_file($tmp.."/select.mix",$prefix..$handler.."\nend\nselect_case()\n")
+  print(run_argv_must(["/opt/mix/bin/mix",$tmp.."/select.mix"],{timeout:4}))
+finally
+  run_argv_must(["rm","-r",$tmp])
+end
+print("PASS shared status truncation policy")

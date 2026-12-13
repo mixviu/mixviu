@@ -7,6 +7,7 @@ $core=require("core.mix");$ctx=viu_context()
 $nav=require("navigation.mix")
 $pages=require("pages.mix")
 $panel=require("panel.mix")
+$sound=require("sound.mix")
 $writes=require("write-policy.mix")
 $actions=require("actions.mix")
 $look=require("look.mix")
@@ -121,7 +122,7 @@ fn execute_origin($s,$id,$params,$origin)
   elif $id=="set" then
     $pages.check_params($params,["key","value"],["key","value"])
     if type($params.key)!="string" then raise("ARGUMENT","key must be a string") end
-    $c=$pages.control_for($s,$params.key);$s=set_prefs($s,$params.key,$params.value)
+    $c=$pages.control_for($s,$params.key);$s=set_prefs($s,$params.key,$params.value,$c.page.id)
   elif $id=="item" then $pages.item_action($s,$params)
   elif $id=="view.refresh" then
     if $s.ui.section=="software" then $s=release_request($s,"releases.list",{})
@@ -131,6 +132,9 @@ fn execute_origin($s,$id,$params,$origin)
       $s=hint_prefs($s)
     end
   elif starts_with($id,"appearance.") then $s.look=$look.decide($s.look,split($id,".")[1]);$s=pump_look($s)
+  elif $id=="windows.forget" then
+    send comp comp.windows.forget timeout=2 body="{}"
+    $s.failed=$rc!=0;$s.status=if $rc==0 then "Saved window positions forgotten" else "Could not forget window positions" end
   elif $id=="terminal.reset" then
     for $k in $s.catalog if starts_with($k.path,"terminal.") then $s.queue_changes[$k.path]=nil end end
     $s=queued_prefs($s)
@@ -199,6 +203,15 @@ fn gallery_action($s,$action,$value)
   if len(keys($plan.changes))>0 then $s=queue_keys($s,$plan.changes) end
   return scan_gallery($s)
 end
+fn sound_request($s,$request)
+  if ($s.sound_task ?? nil)!=nil then raise("BUSY","Sound request in progress") end
+  $s.sound_serial=($s.sound_serial ?? 0)+1
+  if $request.id=="state" then $s.sound_read_task=$s.sound_serial else $s.sound_task=$s.sound_serial end
+  $path=path_join(dirname(script_path()),"sound-job.mix")
+  send "viu-local" "jobs.start" id=if $request.id=="state" then "prefs-sound-read" else "prefs-sound" end owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
+  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result) end
+  return $s
+end
 fn enter_page($s)
   if $s.nav.page=="panel" then $s=$panel.refresh($s) end
   if $s.nav.page=="wallpaper" then
@@ -235,11 +248,11 @@ fn confirm_dialog($s,$answer)
   elif $d.forget_password!=nil then $s=email_task($s,"forget",$d.forget_password,"email.account.password.set",{id:$d.forget_password,password:""},true,nil) end
   return $s
 end
-fn set_prefs($s,$key,$value)
+fn set_prefs($s,$key,$value,$page=nil)
   $admission=$s
   -- Stored writes queue while busy; synchronous scene commands cannot queue.
   if not $panel.supports($key) then $admission.busy=false end
-  $request=$core.admitted($admission,$key,$value)
+  $request=$core.admitted($admission,$key,$value,$page)
   if $request.scene!=nil then return $panel.apply_request($s,$request.scene) end
   if $s.look.settings!="missing" then $s.store_error=nil end
   $s.queue_changes=merge($s.queue_changes,$request.changes)
@@ -275,6 +288,9 @@ fn email_task($s,$kind,$id,$command,$body,$launch,$token)
 end
 publish_prefs($state)
 on viu.tick
+  if $state.nav.page=="sound" and $state.connected and ($state.sound_task ?? nil)==nil and ($state.sound_read_task ?? nil)==nil and monotonic()-($state.sound_read_at ?? 0)>2 then
+    $state=sound_request($state,{id:"state",params:{}})
+  end
   if $state.connected and $panel.due($state) then
     $state.panel_refresh_at=nil
     $state=$panel.refresh($state);publish_prefs($state)
@@ -482,6 +498,7 @@ on prefs.reset
 end
 on viu.job.completed
   $d=$event.args
+  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=$sound.completed($state,$d);publish_prefs($state);return end
   if $d.tag.id=="prefs-catalogues" then
     if $d.rc==0 then $state.live.options=$d.body.options
     else $state.status=$d.body.message ?? "Installed catalogues could not be read";$state.failed=true end
@@ -645,6 +662,11 @@ on prefs.intent
         $state=gallery_action($state,$action,$v)
         if $row=="gallery.colour" then $state.nav.drawer=nil end
       end
+    elif $a.action=="fragment" then
+      viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$pages.browser($state)},nil,"fragment",$a.value)
+      $req=$sound.fragment_request($state,$a.value.command,$a.value.body)
+      if contains(keys($req),"selected") then $state.sound_selected=$req.selected
+      else $state=sound_request($state,$req) end
     elif contains(["edit","activate"],$a.action) then
       $browser=$pages.browser($state)
       viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,$a.action,$a.value)
@@ -652,7 +674,12 @@ on prefs.intent
         $browser=$pages.browser($state)
         viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",$a.value)
         $key=$a.value.row;$v=$a.value.value
-        if starts_with($key,"seat.") then
+        if starts_with($key,"sound.") then
+          if contains($sound.setting_keys(),$key) then $changes={};$changes[$key]=$v;$state=queue_keys($state,$changes)
+          else
+            $state=sound_request($state,$sound.request($key,$v))
+          end
+        elif starts_with($key,"seat.") then
           if $key=="seat.name" then $state.seat_name=$v
           elif $key=="seat.add" then
             if not $seat.valid_name($state.seat_name) then raise("ARGUMENT",$nav.text_for("seat-name")) end
@@ -689,13 +716,13 @@ on prefs.intent
         end
         publish_prefs($state);reply(0,"{}");return
       end
-      $p=$nav.page($a.value.page ?? $state.nav.page);$row_id=$a.value.row
+      $p=$pages.page_definition($state,$a.value.page ?? $state.nav.page);$row_id=$a.value.row
       if $a.action=="activate" and $a.value.page!=nil then $state.nav.page=$p.id end
       if starts_with($row_id,"pick:") then $row_id=substr($row_id,5) end
       $r=$pages.row_for($p,$row_id)
       $why=$pages.row_blocked($state,$p,$r)
       if $why!=nil then raise("FAILED",$why) end
-      if $a.action=="activate" and contains(["accent","colour"],$r.control.control) then $state.nav.drawer=$r.id
+      if $a.action=="activate" and $r.control.control=="colour" then $state.nav.drawer=$r.id
       elif $a.action=="activate" and $r.control.control=="pick" then $state.nav.drawer=$r.id
       elif $a.action=="activate" and $r.control.control=="drawer" then $state.nav.drawer=$r.control.drawer
       elif $a.action=="activate" and $r.control.control=="ordered" then $state.nav.drawer=$r.control.add
@@ -708,12 +735,12 @@ on prefs.intent
         $v=$a.value.value
         if $r.control.control=="flag" then $v=if $v then $r.control.on else $r.control.off end
         elif $r.control.control=="auto_mode" then $v=if $v then "auto" else "dark" end
-        elif $r.control.control=="hint_accent" then $v=if $v then "accent" else "#63cddd" end end
+        end
         if $r.control.control=="append" then
           $list=$pages.stored($state,$r.key) ?? []
           if not contains($list,$v) then $v=concat($list,[$v]) else $v=$list end
         end
-        $state=set_prefs($state,$r.key,$v)
+        $state=set_prefs($state,$r.key,$v,$p.id)
       end
     end
     publish_prefs($state);reply(0,"{}");return

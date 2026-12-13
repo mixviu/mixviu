@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `viud.truth`: viud's own view, for the Bus-truth
 //! comparator. Read straight from `CompState` and the engine, deliberately
 //! NOT through [`crate::project`], so a projection bug cannot agree with
@@ -34,6 +34,7 @@
 //!     "contact": "tl" | null,       // the hotspot the pointer is in
 //!     "engaged": "tl" | null,       // dwelled or pushed into
 //!     "owned_buttons": [272]        // presses taken on a corner
+//!     "agent": {output, contact, engaged, owned_buttons} | null,
 //!   },
 //!   "input": {"agent_pointer": [x, y] | null,  // injection, host Space
 //!             "bindings": {"fired": n, "last": "WorkspaceJump" | null}},  // chords
@@ -263,6 +264,11 @@ pub fn truth(lp: &Loop) -> Value {
             "keyboard": comp.focused().map(|id| id.0),
             "window": focus_window,
         },
+        "focus_policy": {
+            "follows": decor::window::focus_policy().follows,
+            "delay_ms": decor::window::focus_policy().delay_ms,
+            "raise_on_click": if decor::window::focus_policy().titlebar { "titlebar" } else { "anywhere" },
+        },
         "corners": corners(lp),
         "input": {
             "agent_pointer": comp.injection.agent_pointer.map(|(x, y)| [x, y]),
@@ -363,6 +369,12 @@ fn corners(lp: &Loop) -> Value {
         "contact": corners.contact().map(|corner| corner.name()),
         "engaged": corners.engaged().map(|corner| corner.name()),
         "owned_buttons": corners.owned_buttons(),
+        "agent": corners.for_seat(surfaces::SeatKind::Agent).map(|agent| json!({
+            "output": agent.output().map(output_key),
+            "contact": agent.contact().map(|corner| corner.name()),
+            "engaged": agent.engaged().map(|corner| corner.name()),
+            "owned_buttons": agent.owned_buttons(),
+        })),
     })
 }
 

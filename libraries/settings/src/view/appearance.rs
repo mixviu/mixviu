@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The look's authored inputs: `appearance.*`, the `state.*` keys the mode
 //! resolves from, the per-app overrides `apps.<app>.*` and `tune.*`. These
 //! are the values as authored (the mode may be `auto`); [`super::Look`]
@@ -16,7 +16,11 @@ pub struct Appearance {
     /// one of the other two ([`crate::resolve::values::effective_mode`]).
     pub mode: String,
     pub scheme: String,
-    /// None is the scheme's own style.
+    /// The house form. Kept in the native look even with only one choice.
+    #[serde(default = "house_form")]
+    pub form: String,
+    /// Compiler token-bundle selection, derived from `form` for current looks.
+    /// Historical views retain the saved style for seal verification.
     pub style: Option<String>,
     pub accent: Accent,
     /// The derived scheme's seeds (§3.3 A3); None is `auto`.
@@ -26,6 +30,10 @@ pub struct Appearance {
     pub control_tint: Option<String>,
     /// `normal` or `high`.
     pub contrast: String,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub ink_tint: f64,
+    #[serde(default, skip_serializing_if = "crate::model::no_tint")]
+    pub border_tint: f64,
     /// The geometry axes, as `design::geometry` names them (A4, A5).
     #[serde(with = "roundness_name")]
     pub roundness: Roundness,
@@ -88,6 +96,24 @@ impl From<Accent> for String {
 /// `comfortable` is its `Standard`.
 pub use design::geometry::{Density, Roundness};
 
+/// Density's gap defaults. Comfortable preserves the original desktop geometry.
+/// Both native layout and Prefs previews resolve through this view.
+pub fn density_gaps(density: Density) -> (u32, bool) {
+    match density {
+        Density::Spacious => (8, true),
+        Density::Compact | Density::Standard => (0, false),
+    }
+}
+
+pub(super) fn gap_defaults(r: &Reader) -> (u32, bool) {
+    density_gaps(Density::from_name(&r.text("appearance.density")).unwrap_or_default())
+}
+
+pub(super) fn window_gaps(r: &Reader) -> u32 {
+    r.opt_uint("window.gaps")
+        .unwrap_or_else(|| gap_defaults(r).0)
+}
+
 /// A geometry axis on the wire by its settings name.
 macro_rules! by_name {
     ($module:ident, $ty:ty, $what:literal) => {
@@ -128,7 +154,48 @@ impl View for Appearance {
     fn read(r: &Reader) -> Self {
         Self {
             mode: r.text("appearance.mode"),
+            scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
+            form: r.text("appearance.form"),
+            style: Some(r.text("appearance.form")),
+            accent: Accent::Auto,
+            window_bg: None,
+            container_bg: None,
+            text_tint: None,
+            control_tint: None,
+            contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
+            roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
+            density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
+            frosted: Frosted {
+                thickness: 6,
+                opacity: 0.5,
+                panel: false,
+                applets: false,
+                system: false,
+                windows: false,
+            },
+            font_family: r.opt_text("appearance.font_family"),
+            font_weight: r
+                .opt_int("appearance.font_weight")
+                .and_then(|w| u16::try_from(w).ok()),
+            font_size: r.opt_number("appearance.font_size"),
+            mono_family: r.opt_text("appearance.mono_family"),
+            icon_stroke: r.opt_number("appearance.icon_stroke"),
+            accent_palette: None,
+            export_toolkits: r.bool("appearance.export_toolkits"),
+            export_desktop: r.bool("appearance.export_desktop"),
+            source: r.opt_text("appearance.source"),
+        }
+    }
+}
+
+impl Appearance {
+    pub(crate) fn historical(r: &Reader) -> Self {
+        Self {
+            mode: r.text("appearance.mode"),
             scheme: r.text("appearance.scheme"),
+            form: r.text("appearance.form"),
             style: r.opt_text("appearance.style"),
             accent: Accent::of(&r.text("appearance.accent")),
             window_bg: colour_or_auto(r, "appearance.window_bg"),
@@ -136,6 +203,8 @@ impl View for Appearance {
             text_tint: colour_or_auto(r, "appearance.text_tint"),
             control_tint: colour_or_auto(r, "appearance.control_tint"),
             contrast: r.text("appearance.contrast"),
+            ink_tint: r.number("appearance.ink_tint"),
+            border_tint: r.number("appearance.border_tint"),
             roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
             density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
             frosted: Frosted {
@@ -162,6 +231,10 @@ impl View for Appearance {
             source: r.opt_text("appearance.source"),
         }
     }
+}
+
+fn house_form() -> String {
+    design::form::Form::default().name().into()
 }
 
 /// The internal `state.*` keys (§2.17).

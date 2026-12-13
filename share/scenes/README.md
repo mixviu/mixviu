@@ -24,17 +24,30 @@ example `{template:"launcher",name:"preview-launcher"}`) to try one beside the
 running panel. See [the loader manual](../../docs/scene-documents.md) and
 [quoin-panel](panel/).
 
+Applications is the single left-edge `launcher`: MixViu (default), Craft,
+and Other tabs, with search confined to the active tab and Craft view.
+The grid button opens Craft; either launcher logo retains the last tab.
+Craft keeps Installed/Available views, per-row Details and release actions.
+Each tab uses last-used order when the panel opens, with names breaking ties
+and sorting apps with no launch history. Refreshes preserve the open order.
+The former right-edge `quoin-apps` template is retired. The shared pinned
+helper and freedesktop category labels remain for other consumers.
+
 The panel's buttons are icon-only; names and details are in their tooltips
-(`lib/models.mix`). A task's tooltip also shows a live thumbnail of its
-window, which viud draws into the card while it is up.
+(`lib/models.mix`). The furniture host preserves window thumbnail metadata
+only when viud advertises `capture_window_max` in `comp.info` (reported as
+`window_previews` in shell queries). `comp.capture.frame` supplies bounded
+images of current mapped windows, including minimised and other-workspace
+windows (from their last frame); windows hidden by visual policy are refused. While a task tooltip is shown, viu requests serial captures
+at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`
-installs under that name and keeps the page. Its behaviour does not own any
-state: it reads `shell.settings.get`, wakes on `shell.settings.changed` and
-forwards clicks to Quoin's `shell.settings.*` commands. Quoin also builds its
-built-in fallback page from this `scene.mix` at compile time, so edit the
-node block here and nowhere else. The template mounts on the right edge; edit
+installs under that name and keeps the page. Its behaviour reads
+`settings.get`, follows settingsd's look and panel notices, and writes
+`appearance.scheme` through fenced `settings.apply`, just like Preferences.
+Tiles preview their own family accent with measured neutral label ink.
+DCS slide/fade controls are deferred until the carousel. The template mounts on the right edge; edit
 `window.edge` if your configuration declares the page elsewhere.
 
 ## Gallery metadata
@@ -135,6 +148,17 @@ It needs write access to the catalogue. A host where a file there is
 root-owned needs root for that file, and the script stops on the error
 rather than skipping it.
 
+`install.mix` and `sync.mix` ship the same set, which `catalogue.mix`
+derives from this directory: every `*.mix` directly in `lib/` and in each
+scene directory, minus tests (`*-test.mix`, `*_test.mix`, `tests/`). A new
+helper ships without a list edit. A catalogue written by an older
+`install.mix` can lack helpers that scenes now require (`lib/pipewire.mix`,
+`lib/popup-menu.mix`, `lib/volume-view.mix`, `lib/volume-nodes.mix`,
+`settings/state.mix`); `sync.mix` counts a missing file as changed, so one
+`sync.mix --apply` (or a fresh `install.mix`) repairs it.
+`catalogue-test.mix` installs into a temp directory and checks that every
+`require` in the install resolves.
+
 The steps it runs, for reference:
 
 1. Copy each changed file from `share/scenes/lib/` into the catalogue.
@@ -168,3 +192,13 @@ loader's internal crash restart for a single scene, not a manual restart.
 Reset is for template changes to a scene's own files. `scenes.reset {name}`
 restores the template defaults and keeps a recovery copy, so it discards the
 user's edits to that scene. Use it on purpose.
+
+## Vertical list scrolling
+
+A vertical `widget: list` has its own scrollbar and a 280 px maximum height
+by default. Set `scroll: false` to lay out all row templates at their natural
+content height without an inner scrollbar. Use this inside a `column` with
+`scroll: true` so the page has one scrollbar using the available panel height.
+Row IDs, templates and event routing are unchanged. `row_height` does not size
+these templates; set the height on the row template when fixed rows are needed.
+Horizontal lists are unaffected.

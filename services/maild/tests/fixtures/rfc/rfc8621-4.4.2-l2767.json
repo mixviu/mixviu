@@ -1,0 +1,15 @@
+[
+  {
+    "isAscending": false,
+    "keyword": "$flagged",
+    "property": "someInThreadHaveKeyword"
+  },
+  {
+    "collation": "i;ascii-casemap",
+    "property": "subject"
+  },
+  {
+    "isAscending": false,
+    "property": "receivedAt"
+  }
+]

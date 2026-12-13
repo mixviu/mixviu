@@ -132,10 +132,11 @@ impl Windows {
             // The owner can consume a native close click by removing this
             // descriptor. Its input is complete even though no later frame
             // will exist to paint an acknowledgement.
-            if child.input.now.is_empty() && child.input.later.is_empty() {
-                if let Some(reply) = child.input_reply.take() {
-                    let _ = reply.send((0, json!({"window":key,"closed":true})));
-                }
+            if child.input.now.is_empty()
+                && child.input.later.is_empty()
+                && let Some(reply) = child.input_reply.take()
+            {
+                let _ = reply.send((0, json!({"window":key,"closed":true})));
             }
             child.refuse_waits("Native window closed");
             false
@@ -422,10 +423,9 @@ impl Child {
                     binding["chord"].as_str(),
                     binding["id"].as_str(),
                     self.model["on_shortcut"].as_str(),
-                ) {
-                    if crate::input::consume_chord(&ctx, chord) {
-                        self.emit(command.into(), json!({"id":id}), &ctx);
-                    }
+                ) && crate::input::consume_chord(&ctx, chord)
+                {
+                    self.emit(command.into(), json!({"id":id}), &ctx);
                 }
             }
         }
@@ -444,22 +444,21 @@ impl Child {
         if self.close_pending {
             ctx.request_repaint();
         }
-        if let Some((_, result)) = self.capture.poll(&ctx) {
-            if let Some(reply) = self.capture_reply.take() {
-                let _ = reply.send(match result {
-                    Ok(value) => (0, value),
-                    Err(error) => (10, json!({"error":error})),
-                });
-            }
+        if let Some((_, result)) = self.capture.poll(&ctx)
+            && let Some(reply) = self.capture_reply.take()
+        {
+            let _ = reply.send(match result {
+                Ok(value) => (0, value),
+                Err(error) => (10, json!({"error":error})),
+            });
         }
         if self.input.now.is_empty()
             && self.input.later.is_empty()
             && self.pending == 0
             && self.view.current_revision_drawn()
+            && let Some(reply) = self.input_reply.take()
         {
-            if let Some(reply) = self.input_reply.take() {
-                let _ = reply.send((0, self.state()));
-            }
+            let _ = reply.send((0, self.state()));
         }
         if !self.input.now.is_empty() || !self.input.later.is_empty() || self.pending > 0 {
             ctx.request_repaint();

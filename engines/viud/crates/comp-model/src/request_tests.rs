@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // The region, agent-control and agent-seat argument parsers, the engine-free
 // request tests, and the classify, error_code and key-order tests at the end.
 // The long-admission test reads `LongOp::admission_timeout` directly.
@@ -1649,7 +1649,7 @@ fn refused_reply_carries_code_and_detail() {
 fn window_wait_accepts_a_pid_filter() {
     let parsed = parse_window_command(
         "comp.window.wait",
-        &json!({"match":{"app_id":"dev.mixos.example","pid":123},"until":"mapped"}),
+        &json!({"match":{"app_id":"dev.mix.example","pid":123},"until":"mapped"}),
     )
     .unwrap();
     let WindowCommand::Long(LongOp::Wait(spec)) = parsed else {
@@ -2018,4 +2018,200 @@ fn display_blank_requires_a_boolean_and_no_extra_arguments() {
     ] {
         assert!(parse_window_command("comp.display.blank", &args).is_err());
     }
+}
+
+#[test]
+fn pointer_off_is_agent_only_and_has_a_closed_schema() {
+    assert_eq!(
+        parse_input_op("comp.input.pointer.off", &json!({})).unwrap(),
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            op: Box::new(InputOp::PointerOff)
+        }
+    );
+    assert_eq!(
+        parse_input_op("comp.input.pointer.off", &json!({"seat":"agent"})).unwrap(),
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            op: Box::new(InputOp::PointerOff)
+        }
+    );
+    for args in [
+        json!({"x":1}),
+        json!({"seat":"human"}),
+        json!({"seat":null}),
+        json!({"window":{"id":1,"generation":1}}),
+        json!({"hidden":true}),
+    ] {
+        assert!(parse_input_op("comp.input.pointer.off", &args).is_err());
+        assert!(
+            parse_sequence(&json!({"steps":[
+                {"command":"comp.input.pointer.off","args":args}
+            ]}))
+            .is_err()
+        );
+    }
+    // Validation is atomic: an earlier valid human step is never admitted
+    // when a later inherited-human off violates the closed contract.
+    assert!(
+        parse_sequence(&json!({"seat":"human","steps":[
+            {"command":"comp.input.pointer.move","args":{"x":10,"y":20}},
+            {"command":"comp.input.pointer.off"}
+        ]}))
+        .is_err()
+    );
+    assert!(
+        parse_sequence(&json!({"seat":"agent","steps":[
+            {"command":"comp.input.pointer.off","args":{"seat":"agent"}}
+        ]}))
+        .is_ok()
+    );
+    let actions = crate::catalogue::actions();
+    let off = actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "comp.input.pointer.off")
+        .unwrap();
+    assert_eq!(off["schema"]["additionalProperties"], false);
+    assert_eq!(
+        off["schema"]["$defs"]["AgentPointerSeat"]["enum"],
+        json!(["agent"])
+    );
+}
+#[test]
+fn expected_placement_bounds() {
+    for body in [
+        json!({"app_id":"firefox", "workspace":4,"placement":"maximized"}),
+        json!({"pid":42,"placement":"tiled","slot":"left","ttl_ms":60000}),
+    ] {
+        assert!(matches!(
+            classify("comp.window.expect", &body, false),
+            Ok(Request::Window(WindowOp::Expect(_)))
+        ));
+    }
+    for body in [
+        json!({}),
+        json!({"pid":0}),
+        json!({"app_id":""}),
+        json!({"pid":42,"ttl_ms":999}),
+        json!({"pid":42,"ttl_ms":60001}),
+        json!({"pid":42,"workspace":0}),
+        json!({"pid":42,"placement":"tiled"}),
+        json!({"pid":42,"placement":"maximized","slot":"left"}),
+        json!({"pid":42,"typo":1}),
+    ] {
+        assert!(
+            classify("comp.window.expect", &body, false).is_err(),
+            "{body}"
+        );
+    }
+}
+#[test]
+fn remember_and_restore_arguments_are_closed_and_bounded() {
+    use super::*;
+    for command in [
+        "comp.windows.snapshot",
+        "comp.windows.remembered",
+        "comp.windows.forget",
+    ] {
+        assert!(classify(command, &serde_json::json!({}), false).is_ok());
+        assert!(classify(command, &serde_json::json!({"typo":true}), false).is_err());
+        assert!(classify(command, &serde_json::json!({}), true).is_err());
+    }
+    assert!(
+        classify(
+            "comp.windows.snapshot",
+            &serde_json::json!({"app_id":"app"}),
+            false
+        )
+        .is_err()
+    );
+    for ordinal in [0, 9] {
+        assert!(
+            classify(
+                "comp.window.expect",
+                &serde_json::json!({"app_id":"app","ordinal":ordinal}),
+                false
+            )
+            .is_err()
+        );
+    }
+    for geometry in [
+        serde_json::json!({"x":0,"y":0,"w":0,"h":1}),
+        serde_json::json!({"x":0,"y":0,"w":1,"h":1,"extra":0}),
+        serde_json::json!({"x":1.5,"y":0,"w":1,"h":1}),
+    ] {
+        assert!(
+            classify(
+                "comp.window.expect",
+                &serde_json::json!({"app_id":"app","geometry":geometry}),
+                false
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        classify(
+            "comp.window.expect",
+            &serde_json::json!({"app_id":"app","ordinal":8,"geometry":{"x":-10,"y":0,"w":1,"h":1}}),
+            false
+        )
+        .is_ok()
+    );
+}
+#[test]
+fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
+    assert!(matches!(
+        classify("comp.window.placement_menu", &json!({"id":7}), false),
+        Ok(Request::Window(WindowOp::PlacementMenu { id: 7 }))
+    ));
+    let record = crate::observation::ObservationRecord::PlacementRequested {
+        payload: json!({"id":7,"keep_above":true,"all_workspaces":false,"anchor":{"x":42,"y":80,"output":"o_test"}}), event_seq:0,
+    }.with_event_seq(9);
+    assert_eq!(record.topic_suffix(), "window.placement_requested");
+    let wire = record.wire();
+    let body: serde_json::Value = serde_json::from_str(&wire.body).unwrap();
+    assert_eq!(body["keep_above"], true);
+    assert_eq!(body["anchor"]["x"], 42);
+    assert_eq!(body["event_seq"], 9);
+    for (command, above) in [
+        ("comp.window.keep_above", true),
+        ("comp.window.all_workspaces", false),
+    ] {
+        for on in [None, Some(true), Some(false)] {
+            let mut args = json!({"id":7});
+            if let Some(on) = on {
+                args["on"] = json!(on);
+            }
+            assert!(
+                matches!(classify(command, &args, false), Ok(Request::Window(WindowOp::PlacementFlag { id:7, keep_above, on: actual })) if keep_above == above && actual == on)
+            );
+        }
+        for bad in [
+            json!({}),
+            json!({"id":0}),
+            json!({"id":7,"on":null}),
+            json!({"id":7,"on":1}),
+            json!({"id":7,"typo":true}),
+        ] {
+            assert!(classify(command, &bad, false).is_err());
+        }
+        let actions = crate::catalogue::actions();
+        let action = actions["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == command)
+            .unwrap();
+        assert_eq!(action["schema"]["required"], json!(["id"]));
+    }
+    let Ok(Request::Window(WindowOp::Expect(spec))) = classify(
+        "comp.window.expect",
+        &json!({"app_id":"app","keep_above":true,"all_workspaces":true}),
+        false,
+    ) else {
+        panic!("restore flags")
+    };
+    assert!(spec.keep_above && spec.all_workspaces);
 }

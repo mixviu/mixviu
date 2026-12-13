@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Quoin's panel holders on the viud host.
 //!
 //! policy `panel` is the per-edge state machine; this is what the host
@@ -35,7 +35,7 @@ pub type Holders = PanelHolders<ClientId, Serial>;
 #[derive(Debug, Default)]
 pub struct Panels {
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
-    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
+    pub focus_owed: BTreeMap<(String, String), (String, Option<u64>, surfaces::SeatKind)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.
@@ -74,6 +74,9 @@ pub struct Panels {
 
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    if input::seat() == surfaces::SeatKind::Agent {
+        return;
+    }
     note_delivery(comp, surface, serial);
     if matches!(
         input::kind(),
@@ -101,6 +104,9 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
 
 /// Confirm delivery without creating keyboard authority.
 pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    if input::seat() == surfaces::SeatKind::Agent {
+        return;
+    }
     use smithay::reexports::wayland_server::Resource;
     if input::kind() == Some(input::Kind::Repair) {
         return;
@@ -151,6 +157,9 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
 
 /// Protocol injection is revoke-only even if drained inside synthetic cleanup.
 pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
+    if input::seat() == surfaces::SeatKind::Agent {
+        return;
+    }
     // Protocol delivery can be drained after a newer motion confirmation.
     // That non-granting confirmation must not hide this earlier revocation;
     // genuine newer deliberate input still wins, including across wrap.
@@ -206,6 +215,9 @@ fn late_protocol_revocation_cannot_be_hidden_by_motion() {
 /// UI or grabs may consume an event before client forwarding. Treat it as
 /// elsewhere until confirmed delivery replaces this marker with the recipient.
 pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
+    if input::seat() == surfaces::SeatKind::Agent {
+        return;
+    }
     if input::kind() == Some(input::Kind::Repair) {
         return;
     }

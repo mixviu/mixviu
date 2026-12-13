@@ -3,14 +3,142 @@
 //! supplies its chosen mode, accent and metrics; this module owns egui wiring.
 use egui::{Color32, FontFamily, FontId, TextStyle};
 use serde_json::Value;
+
+/// Match the root page surface, including before scene content is ready.
+/// Transparent windows retain the surface's alpha; ordinary windows are opaque.
+pub fn clear_color(surface: Color32, transparent: bool) -> [f32; 4] {
+    let surface = if transparent {
+        surface
+    } else {
+        let [r, g, b, _] = surface.to_srgba_unmultiplied();
+        Color32::from_rgb(r, g, b)
+    };
+    surface.to_normalized_gamma_f32()
+}
+
+/// Framed hosts paint the dock role behind their scene and window furniture.
+pub fn root_surface(ctx: &egui::Context, visuals: &egui::Visuals) -> Color32 {
+    colour(ctx, "dock").unwrap_or(visuals.panel_fill)
+}
+
+#[cfg(test)]
+mod clear_tests {
+    use super::*;
+
+    #[test]
+    fn live_session_choice_keeps_house_geometry_for_every_colour_and_mode() {
+        let ctx = egui::Context::default();
+        let file = toolkit::Theme::embedded();
+        let ui = settings::model::CommonUi::default();
+        for mode in ["dark", "light"] {
+            let snapshot = |scheme: &str| {
+                serde_json::json!({"state":{"values":{
+                    "appearance.scheme":scheme,"appearance.mode":mode
+                }}})
+            };
+            install_session_choice(
+                &ctx,
+                &snapshot("adwaita"),
+                "prefs",
+                &file,
+                &ui,
+                &serde_json::json!({}),
+            )
+            .unwrap();
+            let reference = session_theme(&ctx).style();
+            let spacing = ctx.global_style().spacing.clone();
+            assert_eq!(reference.title_bar_height, 38.0);
+            assert_eq!(spacing.item_spacing, egui::vec2(8.0, 6.0));
+            for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+                install_session_choice(
+                    &ctx,
+                    &snapshot(scheme),
+                    "prefs",
+                    &file,
+                    &ui,
+                    &serde_json::json!({}),
+                )
+                .unwrap();
+                assert_eq!(session_theme(&ctx).style(), reference, "{scheme}/{mode}");
+                assert_eq!(ctx.global_style().spacing, spacing, "{scheme}/{mode}");
+                assert_eq!(
+                    toolkit::chrome::Chrome::of(&ctx).metrics.title_bar_height,
+                    38.0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clear_matches_installed_page_surface_in_both_modes() {
+        let ctx = egui::Context::default();
+        let mut surfaces = Vec::new();
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::embedded()
+                .with_choice(&toolkit::theme::Choice {
+                    mode: Some(mode),
+                    ..Default::default()
+                })
+                .unwrap();
+            install_theme(&ctx, &theme).unwrap();
+            // No egui pass has run: this also checks the initial window style.
+            let visuals = &ctx.global_style().visuals;
+            let page = root_surface(&ctx, visuals);
+            assert_eq!(page, colour(&ctx, "dock").unwrap());
+            let expected = page.to_normalized_gamma_f32();
+            assert_eq!(clear_color(page, false), expected);
+            assert_eq!(clear_color(page, true), expected);
+            assert_eq!(
+                clear_color(visuals.panel_fill, false),
+                visuals.panel_fill.to_normalized_gamma_f32()
+            );
+            assert_eq!(expected[3], 1.0);
+            assert_ne!(
+                expected,
+                Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+            );
+            surfaces.push(expected);
+        }
+        assert_ne!(surfaces[0], surfaces[1]);
+    }
+
+    #[test]
+    fn only_transparent_windows_retain_surface_alpha() {
+        let visuals = egui::Visuals {
+            panel_fill: Color32::from_rgba_unmultiplied(120, 160, 200, 180),
+            ..egui::Visuals::light()
+        };
+        assert_eq!(
+            clear_color(visuals.panel_fill, true),
+            visuals.panel_fill.to_normalized_gamma_f32()
+        );
+        assert_eq!(clear_color(visuals.panel_fill, false)[3], 1.0);
+    }
+}
 // Keep the choice latch keyed identically across install and overlay calls.
 #[allow(deprecated)]
 fn local_choice_key() -> egui::Id {
-    egui::Id::new("viu-local-choice")
+    egui::Id::unique("viu-local-choice")
 }
 pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
         .unwrap_or_else(toolkit::Theme::embedded)
+}
+/// Panel aliases shared with the scene engine on the pre-S2 baseline.
+/// Keep these paint-time lookups: cached scene text must follow live mode.
+pub fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    if !matches!(role, "panel.background" | "panel.foreground") {
+        return None;
+    }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    let value = match role {
+        "panel.background" => background,
+        "panel.foreground" => foreground,
+        _ => return None,
+    };
+    let [r, g, b, a] = value.to_srgba8();
+    Some(Color32::from_rgba_unmultiplied(r, g, b, a))
 }
 /// Report the installed mode axis, which can differ from a style's chrome
 /// luminance. For example, Pro chrome can stay dark in light mode.
@@ -21,6 +149,7 @@ pub fn session_update(ctx: &egui::Context, snapshot: &Value) -> Value {
 }
 #[derive(Clone)]
 pub struct ResolvedAppearance {
+    pub roles: design::roles::Roles,
     pub style: egui::Style,
     pub colours: std::collections::BTreeMap<String, Color32>,
     pub body_weight: u16,
@@ -28,6 +157,12 @@ pub struct ResolvedAppearance {
     pub icon_stroke: f32,
     pub icon_mask: [u8; 4],
     pub frame: crate::window_frame::Metrics,
+}
+
+/// Colours of the currently installed look, including scene-local choices.
+pub(crate) fn roles(ctx: &egui::Context) -> std::sync::Arc<design::roles::Roles> {
+    ctx.data(|d| d.get_temp(egui::Id::unique("viu-design-roles")))
+        .unwrap_or_else(|| std::sync::Arc::new(toolkit::style::roles(&session_theme(ctx))))
 }
 pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     if name == "selection.background" {
@@ -40,6 +175,31 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     })?
     .get(name)
     .copied()
+}
+fn accent_button_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    theme: &toolkit::Theme,
+) {
+    let [r, g, b, a] =
+        design::surface::control_border(&theme.dictionary().colours, theme.mode()).to_srgba8();
+    colours.insert(
+        "control.border".into(),
+        Color32::from_rgba_unmultiplied(r, g, b, a),
+    );
+    let mut seeds = design::seeds::seeds_of(theme.dictionary())
+        .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
+    seeds.accent = theme.accent();
+    let button =
+        design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default())
+            .accent_button;
+    for (role, value) in [
+        ("accent_button", button.base),
+        ("accent_button_hover", button.hover),
+        ("accent_button_text", button.on),
+    ] {
+        let [r, g, b, a] = value.to_srgba8();
+        colours.insert(role.into(), Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
 }
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx, 400, 600);
@@ -129,6 +289,50 @@ pub(crate) fn checked_session_choice(
     });
     Ok(ui)
 }
+/// The scheme's own terminal palette (`families.terminal.<scheme>.<mode>`) as
+/// `terminal.background`, `terminal.foreground` and `terminal.ansi.0`..`15`.
+/// A scheme without one adds nothing, and the terminal keeps its fallbacks.
+pub(crate) fn terminal_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    terminal: Option<&design::compat::Terminal>,
+) {
+    let Some(terminal) = terminal else { return };
+    let hex = |text: &str| {
+        design::Colour8::from_hex(text).map(|c| Color32::from_rgb(c.0[0], c.0[1], c.0[2]))
+    };
+    for (name, text) in [
+        ("terminal.background", &terminal.background),
+        ("terminal.foreground", &terminal.foreground),
+    ] {
+        if let Some(colour) = hex(text) {
+            colours.insert(name.into(), colour);
+        }
+    }
+    for (index, text) in terminal.ansi.iter().enumerate() {
+        if let Some(colour) = hex(text) {
+            colours.insert(format!("terminal.ansi.{index}"), colour);
+        }
+    }
+}
+
+/// Foreground, background and the sixteen ANSI colours, as RGB.
+pub(crate) type TerminalPalette = ([u8; 3], [u8; 3], [[u8; 3]; 16]);
+
+/// The terminal palette from the installed design, or `None` when the
+/// scheme has none.
+pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
+    let rgb = |name: &str| colour(ctx, name).map(|c| [c.r(), c.g(), c.b()]);
+    let mut ansi = [[0; 3]; 16];
+    for (index, slot) in ansi.iter_mut().enumerate() {
+        *slot = rgb(&format!("terminal.ansi.{index}"))?;
+    }
+    Some((
+        rgb("terminal.foreground")?,
+        rgb("terminal.background")?,
+        ansi,
+    ))
+}
+
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
     crate::design_validation::observe(ctx, theme);
     toolkit::install(ctx, theme);
@@ -147,6 +351,11 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
             colours.insert(role.clone(), colour);
         }
     }
+    accent_button_colours(&mut colours, theme);
+    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -154,6 +363,10 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     );
     let m = chrome.metrics;
     ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(toolkit::style::roles(theme)),
+        );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme.clone());
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), editor_palette);
         d.insert_temp(egui::Id::unique("viu-gold-fonts"), true);
@@ -198,7 +411,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     let choice = toolkit::theme::Choice {
         scheme: value["theme"].as_str().and_then(design::Scheme::from_name),
         mode: value["mode"].as_str().and_then(design::Mode::from_name),
-        style: value["style"].as_str().map(|s| design::Style::from_name(s)),
+        style: value["style"].as_str().map(design::Style::from_name),
         decorations: value["decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),
@@ -219,6 +432,11 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .keys()
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
+    accent_button_colours(&mut colours, &theme);
+    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(&theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -226,6 +444,10 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     );
     ctx.data_mut(|d| {
         d.insert_temp(key, value.clone());
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(toolkit::style::roles(&theme)),
+        );
         d.insert_temp(egui::Id::unique("viu-resolved-theme"), theme);
         d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), palette);
         d.insert_temp(
@@ -236,11 +458,13 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     Ok(())
 }
 pub fn apply(ctx: &egui::Context, description: &Value, accent: [u8; 3]) {
-    let mut style = egui::Style::default();
-    style.visuals = if description["mode"] == "light" {
-        egui::Visuals::light()
-    } else {
-        egui::Visuals::dark()
+    let mut style = egui::Style {
+        visuals: if description["mode"] == "light" {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        },
+        ..Default::default()
     };
     let body = description["body"]
         .as_f64()
@@ -275,6 +499,7 @@ pub fn resolve(description: &Value) -> Result<ResolvedAppearance, String> {
 }
 
 pub fn install_style(ctx: &egui::Context, description: &Value, appearance: ResolvedAppearance) {
+    let editor_palette = editor::Palette::from_theme(&appearance.roles);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-gold-fonts"), false));
     crate::fonts::install(ctx, appearance.body_weight, appearance.heading_weight);
     crate::icons::install_style(ctx, appearance.icon_stroke, appearance.icon_mask);
@@ -285,6 +510,11 @@ pub fn install_style(ctx: &egui::Context, description: &Value, appearance: Resol
     };
     let style = appearance.style.clone();
     ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::unique("viu-design-roles"),
+            std::sync::Arc::new(appearance.roles),
+        );
+        d.insert_temp(egui::Id::unique("viu-gold-editor-palette"), editor_palette);
         d.insert_temp(egui::Id::unique("viu-window-metrics"), appearance.frame);
         d.insert_temp(
             egui::Id::unique("viu-design-colours"),

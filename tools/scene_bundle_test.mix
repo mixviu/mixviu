@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exercise the bundler's actual scene staging code without downloading assets
+-- or building engines. The checker is also run on every complete apps.tar.
+$root = cwd()
+$tmp = "/tmp/scene-bundle-test-" .. pid()
+mkdir($tmp, {parents:true})
+try
+  $source = read_file("tools/apps_bundle.mix")
+  $functions = "fn tracked" .. split(split($source, "fn tracked")[1], "-- Apps (")[0]
+  $scene_code = "for $f in tracked(\"share/scenes\")" .. split(split($source, "for $f in tracked(\"share/scenes\")")[1], "for $f in tracked(\"share/fonts\")")[0]
+  write_file($tmp .. "/stage.mix", "$stage = " .. json_encode($tmp .. "/stage") .. "\n" .. $functions .. $scene_code)
+  run_argv_must(["mix", $tmp .. "/stage.mix"])
+  run_argv_must(["tar", "-C", $tmp .. "/stage", "-cf", $tmp .. "/scenes.tar", "share"])
+  print(run_argv_must(["mix", "tools/scene_bundle_check.mix", $tmp .. "/scenes.tar"]))
+  -- Both a leaked test and a missing runtime file must be caught.
+  write_file($tmp .. "/stage/share/scenes/leaked_test.mix", "-- test")
+  run_argv_must(["tar", "-C", $tmp .. "/stage", "-cf", $tmp .. "/leak.tar", "share"])
+  $leak = run_argv(["mix", "tools/scene_bundle_check.mix", $tmp .. "/leak.tar"])
+  if $leak.ok or not contains($leak.stderr, "SCENE_TEST") then raise("TEST", "leaked test was not detected") end
+  remove($tmp .. "/stage/share/scenes/leaked_test.mix")
+  remove($tmp .. "/stage/share/scenes/notes/scene.mix")
+  run_argv_must(["tar", "-C", $tmp .. "/stage", "-cf", $tmp .. "/missing.tar", "share"])
+  $missing = run_argv(["mix", "tools/scene_bundle_check.mix", $tmp .. "/missing.tar"])
+  if $missing.ok or not contains($missing.stderr, "SCENE_RUNTIME") then raise("TEST", "missing scene was not detected") end
+  print("Scene bundle negative controls passed: leak RC=" .. $leak.exit_code .. " missing RC=" .. $missing.exit_code)
+finally
+  remove_dir($tmp)
+end

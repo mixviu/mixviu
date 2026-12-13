@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[Unit]
+Description=MixViu sound for session %i
+After=noded@%i.service noded.service pipewire@%i.service wireplumber@%i.service
+PartOf=session@%i.target
+
+[Service]
+Type=simple
+User=mix
+EnvironmentFile=@{etc}/session/%i.env
+ExecStart=@{prefix}/bin/mix --serve @{prefix}/lib/sound/sound.mix --name sound
+KillMode=control-group
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=2

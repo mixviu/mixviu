@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Keyboard layout (xkb) for the seat — the single home for the mapping from the
 //! persisted `KeyboardLayout` preference to smithay's `XkbConfig`, plus loading the
 //! preference and applying a config to a live keyboard.
@@ -101,4 +101,57 @@ pub fn apply<D: SeatHandler + 'static>(
 ) {
     let csv = layout_csv(k);
     let _ = keyboard.set_xkb_config(data, checked_config(k, &csv));
+}
+
+#[cfg(test)]
+mod window_menu_tests {
+    use super::*;
+    use pref::LayoutSwitch;
+
+    #[test]
+    fn alt_space_option_owns_the_chord_in_the_live_keymap() {
+        for switch in [LayoutSwitch::None, LayoutSwitch::AltSpace] {
+            let k = KeyboardLayout {
+                source: LayoutSource::Manual,
+                layouts: vec!["us".into(), "de".into()],
+                switch,
+                ..Default::default()
+            };
+            let csv = layout_csv(&k);
+            let cfg = config(&k, &csv);
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let map = xkb::Keymap::new_from_names(
+                &context,
+                cfg.rules,
+                cfg.model,
+                cfg.layout,
+                cfg.variant,
+                cfg.options,
+                xkb::KEYMAP_COMPILE_NO_FLAGS,
+            )
+            .unwrap();
+            let mut state = xkb::State::new(&map);
+            state.update_key(64_u32.into(), xkb::KeyDirection::Down); // Left Alt
+            let sym = state.key_get_one_sym(65_u32.into()).raw(); // Space
+            state.update_key(65_u32.into(), xkb::KeyDirection::Down);
+            assert_eq!(state.key_get_one_sym(65_u32.into()).raw(), sym);
+            state.update_key(65_u32.into(), xkb::KeyDirection::Up);
+            assert_eq!(
+                sym,
+                if switch == LayoutSwitch::AltSpace {
+                    0xfe08
+                } else {
+                    0x20
+                }
+            );
+            assert_eq!(
+                state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+                if switch == LayoutSwitch::AltSpace {
+                    1
+                } else {
+                    0
+                }
+            );
+        }
+    }
 }

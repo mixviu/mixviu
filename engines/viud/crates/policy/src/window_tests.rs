@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Tests. Each pins one rule engine-free; assertions are on the refusal
 // bodies and on the effect list where the scene matters. The pixel-grid,
 // configure round-trip and Wayland-traffic tests stay with the engine.
@@ -8,6 +8,182 @@ use super::*;
 use comp_model::snapshot::RectSnapshot;
 
 const OUT: &str = "o_dp_1";
+
+#[test]
+fn activation_creation_requires_focus_and_serial_authority() {
+    assert_eq!(activation_grant(true, true, true, true, true), None);
+    for (facts, reason) in [
+        ([false, true, true, true, true], "no_serial"),
+        ([true, false, true, true, true], "wrong_seat"),
+        ([true, true, false, true, true], "creator_not_focused"),
+        ([true, true, true, false, true], "old_serial"),
+        ([true, true, true, true, false], "foreign_surface"),
+    ] {
+        assert_eq!(
+            activation_grant(facts[0], facts[1], facts[2], facts[3], facts[4]),
+            Some(reason)
+        );
+    }
+}
+
+#[test]
+fn activation_refusals_do_not_change_workspaces_or_emit_effects() {
+    use std::time::Duration;
+    let (mut registry, (id, generation), _) = two_windows();
+    registry.set_workspace(SurfaceId(id), 3).unwrap();
+    for (grant, age, spent, creator_focused, scene, reason) in [
+        (
+            Some("no_serial"),
+            Duration::ZERO,
+            false,
+            true,
+            SceneFacts::default(),
+            "no_serial",
+        ),
+        (
+            None,
+            ACTIVATION_MAX_AGE + Duration::from_nanos(1),
+            false,
+            true,
+            SceneFacts::default(),
+            "expired",
+        ),
+        (
+            None,
+            Duration::ZERO,
+            true,
+            false,
+            SceneFacts::default(),
+            "spent",
+        ),
+        (
+            None,
+            Duration::ZERO,
+            false,
+            false,
+            SceneFacts::default(),
+            "creator_lost_focus",
+        ),
+        (
+            None,
+            ACTIVATION_MAX_AGE + Duration::from_nanos(1),
+            false,
+            false,
+            SceneFacts::default(),
+            "expired",
+        ),
+        (
+            None,
+            Duration::ZERO,
+            false,
+            true,
+            SceneFacts {
+                session_lock: true,
+                exclusive_layer: false,
+            },
+            "locked",
+        ),
+        (
+            None,
+            Duration::ZERO,
+            false,
+            true,
+            SceneFacts {
+                session_lock: false,
+                exclusive_layer: true,
+            },
+            "exclusive_layer",
+        ),
+    ] {
+        let mut state = WorkspaceState::default();
+        let decision = activation(
+            &mut registry,
+            &mut state,
+            Some(&default_output()),
+            scene,
+            &facts(),
+            id,
+            generation,
+            grant,
+            age,
+            spent,
+            creator_focused,
+        )
+        .unwrap();
+        assert_eq!(decision.reason, Some(reason));
+        assert!(decision.effects.is_empty());
+        assert_eq!(state.current(Some(&default_output())), 1);
+    }
+}
+
+#[test]
+fn activation_raises_switches_restores_and_has_noop_targets() {
+    use std::time::Duration;
+    let (mut registry, (id, generation), _) = two_windows();
+    let sid = SurfaceId(id);
+    let mut state = WorkspaceState::default();
+    let decide = |registry: &mut Registry<u32>, state: &mut WorkspaceState| {
+        activation(
+            registry,
+            state,
+            Some(&default_output()),
+            SceneFacts::default(),
+            &facts(),
+            id,
+            generation,
+            None,
+            ACTIVATION_MAX_AGE,
+            false,
+            true,
+        )
+        .unwrap()
+    };
+    let decision = decide(&mut registry, &mut state);
+    assert_eq!(decision.reason, None);
+    assert!(decision.effects.contains(&Effect::Activate(sid)));
+    assert!(decision.effects.contains(&Effect::MarkDirty {
+        id: sid,
+        cause: "xdg.activation"
+    }));
+    registry.set_workspace(sid, 3).unwrap();
+    assert!(
+        decide(&mut registry, &mut state)
+            .effects
+            .contains(&Effect::Activate(sid))
+    );
+    assert_eq!(state.current(Some(&default_output())), 3);
+    assert_eq!(registry.get(sid).unwrap().workspace(), Some(3));
+    registry.set_minimized(sid, true).unwrap();
+    assert!(
+        decide(&mut registry, &mut state)
+            .effects
+            .contains(&Effect::Restore(sid))
+    );
+    assert!(
+        !registry.get(sid).unwrap().minimized(),
+        "restore clears registry flag"
+    );
+    registry.set_focused(sid, true).unwrap();
+    assert!(decide(&mut registry, &mut state).effects.is_empty());
+    registry.set_focused(sid, false).unwrap();
+    registry.set_mapped(sid, false).unwrap();
+    let decision = activation(
+        &mut registry,
+        &mut state,
+        Some(&default_output()),
+        SceneFacts::default(),
+        &facts(),
+        id,
+        generation,
+        None,
+        Duration::ZERO,
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(decision.reason, Some("unmapped"));
+    assert!(decision.effects.is_empty());
+}
 
 fn default_output() -> DefaultOutput {
     DefaultOutput {
@@ -51,7 +227,7 @@ fn two_windows() -> (Registry<u32>, (u64, u64), (u64, u64)) {
         registry.set_workspace(id, 1).unwrap();
         registry.set_title(id, Some(title.into())).unwrap();
         registry
-            .set_app_id(id, Some(format!("dev.mixos.{title}").into()))
+            .set_app_id(id, Some(format!("dev.mix.{title}").into()))
             .unwrap();
         (id.0, generation)
     };
@@ -485,7 +661,7 @@ fn minimise_and_restore_report_changed_and_the_record() {
         body(reply),
         (
             0,
-            json!({"id": id, "generation": generation, "title": "Alpha", "app_id": "dev.mixos.Alpha", "minimized": true, "changed": true})
+            json!({"id": id, "generation": generation, "title": "Alpha", "app_id": "dev.mix.Alpha", "minimized": true, "changed": true})
         )
     );
     let (reply, effects) = set_minimized(&mut registry, id, generation, true).unwrap();
@@ -1138,17 +1314,17 @@ fn wait_spec(window: WindowMatch, until: WaitUntil) -> WaitSpec {
 fn pid_wait_distinguishes_two_instances_of_one_app() {
     let (mut registry, (alpha, _), (beta, _)) = two_windows();
     registry
-        .set_app_id(SurfaceId(alpha), Some("dev.mixos.same".into()))
+        .set_app_id(SurfaceId(alpha), Some("dev.mix.same".into()))
         .unwrap();
     registry
-        .set_app_id(SurfaceId(beta), Some("dev.mixos.same".into()))
+        .set_app_id(SurfaceId(beta), Some("dev.mix.same".into()))
         .unwrap();
     registry.set_pid(SurfaceId(alpha), Some(100)).unwrap();
     registry.set_pid(SurfaceId(beta), Some(200)).unwrap();
     for (pid, expected) in [(100, alpha), (200, beta)] {
         let spec = wait_spec(
             WindowMatch {
-                app_id: Some("dev.mixos.same".into()),
+                app_id: Some("dev.mix.same".into()),
                 pid: Some(pid),
                 ..Default::default()
             },
@@ -1191,7 +1367,7 @@ fn waits_resolve_on_their_condition_respect_the_lock_and_refuse_unissued_ids() {
         wait_outcome(registry, spec, lock, 1, all)
     };
     let by_app = WindowMatch {
-        app_id: Some("dev.mixos.Beta".into()),
+        app_id: Some("dev.mix.Beta".into()),
         ..WindowMatch::default()
     };
     assert_eq!(

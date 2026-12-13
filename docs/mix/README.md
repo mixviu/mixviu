@@ -9,7 +9,7 @@ home of these pages is
 - **Terminal** — `mix man TOPIC` (`mix man` alone prints this index). Every
   page is built into the `mix` binary, so it needs no checkout and no network;
   the lookup order and its overrides are in [the mix command](cli.md).
-- **Web** — [mixos.dev/mix](https://mixos.dev/mix/overview) serves this
+- **Web** — [mixviu.ai/mix](https://mixviu.ai/mix/overview) serves this
   directory.
 - **GitHub** — browse [`docs/mix/`](https://github.com/markc/mixos/tree/main/docs/mix)
   directly; this file doubles as the directory README.
@@ -123,8 +123,8 @@ includes compatible binaries, scripts and documents.
 
 New purposes use existing programs or versioned document schemas. Another file
 family or evaluation mode requires an architectural decision. See the
-[decision](https://mixos.dev/docs/decisions/2026-10-08-mix-programs-and-documents/) and
-[file-family contract](https://mixos.dev/docs/spec/mix/2026-10-08-programs-and-documents/).
+[decision](https://mixviu.ai/docs/decisions/2026-10-08-mix-programs-and-documents/) and
+[file-family contract](https://mixviu.ai/docs/spec/mix/2026-10-08-programs-and-documents/).
 
 ## Exit status
 
@@ -155,8 +155,8 @@ Features select the optional data, networking and cryptographic
 facilities; the interpreter's core stays independent of the Bus and
 desktop. It was transplanted from `mix` at mixos
 `e0297242305f3a3c3de09f1ca01e8faa771768da`, retaining its regression corpus
-and public language version. The shell is [mix-shell](https://mixos.dev/mix-shell/),
-and the `mix` binary is built by [system](https://mixos.dev/system/).
+and public language version. The shell is [mix-shell](https://mixviu.ai/mix-shell/),
+and the `mix` binary is built by [system](https://mixviu.ai/system/).
 
 ## Changes
 

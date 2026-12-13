@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `Look`: the follower view (§1.6, §5.1), what a toolkit app draws from and
 //! what resolution compiles. It is composed of the look's views and reads no
 //! key of its own; the accent it draws is the derivation's, from the compile.
@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 /// name or `#rrggbb`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
+    #[serde(default)]
+    pub narrow_form: String,
     pub appearance: Appearance,
     /// What the `auto` mode resolves from ([`Self::mode`]).
     pub state: State,
@@ -27,6 +29,7 @@ pub struct Look {
 impl View for Look {
     fn read(r: &Reader) -> Self {
         Self {
+            narrow_form: r.text("menu.narrow_form"),
             appearance: View::read(r),
             state: View::read(r),
             framing: View::read(r),
@@ -40,6 +43,24 @@ impl View for Look {
 }
 
 impl Look {
+    /// Historical seal verification only; never use for current settings reads.
+    #[doc(hidden)]
+    pub fn historical(values: &crate::registry::Values) -> Self {
+        let mut values = values.clone();
+        for (key, value) in [
+            ("appearance.scheme", serde_json::json!("mix")),
+            ("appearance.accent", serde_json::json!("auto")),
+            ("appearance.frosted.thickness", serde_json::json!(6)),
+            ("appearance.frosted.opacity", serde_json::json!(0.5)),
+        ] {
+            values.entry(key.into()).or_insert(value);
+        }
+        let reader = Reader::new(&values);
+        let mut look = Self::read(&reader);
+        look.appearance = Appearance::historical(&reader);
+        look
+    }
+
     /// The desktop's resolved mode, never `auto`, with the key that decided
     /// it ([`effective_mode`]). The values are validated, so a name outside
     /// the registry cannot reach here; it reads as `auto` with no daylight.

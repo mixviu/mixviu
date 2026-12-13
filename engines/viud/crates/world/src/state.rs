@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 pub mod wire;
 
@@ -12,7 +12,6 @@ pub mod export {
 pub use crate::camera::transform::translate::transform::*;
 
 use crate::environment::type_::base::Environment;
-use drivers::world::audio::controller::interface::AudioController;
 use drivers::world::audio::controller::interface::media::MediaController;
 use protocols::window::find;
 use protocols::window::shell;
@@ -274,12 +273,8 @@ impl Orchestrator {
         // Keyboard-shortcut overrides loaded fresh from keybinding.json.
         let keybinding = model::environment::keybinding::base::load();
 
-        // Audio/media are driver data: stored in the kernel/driver storage by
+        // Media transports are driver data: stored in the kernel/driver storage by
         // token, not as Orchestrator fields.
-        kernel_data.insert(
-            &drivers::audio::base::AUDIO,
-            AudioController::new("viud").ok(),
-        );
         kernel_data.insert(&drivers::audio::base::MEDIA, Some(MediaController::new()));
         // GPU driver: DRM binding slot, populated post-init by the backend.
         kernel_data.insert(&GPU_BINDING, None);
@@ -655,7 +650,7 @@ impl Orchestrator {
         // Seconds since startup on the orchestrator's own clock; only
         // differences matter here.
         let now = self.start_time.elapsed().as_secs_f32();
-        let on_pane_awake: std::collections::HashSet<uuid::Uuid> = self
+        let mut on_pane_awake: std::collections::HashSet<uuid::Uuid> = self
             .output_views()
             .map
             .values()
@@ -663,6 +658,12 @@ impl Orchestrator {
             .flatten()
             .copied()
             .collect();
+        for window in crate::window::draw::thumbnail::captured_windows() {
+            use crate::window::interface::record::window::LoopWindow;
+            if let Some(uuid) = window.uuid() {
+                on_pane_awake.insert(uuid);
+            }
+        }
         for uuid in &on_pane_awake {
             self.last_on_pane_awake.insert(*uuid, now);
         }

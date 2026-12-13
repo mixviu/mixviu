@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Spawn with a fixed TZ: libc's local-time zone is cached per process.
+if len(args())==0 then
+  for $case in [{zone:"Australia/Brisbane",expected:"00:23:45.678"},{zone:"UTC",expected:"14:23:45.678"}]
+    $r=run_argv([realpath("/proc/self/exe"),script_path(),$case.expected],{env:{TZ:$case.zone},timeout:2})
+    if not $r.ok then raise("TEST",$r.stdout..$r.stderr) end
+  end
+  print("bustap fixed-TZ local time: passed")
+else
+  $core=require("core.mix")
+  $ts="2026-11-15T14:23:45.678Z"
+  $s=$core.observed($core.initial(),{ts:$ts,seq:1,message_type:"request",from:"client",to:"example",command:"example.ping",direction:"local",size:1},1)
+  if $s.rows[0].time!=args()[0] or $s.rows[0].ts!=$ts then raise("TEST","local display must retain milliseconds and original UTC stamp") end
+  if $core.local_time(nil)!="" or $core.local_time("invalid")!="" then raise("TEST","invalid timestamps must stay blank") end
+end

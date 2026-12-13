@@ -7,6 +7,25 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+/// Read-only catalogue names, in catalogue order. Composition and sorting
+/// belong to the Mix caller; there is no gallery-specific native policy.
+pub(crate) fn icon_names() -> mix::evaluator::ExtFn {
+    mix::sync_ext(|args| {
+        if !args.is_empty() {
+            return Err(MixError::RuntimeError {
+                msg: "viu_icons expects no arguments".into(),
+                span: None,
+            });
+        }
+        Ok(Value::list(
+            icons::Icon::ALL
+                .iter()
+                .map(|icon| Value::String(icon.name().into()))
+                .collect(),
+        ))
+    })
+}
+
 /// Numeric metadata for flat JSON envelopes. Mix owns validation and policy;
 /// this keeps serde's integer/float distinction and full decimal precision
 /// alongside the evaluator's ordinary f64 values.
@@ -188,6 +207,45 @@ pub(crate) fn markdown_html() -> mix::evaluator::ExtFn {
 }
 pub(crate) fn palette() -> mix::evaluator::ExtFn {
     mix::sync_ext(|args| {
+        if let [
+            Value::String(scheme),
+            Value::String(mode),
+            Value::String(scope),
+            options @ ..,
+        ] = args.as_slice()
+            && scope == "panel"
+        {
+            let (strength, contrast) = match options {
+                [] => (design::scale::DEFAULT_STRENGTH, design::Contrast::Normal),
+                [Value::Number(strength), Value::String(contrast)]
+                    if design::scale::STRENGTHS.contains(strength) =>
+                {
+                    (
+                        *strength,
+                        match contrast.as_str() {
+                            "normal" => design::Contrast::Normal,
+                            "high" => design::Contrast::High,
+                            _ => {
+                                return Err(MixError::RuntimeError {
+                                    msg: "unknown contrast".into(),
+                                    span: None,
+                                });
+                            }
+                        },
+                    )
+                }
+                _ => {
+                    return Err(MixError::RuntimeError {
+                        msg: "panel preview expects an offered strength and normal/high contrast"
+                            .into(),
+                        span: None,
+                    });
+                }
+            };
+            let value = crate::furniture_palette::resolve(scheme, mode, strength, contrast)
+                .map_err(|msg| MixError::RuntimeError { msg, span: None })?;
+            return crate::runtime::from_json(value);
+        }
         let fail = || MixError::RuntimeError {
             msg: "viu_palette expects a scheme and mode".into(),
             span: None,
@@ -338,6 +396,18 @@ pub(crate) fn image_file() -> mix::evaluator::ExtFn {
                 "viu_image expects info/export, source, destination?".into(),
             ));
         };
+        if op == "contact_sheet" {
+            let [Value::String(destination)] = rest else {
+                return Err(fail(
+                    "contact_sheet expects JSON paths and destination".into(),
+                ));
+            };
+            let paths: Vec<String> =
+                serde_json::from_str(source).map_err(|e| fail(e.to_string()))?;
+            let result = crate::capture::contact_sheet(&paths, std::path::Path::new(destination))
+                .map_err(fail)?;
+            return crate::runtime::from_json(result);
+        }
         if !["info", "export"].contains(&op.as_str())
             || (op == "info" && !rest.is_empty())
             || (op == "export" && rest.len() != 1)
@@ -391,7 +461,7 @@ pub(crate) fn widget_admit() -> mix::evaluator::ExtFn {
                 action,
                 &crate::runtime::to_json(value)?,
             )
-            .map_err(fail)?;
+            .map_err(|message| MixError::structured("ARGUMENT", message))?;
         Ok(Value::Bool(true))
     })
 }
@@ -697,6 +767,19 @@ pub(crate) fn thumbnail(stop: Arc<AtomicBool>) -> mix::evaluator::ExtFn {
             Some(Value::Bool(true)) => true,
             _ => return Err(fail()),
         };
+        if !remote
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        {
+            let value = match crate::raster_decode::read_bounded(&path)
+                .and_then(|bytes| crate::svg_image::Svg::parse(&bytes))
+            {
+                Ok(_) => serde_json::json!({"phase":"ready","path":path}),
+                Err(error) => serde_json::json!({"phase":"failed","message":error}),
+            };
+            return crate::runtime::from_json(value);
+        }
         static GENERATOR: OnceLock<Option<thumbs::generate::Generator>> = OnceLock::new();
         let result = GENERATOR.get_or_init(|| thumbs::generate::Generator::from_env("viu"));
         let value = match result {
@@ -776,11 +859,24 @@ pub(crate) fn token() -> mix::evaluator::ExtFn {
 
 pub(crate) fn settings_values() -> mix::evaluator::ExtFn {
     mix::sync_ext(move |args| {
-        let fail = || MixError::RuntimeError {
-            msg: "viu_settings expects default/path or apply|admit/values/changes/reset".into(),
+        let fail = || {
+            MixError::RuntimeError {
+            msg: "viu_settings expects describe, default/path, gaps/values or apply|admit/values/changes/reset".into(),
             span: None,
+        }
         };
         match args.as_slice() {
+            [Value::String(op), values] if op == "gaps" => {
+                use settings::view::View;
+                let values =
+                    serde_json::from_value(crate::runtime::to_json(values)?).map_err(|_| fail())?;
+                let window = settings::view::Window::of(&values);
+                let panels = settings::view::Panels::of(&values);
+                crate::runtime::from_json(serde_json::json!({
+                    "window": window.gaps, "panel": panels.bottom.gap,
+                    "panel_px": panels.bottom.gap_px,
+                }))
+            }
             [Value::String(op)] if op == "describe" => {
                 crate::runtime::from_json(settings::registry::describe(None))
             }

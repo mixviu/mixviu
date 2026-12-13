@@ -1137,6 +1137,7 @@ impl WgpuWinitRunning<'_> {
                 Some(integration.on_window_event(
                     viewport.window.as_deref()?,
                     viewport.egui_winit.as_mut()?,
+                    viewport_id,
                     event,
                 ))
             })

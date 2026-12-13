@@ -11,6 +11,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Positive readiness waits observe events. This deadline only catches a stuck
+// fixture; elapsed wall time on a shared builder is not a behaviour assertion.
+const READY_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub async fn ready<T>(description: &str, event: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(READY_TIMEOUT, event)
+        .await
+        .unwrap_or_else(|_| panic!("fixture did not become ready: {description}"))
+}
+
 pub async fn connect(broker: &test_broker::Broker, name: &str) -> SupervisedClient {
     SupervisedClient::connect_options(name, &broker.url)
         .connect()
@@ -47,6 +57,7 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
     let values = settings::registry::Values::from([("window.gaps".into(), json!(revision * 4))]);
     settings::Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: settings::interpretation_revision(),
         binding: settings::session::binding().unwrap(),
         incarnation: incarnation.into(),
         revision: settings::Revision(revision),
@@ -60,6 +71,8 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
 }
 
 pub struct Service {
+    #[allow(dead_code)] // Only preview capability tests override command replies.
+    pub responses: Arc<Mutex<BTreeMap<String, Value>>>,
     pub client: Arc<SupervisedClient>,
     pub calls: Arc<Mutex<Vec<(String, Instant)>>>,
     pub fail_reads: Arc<AtomicUsize>,
@@ -81,6 +94,8 @@ impl Service {
                 .unwrap(),
         );
         let mut incoming = client.deliveries().unwrap();
+        let responses = Arc::new(Mutex::new(BTreeMap::<String, Value>::new()));
+        let command_responses = responses.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let captured = calls.clone();
         let current = Arc::new(Mutex::new(snapshot(1, "first")));
@@ -131,7 +146,12 @@ impl Service {
                     let snapshot = answer.lock().unwrap().clone();
                     json!({"status":"current", "snapshot":settings::compact::encode_values(&snapshot, &snapshot.values).unwrap()})
                 } else {
-                    json!({})
+                    command_responses
+                        .lock()
+                        .unwrap()
+                        .get(&command.command)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}))
                 };
                 service
                     .respond_parts(
@@ -147,6 +167,7 @@ impl Service {
             }
         });
         Self {
+            responses,
             client,
             calls,
             current,
@@ -178,15 +199,20 @@ impl Service {
         );
     }
     pub async fn wait(&self, command: &str, count: usize) {
-        tokio::time::timeout(Duration::from_secs(8), async {
-            while self.count(command) < count {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        let mut changes = self.changes.clone();
+        tokio::time::timeout(READY_TIMEOUT, async {
+            loop {
+                changes.borrow_and_update();
+                if self.count(command) >= count {
+                    break;
+                }
+                changes.changed().await.expect("fixture service stopped");
             }
         })
         .await
         .unwrap_or_else(|_| {
             panic!(
-                "waiting for {command} count {count}; calls: {:?}",
+                "fixture did not become ready: {command} count {count}; calls: {:?}",
                 self.calls.lock().unwrap()
             )
         });
@@ -194,12 +220,11 @@ impl Service {
     // Test-only worker command, acknowledged after queued recovery has applied.
     // Counting a request in the stub observes its start, not its completion.
     pub async fn checkpoint(&self, target: &str) {
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
+        let result = ready(
+            "worker checkpoint",
             self.client.call(target, "test.checkpoint", json!({})),
         )
         .await
-        .expect("worker did not settle")
         .unwrap();
         assert_eq!(result, json!({"settled":true}));
     }

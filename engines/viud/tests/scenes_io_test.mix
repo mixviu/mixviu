@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- The scene loader must keep the interpreter it started with. scenes_io's
 -- interpreter() once realpath'd /proc/self/exe: realpath never follows the
@@ -26,8 +27,7 @@ $SELF = "/proc/" .. to_string(pid()) .. "/exe"
 -- a shell-profile launcher that would need an adjacent mixd or PATH handoff.
 $service_engine = dirname(realpath($SELF)) .. "/mixd"
 if not is_file($service_engine) then $service_engine = $SELF end
-$noded = env("MIX_TEST_NODED_EXE", "")
-if $noded == "" then $noded = (mix_path("prefix") .. "/bin/noded") end
+$noded = $test_bins.binary("noded")
 
 fn check($ok, $message)
   if not $ok then raise("SCENES_IO_TEST", $message) end

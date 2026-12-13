@@ -113,7 +113,11 @@ async fn static_site_plain_listener_remains_http1() {
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
         let (stream, peer_addr) = listener.accept().await.unwrap();
-        WebdConnHandler { app, http2: false }
+        WebdConnHandler {
+            app,
+            http2: false,
+            shutdown: shutdown::Shutdown::default(),
+        }
             .handle(
                 AcceptedStream::Tcp(stream),
                 ConnCtx {
@@ -552,6 +556,7 @@ async fn static_site_tls_alpn_serves_h2_and_http1() {
             let tls = tls.clone();
             tokio::spawn(async move {
                 WebdConnHandler {
+                    shutdown: shutdown::Shutdown::default(),
                     app,
                     http2: index != 3,
                 }

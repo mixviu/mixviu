@@ -2,7 +2,7 @@
 
 Headless desktop settings types, validation and resolution, and the shared consumer.
 
-Documentation: <https://mixos.dev/settings/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/settings/> — source the component manual (not included in this source tree).
 # Registry transitions
 
 Every registry bump declares its defaults, remaps and retired keys beside the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::camera::transform::translate::slot;
 use crate::state::Loop;
 use crate::window::interface::record::data::WindowFullscreen;
@@ -60,6 +60,7 @@ pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
     if !fullscreen_set_in_space(comp, space, &window, fullscreen, target, activate) {
         return;
     }
+    _loop.inner.comp.settings_changed("stack", "comp.window");
     if fullscreen && let Some(uuid) = window.uuid() {
         _loop.inner.raise_drawable_of(owner_world, uuid);
     }

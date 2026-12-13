@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use settings::{consumer::Consumer, fallback::PresentationKind, *};
 
 fn binding() -> Binding {
@@ -17,6 +17,7 @@ fn snapshot(revision: u64, scale: f64) -> Snapshot {
     }
     Snapshot {
         schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
         binding: binding(),
         incarnation: "authority".into(),
         revision: Revision(revision),

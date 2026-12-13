@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! RR vocabulary (`rr.rs`) — the **closed** record-type/rdata set.
 //!
 //! `RecordType` is a closed enum: `Soa, Ns, A, Aaaa, Mx, Srv, Txt,

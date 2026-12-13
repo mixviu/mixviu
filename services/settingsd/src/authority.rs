@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::store::{Accepted, Store, canonical, valid_operation_id};
 use serde_json::{Value, json};
 use settings::*;
@@ -339,7 +339,9 @@ impl Authority {
         let Role::Authority(store) = &mut self.role else {
             return Err(json!({"status":"authority_unreachable"}));
         };
-        if let Err(error) = store.commit(&self.accepted, &next) {
+        // No-op receipts are sealed in memory and persist with the next real
+        // commit. A restart before that may forget the operation id.
+        if !unchanged && let Err(error) = store.commit(&self.accepted, &next) {
             return Err(
                 json!({"status":if store.recovering {"outcome_unknown"} else {"storage_failed"},"message":error.to_string()}),
             );
@@ -347,7 +349,9 @@ impl Authority {
         self.accepted = next;
         self.snapshot = next_snapshot;
         self.accents = accents;
-        self.stage();
+        if !unchanged {
+            self.stage();
+        }
         Ok(
             json!({"status":receipt.outcome,"receipt":receipt,"publication_pending":self.published != Some(self.accepted.revision),"replayed":false}),
         )
@@ -423,6 +427,7 @@ pub(crate) fn snapshot(
     );
     let result = Snapshot {
         schema: SCHEMA,
+        interpretation_revision: accepted.interpretation_revision,
         binding: accepted.binding.clone(),
         incarnation: accepted.incarnation.clone(),
         revision: accepted.revision,

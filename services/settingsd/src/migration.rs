@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`
@@ -57,6 +57,7 @@ pub struct Planned {
 /// by one and a [`RECEIPT`] receipt records the step.
 pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     store::legacy_fence(record.format)?;
+    crate::registry_migration::require_house_form(settings::EMBEDDED_DEFAULT_SOURCE)?;
     let from_format = record.format;
     let (record, _) = record.upgrade()?;
     record.effective()?;
@@ -137,7 +138,7 @@ pub(crate) fn on_open(
 ) -> anyhow::Result<Accepted> {
     let planned = plan(record, text)?;
     store.keep(KEPT, text.as_bytes())?;
-    store.keep(RECORD, &encode(&planned.record)?)?;
+    keep_report(store, &encode(&planned.record)?)?;
     store.migrate_backup(binding)?;
     store.replace(PRIMARY, &encode(&planned.accepted)?)?;
     eprintln!(
@@ -145,6 +146,23 @@ pub(crate) fn on_open(
         planned.record.from_format, planned.accepted.revision.0
     );
     Ok(planned.accepted)
+}
+
+/// Old schema-1 reports included a final seal. Keep them as opaque history.
+fn keep_report(store: &Store, bytes: &[u8]) -> anyhow::Result<()> {
+    let name = if store.exists(RECORD)? && store.read(RECORD)? != bytes {
+        format!(
+            "migration.report-{}.mx",
+            source_digest(std::str::from_utf8(bytes)?)
+        )
+    } else {
+        RECORD.into()
+    };
+    anyhow::ensure!(
+        !store.exists(&name)? || store.read(&name)? == bytes,
+        "kept migration evidence differs: {name}"
+    );
+    store.keep(&name, bytes)
 }
 
 /// `settingsd migrate --dry-run`: the migration's table result and receipt,

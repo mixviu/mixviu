@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! viud's user-visible strings, from its Fluent catalogue
 //! (`engines/viud/i18n/en/viud.ftl`, AGENTS.md §4). A missing key renders
 //! as the key itself, so a gap shows instead of going blank.

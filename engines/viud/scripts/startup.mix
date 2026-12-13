@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- Transient Bus citizen: apps@ ExecStartPost runs it once per session.
+-- The readiness subscription exists only until all required ports register.
+$startup = require("lib/startup.mix")
+$runtime = env("XDG_RUNTIME_DIR")
+if $runtime == "" then raise("STARTUP", "XDG_RUNTIME_DIR is required") end
+$marker = $runtime .. "/apps-startup.done"
+if is_file($marker) then exit(0) end
+fn rpc($target, $command, $body)
+  send $target $command timeout=5 body=json_encode($body)
+  return {rc: $rc, body: $reply}
+end
+subscribe("world.noded")
+on noded
+  $ports = $event.args.services.registered ?? []
+  if not all(["comp", "apps", "settingsd"], fn($name) = contains($ports, $name)) then return end
+  unsubscribe("world.noded")
+  try
+  $read = rpc("settingsd", "settings.get", {binding: {instance: hostname(), profile: "default"}, view: "values"})
+  if $read.rc != 0 then eprint("apps-startup: settings unavailable");exit(1) end
+  -- viud clears its desktop runtime directory on each new session. Keep the
+  -- marker on apps service restarts and scene reloads; never replay a batch.
+  write_file($marker, "started\n")
+  print(json_encode($startup.launch_entries($read.body.values, fn($t,$c,$b)=rpc($t,$c,$b))))
+  exit(0)
+  catch $why
+    eprint("apps-startup: " .. $why)
+    exit(1)
+  end
+end

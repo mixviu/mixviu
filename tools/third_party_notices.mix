@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Usage: mix tools/third_party_notices.mix [--check] [--dest STAGE]
+-- Without --dest, --check validates sources and renders into a private temp dir.
+-- --check verifies closure coverage and byte-identical shipped copies, not
+-- upstream authenticity. Source integrity is Cargo.lock (registry) and git
+-- (vendor/ and extra); generated output is not committed. Checked-in canonical,
+-- upstream and attribution evidence files have SHA-256 pins in sources.conf.mix.
+-- --policy FILE is a strict-data policy override, used by the broken-build tests.
+$root = dirname(dirname(realpath($0)))
+$o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}})
+if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE]") end
+$graph = require("third_party_graph.mix")
+$paths = require("third_party_files.mix")
+$attribution = require("third_party_attribution.mix")
+$ps = $graph.closure($root)
+$conf = load_data($o.opts.policy ?? ($root .. "/tools/third-party.conf.mix"))
+$fallback = $conf.fallback ?? []
+$bundled = $conf.bundled ?? {}
+$used = []
+$items = []
+$blocks = {}
+fn safe($path)
+  return $paths.safe($path)
+end
+fn item($src, $rel, $owner, $label)
+  return $paths.item($src,$rel,$owner,$label)
+end
+fn spdx_ids($expression)
+  return sort(unique(filter(map(re_find($expression, '[A-Za-z0-9][A-Za-z0-9.-]*'), fn($m) = $m.match), fn($id) = not contains(["AND", "OR", "WITH"], $id))))
+end
+-- Hash pins cover every checked-in canonical/upstream text. No network at build time.
+$sources = {}
+for $s in load_data($root .. "/share/licenses/sources.conf.mix").sources
+  $resolved = $paths.contained($root .. "/" .. safe($s.path),$root,"checked-in text")
+  if hash_file($resolved, "sha256") != $s.sha256 then raise("LICENSE_SOURCE_HASH", $s.path) end
+  $sources[$s.path] = $s
+end
+fn checked_text($t, $key)
+  if $sources[$t.path] == nil then raise("UNPINNED_TEXT", $t.path) end
+  return item($root .. "/" .. safe($t.path), "licenses/" .. $key .. "/" .. safe(slice($t.path, len("share/licenses/"))),$root,$key)
+end
+-- Required even when a bundled package is absent on this release target.
+$foreign = load_data($root .. "/tools/foreign.conf.mix").foreign
+$required = ["libsqlite3-sys", "ring", "rav1e", "rav1d"]
+for $list in [$foreign.allow, $foreign.debt, $foreign.admitted]
+  for $name in keys($list)
+    if contains(["vendored", "asm"], $list[$name].kind) then push($required, $name) end
+  end
+end
+for $name in unique($required)
+  if $bundled[$name] == nil then raise("BUNDLED_ENTRY", $name) end
+end
+for $name in keys($bundled)
+  if not contains($required, $name) then raise("STALE_BUNDLED", $name) end
+end
+$supplemental_used = []
+for $p in $ps
+  $key = $p.name .. "-" .. $p.version
+  if $blocks[$key] != nil then raise("CRATE_COLLISION", $key) end
+  $base = realpath(dirname($p.manifest_path)) ?? raise("LICENSE_SOURCE",$p.name .. ": missing crate root")
+  $files = $graph.texts($p)
+  $root_missing = len($files) == 0
+  $native = $bundled[$p.name] ?? {}
+  $extra = ($conf.supplemental ?? {})[$p.name] ?? []
+  if len($extra) > 0 then push($supplemental_used, $p.name) end
+  for $f in concat($native.files ?? [], $extra)
+    $src = $base .. "/" .. safe($f)
+    $checked = $paths.contained($src,$base,$key)
+    push($files,$src)
+  end
+  $empty = filter($files,fn($f) = $paths.empty_text($f))
+  $exceptions = filter($fallback, fn($e) = $e.crate == $p.name and $e.version == $p.version)
+  $copyright = ""
+  if $root_missing or len($empty) > 0 then
+    if len($exceptions) != 1 then
+      if len($empty) > 0 then raise("EMPTY_LICENSE",$key .. ": " .. join($empty,", ")) end
+      raise("CRATE_TEXT", $key .. " needs exactly one documented fallback")
+    end
+    $e = $exceptions[0]
+    for $field in ["spdx", "copyright", "reason", "upstream", "evidence"]
+      if type($e[$field]) != "string" or trim($e[$field]) == "" then raise("FALLBACK_FIELDS", $key .. ": " .. $field) end
+    end
+    if $e.spdx != replace($p.license ?? "", "/", " OR ") then raise("FALLBACK_FIELDS", $key .. ": SPDX differs from manifest") end
+    $attribution.check($e,$p,$root,$sources)
+    if not deep_eq(spdx_ids($e.spdx), sort(unique(map($e.texts, fn($t) = $t.id)))) then raise("SPDX_TEXT_COVERAGE", $key) end
+    push($used, $key)
+    for $t in $e.texts
+      if $e.copyright == "none stated upstream" and starts_with($t.path, "share/licenses/spdx/") then raise("UPSTREAM_TEXT_REQUIRED", $key) end
+      push($items, checked_text($t, $key))
+    end
+    $copyright = "Copyright: " .. $e.copyright .. "\nUpstream: " .. $e.upstream .. "\nEvidence: " .. $e.evidence .. "\nReason: " .. $e.reason .. "\n"
+  end
+  if $native.fallback == true and not contains($used, $key) then raise("UNUSED_NATIVE_FALLBACK", $key) end
+  if $bundled[$p.name] != nil and len($native.files ?? []) == 0 and $native.fallback != true then raise("BUNDLED_TEXT", $key) end
+  for $t in $native.texts ?? []
+    push($items, checked_text($t, $key))
+  end
+  if $native.upstream != nil then $copyright = $copyright .. "Bundled upstream: " .. $native.upstream .. "\n" end
+  for $f in sort(unique($files))
+    if $paths.empty_text($f) then continue end
+    push($items, item($f, "licenses/" .. $key .. "/" .. slice($f, len($base) + 1),$base,$key))
+  end
+  $items = $paths.unique_items($items)
+  $source = $p.source ?? replace($base, $root .. "/", "")
+  if starts_with($source, "/") then raise("SOURCE_PATH", $key) end
+  $rows = filter($items, fn($i) = starts_with($i.rel, "licenses/" .. $key .. "/"))
+  $by_rel = {}
+  for $row in $rows $by_rel[$row.rel] = $row end
+  $rows = map(sort(keys($by_rel)),fn($rel) = $by_rel[$rel])
+  $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
+end
+for $name in keys($conf.supplemental ?? {})
+  if not contains($supplemental_used, $name) then raise("STALE_SUPPLEMENTAL", $name) end
+end
+for $e in $fallback
+  if not contains($used, $e.crate .. "-" .. $e.version) then raise("STALE_FALLBACK", $e.crate .. "-" .. $e.version) end
+end
+for $f in $conf.extra
+  push($items, item($root .. "/" .. safe($f), "licenses/incorporated/" .. $f,$root,"extra " .. $f))
+end
+$items = $paths.unique_items($items)
+$notice = "MixViu third-party notices\nNormal and build dependency union of the release set; no dev dependencies.\n\n" .. join(map(sort(keys($blocks)), fn($k) = $blocks[$k]), "\n") .. "\nIncorporated code:\n" .. join(map($conf.extra, fn($f) = "  licenses/incorporated/" .. $f), "\n") .. "\n"
+$temporary = $o.opts.dest == nil
+if $temporary and not $o.opts.check then raise("USAGE", "supply --dest STAGE or --check") end
+$temp_parent = $paths.directory(env("TMPDIR","/tmp"),false)
+$work = trim(run_argv_must(["mktemp", "-d", $temp_parent .. "/third-party-XXXXXXXX"]))
+try
+  $paths.install($work,$items,$notice)
+  $paths.verify($work,$items,$notice)
+  $dest = $o.opts.dest ?? $work
+  if not $temporary then
+    if not $o.opts.check then $paths.install($dest,$items,$notice) end
+    $paths.verify($dest,$items,$notice)
+  end
+  $bytes = stat($work .. "/share/mixviu/THIRD-PARTY-NOTICES").size
+  for $i in $items $bytes = $bytes + $i.bytes end
+  print({third_party_crates:len($ps), fallback_entries:len($used), files:len($items), bytes:$bytes})
+catch $message, $error
+  remove_dir($work)
+  raise($error.code,$message)
+end
+remove_dir($work)

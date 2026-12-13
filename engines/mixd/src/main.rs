@@ -133,7 +133,7 @@ fn main() -> ExitCode {
 
 /// What an invocation runs. Personalities are decided by argv[0] FIRST and
 /// receive their argv untouched: `editd serve` is editd's own subcommand,
-/// never mixd's `serve` (desk4 P1 found this: the usage check ran first).
+/// never mixd's `serve` (found on a desk: the usage check ran first).
 #[derive(Debug, PartialEq)]
 enum Route {
     Vfl,
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_personality_keeps_its_own_serve_subcommand() {
-        // desk4 P1 regression: `editd serve` hit mixd's usage error.
+        // Desk regression: `editd serve` hit mixd's usage error.
         let r = route(&[
             OsString::from("/opt/mix/bin/editd"),
             OsString::from("serve"),

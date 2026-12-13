@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The email app's settings (`email.*`): its JMAP accounts, in tree order,
 //! the default From account and the mail list options.
 //!
@@ -1001,6 +1001,7 @@ mod tests {
         let effective = resolve(&desktop).unwrap();
         let snapshot = Snapshot {
             schema: crate::SCHEMA,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: crate::Binding {
                 instance: "test".into(),
                 profile: "default".into(),

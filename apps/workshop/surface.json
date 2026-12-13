@@ -1,5 +1,5 @@
 {
-  "app_id": "dev.mixos.workshop",
+  "app_id": "dev.mix.workshop",
   "commands": [
     {
       "description": "List every command",
@@ -144,8 +144,8 @@
         "caption_side": "optional right, left or null to follow the session",
         "decorations": "optional auto, csd, ssd or null to follow the session",
         "mode": "optional light, dark or null to follow the session",
-        "scheme": "optional scheme name (ocean, crimson, stone, forest, sunset, mono, pro, studio, classic, breeze, adwaita) or null to follow the session",
-        "style": "optional style (plain, pro, studio, classic, breeze, adwaita), own for the scheme's own, or null to follow the session"
+        "scheme": "optional scheme (ocean, crimson, stone, forest, sunset, mono) or null to follow the session",
+        "style": "null to clear a saved style override and follow the session form"
       },
       "description": "Choose the window's theme: a present key sets that axis, an absent one leaves it; answers the choice and every effective axis, including decorations and decorations_reason",
       "name": "workshop.theme",
@@ -208,7 +208,7 @@
         "mode": "optional mode",
         "node": "optional node (default this one)"
       },
-      "description": "Start an agent session through agentd and select it; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Start an agent session through agentd and select it; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.new",
       "read_only": false,
       "version": "0.2.0"
@@ -219,7 +219,7 @@
         "session": "optional session id (default the selected one)",
         "text": "string"
       },
-      "description": "Send a prompt to an agent session; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Send a prompt to an agent session; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.prompt",
       "read_only": false,
       "version": "0.2.0"
@@ -229,7 +229,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Cancel the session's running turn; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Cancel the session's running turn; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.cancel",
       "read_only": false,
       "version": "0.2.0"
@@ -239,7 +239,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "End the session's agent; it stays in agentd's log and can be resumed; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "End the session's agent; it stays in agentd's log and can be resumed; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.close",
       "read_only": false,
       "version": "0.2.0"
@@ -249,7 +249,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Bring back an ended session; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Bring back an ended session; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.resume",
       "read_only": false,
       "version": "0.2.0"
@@ -262,7 +262,7 @@
         "session": "optional session id (default the selected one)",
         "value": "its value"
       },
-      "description": "Set a session's mode or config option (model, effort, ...); refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Set a session's mode or config option (model, effort, ...); refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.set",
       "read_only": false,
       "version": "0.2.0"
@@ -274,10 +274,90 @@
         "request": "the open request's key",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Answer an open permission question through agentd (agent.permission.respond); refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp. The window's buttons answer only for a person: a ui.click on them is refused (HUMAN_ONLY)",
+      "description": "Answer an open permission question through agentd (agent.permission.respond); refused (USE_AGENT, rc 17) to an agent session's own mix-mcp. The window's buttons answer only for a person: a ui.click on them is refused (HUMAN_ONLY)",
       "name": "workshop.agents.answer",
       "read_only": false,
       "version": "0.2.0"
+    },
+    {
+      "args": {},
+      "description": "The Streams branch: streamd's work streams as Workshop shows them ({available, error, selected, streams:[{id, repo, title, branch, path, state, session, build}]}); available is null until streamd has answered",
+      "name": "workshop.streams",
+      "read_only": true,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "stream": "stream id (s-...)"
+      },
+      "description": "Select a stream; its events are read back from streamd's journal, then followed live on stream.updated. An unknown id is refused (UNKNOWN_STREAM, rc 14)",
+      "name": "workshop.streams.select",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {},
+      "description": "List the streams again from streamd; answers {refreshing:true}",
+      "name": "workshop.streams.refresh",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "base": "optional base ref (default the repo's, e.g. origin/main)",
+        "id": "optional idempotency id",
+        "repo": "optional repo (default the only one configured)",
+        "title": "what the stream is for (its branch is ws/<slug>)"
+      },
+      "description": "Create a stream through streamd: a fresh worktree on its own branch from a freshly fetched base; answers streamd's reply {stream, branch, path, base_sha}",
+      "name": "workshop.streams.new",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "agent": "optional agentd agent (default streamd's)",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Start the stream's agent session in its worktree, or reuse its live one; answers {stream, session, existing?}",
+      "name": "workshop.streams.agent",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "content": "the prompt text",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Prompt the stream's agent session; its turn's end arrives as the stream's turn.done event",
+      "name": "workshop.streams.prompt",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "command": "argv list, e.g. [\"cargo\",\"check\",\"-p\",\"buildinfo\"]",
+        "id": "optional idempotency id",
+        "kind": "optional check|fmt|gate (default check)",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Build the stream's HEAD on the farm through buildd (unpushed commits are pushed first); answers {stream, op, sha}. UNAVAILABLE (rc 16) when buildd is not on this node's Bus",
+      "name": "workshop.streams.build",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "force": "optional bool: discard uncommitted files (never unpushed commits)",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Close the stream: end its agent session, remove the worktree, keep the branch. Refuses unpushed commits, and dirty files unless force",
+      "name": "workshop.streams.close",
+      "read_only": false,
+      "version": "0.1.0"
     }
   ],
   "schema": "workshop.v1"

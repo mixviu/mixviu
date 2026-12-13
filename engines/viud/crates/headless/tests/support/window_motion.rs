@@ -308,7 +308,10 @@ fn opacity_track(from: f64, to: f64) -> Value {
 
 #[test]
 fn tiny_animated_scale_suppresses_retained_grab() {
-    assert!(process::record_available());
+    // Input routing still uses the real render-node compositor fixture.
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("tiny-grab");
     let mut process = process::spawn(1, None, "tiny-grab", Some(&bus.url));
     bus.ready();
@@ -546,7 +549,12 @@ fn rounded_close_stack(closing_front: bool) {
     assert_eq!(front.state.size, (100, 80));
     let (width, height, before) = ppm(&bus, &process, "rounded-stack-before", None);
     assert_eq!((width, height), (CLOSE_WIDTH, 180));
-    assert_eq!(ppm_pixel(&before, width, 75, 80), [255, 255, 255]);
+    // #549: the front CSD window now casts its approved soft shadow
+    // onto the rear white client; a rear window stacked above it stays white.
+    assert_eq!(
+        ppm_pixel(&before, width, 75, 80),
+        if closing_front { [255; 3] } else { [249; 3] }
+    );
     assert_eq!(
         ppm_pixel(&before, width, 125, 90),
         if closing_front {
@@ -581,6 +589,9 @@ fn rounded_close_stack(closing_front: bool) {
     }
     let stop = bus.call("comp.record.stop", json!({"session":start["session"]}));
     assert_eq!(stop["dropped"], 0, "{stop}");
+    // #549: the surviving window also shadows the backdrop at this probe.
+    let (_, _, cleared) = ppm(&bus, &process, "rounded-stack-cleared", None);
+    let underlay = ppm_pixel(&cleared, width, 75, 80)[0];
     let mut fading_frames = 0;
     let mut final_rear = 255;
     visit_export(&path, |frame, pixels| {
@@ -602,7 +613,8 @@ fn rounded_close_stack(closing_front: bool) {
             assert!((-0.025..=1.025).contains(&transmission));
             assert!(foreground >= -4.0 && foreground <= 255.0 * (1.0 - transmission) + 4.0);
             assert!(
-                (f64::from(rear_red) - (foreground + 18.0 * transmission)).abs() <= 4.0,
+                (f64::from(rear_red) - (foreground + f64::from(underlay) * transmission)).abs()
+                    <= 4.0,
                 "frame {frame}: retained white client and shadow must composite above both underlays"
             );
             for (actual, under) in over.into_iter().zip([0x20, 0xd0, 0x40]) {
@@ -633,7 +645,7 @@ fn rounded_close_stack(closing_front: bool) {
         "close must show intermediate retained-buffer frames"
     );
     assert_eq!(
-        final_rear, 18,
+        final_rear, underlay,
         "rear window disappears when its exit completes"
     );
 }

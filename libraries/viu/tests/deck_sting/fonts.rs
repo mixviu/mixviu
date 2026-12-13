@@ -89,11 +89,14 @@ fn sting_font_identity_rows() {
         // Keep spacing and preceding runs identical: egui's atlas key includes
         // each glyph's subpixel X position, not only its font and character.
         let mut expected_job = (*actual.job).clone();
+        let mut substituted = 0;
         for section in &mut expected_job.sections {
-            if section.byte_range.start.0 as usize == skip {
+            if section.byte_range.start.0 == skip {
                 section.format.font_id.family = egui::FontFamily::Name(file.into());
+                substituted += 1;
             }
         }
+        assert_eq!(substituted, 1, "{role}: expected one substituted section");
         let expected = ctx.fonts_mut(|f| f.layout_job(expected_job));
         let glyphs = |g: &egui::Galley, skip, take| {
             g.rows

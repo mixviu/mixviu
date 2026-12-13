@@ -125,7 +125,7 @@ fn ensure_slot($s)
 end
 fn insert_pane($s,$session)
   $id=$s.next_pane;$s.next_pane=$id+1
-  $s.panes[to_string($id)]={id:$id,handle:$session.handle,pid:$session.pid,title:"",cols:80,rows:24,geometry:{x:0,y:0,w:0,h:0}}
+  $s.panes[to_string($id)]={id:$id,handle:$session.handle,pid:$session.pid,binding:$session.binding ?? "unavailable",title:"",cols:80,rows:24,geometry:{x:0,y:0,w:0,h:0}}
   return {state:$s,id:$id}
 end
 fn refresh_titles($s)

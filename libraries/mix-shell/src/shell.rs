@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::Path;
@@ -140,7 +140,9 @@ pub fn classify_input_fns(
         .unwrap_or("");
 
     // Mix keywords → Mix (with shell-chain fallback for `false || cmd` etc.)
-    if MIX_KEYWORDS.contains(&first_word) {
+    // A statement separator may be glued to a keyword (notably `try;`).
+    let keyword = first_word.strip_suffix(';').unwrap_or(first_word);
+    if MIX_KEYWORDS.contains(&keyword) {
         return try_mix_then_external(work);
     }
 
@@ -194,7 +196,7 @@ pub fn classify_input_fns(
 
     // A tight hyphen in a command-shaped statement head belongs to the shell,
     // not the Mix subtraction parser. Without this pre-parse discriminator,
-    // `mixos-comp --nested` is the valid Mix expression `"mixos" - "comp"`
+    // `mix-comp --nested` is the valid Mix expression `"mix" - "comp"`
     // (the option is then a comment) and dies with a numeric-conversion error.
     // Keep the rule deliberately head-only: spaced subtraction and
     // `$`/numeric/expression-led lines all remain Mix. Barewords never resolve
@@ -825,7 +827,7 @@ mod time_modifier_tests {
 }
 
 // P1 of the mix tokenizer fuzz/property corpus
-// (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mixos hub): the REPL
+// (_doc/planned/mix-tokenizer-fuzz-corpus.md in the mix hub): the REPL
 // shell-vs-Mix classifier. It branches across PATH probes, alias expansion, and
 // Mix-vs-shell parse attempts, so the meaningful properties are that it never
 // panics and that its classification DECISION is deterministic.
@@ -921,6 +923,40 @@ mod prop_tests {
             assert!(
                 matches!(classify_input(line, &HashMap::new()), InputKind::MixCode(_)),
                 "{line:?} should be executable Mix"
+            );
+        }
+    }
+
+    #[test]
+    fn keyword_heads_with_semicolons_stay_mix() {
+        for line in [
+            "try; die(\"x\"); catch $e; print($e); end",
+            "loop; break; end",
+            "try; print(1); finally; print(2); end",
+        ] {
+            assert!(
+                matches!(classify_input(line, &HashMap::new()), InputKind::MixCode(_)),
+                "{line:?} should be executable Mix"
+            );
+        }
+        // All keywords share the same treatment. Invalid headers retain the
+        // existing parser/fallback behaviour of a separated semicolon.
+        for keyword in super::MIX_KEYWORDS {
+            let glued = classify_input(&format!("{keyword};"), &HashMap::new());
+            let spaced = classify_input(&format!("{keyword} ;"), &HashMap::new());
+            assert_eq!(
+                disc(&glued),
+                disc(&spaced),
+                "{keyword:?} should treat glued and separated semicolons alike"
+            );
+        }
+        for line in ["/usr/bin/true;", "zqxfoo; zqxbar", "echo; echo done"] {
+            assert!(
+                matches!(
+                    classify_input(line, &HashMap::new()),
+                    InputKind::ExternalCommand(_)
+                ),
+                "{line:?} should remain shell"
             );
         }
     }
@@ -1140,7 +1176,7 @@ mod hyphenated_head_tests {
     #[test]
     fn tight_hyphenated_statement_heads_are_commands() {
         for line in [
-            "mixos-comp --nested",
+            "mix-comp --nested",
             "systemd-nspawn",
             "weston-simple-dmabuf-egl",
             "docker-compose up",

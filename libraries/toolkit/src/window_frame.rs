@@ -2,7 +2,27 @@
 //! One shared frame request per native viewport, consumed after egui paints.
 use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 
+#[cfg(target_os = "linux")]
+mod owner;
+
+fn compositor_owns(ctx: &Context) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // Resolve the viewport before holding Context's data read lock. A
+        // pending Bus repaint writer makes a nested Context read deadlock.
+        let key = owner::key(ctx);
+        ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+        false
+    }
+}
+
 pub(crate) fn install(ctx: &Context) {
+    #[cfg(target_os = "linux")]
+    owner::install_hook(ctx);
     ctx.add_plugin(WindowFrame);
 }
 
@@ -11,10 +31,12 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
-    // egui 0.37 / winit 0.30 expose no tiled-edge state. Maximised is the
-    // supported square-corner fallback; do not guess tiling from window size.
+    // egui has no tiled-edge state. viud reports content_clipped=false for
+    // tiled windows, so they keep the client mask; only maximised/fullscreen
+    // state disables rounding here.
 }
 
+// Its only caller is the shadow module, compiled with the `shadow` feature.
 #[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
@@ -45,6 +67,8 @@ impl Plugin for WindowFrame {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(1.0));
         let active = rounded(ctx);
+        let self_mask = !compositor_owns(ctx);
+        ctx.data_mut(|d| d.insert_temp(Id::unique(("egui-wgpu.window-mask", viewport)), self_mask));
         let client = chrome.decorations == design::Decorations::Client
             && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let key = Id::unique(("egui-wgpu.window-frame", viewport));
@@ -73,6 +97,114 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_outline_request_uses_panel_border_and_quarter_step_after_focus_changes() {
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let theme = crate::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                })
+                .framed(design::Decorations::Client, design::CaptionSide::Auto);
+                let ctx = Context::default();
+                crate::install(&ctx, &theme);
+                install(&ctx);
+                let roles = crate::style::roles(&theme);
+                let border = roles.panel("border").unwrap();
+                for focused in [true, false, true] {
+                    let mut input = egui::RawInput::default();
+                    input
+                        .viewports
+                        .get_mut(&egui::ViewportId::ROOT)
+                        .unwrap()
+                        .focused = Some(focused);
+                    let output = ctx.run_ui(input, |_| {});
+                    output.drop_without_applying_deltas();
+                    let key = Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT));
+                    let request = ctx
+                        .data(|d| d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(key))
+                        .unwrap();
+                    let expected = if focused {
+                        border
+                    } else {
+                        design::roles::gamma(roles.colour("surface").unwrap(), border, 0.25)
+                    };
+                    assert_eq!(
+                        request.2.map(|v| (v * 255.0).round() as u8),
+                        expected.to_srgba8()
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn independent_viewports_keep_independent_corner_owners() {
+        let ctx = Context::default();
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
+        install(&ctx);
+        let child = egui::ViewportId::from_hash_of("corner-child");
+        for (viewport, clipped) in [(egui::ViewportId::ROOT, true), (child, false)] {
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::unique(("toolkit.viud-content-clip", viewport)), clipped)
+            });
+        }
+        for (viewport, mask) in [(egui::ViewportId::ROOT, false), (child, true)] {
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                ..Default::default()
+            };
+            input.viewports.insert(child, egui::ViewportInfo::default());
+            let mut output = ctx.run_ui(input, |_| {});
+            output.textures_delta.clear();
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", viewport)))),
+                Some(mask)
+            );
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn applied_viud_owner_skips_mask_and_release_restores_it() {
+        let ctx = Context::default();
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
+        install(&ctx);
+        let owner = owner::key(&ctx);
+        assert!(rounded(&ctx)); // Other compositors have no viud report.
+        for clipped in [true, false, true, false] {
+            ctx.data_mut(|d| d.insert_temp(owner, clipped));
+            assert_eq!(!compositor_owns(&ctx), !clipped);
+            assert!(rounded(&ctx), "border geometry must stay rounded");
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            output.textures_delta.clear();
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<bool>(Id::unique((
+                    "egui-wgpu.window-mask",
+                    egui::ViewportId::ROOT
+                )))),
+                Some(!clipped)
+            );
+            assert!(
+                ctx.data(
+                    |d| d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(Id::unique((
+                        "egui-wgpu.window-frame",
+                        egui::ViewportId::ROOT
+                    )))
+                )
+                .unwrap()
+                .0 > 0.0
+            );
+        }
+    }
     #[test]
     fn frame_requests_follow_state_and_alpha_support_without_a_compositor() {
         let ctx = Context::default();

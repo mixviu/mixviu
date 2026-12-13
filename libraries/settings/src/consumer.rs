@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Shared bounded consumer engine. Hosts execute returned work on their existing
 //! worker, feed deliveries/lifecycle/loss, and acknowledge stages on their UI
 //! event loop. This engine owns neither a connection nor a renderer runtime.
@@ -527,6 +527,7 @@ impl Consumer {
             fault.code.as_str(),
             "wrong_target"
                 | "unsupported_schema"
+                | "unsupported_interpretation"
                 | "invalid_snapshot"
                 | "snapshot_too_large"
                 | "invalid_completion"
@@ -688,6 +689,7 @@ impl Consumer {
         }
     }
     fn check(&self, snapshot: &Snapshot) -> Result<(), Diagnostic> {
+        snapshot.check_interpretation()?;
         if snapshot.binding != self.binding {
             return Err(Diagnostic::new(
                 "wrong_target",

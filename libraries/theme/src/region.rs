@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Region capture colours resolved from design roles, independent of egui.
 use crate::Theme;
 
@@ -80,5 +80,8 @@ pub fn colours(theme: &Theme) -> Colours {
             }
         }
     }
+    let (_, background, foreground) = design::surface::shared(&dictionary.colours, theme.mode());
+    result.back = background.to_srgba8();
+    result.text = foreground.to_srgba8();
     result
 }

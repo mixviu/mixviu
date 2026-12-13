@@ -50,7 +50,9 @@ fn isolated_term_bundle_load() {
     let root = tempfile::tempdir().unwrap();
     let prefix = root.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
-    let mix = std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "/opt/mix/bin/mix".into());
+    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+        .to_string_lossy()
+        .into_owned();
     std::os::unix::fs::symlink(&mix, prefix.join("bin/mix")).unwrap();
     std::os::unix::fs::symlink(
         std::path::Path::new(&mix).parent().unwrap().join("mixd"),
@@ -374,7 +376,7 @@ fn term_bundle_child() {
                 "appearance":{"scheme":"studio","mode":"dark"},
                 "state":{"binding":{"instance":"example","profile":"default"},
                     "incarnation":"profile-fixture","revision":revision,
-                    "lost":lost,"error":null,"values":{"terminal.font.size":size}}
+                    "lost":lost,"error":null,"values":{"appearance.mono_size":size}}
             }),
         );
         if let Some(model) = changed.model {
@@ -455,3 +457,7 @@ fn term_bundle_child() {
     assert!(sessions.call("state", "vt-35", json!({})).is_err());
     println!("TERM_BUNDLE_LOADED");
 }
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

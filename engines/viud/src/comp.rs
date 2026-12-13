@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The native `comp` Bus service.
 //!
 //! comp-service owns the transport: a worker thread ("viud-port") with its own
@@ -293,6 +293,7 @@ pub struct Bus {
     /// The running `comp.motion.run` glides, and the timer that steps them.
     motions: Vec<MotionRun>,
     motion_timer: OneShot,
+    agent_pointer_timer: OneShot,
     motion_clock: motion_clock::MotionClock,
     sequences: sequence::Sequences,
     pointer: PointerWatch,
@@ -359,6 +360,25 @@ impl OneShot {
 }
 
 impl Bus {
+    fn stop_agent(&mut self, lp: &mut Loop) {
+        if !lp.inner.comp.bindings.take_stop_agent() {
+            return;
+        }
+        self.context.clear_agent();
+        self.sequences.clear_agent(lp);
+        let mut remaining = Vec::with_capacity(self.motions.len());
+        for run in std::mem::take(&mut self.motions) {
+            if matches!(run.kind, MotionKind::Pointer { .. }) {
+                run.reply.send(motion_cancelled("agent_stopped"));
+            } else {
+                remaining.push(run);
+            }
+        }
+        self.motions = remaining;
+        policy_host::input::clear_agent(lp);
+        self.producer
+            .offer_next(|event_seq| ObservationRecord::AgentStopped { event_seq });
+    }
     /// Prepare the port, register its wake source on the loop and start the
     /// worker thread. The broker connection is the worker's: a missing noded
     /// is retried with backoff and never blocks the compositor.
@@ -427,6 +447,7 @@ impl Bus {
             region_timer: OneShot::default(),
             motions: Vec::new(),
             motion_timer: OneShot::default(),
+            agent_pointer_timer: OneShot::default(),
             motion_clock: motion_clock::MotionClock::default(),
             sequences: sequence::Sequences::new(wake),
             pointer: PointerWatch {
@@ -472,7 +493,7 @@ impl Bus {
                     .all_world_spaces()
                     .iter()
                     .flat_map(|space| space.state.elements())
-                    .filter_map(decor::window::action_service)
+                    .filter_map(decor::window::chrome_service)
                     .collect(),
             );
         }
@@ -531,6 +552,7 @@ impl Bus {
             self.sequences.clear_agent(lp);
             policy_host::input::clear_agent(lp);
         }
+        self.stop_agent(lp);
         self.paused = paused;
         // Sequence runs a delay timer or a yield made ready.
         self.sequences.service(lp, &self.handle);
@@ -553,13 +575,13 @@ impl Bus {
         }
         // The corner topics the pointer path earned, then the dwell timer for
         // whatever is pending now.
-        for topic in policy_host::edges::corner_topics(lp) {
+        for (seat, topic) in policy_host::edges::corner_topics(lp) {
             self.producer
-                .offer_next(move |event_seq| topic.into_record(event_seq));
+                .offer_next(move |event_seq| topic.into_record_on(event_seq, seat));
         }
         self.dwell
-            .rearm(&self.handle, lp.inner.comp.corners.next_deadline(), |lp| {
-                lp.inner.comp.corners.tick()
+            .rearm(&self.handle, lp.inner.comp.corners.seats_deadline(), |lp| {
+                world::comp::corners::tick_seats(lp)
             });
         let (context, binding_profile) = (&self.context, self.binding_profile);
         for record in self.edges.pass(lp, || identity(context, binding_profile)) {
@@ -589,6 +611,7 @@ impl Bus {
         // input in this dispatch, or by a `comp.input.*` key the port just ran
         // (after it, so an injected chord lands in this pass, not the next).
         policy_host::control::apply_bindings(lp);
+        self.stop_agent(lp);
         // The user keys' commands for other services, fire-and-forget, with the
         // row's args as the body (inputd's rule).
         for fire in lp.inner.comp.bindings.take_bus_fires() {
@@ -618,6 +641,18 @@ impl Bus {
                 .offer_next(move |event_seq| record.with_event_seq(event_seq));
         }
         lp.inner.comp.causes.clear();
+        // Arm after direct commands as well as sequence steps: a quiet loop
+        // must still wake to clear the last hover.
+        let pointer_deadline = if self.sequences.uses_agent() {
+            None
+        } else {
+            policy_host::input::expire_agent_pointer(lp);
+            policy_host::input::pointer_idle_deadline(lp)
+        };
+        // Only wake the loop: expiry must consult the sequence set above,
+        // including a run admitted after this timer was armed.
+        self.agent_pointer_timer
+            .rearm(&self.handle, pointer_deadline, |_| {});
         self.service_pointer(lp);
         // The region selection, once decided (or its caller gone).
         if let Some(reply) = self.region_reply.take() {
@@ -1231,6 +1266,12 @@ impl CompEngine for Engine<'_> {
         }
     }
     fn native_chrome_changed(&mut self) {
+        // Window clip ownership is a live props leaf too. A redraw alone
+        // leaves native toolkit watchers holding the old rounding owner.
+        self.lp
+            .inner
+            .comp
+            .settings_changed("windows", "settings.apply");
         self.lp
             .state
             .schedule_redraw(dispatcher::state::RedrawReason::Publish);

@@ -56,6 +56,13 @@ pub struct Manifest {
     /// Preserve applications whose gold HELP puts UI before debug commands.
     pub native_debug_after_ui: bool,
     pub activation: Option<String>,
+    /// The app's open command, taking `{paths: [absolute path...]}`. When set
+    /// (and the bundle has no `launch` program of its own), viu owns the
+    /// standard command line `APP [--] [FILE...]`: it makes each FILE
+    /// absolute against the caller's directory (`~` expands), sends `open`
+    /// and then `activation` to a running instance, or delivers `open` to a
+    /// new instance as soon as it is on the Bus.
+    pub open: Option<String>,
     /// Discovery replies are owned by the authored behaviour instead of the SDK.
     pub authored_discovery: bool,
     pub window_app_id: Option<String>,
@@ -123,6 +130,7 @@ impl Default for Manifest {
             native_debug: false,
             native_debug_after_ui: false,
             activation: None,
+            open: None,
             authored_discovery: false,
             window_app_id: None,
             command_namespace: None,
@@ -295,8 +303,8 @@ impl Bundle {
         {
             return Err("invalid host size, service, commands or timer budget".into());
         }
-        if let Some(surface) = &manifest.bus_surface {
-            if !surface.is_object()
+        if let Some(surface) = &manifest.bus_surface
+            && (!surface.is_object()
                 || surface["commands"].as_array().is_none_or(|a| {
                     a.len() > 128
                         || a.iter().any(|c| {
@@ -306,10 +314,9 @@ impl Bundle {
                                 || !c["description"].is_string()
                                 || !c["read_only"].is_boolean()
                         })
-                })
-            {
-                return Err("invalid app Bus surface".into());
-            }
+                }))
+        {
+            return Err("invalid app Bus surface".into());
         }
         let relative = Path::new(&manifest.behaviour);
         if relative

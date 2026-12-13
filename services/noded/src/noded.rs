@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
-//! noded module — WebSocket message broker for the mixos appmesh.
+//! noded module — WebSocket message broker for the mix appmesh.
 //!
 //! Routes Bus messages between local services and bridges to remote
 //! mesh nodes over WireGuard.
@@ -33,6 +33,7 @@ use bus::native_session::{
 };
 use bus::wire::{BusMessage, BusTarget};
 use config::node::AdmissionMode;
+use config::node::valid_service_name;
 use futures_util::{SinkExt, StreamExt};
 use mesh::{MeshConfig, MeshInbound, MeshPeers, PeerConfig, ReconcileReport};
 use tokio::sync::{RwLock, mpsc, oneshot};
@@ -503,6 +504,7 @@ impl PendingResponseTable {
 
 #[derive(Clone)]
 struct AppState {
+    name_owners: Arc<HashMap<String, u32>>,
     #[cfg(test)]
     assert_legacy_promotion: bool,
     task_identities: task_identity::TaskIdentities,
@@ -1136,6 +1138,7 @@ async fn serve(
         admission_mode,
         frame_policy,
     } = config;
+    let name_owners = Arc::new(resolve_name_owners(network.as_ref())?);
     tracing::info!(
         event = "frame.policy",
         posture = admission_mode_str(frame_policy),
@@ -1348,12 +1351,13 @@ async fn serve(
 
     let started = Instant::now();
     let started_at = datetime::Utc::now().to_rfc3339_opts(datetime::SecondsFormat::Secs, true);
-    let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| "mixos_noded=info".to_string());
+    let log_level = std::env::var("RUST_LOG").unwrap_or_else(|_| "mix_noded=info".to_string());
 
     let spec_dir_arc = spec_dir.map(Arc::new);
     let change_bus = crate::props::ChangeBus::new(broker.clone());
 
     let state = AppState {
+        name_owners,
         #[cfg(test)]
         assert_legacy_promotion: false,
         task_identities,
@@ -3543,6 +3547,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let mut refused = false;
                 if state.admission_mode == AdmissionMode::Enforce
                     && bus_msg.command_name() == Some("noded.register")
+                    // Listed names use the stricter local-UID check below;
+                    // even an admitted mesh peer must receive reserved_name.
+                    && !state.name_owners.contains_key(bus_msg.from_addr().unwrap_or(""))
                 {
                     let from = bus_msg.from_addr().unwrap_or("").to_string();
                     let (verified, epoch) = match &state.authority.load().posture {
@@ -4193,7 +4200,7 @@ async fn dispatch_notifications(_state: &AppState, notices: &[Notification]) {
 ///   header is **removed entirely** rather than rewritten to the
 ///   synthesised `anon-*` id. Two reasons:
 ///   1. The receiving service's `PeerIdentity::service_name` is set
-///      from `IncomingCommand.from` (e.g. `mixos-maild::bus::mod`'s
+///      from `IncomingCommand.from` (e.g. `mix-maild::bus::mod`'s
 ///      `dispatch_props`); leaving an `anon-*` string there would
 ///      look like a registered service to `service_name`-keyed auth
 ///      policies and to the C10c granter's `target_peer` derivation.
@@ -4330,8 +4337,73 @@ fn reserved_name_refusal(mut response: BusMessage) -> BusMessage {
     response
 }
 
-// All fence/registry pairs take the fence first. Try the async lock only
-// while fenced; release the fence before waiting, then recheck in order.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RegistrationRefusal {
+    name: String,
+    uid: Option<u32>,
+    pid: Option<u32>,
+    transport: String,
+}
+
+fn name_owner_refusal(
+    owners: &HashMap<String, u32>,
+    name: &str,
+    peer: &bus::native_session::PeerContext,
+) -> Option<RegistrationRefusal> {
+    let owner = owners.get(name)?;
+    let (uid, pid, transport) = match &peer.identity {
+        bus::native_session::PeerIdentity::UnixPeer { uid, pid } => {
+            if *uid == 0 || uid == owner {
+                return None;
+            }
+            (Some(*uid), Some(*pid), "unix")
+        }
+        _ => (
+            None,
+            None,
+            match &peer.transport {
+                Some(TransportIdentity::LegacyTcp { .. }) => "tcp-websocket",
+                Some(TransportIdentity::Mesh { .. }) => "mesh-websocket",
+                Some(TransportIdentity::MeshTls { .. }) => "mesh-tls",
+                _ => "non-unix",
+            },
+        ),
+    };
+    Some(RegistrationRefusal {
+        name: name.into(),
+        uid,
+        pid,
+        transport: transport.into(),
+    })
+}
+
+fn resolve_name_owners(
+    network: Option<&config::node::NodedConfig>,
+) -> Result<HashMap<String, u32>> {
+    network.into_iter().flat_map(|n| &n.name_owners).map(|(name, account)| {
+        let account_c = std::ffi::CString::new(account.as_str())?;
+        // Reentrant NSS lookup: no process-global passwd storage or /etc/passwd-only assumption.
+        let mut size = 16384;
+        loop {
+            let mut buffer = vec![0u8; size];
+            let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+            let mut result = std::ptr::null_mut();
+            let rc = unsafe { libc::getpwnam_r(account_c.as_ptr(), entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(), buffer.len(), &mut result) };
+            if rc == libc::ERANGE && size < 1024 * 1024 { size *= 2; continue; }
+            anyhow::ensure!(rc == 0 && !result.is_null(),
+                "noded.name_owners: cannot resolve account {account:?} for {name:?} (NSS rc {rc})");
+            return Ok((name.clone(), unsafe { entry.assume_init() }.pw_uid));
+        }
+    }).collect()
+}
+
+// Fence writers hold no async registry or session lock, so a fence reader
+// blocking while holding one cannot deadlock with a writer. Never await an
+// async lock while fenced. Registry writers retain their FIFO turn and only
+// TRY the fence while holding it, releasing the registry before waiting so
+// other registry users can progress during a reload.
 async fn fenced_registry_read(state: &AppState) -> FencedRegistryRead<'_> {
     loop {
         {
@@ -4349,16 +4421,22 @@ async fn fenced_registry_read(state: &AppState) -> FencedRegistryRead<'_> {
 
 async fn fenced_registry_write(state: &AppState) -> FencedRegistryWrite<'_> {
     loop {
-        {
-            let fence = state
+        // Retain our FIFO turn. Dropping the awaited guard and retrying
+        // try_write lets two queued writers hand the lock back and forth
+        // forever: each try_write loses to the other queued writer.
+        let registry = state.registry.write().await.unchanged();
+        if let Ok(fence) = state.delivery_fence.try_read() {
+            return (fence, registry);
+        }
+        // Release the registry before waiting so other registry users can
+        // progress while a reload holds the fence.
+        drop(registry);
+        drop(
+            state
                 .delivery_fence
                 .read()
-                .expect("delivery fence poisoned");
-            if let Ok(registry) = state.registry.try_write() {
-                return (fence, registry);
-            }
-        }
-        drop(state.registry.write().await.unchanged());
+                .expect("delivery fence poisoned"),
+        );
     }
 }
 
@@ -5112,6 +5190,28 @@ async fn handle_noded_command(
             } else {
                 Origin::Client
             };
+            if let Some(refusal) = name_owner_refusal(&state.name_owners, &from, connection) {
+                // No caller payload or claimed provenance enters the audit event.
+                tracing::warn!(event = "registration.refused", name = %refusal.name,
+                    uid = ?refusal.uid, pid = ?refusal.pid, transport = %refusal.transport,
+                    "reserved_name");
+                let audit = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", "noded")
+                    .with_header("to", "noded");
+                state.observe.observe(
+                    Observation::canonical(
+                        ObserveDirection::Local,
+                        ObserveOutcome::Rejected,
+                        &audit,
+                        None,
+                    )
+                    .with_registration_refusal(&refusal),
+                );
+                let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
+                return;
+            }
+
             if is_reserved_service_name(&from)
                 && !matches!(origin, Origin::Logger | Origin::Monitor | Origin::Bridge)
             {
@@ -6262,17 +6362,6 @@ fn is_reserved_infrastructure_name(name: &str) -> bool {
     reserved_broker_name(name) || reserved_task_name(name) || reserved_history_handle(name)
 }
 
-fn valid_service_name(name: &str) -> bool {
-    (2..=31).contains(&name.len())
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
 /// Parse a `ui.subscribe` body (`key: value` lines per § 3.9). Returns
 /// `(source, action)`.
 fn parse_ui_sub_body(body: &str) -> (Option<String>, Option<String>) {
@@ -6854,18 +6943,18 @@ pub(crate) mod tests {
         let b64 = base64::engine::general_purpose::STANDARD;
         assert!(load_d2_seed(std::path::Path::new("/nonexistent/d2.seed")).is_none());
         let dir = std::env::temp_dir();
-        let good = dir.join("mixos_test_d2_good.seed");
+        let good = dir.join("mix_test_d2_good.seed");
         std::fs::write(&good, b64.encode([7u8; 32])).unwrap();
         assert_eq!(
             load_d2_seed(&good),
             Some(mesh::seed::D2Seed::new([7u8; 32]))
         );
         std::fs::remove_file(&good).ok();
-        let short = dir.join("mixos_test_d2_short.seed");
+        let short = dir.join("mix_test_d2_short.seed");
         std::fs::write(&short, b64.encode([7u8; 16])).unwrap();
         assert!(load_d2_seed(&short).is_none());
         std::fs::remove_file(&short).ok();
-        let bad = dir.join("mixos_test_d2_bad.seed");
+        let bad = dir.join("mix_test_d2_bad.seed");
         std::fs::write(&bad, "!!! not base64 !!!").unwrap();
         assert!(load_d2_seed(&bad).is_none());
         std::fs::remove_file(&bad).ok();
@@ -7323,6 +7412,7 @@ pub(crate) mod tests {
         let broker = Arc::new(SubscriptionBroker::new());
         let started = Instant::now();
         AppState {
+            name_owners: Default::default(),
             assert_legacy_promotion: false,
             task_identities: Default::default(),
             tls: None,
@@ -8995,6 +9085,154 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn contending_fenced_registry_writers_keep_their_fifo_turn() {
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let reader = state.registry.read().await;
+        let first = super::fenced_registry_write(&state);
+        let second = super::fenced_registry_write(&state);
+        tokio::pin!(first, second);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(reader);
+        // Both writers are queued before the read lock is released. Drive
+        // their actual futures in FIFO order, without a scheduling lottery.
+        // The old acquire/drop/retry loop leaves BOTH pending indefinitely.
+        let mut first_done = false;
+        let mut second_done = false;
+        for _ in 0..32 {
+            if !first_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut first) {
+                drop(guards);
+                first_done = true;
+            }
+            if !second_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut second)
+            {
+                drop(guards);
+                second_done = true;
+            }
+            if first_done && second_done {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            first_done && second_done,
+            "queued writers must finish, not exchange FIFO turns forever"
+        );
+    }
+
+    #[test]
+    fn registration_retries_after_delivery_fence_contention() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = runtime.block_on(reload_test_state(reload_posture(1, vec![]), vec![]));
+        let limit = std::time::Duration::from_secs(5);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let delivery_fence = state.delivery_fence.clone();
+        let reloader = std::thread::spawn(move || {
+            let fence = delivery_fence.write().unwrap();
+            held_tx.send(()).unwrap();
+            // Disconnect also releases the fence if the controller panics.
+            let released = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+            drop(fence);
+            assert!(!matches!(
+                released,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+        });
+        held_rx
+            .recv_timeout(limit)
+            .expect("reload did not take fence");
+        let initial_reader = runtime.block_on(state.registry.read());
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (tx, mut replies) = mpsc::channel(8);
+        let expected_tx = tx.clone();
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let request = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", "fence-test")
+                    .with_header("id", "fence-registration");
+                let mut name = None;
+                let connection = Default::default();
+                let mut outcome = super::ObserveOutcome::BrokerHandled;
+                {
+                    let registration = super::handle_noded_command(
+                        &request,
+                        &tx,
+                        &worker_state,
+                        &mut name,
+                        "anon-fence",
+                        &connection,
+                        &mut outcome,
+                    );
+                    tokio::pin!(registration);
+                    assert!(futures_util::poll!(&mut registration).is_pending());
+                    queued_tx.send(()).unwrap();
+                    registration.await;
+                }
+                done_tx.send(name).unwrap();
+            });
+        });
+        // Queue a reader AFTER the registration's writer, before releasing
+        // the initial reader. Tokio's FIFO ordering makes its acquisition
+        // prove the registration acquired and then dropped the write guard.
+        let queued = queued_rx.recv_timeout(limit);
+        let progress = runtime.block_on(async {
+            let reader = state.registry.read();
+            tokio::pin!(reader);
+            assert!(futures_util::poll!(&mut reader).is_pending());
+            drop(initial_reader);
+            tokio::time::timeout(limit, reader).await.map(|registry| {
+                assert!(
+                    registry.is_empty(),
+                    "registration wrote before fence release"
+                );
+            })
+        });
+        let waiting = matches!(
+            done_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        let no_reply = matches!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        // Release even on a failed progress check, so a blocked worker can
+        // unwind. Completion is bounded before joining the OS thread.
+        drop(release_tx);
+        let completed = done_rx.recv_timeout(limit);
+        reloader.join().unwrap();
+        assert!(queued.is_ok(), "registration did not queue");
+        assert!(
+            progress.is_ok(),
+            "waiting registration blocked registry readers"
+        );
+        assert!(waiting && no_reply, "registration completed while fenced");
+        assert_eq!(completed.unwrap().as_deref(), Some("fence-test"));
+        worker.join().unwrap();
+        let reply = bus_mod::parse(&replies.try_recv().unwrap()).unwrap();
+        assert_eq!(reply.get("id"), Some("fence-registration"));
+        assert_eq!(reply.get("rc"), Some("0"));
+        assert!(
+            replies.try_recv().is_err(),
+            "registration replied more than once"
+        );
+        runtime.block_on(async {
+            let registry = tokio::time::timeout(limit, state.registry.read())
+                .await
+                .unwrap();
+            assert_eq!(registry.len(), 1);
+            assert!(registry["fence-test"].same_channel(&expected_tx));
+        });
+    }
+
+    #[tokio::test]
     async fn oversized_principal_refuses_without_poisoning_delivery_fence() {
         let mut state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
         let (mut sessions, _, mut principal, _) =
@@ -10186,6 +10424,89 @@ pub(crate) mod tests {
         for name in ["noded2", "nodedx", "my-noded", "mix-noded-1", "node"] {
             assert!(!super::reserved_broker_name(name), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn configured_name_owners_gate_every_registration_without_mutation() {
+        use bus::native_session::{PeerContext, PeerIdentity};
+        let mut state = mesh_delivery_test_state().await;
+        state.name_owners = Arc::new(HashMap::from([("maild".into(), 1234)]));
+        for (uid, name, accepted) in [
+            (Some(1234), "maild", true),
+            (Some(0), "maild", true),
+            (Some(1235), "maild", false),
+            (None, "maild", false),
+            (Some(1235), "other", true),
+        ] {
+            let peer = PeerContext {
+                identity: uid.map_or(PeerIdentity::Unauthenticated, |uid| {
+                    PeerIdentity::UnixPeer { uid, pid: 77 }
+                }),
+                ..Default::default()
+            };
+            let (tx, mut rx) = mpsc::channel(16);
+            let mut prior = None;
+            for target in [name, "prior", name, name] {
+                let request = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", target)
+                    .with_body("secret payload");
+                super::handle_noded_command(
+                    &request,
+                    &tx,
+                    &state,
+                    &mut prior,
+                    "probe-test",
+                    &peer,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
+                let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
+                if target == name {
+                    assert_eq!(response.get("rc"), Some(if accepted { "0" } else { "10" }));
+                    if !accepted {
+                        assert_eq!(response.get("error"), Some("reserved_name"));
+                    }
+                }
+            }
+            assert_eq!(
+                prior.as_deref(),
+                Some(if accepted { name } else { "prior" })
+            );
+            let reg = state.registry.read().await;
+            assert_eq!(reg.contains_key("prior"), !accepted || name == "prior");
+            assert_eq!(reg.contains_key(name), accepted);
+            drop(reg);
+            state.registry.write().await.clear();
+        }
+        let peer = PeerContext::default();
+        assert!(super::name_owner_refusal(&HashMap::new(), "maild", &peer).is_none());
+        let mut network = config::node::NodedConfig::default();
+        network
+            .name_owners
+            .insert("maild".into(), "mixviu-no-such-account-7296".into());
+        assert!(
+            super::resolve_name_owners(Some(&network))
+                .unwrap_err()
+                .to_string()
+                .contains("mixviu-no-such-account-7296")
+        );
+        network.name_owners.insert("maild".into(), "root".into());
+        assert_eq!(
+            super::resolve_name_owners(Some(&network)).unwrap()["maild"],
+            0
+        );
+        let peer = PeerContext {
+            identity: PeerIdentity::UnixPeer { uid: 1235, pid: 77 },
+            ..Default::default()
+        };
+        let refusal = super::name_owner_refusal(&state.name_owners, "maild", &peer).unwrap();
+        assert_eq!(
+            serde_json::to_value(refusal).unwrap(),
+            serde_json::json!({
+                "name": "maild", "uid": 1235, "pid": 77, "transport": "unix"
+            })
+        );
     }
 
     #[tokio::test]
