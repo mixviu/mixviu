@@ -229,7 +229,18 @@ impl Fixture {
         }
     }
     fn rows(&self) -> Value {
-        self.bus.call(COMP, "comp.windows.list", json!({}))["windows"].clone()
+        let mut windows = self.bus.call(COMP, "comp.windows.list", json!({}))["windows"].clone();
+        // The compact windows list omits activation and stacking. Observe
+        // those through the native surface properties, never absent JSON fields.
+        let surfaces = self.bus.call(COMP, "comp.props.get", json!({"path":"surfaces"}));
+        for window in windows.as_array_mut().unwrap() {
+            let surface = &surfaces[format!("s{}", window["id"].as_u64().unwrap())];
+            assert!(surface["activated"].is_boolean(), "{surface}");
+            assert!(surface["sequence"].is_u64(), "{surface}");
+            window["activated"] = surface["activated"].clone();
+            window["sequence"] = surface["sequence"].clone();
+        }
+        windows
     }
     fn row(&self, name: &str) -> Value {
         self.rows()

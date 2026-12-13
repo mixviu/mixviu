@@ -21,12 +21,17 @@ checked(["cargo","build","--locked","-p","viu","--features","test-support","--bi
 checked(["cargo","build","--locked","-p","testkit","--bins"])
 -- Later all-target tests may rebuild the default engine at the same Cargo path.
 -- Keep this job's prepared fixture engines stable throughout the dependent suites.
-$engines=trim(run_argv_must(["mktemp","-d","/tmp/focus-engines.XXXXXXXX"]))
+$engines=realpath(trim(run_argv_must(["mktemp","-d","target/debug/focus-engines.XXXXXXXX"])))
 chmod($engines,0o755)
+$engine_paths=[]
 for $name in ["mix","mixd","noded","settingsd","viud","viu"]
-  run_argv_must(["cp","--",realpath("target/debug/"..$name),$engines.."/"..$name])
+  -- Cargo replaces built executables. Pin their prepared inodes on the same
+  -- filesystem, avoiding multi-GiB copies into recorder fixtures' TMPDIR.
+  run_argv_must(["ln","--",realpath("target/debug/"..$name),$engines.."/"..$name])
+  push($engine_paths,$engines.."/"..$name)
   $test_env["MIX_TEST_"..upper($name).."_EXE"]=$engines.."/"..$name
 end
+$engine_seal=run_argv_must(concat(["sha256sum"],$engine_paths))
 $test_env.MIX_TEST_E2E_EXE=$engines.."/mix"
 if contains(args(),"--all") then
   $metadata=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
@@ -47,6 +52,7 @@ if contains(args(),"--all") then
   end
   if not $started then raise("PACKAGE","unknown starting package: "..$options.opts.from) end
 end
+if run_argv_must(concat(["sha256sum"],$engine_paths))!=$engine_seal then raise("FIXTURE_ENGINES","Cargo changed a pinned engine in place") end
 $test=["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture"]
 $build=run_argv_must(concat($test,["--no-run","--message-format","json"]),{timeout:3600,stderr:"inherit"})
 $exe=nil
@@ -82,7 +88,7 @@ if contains(args(),"--negative-control") then
   try
     write_file($path,$mutated)
     print(run_argv_must(["cargo","build","--locked","-p","viud","--features","test-support"],{timeout:3600,stderr:"inherit"}))
-    run_argv_must(["cp","--","target/debug/viud",$engines.."/viud"])
+    run_argv_must(["ln","--force","--","target/debug/viud",$engines.."/viud"])
     $r=run_argv([$exe,"focus_policy::placement_focus_04_stationary_pointer_cannot_steal_keyboard","--ignored","--exact","--nocapture","--test-threads=1"],{timeout:180,env:$test_env,stderr:"stdout",max_output:16000000})
     print($r.stdout)
     if $r.exit_code != 101 or not contains($r.stdout,"placement_focus_04_stationary_pointer_cannot_steal_keyboard") or not contains($r.stdout,"assertion `left == right` failed") then
