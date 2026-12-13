@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$source=read_file(path_join(dirname(script_path()),"ui.mix"))
+$source="fn ced_ui_intent("..after($source,"fn ced_ui_intent(")
+for $name in ["core","session","bus","actions","mail"]
+  $source=replace($source,"require("..json_encode($name..".mix")..")",if $name=="session" then "{dialog_cancel:fn($s)=$s}" else "{}" end)
+end
+$tmp=path_join(env("TMPDIR","/tmp"),"ced-dialog-"..uuid()..".mix")
+write_file($tmp,$source)
+try
+  $ui=require($tmp)
+for $id in ["save-dialog","goto-dialog"]
+  $s={dialog_call:nil,save_path:"kept",goto_text:"3",save_dialog:true,goto_dialog:true}
+  $s=$ui.ced_ui_intent($s,{id:$id,action:"answer",value:{choice:"cancel"}})
+  if $s.save_path!="kept" or $s.goto_text!="3" or $s[if $id=="save-dialog" then "save_dialog" else "goto_dialog" end] then raise("DIALOG_TEXT","cancel without text must preserve stored paths and close") end
+end
+finally
+  remove($tmp)
+end
+print("Ced dialog cancellation carries no text: PASS")

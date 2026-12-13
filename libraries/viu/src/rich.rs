@@ -648,7 +648,8 @@ pub(crate) fn draw(
     for mut intent in internal {
         if intent.action == "edit" && widget.properties["live"] != true && value["live"] != true { continue; }
         if intent.action == "answer" {
-            let cancel = text(&intent.value, "choice") == "close" || find(&value["choices"], text(&intent.value, "choice")).is_some_and(|c| c["cancel"] == true);
+            let choice = find(&value["choices"], text(&intent.value, "choice"));
+            let cancel = choice.map_or_else(|| text(&intent.value, "choice") == "close", |c| c["cancel"] == true);
             intent.value.as_object_mut().unwrap().remove("field");
             if !cancel {
                 if widget.properties["required"] == true && local["field"].as_str().is_some_and(|s| s.trim().is_empty()) && find(&value["choices"],text(&intent.value,"choice")).is_some_and(|c|c["default"]==true) { continue; }
@@ -1444,6 +1445,7 @@ fn gold_dialog(
             for row in fields {
                 let mut buffer=text(row,"value").to_owned();
                 let response=ui.add_enabled_ui(row["enabled"]==true,|ui|if row["multiline"]==true {ui.add(egui::TextEdit::multiline(&mut buffer).desired_rows(crate::widgets::whole(&row["rows"]).unwrap_or(4) as usize).desired_width(f32::INFINITY).hint_text(text(row,"hint"))).accessible_name(text(row,"label"))} else {toolkit::field::text(ui,&mut buffer,text(row,"hint"),ui.available_width()).accessible_name(text(row,"label"))}).inner;
+                if fields.first()==Some(row) {focus_dialog_field(ui,&response,value,&buffer);}
                 geometry.insert(format!("{id}.field.{}",text(row,"id")),response.rect);
                 if response.changed(){let mut edit=serde_json::Map::new();edit.insert(text(row,"id").into(),json!(buffer));emit(events,id,"edit",Value::Object(edit));}
             }
@@ -1453,6 +1455,7 @@ fn gold_dialog(
                 for row in fields {
                     let caption=ui.label(text(row,"label"));let mut text_value=text(row,"value").to_owned();
                     let response=ui.add_enabled_ui(row["enabled"]==true,|ui|toolkit::field::text(ui,&mut text_value,text(row,"hint"),300.0_f32.max(ui.available_width())).accessible_name(text(row,"label")).labelled_by(caption.id)).inner;
+                    if fields.first()==Some(row) {focus_dialog_field(ui,&response,value,&text_value);}
                     geometry.insert(format!("{id}.field.{}",text(row,"id")),response.rect);
                     if response.changed(){edits.insert(text(row,"id").to_owned(),json!(text_value));}
                     ui.end_row();

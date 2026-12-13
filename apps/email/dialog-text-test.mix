@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exercise the shipped form controller, replacing only its submit boundary.
+$src=read_file(path_join(dirname(script_path()),"forms.mix"))
+$controller="fn form_intent("..before(after($src,"fn form_intent("),"fn form_model(")
+$setup='
+$mail_form={busy:false,name:"seed",email:"old@example.test"}
+fn wire_refuse($code,$message)={rc:10,body:{code:$code,message:$message}}
+fn form_submit($choice)={rc:0,body:$mail_form}
+'
+$checks='
+$r=form_intent({action:"answer",value:{choice:"save",fields:{name:"Typed",email:"typed@example.test"}}})
+if $r.body.name!="Typed" or $r.body.email!="typed@example.test" then raise("DIALOG_TEXT","submit must consume the final fields without edit echoes") end
+form_intent({action:"answer",value:{choice:"cancel"}})
+if $mail_form!=nil then raise("DIALOG_TEXT","cancel without fields must close") end
+print("Email final dialog fields: PASS")
+'
+$tmp=path_join(env("TMPDIR","/tmp"),"email-dialog-"..uuid()..".mix")
+try
+  write_file($tmp,$setup..$controller..$checks)
+  require($tmp)
+finally
+  remove($tmp)
+end

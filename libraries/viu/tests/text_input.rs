@@ -326,7 +326,12 @@ fn rejected_modal_submission_keeps_the_field_editable_without_an_extra_click() {
     let edited = draw(&ctx, &mut view, vec![Event::Text("repaired".into())]);
     assert!(edited.is_empty(), "{edited:?}");
     let accepted = draw(&ctx, &mut view, key(Key::Enter));
-    assert!(accepted.iter().any(|e| e.body["value"]["value"] == "repaired"), "{accepted:?}");
+    assert!(
+        accepted
+            .iter()
+            .any(|e| e.body["value"]["value"] == "repaired"),
+        "{accepted:?}"
+    );
 }
 
 #[test]

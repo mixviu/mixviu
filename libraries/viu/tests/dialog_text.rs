@@ -3,15 +3,40 @@ use serde_json::json;
 use viu::widgets::{Widget, Widgets};
 
 fn key(key: egui::Key) -> Vec<egui::Event> {
-    [true, false].into_iter().map(|pressed| egui::Event::Key {key, physical_key:None,pressed,repeat:false,modifiers:egui::Modifiers::NONE}).collect()
+    [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        })
+        .collect()
 }
 
-fn frame(ctx: &egui::Context, widgets: &mut Widgets, widget: &Widget, input: Vec<egui::Event>) -> Vec<viu::widgets::Intent> {
+fn frame(
+    ctx: &egui::Context,
+    widgets: &mut Widgets,
+    widget: &Widget,
+    input: Vec<egui::Event>,
+) -> Vec<viu::widgets::Intent> {
     let mut events = Vec::new();
-    ctx.run_ui(egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.0,600.0))),events:input,..Default::default()},|ui| {
-        widgets.begin_frame();
-        events = widgets.widget(ui,widget,&json!({}));
-    }).drop_without_applying_deltas();
+    ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 600.0),
+            )),
+            events: input,
+            ..Default::default()
+        },
+        |ui| {
+            widgets.begin_frame();
+            events = widgets.widget(ui, widget, &json!({}));
+        },
+    )
+    .drop_without_applying_deltas();
     events
 }
 
@@ -20,30 +45,49 @@ fn dialog_owns_text_focus_choices_required_and_instances() {
     for presentation in ["", "form"] {
         let ctx = egui::Context::default();
         let mut widgets = Widgets::default();
-        let mut widget = Widget::new("dialog", "dialog-form", "", json!({"open":true,"title":"Name","body":"","instance":1,"field":"prefill","field_fill":true,"choices":[{"id":"ok","label":"OK","default":true,"enabled":true},{"id":"cancel","label":"Cancel","cancel":true,"enabled":true}]}));
+        let mut widget = Widget::new(
+            "dialog",
+            "dialog-form",
+            "",
+            json!({"open":true,"title":"Name","body":"","instance":1,"field":"prefill","field_fill":true,"choices":[{"id":"ok","label":"OK","default":true,"enabled":true},{"id":"cancel","label":"Cancel","cancel":true,"enabled":true}]}),
+        );
         widget.properties = json!({"style":"gold","presentation":presentation,"required":true});
-        for _ in 0..3 {frame(&ctx,&mut widgets,&widget,vec![]);}
-        assert!(ctx.memory(|m|m.focused().is_some()),"focus on open");
-        assert!(frame(&ctx,&mut widgets,&widget,vec![egui::Event::Text("typed".into())]).is_empty());
+        for _ in 0..3 {
+            frame(&ctx, &mut widgets, &widget, vec![]);
+        }
+        assert!(ctx.memory(|m| m.focused().is_some()), "focus on open");
+        assert!(
+            frame(
+                &ctx,
+                &mut widgets,
+                &widget,
+                vec![egui::Event::Text("typed".into())]
+            )
+            .is_empty()
+        );
         widget.initial["field"] = json!("rerender");
-        frame(&ctx,&mut widgets,&widget,vec![]);
-        let answer = frame(&ctx,&mut widgets,&widget,key(egui::Key::Enter));
-        assert_eq!(answer.len(),1,"{answer:?}");
-        assert_eq!(answer[0].value["value"],"typed");
-        frame(&ctx,&mut widgets,&widget,vec![]);
-        let cancel = frame(&ctx,&mut widgets,&widget,key(egui::Key::Escape));
-        assert_eq!(cancel.len(),1);
+        frame(&ctx, &mut widgets, &widget, vec![]);
+        let answer = frame(&ctx, &mut widgets, &widget, key(egui::Key::Enter));
+        assert_eq!(answer.len(), 1, "{answer:?}");
+        assert_eq!(answer[0].value["value"], "typed");
+        frame(&ctx, &mut widgets, &widget, vec![]);
+        let cancel = frame(&ctx, &mut widgets, &widget, key(egui::Key::Escape));
+        assert_eq!(cancel.len(), 1);
         assert!(cancel[0].value.get("value").is_none());
         assert!(cancel[0].value.get("field").is_none());
         widget.initial["instance"] = json!(2);
         widget.initial["field"] = json!("   ");
-        for _ in 0..3 {frame(&ctx,&mut widgets,&widget,vec![]);}
-        assert!(frame(&ctx,&mut widgets,&widget,key(egui::Key::Enter)).is_empty());
+        for _ in 0..3 {
+            frame(&ctx, &mut widgets, &widget, vec![]);
+        }
+        assert!(frame(&ctx, &mut widgets, &widget, key(egui::Key::Enter)).is_empty());
         widget.initial["instance"] = json!(3);
         widget.initial["field"] = json!("new instance");
-        for _ in 0..3 {frame(&ctx,&mut widgets,&widget,vec![]);}
-        let answer = frame(&ctx,&mut widgets,&widget,key(egui::Key::Enter));
-        assert_eq!(answer[0].value["value"],"new instance");
+        for _ in 0..3 {
+            frame(&ctx, &mut widgets, &widget, vec![]);
+        }
+        let answer = frame(&ctx, &mut widgets, &widget, key(egui::Key::Enter));
+        assert_eq!(answer[0].value["value"], "new instance");
     }
 }
 

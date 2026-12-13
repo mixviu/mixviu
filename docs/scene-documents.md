@@ -209,6 +209,26 @@ the editor and shipped system scenes, and reserves page `scene-editor`.
 
 ## Widget ports
 
+`dialog-form` controls keep their text inside the widget. `initial.field`
+seeds a string field when `initial.instance` changes; re-rendering the same
+instance preserves edits. Opening focuses the field and selects its text for
+replacement. Keyboard focus belongs to the application window.
+
+The optional boolean property `required:true` disables the default choice
+for empty or whitespace-only text, including Enter. `on_intent` receives
+`action:"answer"` with `{choice, instance, value, field}` on a non-cancel
+choice: `value` is the text and `field` is its compatibility alias. Multi-field
+forms return a `fields` map keyed by field id. Cancel, Escape and close omit
+all text. Change `instance` when opening a fresh dialog or changing the
+record edited by a multi-field form.
+
+Typing, cursor movement and selection emit no application events. The
+optional boolean `live:true` property (or dynamic `initial.live:true`) opts
+into in-process `edit` intents for search while typing. Dopus command search
+and the shared macro catalogue use this opt-in; ordinary forms do not.
+App-hosted intents dispatch directly to the embedded Mix runtime. Scene-hosted
+intents use the Bus, so live editing belongs in app-hosted behaviours.
+
 Notation: `!` required; `?` optional with no default; `=v` default. Types:
 `s` string, `n` number, `b` bool, `l` list, `o` object. Numeric ports below
 are nonnegative unless noted; `row_height` is strictly positive. These are
