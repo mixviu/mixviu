@@ -23,6 +23,8 @@ pub fn show_window_menu(ctx: &egui::Context, viewport: ViewportId, window: &Wind
                 position.x * scale,
                 position.y * scale,
             ));
+        } else {
+            eprintln!("INFO window menu refused: eframe has no Wayland display handle");
         }
     }
 }

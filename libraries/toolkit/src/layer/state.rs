@@ -313,6 +313,7 @@ impl<P: LayerProgram + 'static> State<P> {
             if let Some(layer) = desired.layer {
                 next.layer = layer;
             }
+            next.anchor = desired.anchor.unwrap_or(self.options.anchor);
             if !desired.visible {
                 hidden.push(surface.id);
                 if surface.visible {
@@ -1485,6 +1486,7 @@ impl<P: LayerProgram + 'static> LayerShellHandler for State<P> {
             height = asked.1;
         }
         if width == 0 || height == 0 {
+            logging::info!(output = ?s.output_name, ?asked, size = ?configure.new_size, "layer configure refused: zero size");
             return;
         }
         s.configured = true;

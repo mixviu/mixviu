@@ -1335,7 +1335,7 @@ pub fn bar_picked(
     menus: &[Menu],
     search: Option<&Search>,
 ) -> Option<(&'static str, bool)> {
-    render_picked(ui, menus, search, None).and_then(static_pick)
+    render_picked(ui, menus, search, None, None).and_then(static_pick)
 }
 
 fn static_pick((id, searched): (Cow<'static, str>, bool)) -> Option<(&'static str, bool)> {
@@ -1348,7 +1348,7 @@ fn static_pick((id, searched): (Cow<'static, str>, bool)) -> Option<(&'static st
 /// The same native menu/input/drive path for data-authored command identities.
 /// Owned ids live with the bounded menu model; no strings are leaked or interned.
 pub fn data_picked(ui: &mut Ui, menus: &[Menu], search: Option<&Search>) -> Option<String> {
-    render_picked(ui, menus, search, None).map(|(id, _)| id.into_owned())
+    render_picked(ui, menus, search, None, None).map(|(id, _)| id.into_owned())
 }
 
 /// Data-authored counterpart of the native compact form.
@@ -1358,7 +1358,7 @@ pub fn data_compact_picked(
     search: Option<&Search>,
     anchor: Rect,
 ) -> Option<String> {
-    render_picked(ui, menus, search, Some(anchor)).map(|(id, _)| id.into_owned())
+    render_picked(ui, menus, search, Some(anchor), None).map(|(id, _)| id.into_owned())
 }
 
 /// Data-owned commands with the same palette-origin bit as the static API.
@@ -1368,7 +1368,7 @@ pub fn data_picked_with_origin(
     search: Option<&Search>,
     anchor: Option<Rect>,
 ) -> Option<(String, bool)> {
-    render_picked(ui, menus, search, anchor).map(|(id, palette)| (id.into_owned(), palette))
+    render_picked(ui, menus, search, anchor, None).map(|(id, palette)| (id.into_owned(), palette))
 }
 
 /// Draw the nested vertical form from a button, or a content-edge anchor.
@@ -1378,7 +1378,34 @@ pub fn compact_picked(
     search: Option<&Search>,
     anchor: Rect,
 ) -> Option<(&'static str, bool)> {
-    render_picked(ui, menus, search, Some(anchor)).and_then(static_pick)
+    render_picked(ui, menus, search, Some(anchor), None).and_then(static_pick)
+}
+
+/// Draw an externally triggered menu using the same rows and cascade as a bar menu.
+pub fn anchored_picked(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) -> Option<String> {
+    if opening {
+        let state_key = state_id(ui.ctx());
+        let mut state = State {
+            layer: Some(ui.layer_id()),
+            ..Default::default()
+        };
+        state.nav.open(0);
+        ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
+    }
+    render_picked(
+        ui,
+        std::slice::from_ref(menu),
+        None,
+        None,
+        Some(anchor),
+    )
+    .map(|(id, _)| id.into_owned())
+}
+
+/// Number of menu levels painted in the last pass.
+pub fn painted_levels(ctx: &Context) -> usize {
+    ctx.data(|data| data.get_temp::<State>(state_id(ctx)))
+        .map_or(0, |state| state.frames.len())
 }
 
 fn render_picked(
@@ -1386,6 +1413,7 @@ fn render_picked(
     menus: &[Menu],
     search: Option<&Search>,
     anchor: Option<Rect>,
+    standalone: Option<Pos2>,
 ) -> Option<(Cow<'static, str>, bool)> {
     let ctx = ui.ctx().clone();
     let state_key = state_id(&ctx);
@@ -1423,7 +1451,7 @@ fn render_picked(
             }
         });
         let ppp = ctx.pixels_per_point();
-        for menu in menus.iter().filter(|_| anchor.is_none()) {
+        for menu in menus.iter().filter(|_| anchor.is_none() && standalone.is_none()) {
             let galley = ui.painter().layout_no_wrap(
                 menu.title.clone(),
                 Chrome::menu_font(ui.style()),
@@ -1706,7 +1734,9 @@ fn render_picked(
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
-            i.pointer.delta() != Vec2::ZERO,
+            i.pointer.delta() != Vec2::ZERO
+                || (standalone.is_some()
+                    && i.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_)))),
             i.pointer.interact_pos(),
         )
     });
@@ -1716,7 +1746,7 @@ fn render_picked(
     let font = Chrome::menu_font(ui.style());
     let mut titles: Vec<(Rect, Arc<Galley>, bool)> = Vec::with_capacity(menus.len());
     let mut on_title = false;
-    for (index, menu) in menus.iter().enumerate().filter(|_| !vertical) {
+    for (index, menu) in menus.iter().enumerate().filter(|_| !vertical && standalone.is_none()) {
         let galley =
             ui.painter()
                 .layout_no_wrap(menu.title.clone(), font.clone(), Color32::PLACEHOLDER);
@@ -1750,7 +1780,16 @@ fn render_picked(
         }
         titles.push((rect, galley, response.hovered()));
     }
-    if vertical {
+    if let Some(point) = standalone {
+        let bounds = ctx.content_rect();
+        let frame = Frame::menu(ui.style());
+        let height = Layout::new(ui, &chrome, &menus[0].entries, metrics.menu_min_width)
+            .size.y + frame.total_margin().sum().y;
+        let y = point.y.min(bounds.bottom() - metrics.edge_gap - height).max(bounds.top());
+        let rect = Rect::from_min_size(pos2(point.x, y), Vec2::ZERO);
+        let galley = ui.painter().layout_no_wrap(String::new(), font, Color32::PLACEHOLDER);
+        titles.push((rect, galley, false));
+    } else if vertical {
         let anchor = st
             .popup_anchor
             .or(anchor)
@@ -1786,7 +1825,7 @@ fn render_picked(
         }
     }
     let ppp = ctx.pixels_per_point();
-    for (index, (rect, galley, hovered)) in titles.iter().enumerate().filter(|_| !vertical) {
+    for (index, (rect, galley, hovered)) in titles.iter().enumerate().filter(|_| !vertical && standalone.is_none()) {
         if *hovered || st.nav.open == Some(index) {
             ui.painter()
                 .rect_filled(*rect, metrics.radius_sm, palette.hover);
@@ -1989,6 +2028,11 @@ fn render_picked(
     }
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
+    if standalone.is_some() && ui.input(|i| {
+        i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(inside)
+    }) {
+        st.nav.close();
+    }
     if pressed {
         st.inside_press = pointer.is_some_and(inside);
         st.scroll_press = pointer.is_some_and(|p| bars.iter().any(|b| b.contains(p)));
@@ -2017,7 +2061,7 @@ fn render_picked(
                     enabled: true,
                     ..
                 },
-            )) if st.nav.open.is_some() => {
+            )) if st.nav.open.is_some() && (standalone.is_none() || st.inside_press) => {
                 fired = Some((id.clone(), in_results(&st)));
                 st.nav.close();
             }

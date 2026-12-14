@@ -832,7 +832,10 @@ fn reconcile_one($s, $name, $force)
   if $e.reserved == true then
     $e.enabled = $e.summoned == true
   else
-    $e.enabled = contains($s.desired.enabled, $name)
+    -- The old bundled placement scene borrowed the left panel. Leave its
+    -- installed files intact, but unload it on the first rescan after upgrade.
+    $retired_placement = $name == "placement" and ($s.desired.origins ?? {})[$name] == "placement"
+    $e.enabled = contains($s.desired.enabled, $name) and not $retired_placement
   end
   $s.scenes[$name] = $e
   if $e.installed then $s = observe($s, $name, $dir) end
@@ -1926,18 +1929,19 @@ fn drive_popups_inner($s)
   if $e == nil or not $e.enabled or not $e.mounted or not $e.ready then return $s end
   $p = $s.panels[$e.edge]
   if $p == nil or not contains($p.pages, $e.page) then return $s end
-  if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page then
-    $s.holds[$e.edge] = {name:$s.open}
-    $s = hold_command($s, $e.edge, true, $e.page)
+  if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page or not deep_eq($s.holds[$e.edge].anchor, $s.open_anchor) then
+    $s = hold_command($s, $e.edge, true, $e.page, $s.open_anchor)
+    $s.holds[$e.edge] = {name:$s.open,anchor:$s.open_anchor}
     $p = $s.panels[$e.edge]
   end
   if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
   return $s
 end
 
-fn hold_command($s, $edge, $held, $page)
+fn hold_command($s, $edge, $held, $page, $anchor = nil)
   $args = {edge:$edge,owner:$s.me,held:$held}
   if $page != nil then $args.page = $page end
+  if $anchor != nil then $args.anchor = $anchor end
   if $s.panel_output != nil then $args.output = $s.panel_output end
   $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
@@ -3306,13 +3310,18 @@ fn request($s, $command, $args)
     elif contains(["open", "close", "toggle"], $command) then
       if not $e.enabled then fail("SCENES_DISABLED", "scene is disabled", {name:$name}) end
       -- Confirming an already desired popup must not restart its page/mode lifecycle.
-      if $command == "open" and $s.open == $name then
+      if $command == "open" and $s.open == $name and $args.output == $s.panel_output and deep_eq($args.anchor, $s.open_anchor) then
         $s.response = {name:$name, open:true, pending:$e.pending}
         return $s
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Explicit output changes are resolved before claiming a hold.
       if $args.output != nil and $args.output != $s.panel_output then
+        if $s.open != nil then
+          $s.open = nil
+          $s = drive_popups($s)
+          if $s.rc != 0 then return $s end
+        end
         $snapshot = panel_read($s, "shell.props.get", {output:$args.output}, true)
         $s = accept_panel_snapshot($s, $snapshot)
       end
@@ -3323,6 +3332,7 @@ fn request($s, $command, $args)
       $s.scenes[$name].diagnostic = nil
       if $opening then
         $s.open = $name
+        $s.open_anchor = $args.anchor
         $s.scenes[$name].pending = true
       elif $s.open == $name then
         $s.open = nil

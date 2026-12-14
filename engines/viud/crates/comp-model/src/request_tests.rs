@@ -740,7 +740,8 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
         parse_window_command("comp.window.menu", &json!({"id": 7, "generation": 3})),
         Ok(WindowCommand::Op(WindowOp::Menu {
             id: 7,
-            generation: 3
+            generation: 3,
+            location: None,
         }))
     );
     for args in [
@@ -2169,7 +2170,7 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
     let record = crate::observation::ObservationRecord::PlacementRequested {
         payload: json!({"id":7,"keep_above":true,"all_workspaces":false,"anchor":{"x":42,"y":80,"output":"o_test"}}), event_seq:0,
     }.with_event_seq(9);
-    assert_eq!(record.topic_suffix(), "window.placement_requested");
+    assert_eq!(record.topic_suffix(), "window.menu.changed");
     let wire = record.wire();
     let body: serde_json::Value = serde_json::from_str(&wire.body).unwrap();
     assert_eq!(body["keep_above"], true);
@@ -2185,7 +2186,7 @@ fn placement_flags_have_closed_toggle_contracts_and_discovery_schemas() {
                 args["on"] = json!(on);
             }
             assert!(
-                matches!(classify(command, &args, false), Ok(Request::Window(WindowOp::PlacementFlag { id:7, keep_above, on: actual })) if keep_above == above && actual == on)
+                matches!(classify(command, &args, false), Ok(Request::Window(WindowOp::PlacementFlag { id:7, keep_above, on: actual, generation: None })) if keep_above == above && actual == on)
             );
         }
         for bad in [

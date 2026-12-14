@@ -176,6 +176,11 @@ pub fn refresh_default_output(lp: &mut Loop) {
 /// A `comp.window.*` / `comp.workspace.*` command, or `None` when viud does not
 /// answer it yet (the caller replies `busy`).
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
+    if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
+        && let Some(id) = named_window(op)
+    {
+        world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
+    }
     let reply = window_op(lp, op);
     // What a window command changed carries `comp.window` as its cause.
     if let Some(id) = named_window(op) {
@@ -192,6 +197,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::Lower { id, .. }
         | WindowOp::PlacementMenu { id }
         | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
@@ -222,9 +228,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
-        WindowOp::PlacementFlag { id, keep_above, on } => {
+        WindowOp::PlacementFlag { id, generation, keep_above, on } => {
             let sid = SurfaceId(*id);
-            let record = match lp.inner.comp.registry.resolve_window_target(*id, None) {
+            let record = match lp.inner.comp.registry.resolve_window_target(*id, *generation) {
                 Ok(record) => record,
                 Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
             };
@@ -508,6 +514,20 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             raise,
         } => Some(focus(lp, *id, *generation, *raise)),
         WindowOp::Raise { id, generation } => Some(raise(lp, *id, *generation)),
+        WindowOp::Lower { id, generation } => Some(match motion_window(lp, *id, *generation) {
+            Ok((_, window)) => {
+                let lowered = world::state::lower_window(lp, &window)
+                    == world::state::LowerOutcome::Lowered;
+                if lowered {
+                    crate::x11::sync_stacking(lp);
+                    crate::input::retarget_pointer(lp);
+                    lp.state.hover.clear();
+                    seat::pointer::input::hover::motion(lp);
+                }
+                ControlReply::Body(serde_json::json!({"id":id,"generation":generation,"lowered":lowered}))
+            }
+            Err(reply) => reply,
+        }),
         WindowOp::Action {
             id,
             generation,
@@ -521,16 +541,11 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Ok(_) => ControlReply::refused("action_unavailable", serde_json::json!({"id":id})),
             Err(reply) => reply,
         }),
-        WindowOp::Menu { id, generation } => Some(match motion_window(lp, *id, *generation) {
-            Ok((_, window)) => {
-                if decor::window::open_menu(&window) {
-                    ControlReply::Body(
-                        serde_json::json!({"id": id, "generation": generation, "queued": true}),
-                    )
-                } else {
-                    ControlReply::refused("menu_unavailable", serde_json::json!({"id": id}))
-                }
-            }
+        WindowOp::Menu { id, generation, location } => Some(match motion_window(lp, *id, *generation) {
+            Ok((sid, window)) => match world::comp::placement_menu::request_for(lp, sid, &window, *location) {
+                Some(payload) => ControlReply::Body(merged(payload, serde_json::json!({"queued":true}))),
+                None => ControlReply::refused("menu_unavailable", serde_json::json!({"id": id})),
+            },
             Err(reply) => reply,
         }),
         WindowOp::Close { id, generation } => Some(
@@ -2007,6 +2022,8 @@ pub fn apply_client_requests(lp: &mut Loop) {
         else {
             if matches!(request, WindowRequest::TokenActivation { .. }) {
                 protocols::xdg::activation::request::refused("gone");
+            } else if matches!(request, WindowRequest::Menu(_)) {
+                eprintln!("INFO xdg window menu refused: window {} is gone", id.0);
             }
             continue;
         };
@@ -2065,6 +2082,21 @@ pub fn apply_client_requests(lp: &mut Loop) {
             }
             WindowRequest::Minimize => {
                 let _ = minimized(lp, window_id, generation, true);
+            }
+            WindowRequest::Menu(location) => {
+                let reply = window(lp, &WindowOp::Menu {
+                    id: window_id,
+                    generation,
+                    location: Some((location.x, location.y)),
+                });
+                if let Some(reply) = reply {
+                    let (rc, body) = reply.into_wire();
+                    if rc != 0 {
+                        eprintln!("INFO xdg window menu refused: id={window_id} rc={rc} {body}");
+                    }
+                } else {
+                    eprintln!("INFO xdg window menu received no policy reply: id={window_id}");
+                }
             }
             // The chrome's close button: the polite close (xdg `close` /
             // `WM_DELETE_WINDOW`), through the same policy as `comp.window.close`.

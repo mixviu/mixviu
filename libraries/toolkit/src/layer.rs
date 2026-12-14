@@ -157,6 +157,7 @@ pub struct LayerPresentation {
     pub exclusive_zone: Option<i32>,
     pub size: Option<(u32, u32)>,
     pub layer: Option<Layer>,
+    pub anchor: Option<Anchor>,
 }
 impl Default for LayerPresentation {
     fn default() -> Self {
@@ -167,6 +168,7 @@ impl Default for LayerPresentation {
             exclusive_zone: None,
             size: None,
             layer: None,
+            anchor: None,
             margin: None,
         }
     }
