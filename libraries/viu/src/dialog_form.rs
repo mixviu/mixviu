@@ -306,16 +306,32 @@ fn gate(choices: &mut [Choice], reason: Option<&str>, value: &Value) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum AnswerFields {
+    None,
+    Field,
+    Draft,
+}
+
+impl AnswerFields {
+    fn unless_cancelled(self, cancel: bool) -> Self {
+        if cancel { Self::None } else { self }
+    }
+}
+
 fn answer(
     events: &mut Vec<Intent>,
     widget: &Widget,
     draft: &Draft,
     value: &Value,
     choice: &Value,
-    cancel: bool,
+    fields: AnswerFields,
 ) {
     let mut body = json!({"choice":choice,"instance":draft.instance});
-    if !cancel {
+    if matches!(fields, AnswerFields::Field) {
+        body["field"] = json!(draft.field);
+    }
+    if matches!(fields, AnswerFields::Draft) {
         if let Some(field) = &draft.field {
             body["value"] = json!(field);
             body["field"] = json!(field);
@@ -376,7 +392,7 @@ pub(crate) fn draw(
         .flatten()
         .map(choice)
         .collect();
-    let mut picked: Option<(Value, bool)> = None;
+    let mut picked = None;
     let mut edits = serde_json::Map::new();
     let mut field_changed = false;
     let mut dialog = Dialog::new(draft.dialog, text(value, "title"));
@@ -497,13 +513,22 @@ pub(crate) fn draw(
                                 };
                                 focus.control(&response, false, item.destructive);
                                 if item.activated(ui, &response) && !(item.destructive && enter) {
-                                    picked = Some((row["id"].clone(), row["cancel"] == true));
+                                    picked = Some((
+                                        row["id"].clone(),
+                                        AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
+                                    ));
                                 }
                             }
                         });
                     }
                     if !text(value, "error").is_empty() {
-                        ui.colored_label(ui.visuals().error_fg_color, text(value, "error"));
+                        let color = if value["error_warning"] == true {
+                            ui.add_space(6.0);
+                            ui.visuals().warn_fg_color
+                        } else {
+                            ui.visuals().error_fg_color
+                        };
+                        ui.colored_label(color, text(value, "error"));
                     }
                     if let Some(lines) = value["lines"].as_str() {
                         egui::ScrollArea::vertical()
@@ -565,25 +590,70 @@ pub(crate) fn draw(
                         }
                         ui.label(label);
                     }
-                    for row in value["items"].as_array().into_iter().flatten() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(text(row, "label"));
-                            if let Some(keys) = row["shortcut"].as_str() {
-                                ui.monospace(keys);
-                            }
+                    if let Some(items) = value["items"].as_array().filter(|items| !items.is_empty()) {
+                        let selectable = value["row_layout"] == "selectable";
+                        let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
                                 let item = choice(c);
-                                let response = item.show(ui, ui.spacing().interact_size.x);
+                                let enter = selectable && item.destructive && ui.input(|i| i.key_pressed(Key::Enter));
+                                let response = if selectable {
+                                    ui.add_enabled_ui(item.enabled, |ui| toolkit::selectable(ui, false, &item.label)).inner
+                                } else {
+                                    item.show(ui, ui.spacing().interact_size.x)
+                                };
                                 focus.control(&response, false, item.destructive);
                                 geometry.insert(
                                     format!("{}.choice.{}", widget.id, text(c, "id")),
                                     response.rect,
                                 );
-                                if item.activated(ui, &response) {
-                                    picked = Some((c["id"].clone(), c["cancel"] == true));
+                                if item.activated(ui, &response) && !enter {
+                                    let fields = if selectable { AnswerFields::None } else { AnswerFields::Field };
+                                    picked = Some((c["id"].clone(), fields.unless_cancelled(item.role == Role::Cancel)));
                                 }
                             }
-                        });
+                        };
+                        match text(value, "row_layout") {
+                            "selectable" => {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(draft.dialog.with("selectable-items"))
+                                    .max_height(320.0)
+                                    .show(ui, |ui| {
+                                        for row in items {
+                                            row_choices(ui, row);
+                                        }
+                                    });
+                            }
+                            "inline" => {
+                                for row in items {
+                                    ui.horizontal(|ui| {
+                                        ui.label(text(row, "label"));
+                                        row_choices(ui, row);
+                                    });
+                                }
+                            }
+                            _ => {
+                                egui::ScrollArea::vertical()
+                                    .id_salt(draft.dialog.with("items-scroll"))
+                                    .max_height(360.0)
+                                    .show(ui, |ui| {
+                                        egui::Grid::new(draft.dialog.with("items"))
+                                            .striped(true)
+                                            .show(ui, |ui| {
+                                                for row in items {
+                                                    ui.label(text(row, "label"));
+                                                    if let Some(shortcut) = row["shortcut"].as_str() {
+                                                        ui.monospace(toolkit::keymap::parse_chord(shortcut).map_or_else(
+                                                            || shortcut.to_owned(),
+                                                            |chord| ui.ctx().format_shortcut(&chord),
+                                                        ));
+                                                    }
+                                                    row_choices(ui, row);
+                                                    ui.end_row();
+                                                }
+                                            });
+                                    });
+                            }
+                        }
                     }
                     if let Some(footer) = value["footer"].as_str() {
                         ui.weak(footer);
@@ -613,7 +683,7 @@ pub(crate) fn draw(
                                     if item.activated(ui, &response) {
                                         picked = Some((
                                             value["choices"][index]["id"].clone(),
-                                            item.role == Role::Cancel,
+                                            AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
                                         ));
                                     }
                                 }
@@ -656,15 +726,15 @@ pub(crate) fn draw(
     if let Some(index) = shown.chosen.or_else(|| submit.then(default).flatten()) {
         picked = Some((
             value["choices"][index]["id"].clone(),
-            choices[index].role == Role::Cancel,
+            AnswerFields::Draft.unless_cancelled(choices[index].role == Role::Cancel),
         ));
     }
     if shown.dismissed {
         picked = choices
             .iter()
             .position(|c| c.role == Role::Cancel && c.enabled)
-            .map(|i| (value["choices"][i]["id"].clone(), true))
-            .or(Some((json!("close"), true)));
+            .map(|i| (value["choices"][i]["id"].clone(), AnswerFields::None))
+            .or(Some((json!("close"), AnswerFields::None)));
     }
     if widget.properties["live"] == true || value["live"] == true {
         if field_changed {
@@ -682,8 +752,8 @@ pub(crate) fn draw(
             });
         }
     }
-    if let Some((choice, cancel)) = picked {
-        answer(events, widget, &draft, value, &choice, cancel);
+    if let Some((choice, fields)) = picked {
+        answer(events, widget, &draft, value, &choice, fields);
     }
     ui.ctx().data_mut(|d| d.insert_temp(state_key, draft));
     ui.allocate_rect(shown.rect, egui::Sense::hover())

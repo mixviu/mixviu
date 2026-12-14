@@ -63,6 +63,80 @@ fn choices() -> Value {
 }
 
 #[test]
+fn selectable_items_answer_with_only_the_chosen_id_and_instance() {
+    let mut h = fixture("gold", "", json!("seed"), json!([]));
+    h.state_mut().widget.initial["row_layout"] = json!("selectable");
+    h.state_mut().widget.initial["items"] = json!([
+        {"choices":[{"id":"archive","label":"Archive","enabled":true}]},
+        {"choices":[{"id":"inbox","label":"Inbox","enabled":true}]}
+    ]);
+    h.run_steps(3);
+    h.get_by_label("Inbox").click();
+    h.run_steps(2);
+    let [answer] = h.state().events.as_slice() else {
+        panic!("expected one answer");
+    };
+    assert_eq!(answer.action, "answer");
+    assert_eq!(answer.value, json!({"choice":"inbox","instance":1}));
+}
+
+#[test]
+fn inline_and_grid_items_answer_with_the_local_field() {
+    for layout in [Some("inline"), None] {
+        let mut h = fixture("gold", "", json!("seed"), json!([]));
+        if let Some(layout) = layout {
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+        }
+        h.state_mut().widget.initial["items"] = json!([
+            {"label":"Document","choices":[{"id":"open","label":"Open","enabled":true}]}
+        ]);
+        h.event(Event::Text("typed".into()));
+        h.run_steps(3);
+        h.get_by_label("Open").click();
+        h.run_steps(2);
+        let [answer] = h.state().events.as_slice() else {
+            panic!("expected one answer");
+        };
+        assert_eq!(answer.action, "answer");
+        assert_eq!(answer.value, json!({"choice":"open","field":"typed","instance":1}));
+    }
+}
+
+#[test]
+fn default_item_grid_formats_shortcuts_and_keeps_unknown_text() {
+    let mut h = fixture("gold", "", Value::Null, json!([]));
+    h.state_mut().widget.initial["items"] = json!([
+        {"label":"Save","shortcut":"ctrl+s","choices":[]},
+        {"label":"Unknown","shortcut":"custom chord","choices":[]}
+    ]);
+    h.run_steps(3);
+    let formatted = h.ctx.format_shortcut(
+        &toolkit::keymap::parse_chord("ctrl+s").unwrap(),
+    );
+    assert_ne!(formatted, "ctrl+s");
+    h.get_by_label(&formatted);
+    h.get_by_label("custom chord");
+}
+
+#[test]
+fn warning_errors_use_the_warning_colour() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    let message = "Identity could not be saved";
+    h.state_mut().widget.initial["error"] = json!(message);
+    for warning in [false, true] {
+        h.state_mut().widget.initial["error_warning"] = json!(warning);
+        h.run_steps(3);
+        let visuals = h.ctx.style().visuals.clone();
+        let expected = if warning { visuals.warn_fg_color } else { visuals.error_fg_color };
+        let shape = h.output().shapes.iter().find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.job.text == message => Some(shape),
+            _ => None,
+        }).expect("dialog error label should be painted");
+        assert!(shape.galley.job.sections.iter().all(|s| s.format.color == expected));
+    }
+}
+
+#[test]
 fn every_layout_names_the_field_keeps_local_edits_and_restores_the_opener() {
     for (style, presentation) in [("gold", ""), ("gold", "form"), ("", "")] {
         let mut h = fixture(style, presentation, json!("seed"), choices());
