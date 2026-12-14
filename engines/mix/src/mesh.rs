@@ -954,7 +954,10 @@ fn load_verification_key(
         encoded.to_owned()
     } else {
         let db = db.ok_or_else(|| {
-            VerifyCommandError::new("missing_secrets_db", "--secrets-db PATH is required for verify")
+            VerifyCommandError::new(
+                "missing_secrets_db",
+                "--secrets-db PATH is required for verify",
+            )
         })?;
         let signing_key = load_signing_key(db, mesh).map_err(|e| {
             VerifyCommandError::new(
@@ -1226,8 +1229,8 @@ mod tests {
             &["d2-pubkey", "example-node"],
             &["verify", "inventory.signed"],
         ] {
-            let error = run(args.iter().copied().map(std::ffi::OsString::from).collect())
-                .unwrap_err();
+            let error =
+                run(args.iter().copied().map(std::ffi::OsString::from).collect()).unwrap_err();
             assert_eq!(
                 error.to_string(),
                 format!("--secrets-db PATH is required for {}", args[0])
@@ -1246,7 +1249,13 @@ mod tests {
         ])
         .unwrap();
         assert!(cli.secrets_db.is_none());
-        assert!(matches!(cli.cmd, Cmd::Verify { genesis_pub: Some(_), .. }));
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Verify {
+                genesis_pub: Some(_),
+                ..
+            }
+        ));
     }
 
     // ---- write_atomic (the trust root's write path) -----------------
