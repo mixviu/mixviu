@@ -63,7 +63,11 @@ impl Decoder {
         };
         settings.n_threads = threads.into();
         settings.max_frame_delay = 1;
-        settings.frame_size_limit = if still_side.is_some() { STILL_PIXELS } else { 8192 * 4320 };
+        settings.frame_size_limit = if still_side.is_some() {
+            STILL_PIXELS
+        } else {
+            8192 * 4320
+        };
         settings.strict_std_compliance = 1;
         // SAFETY: the pinned Dav1dLogger is two nullable pointer Options;
         // all-zero sets both cookie and callback to None, disabling stderr logs.
@@ -203,7 +207,12 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         }
     }
 
-    Ok(DecodedFrame { width: w, height: h, timestamp_ns: p.m.timestamp, planes })
+    Ok(DecodedFrame {
+        width: w,
+        height: h,
+        timestamp_ns: p.m.timestamp,
+        planes,
+    })
 }
 
 const STILL_PIXELS: u32 = 7680 * 4320;
@@ -255,7 +264,11 @@ fn still_picture(p: &Dav1dPicture) -> Result<StillPicture, Error> {
     };
     let mut planes = [Vec::new(), Vec::new(), Vec::new()];
     for (i, plane) in planes.iter_mut().enumerate().take(if mono { 1 } else { 3 }) {
-        let (width, height) = if i == 0 { (w, h) } else { (w.div_ceil(1 << sx), h.div_ceil(1 << sy)) };
+        let (width, height) = if i == 0 {
+            (w, h)
+        } else {
+            (w.div_ceil(1 << sx), h.div_ceil(1 << sy))
+        };
         let row_bytes = width * sample_bytes;
         let stride = p.stride[usize::from(i != 0)];
         let ptr = p.data[i].ok_or_else(|| Error("missing plane".into()))?;
@@ -266,22 +279,40 @@ fn still_picture(p: &Dav1dPicture) -> Result<StillPicture, Error> {
         for row in 0..height {
             // SAFETY: the referenced rav1d picture owns these positive-stride rows.
             let data = unsafe {
-                std::slice::from_raw_parts(ptr.as_ptr().cast::<u8>().offset(row as isize * stride), row_bytes)
+                std::slice::from_raw_parts(
+                    ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
+                    row_bytes,
+                )
             };
             if sample_bytes == 1 {
                 plane.extend(data.iter().copied().map(u16::from));
             } else {
-                plane.extend(data.as_chunks::<2>().0.iter().copied().map(u16::from_ne_bytes));
+                plane.extend(
+                    data.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_ne_bytes),
+                );
             }
         }
     }
-    let seq = p.seq_hdr.ok_or_else(|| Error("missing AV1 sequence header".into()))?;
+    let seq = p
+        .seq_hdr
+        .ok_or_else(|| Error("missing AV1 sequence header".into()))?;
     // SAFETY: the header is referenced by the live picture.
     let seq = unsafe { seq.as_ref() };
     Ok(StillPicture {
-        width: w as u32, height: h as u32, depth, monochrome: mono,
-        subsampling: (sx, sy), planes, primaries: seq.pri as u16,
-        transfer: seq.trc as u16, matrix: seq.mtrx as u16, full_range: seq.color_range != 0,
+        width: w as u32,
+        height: h as u32,
+        depth,
+        monochrome: mono,
+        subsampling: (sx, sy),
+        planes,
+        primaries: seq.pri as u16,
+        transfer: seq.trc as u16,
+        matrix: seq.mtrx as u16,
+        full_range: seq.color_range != 0,
     })
 }
 // Inspect every sequence header before rav1d can allocate reference pictures.
@@ -336,12 +367,18 @@ fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
             check(code)?;
             // SAFETY: successful parse initialised seq.
             let seq = unsafe { seq.assume_init() };
-            let valid = seq.max_width > 0 && seq.max_height > 0 &&
-                if let Some(side) = still_side {
-                    seq.max_width as u32 <= side && seq.max_height as u32 <= side &&
-                        (seq.max_width as u64) * (seq.max_height as u64) <= u64::from(STILL_PIXELS)
+            let valid = seq.max_width > 0
+                && seq.max_height > 0
+                && if let Some(side) = still_side {
+                    seq.max_width as u32 <= side
+                        && seq.max_height as u32 <= side
+                        && (seq.max_width as u64) * (seq.max_height as u64)
+                            <= u64::from(STILL_PIXELS)
                 } else {
-                    seq.max_width <= 8192 && seq.max_height <= 4320 && seq.hbd == 0 && seq.layout == 1
+                    seq.max_width <= 8192
+                        && seq.max_height <= 4320
+                        && seq.hbd == 0
+                        && seq.layout == 1
                 };
             if !valid {
                 let message = if still_side.is_some() {

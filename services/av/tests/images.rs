@@ -63,7 +63,10 @@ fn png_rgba(bytes: &[u8]) -> Vec<u8> {
     let frame = reader.next_frame(&mut data).unwrap();
     data.truncate(frame.buffer_size());
     match frame.color_type {
-        png::ColorType::Rgb => data.chunks_exact(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
         png::ColorType::Rgba => data,
         other => panic!("expected RGB or RGBA, got {other:?}"),
     }

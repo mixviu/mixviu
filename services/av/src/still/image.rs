@@ -74,7 +74,11 @@ pub struct Cicp {
 
 impl Cicp {
     fn primaries(self) -> u16 {
-        if self.primaries == 2 { 1 } else { self.primaries }
+        if self.primaries == 2 {
+            1
+        } else {
+            self.primaries
+        }
     }
 
     pub fn is_hdr(self) -> bool {
@@ -82,19 +86,32 @@ impl Cicp {
     }
 
     fn profile(self) -> Result<Profile> {
-        let transfer = if self.transfer == 2 { 13 } else { self.transfer };
-        builtin::cicp_rgb(self.primaries(), transfer, self.is_hdr())
-            .ok_or_else(|| format!("no RGB profile for CICP primaries {} and transfer {}", self.primaries, self.transfer).into())
+        let transfer = if self.transfer == 2 {
+            13
+        } else {
+            self.transfer
+        };
+        builtin::cicp_rgb(self.primaries(), transfer, self.is_hdr()).ok_or_else(|| {
+            format!(
+                "no RGB profile for CICP primaries {} and transfer {}",
+                self.primaries, self.transfer
+            )
+            .into()
+        })
     }
 
     pub fn linear_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
         let white = craft_color::REFERENCE_WHITE_NITS as f32;
         if self.transfer == 16 {
-            return rgb.map(|v| craft_color::pq_eotf(v.clamp(0.0, 1.0)) * (craft_color::PQ_PEAK_NITS as f32 / white));
+            return rgb.map(|v| {
+                craft_color::pq_eotf(v.clamp(0.0, 1.0)) * (craft_color::PQ_PEAK_NITS as f32 / white)
+            });
         }
         let scene = rgb.map(|v| craft_color::hlg_inverse_oetf(v.clamp(0.0, 1.0)));
         let [r, g, b] = luma_weights(self.primaries());
-        let gain = (r * scene[0] + g * scene[1] + b * scene[2]).max(0.0).powf(0.2);
+        let gain = (r * scene[0] + g * scene[1] + b * scene[2])
+            .max(0.0)
+            .powf(0.2);
         scene.map(|v| v * gain * (1000.0 / white))
     }
 }
@@ -127,7 +144,12 @@ pub struct Image {
     pub meta: Metadata,
 }
 
-pub fn check_buffer(width: u32, height: u32, layout: ChannelLayout, sample: SampleType) -> Result<usize> {
+pub fn check_buffer(
+    width: u32,
+    height: u32,
+    layout: ChannelLayout,
+    sample: SampleType,
+) -> Result<usize> {
     check_size(width, height)?;
     let bytes = width as usize * height as usize * layout.channels() * sample.bytes();
     if bytes > MAX_BYTES {
@@ -137,39 +159,73 @@ pub fn check_buffer(width: u32, height: u32, layout: ChannelLayout, sample: Samp
 }
 
 impl Image {
-    pub fn new(width: u32, height: u32, layout: ChannelLayout, sample: SampleType, pixels: Vec<u8>) -> Result<Self> {
+    pub fn new(
+        width: u32,
+        height: u32,
+        layout: ChannelLayout,
+        sample: SampleType,
+        pixels: Vec<u8>,
+    ) -> Result<Self> {
         if pixels.len() != check_buffer(width, height, layout, sample)? {
             return Err("wrong image buffer length".into());
         }
-        Ok(Self { width, height, layout, sample, pixels, icc: None, cicp: None, meta: Metadata::default() })
+        Ok(Self {
+            width,
+            height,
+            layout,
+            sample,
+            pixels,
+            icc: None,
+            cicp: None,
+            meta: Metadata::default(),
+        })
     }
 
-    pub fn from_u8(width: u32, height: u32, layout: ChannelLayout, pixels: Vec<u8>) -> Result<Self> {
+    pub fn from_u8(
+        width: u32,
+        height: u32,
+        layout: ChannelLayout,
+        pixels: Vec<u8>,
+    ) -> Result<Self> {
         Self::new(width, height, layout, SampleType::U8, pixels)
     }
 
-    pub fn width(&self) -> u32 { self.width }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
 
-    pub fn height(&self) -> u32 { self.height }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
 
     pub fn to_rgba8(&self) -> Vec<u8> {
         let size = self.sample.bytes();
-        self.pixels.chunks_exact(self.layout.channels() * size).flat_map(|pixel| {
-            let at = |i| self.sample.normalized(&pixel[i * size..(i + 1) * size]);
-            let (rgb, alpha) = match self.layout {
-                ChannelLayout::Gray => ([at(0); 3], 1.0),
-                ChannelLayout::GrayA => ([at(0); 3], at(1)),
-                ChannelLayout::Rgb => ([at(0), at(1), at(2)], 1.0),
-                ChannelLayout::Rgba => ([at(0), at(1), at(2)], at(3)),
-                #[cfg(feature = "image-jpeg")]
-                ChannelLayout::Cmyk => ([at(0), at(1), at(2)].map(|v| (1.0 - v) * (1.0 - at(3))), 1.0),
-            };
-            [rgb[0], rgb[1], rgb[2], alpha].map(quantize)
-        }).collect()
+        self.pixels
+            .chunks_exact(self.layout.channels() * size)
+            .flat_map(|pixel| {
+                let at = |i| self.sample.normalized(&pixel[i * size..(i + 1) * size]);
+                let (rgb, alpha) = match self.layout {
+                    ChannelLayout::Gray => ([at(0); 3], 1.0),
+                    ChannelLayout::GrayA => ([at(0); 3], at(1)),
+                    ChannelLayout::Rgb => ([at(0), at(1), at(2)], 1.0),
+                    ChannelLayout::Rgba => ([at(0), at(1), at(2)], at(3)),
+                    #[cfg(feature = "image-jpeg")]
+                    ChannelLayout::Cmyk => (
+                        [at(0), at(1), at(2)].map(|v| (1.0 - v) * (1.0 - at(3))),
+                        1.0,
+                    ),
+                };
+                [rgb[0], rgb[1], rgb[2], alpha].map(quantize)
+            })
+            .collect()
     }
 
     pub fn upright(&mut self, apply_exif: bool) {
-        let orientation = self.meta.exif.as_deref().map_or(1, orientation::exif_orientation);
+        let orientation = self
+            .meta
+            .exif
+            .as_deref()
+            .map_or(1, orientation::exif_orientation);
         if apply_exif && orientation != 1 {
             let (w, h) = (self.width as usize, self.height as usize);
             let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
@@ -209,7 +265,9 @@ impl Image {
 
     pub fn to_srgb(&self) -> Result<Vec<u8>> {
         let space = self.layout.colour_space();
-        let hdr = self.cicp.filter(|c| self.icc.is_none() && c.is_hdr() && space == ColorSpace::Rgb);
+        let hdr = self
+            .cicp
+            .filter(|c| self.icc.is_none() && c.is_hdr() && space == ColorSpace::Rgb);
         let profile = if let Some(icc) = &self.icc {
             Profile::parse(icc)?
         } else if let Some(cicp) = self.cicp.filter(|_| space == ColorSpace::Rgb) {
@@ -218,7 +276,11 @@ impl Image {
             return Ok(self.to_rgba8());
         };
         if profile.color_space != space {
-            return Err(format!("embedded ICC profile is {:?}, the image is {:?}", profile.color_space, self.layout).into());
+            return Err(format!(
+                "embedded ICC profile is {:?}, the image is {:?}",
+                profile.color_space, self.layout
+            )
+            .into());
         }
         let transform = cached(&profile, builtin::srgb(), TransformOptions::default())?;
         let channels = self.layout.channels();
@@ -231,7 +293,11 @@ impl Image {
         let size = self.sample.bytes();
         let mut src = Vec::new();
         let mut dst = Vec::new();
-        for (input, output) in self.pixels.chunks(65536 * channels * size).zip(result.chunks_mut(65536 * 4)) {
+        for (input, output) in self
+            .pixels
+            .chunks(65536 * channels * size)
+            .zip(result.chunks_mut(65536 * 4))
+        {
             src.clear();
             src.extend(input.chunks_exact(size).map(|p| self.sample.normalized(p)));
             if let Some(cicp) = hdr {

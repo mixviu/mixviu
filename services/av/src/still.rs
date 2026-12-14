@@ -11,8 +11,8 @@ mod jpeg;
 mod orientation;
 mod png_image;
 
-pub use image::Image;
 use image::ChannelLayout;
+pub use image::Image;
 use serde_json::{Value, json};
 use std::{
     fs::File,
@@ -91,8 +91,12 @@ fn avif_brand(bytes: &[u8]) -> bool {
         return false;
     };
     let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
-    bytes[8..size.clamp(12, bytes.len())].as_chunks::<4>().0.iter()
-        .enumerate().any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
+    bytes[8..size.clamp(12, bytes.len())]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
 }
 
 fn jpeg_ls(bytes: &[u8]) -> bool {
@@ -104,7 +108,11 @@ fn jpeg_ls(bytes: &[u8]) -> bool {
             0xff => at += 1,
             0x01 | 0xd0..=0xd7 => at += 2,
             _ => {
-                let Some([hi, lo]) = bytes.get(at + 2..).and_then(|s| s.first_chunk::<2>()).copied() else {
+                let Some([hi, lo]) = bytes
+                    .get(at + 2..)
+                    .and_then(|s| s.first_chunk::<2>())
+                    .copied()
+                else {
                     return false;
                 };
                 at += 2 + usize::from(u16::from_be_bytes([hi, lo]));
@@ -117,12 +125,15 @@ fn jpeg_ls(bytes: &[u8]) -> bool {
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     const MAX_INPUT: u64 = 64 * 1024 * 1024;
     let mut bytes = Vec::new();
-    File::open(path)?.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    File::open(path)?
+        .take(MAX_INPUT + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_INPUT {
         return Err(std::io::Error::new(
             std::io::ErrorKind::FileTooLarge,
             format!("the image input is longer than {MAX_INPUT} bytes"),
-        ).into());
+        )
+        .into());
     }
     Ok(bytes)
 }
@@ -172,7 +183,11 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
         #[cfg(feature = "image-avif")]
         Format::Avif => {
             let (image, depth) = avif_decode::decode(bytes)?;
-            Ok(Picture { image, depth, frames: 1 })
+            Ok(Picture {
+                image,
+                depth,
+                frames: 1,
+            })
         }
         #[cfg(feature = "image-webp")]
         Format::Webp => webp(bytes),

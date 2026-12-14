@@ -71,14 +71,30 @@ pub(crate) fn ifd0_entries(b: &[u8]) -> Option<(Order, usize, usize, usize, bool
         if order.u16(b, 4)? != 8 || order.u16(b, 6)? != 0 {
             return None;
         }
-        (usize::try_from(order.u64(b, 8)?).ok()?, 8usize, BIG_ENTRY, 8usize, BIG_HEADER)
+        (
+            usize::try_from(order.u64(b, 8)?).ok()?,
+            8usize,
+            BIG_ENTRY,
+            8usize,
+            BIG_HEADER,
+        )
     } else {
-        (usize::try_from(order.u32(b, 4)?).ok()?, 2usize, ENTRY, 4usize, HEADER)
+        (
+            usize::try_from(order.u32(b, 4)?).ok()?,
+            2usize,
+            ENTRY,
+            4usize,
+            HEADER,
+        )
     };
     if ifd < header {
         return None;
     }
-    let count = if big_tiff { usize::try_from(order.u64(b, ifd)?).ok()? } else { usize::from(order.u16(b, ifd)?) };
+    let count = if big_tiff {
+        usize::try_from(order.u64(b, ifd)?).ok()?
+    } else {
+        usize::from(order.u16(b, ifd)?)
+    };
     let first = ifd.checked_add(count_bytes)?;
     let next_ifd = first.checked_add(count.checked_mul(entry_bytes)?)?;
     if next_ifd.checked_add(next_ifd_bytes)? > b.len() {
@@ -118,13 +134,20 @@ impl Value {
 /// The value of the entry at `e` if it is a well-formed Orientation entry:
 /// exactly one SHORT or LONG.
 fn orientation_value(order: Order, b: &[u8], e: usize, big_tiff: bool) -> Option<Value> {
-    let count = if big_tiff { order.u64(b, e.checked_add(4)?)? } else { u64::from(order.u32(b, e.checked_add(4)?)?) };
+    let count = if big_tiff {
+        order.u64(b, e.checked_add(4)?)?
+    } else {
+        u64::from(order.u32(b, e.checked_add(4)?)?)
+    };
     if order.u16(b, e)? != TAG_ORIENTATION || count != 1 {
         return None;
     }
     let ty = order.u16(b, e.checked_add(2)?)?;
     let value_offset = if big_tiff { 12 } else { 8 };
-    matches!(ty, TYPE_SHORT | TYPE_LONG).then_some(Value { at: e.checked_add(value_offset)?, ty })
+    matches!(ty, TYPE_SHORT | TYPE_LONG).then_some(Value {
+        at: e.checked_add(value_offset)?,
+        ty,
+    })
 }
 
 /// Locates the Orientation value in IFD0.
@@ -134,7 +157,9 @@ fn orientation_value(order: Order, b: &[u8], e: usize, big_tiff: bool) -> Option
 /// even when a later duplicate is well formed.
 fn find_entry(b: &[u8]) -> Option<(Order, Value)> {
     let (order, first, count, entry_bytes, big_tiff) = ifd0_entries(b)?;
-    let e = (0..count).filter_map(|i| first.checked_add(i.checked_mul(entry_bytes)?)).find(|&e| order.u16(b, e) == Some(TAG_ORIENTATION))?;
+    let e = (0..count)
+        .filter_map(|i| first.checked_add(i.checked_mul(entry_bytes)?))
+        .find(|&e| order.u16(b, e) == Some(TAG_ORIENTATION))?;
     Some((order, orientation_value(order, b, e, big_tiff)?))
 }
 
@@ -143,7 +168,11 @@ fn find_entry(b: &[u8]) -> Option<(Order, Value)> {
 /// malformed or out-of-range values give 1.
 pub fn exif_orientation(exif: &[u8]) -> u16 {
     let b = tiff_body(exif);
-    find_entry(b).and_then(|(order, v)| v.read(order, b)).and_then(|v| u16::try_from(v).ok()).filter(|v| (1..=8).contains(v)).unwrap_or(1)
+    find_entry(b)
+        .and_then(|(order, v)| v.read(order, b))
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|v| (1..=8).contains(v))
+        .unwrap_or(1)
 }
 
 /// `exif` with its Orientation rewritten to 1, borrowed when there is nothing
@@ -170,7 +199,9 @@ pub fn upright_exif(exif: &[u8]) -> Cow<'_, [u8]> {
     let mut out = exif.to_vec();
     for v in values {
         let one = v.one(order);
-        let slot = prefix.checked_add(v.at).and_then(|at| out.get_mut(at..at.checked_add(one.len())?));
+        let slot = prefix
+            .checked_add(v.at)
+            .and_then(|at| out.get_mut(at..at.checked_add(one.len())?));
         if let Some(slot) = slot {
             slot.copy_from_slice(&one);
         }
@@ -193,13 +224,18 @@ pub fn upright_xmp(xmp: &str) -> Cow<'_, str> {
         out.push_str(head);
         rest = tail;
         // `tiff:Orientation="6"`, `tiff:Orientation='6'` or `<tiff:Orientation>6<`.
-        let open = rest.char_indices().take_while(|&(_, c)| c.is_ascii_whitespace() || matches!(c, '=' | '"' | '\'' | '>')).last();
+        let open = rest
+            .char_indices()
+            .take_while(|&(_, c)| c.is_ascii_whitespace() || matches!(c, '=' | '"' | '\'' | '>'))
+            .last();
         let Some((at, c)) = open else { continue };
         if !matches!(c, '"' | '\'' | '>') {
             continue;
         }
         let start = at + 1;
-        let digits = rest.get(start..).map_or(0, |s| s.bytes().take_while(u8::is_ascii_digit).count());
+        let digits = rest
+            .get(start..)
+            .map_or(0, |s| s.bytes().take_while(u8::is_ascii_digit).count());
         if digits == 0 || rest.get(start..start + digits) == Some("1") {
             continue;
         }
@@ -209,5 +245,9 @@ pub fn upright_xmp(xmp: &str) -> Cow<'_, str> {
         changed = true;
     }
     out.push_str(rest);
-    if changed { Cow::Owned(out) } else { Cow::Borrowed(xmp) }
+    if changed {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(xmp)
+    }
 }
