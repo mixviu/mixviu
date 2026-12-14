@@ -627,16 +627,19 @@ fn probe_decode_and_error_conventions() {
     let pixels = std::fs::read(y4m).unwrap();
     assert!(pixels.starts_with(b"YUV4MPEG2 W64 H48"));
     assert_eq!(pixels.windows(5).filter(|w| *w == b"FRAME").count(), 10);
-    for args in [
-        vec!["decode"],
-        vec!["probe"],
-        vec!["decode", "missing.webm", "--unknown"],
+    for (args, code) in [
+        (vec!["decode"], 2),
+        (vec!["probe"], 2),
+        (vec!["decode", "missing.webm", "--unknown"], 64),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_av2"))
             .args(args)
             .output()
             .unwrap();
-        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(out.status.code(), Some(code));
         assert!(out.stderr.starts_with(b"av: "));
+        if code == 64 {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("usage: av2"));
+        }
     }
 }
