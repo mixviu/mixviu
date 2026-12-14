@@ -52,9 +52,23 @@ The pinned MP4 muxer lacks an `ilst` writer, so `.m4a` refuses tag flags.
 Decode writes 8-bit 4:2:0 Y4M, [frame hashes](FRAMEMD5.md) and optional float
 WAV, using the same formats for both containers. WebM requires `--y4m` or
 `--framemd5`. MP4 also supports `--wav` alone, including AAC-only files,
-and uses the AAC edit list to trim priming and padding. Decode caps input at
-256 MiB and charges all selected outputs against `--max-output-bytes` (64
-GiB by default). Probe and decode detect MP4 by the file header.
+and uses the AAC edit list to trim priming and padding. A leading empty edit
+adds silence for AAC or offsets the video timestamps. Decode accepts one
+normal-speed media segment per track and refuses edits that trim AVC samples.
+For unsupported edits it prints an external ffmpeg stream-copy command that
+drops the edit timing, followed by the command to resume decoding.
+
+MP4 probe and decode detect the format by its file header, cap input at
+256 MiB and check the sample tables before opening the file. Probe lists
+audio and video tracks, with chapters reported separately. Decode also caps
+AVC coded dimensions at 8192 × 8192 and checks that one coded frame fits
+the output budget before decoding. All selected outputs count against
+`--max-output-bytes` (64 GiB by default).
+
+MP4 renders with B-frame reordering use unsigned composition offsets
+(`ctts` version 0). A video edit cancels the shift so presentation starts at
+zero.
+
 For MP3, FLAC and Ogg Vorbis, `av decode INPUT` validates and decodes the
 audio. Add `--wav OUT.wav` to save it. MP3 and Vorbis write float WAV.
 FLAC writes integer WAV, preserving the coded samples at their full precision.
@@ -205,7 +219,8 @@ composed source with maximum absolute error of 3 in each 8-bit Y/U/V plane.
 Scaling uses media-frame's separable Catmull-Rom bicubic filter (a=-0.5), with
 pixel-centre alignment, clamped edges and an antialias kernel for reduction.
 It maintains aspect ratio and centres on opaque black padding. Conversion is
-BT.709 limited-range I420 with centred 2x2 box chroma. Filtering stays in
+BT.709 limited-range I420 with centred 2x2 box chroma. MP4 signals this colour
+description in the H.264 SPS VUI. Filtering stays in
 gamma-encoded BGRA space to match the current UI/video and
 crossfade contract; it does not introduce a separate linear-light workflow.
 

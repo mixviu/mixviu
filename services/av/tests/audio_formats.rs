@@ -292,7 +292,7 @@ fn codec_options_refuse_invalid_values_and_containers() {
 fn decode_refuses_excess_output_and_video_flags() {
     let root = fixture();
     let root = root.path();
-    let _ = receipt(run(root, &["audio", "audio.json", "--out", "out.flac"]));
+    let _ = receipt(run(root, &["audio", "audio.json", "--out", "out.FLAC"]));
     let wav = root.join("decoded.wav");
     fs::write(&wav, "previous").unwrap();
     for (flags, diagnostic) in [
@@ -301,9 +301,9 @@ fn decode_refuses_excess_output_and_video_flags() {
             "OUTPUT_LIMIT_EXCEEDED",
         ),
         (&["--y4m", "out.y4m"], "only WAV output"),
-        (&["--wav", "./out.flac"], "OUTPUT_PATH_CONFLICT"),
+        (&["--wav", "./out.FLAC"], "OUTPUT_PATH_CONFLICT"),
     ] {
-        let mut args = vec!["decode", "out.flac"];
+        let mut args = vec!["decode", "out.FLAC"];
         args.extend_from_slice(flags);
         let output = run(root, &args);
         assert_eq!(output.status.code(), Some(2));

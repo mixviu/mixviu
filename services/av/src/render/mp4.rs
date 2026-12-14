@@ -8,7 +8,7 @@ use craft_media::isobmff::{
     WriterOptions,
 };
 use craft_video::h264::{
-    Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
+    ColorConfig, Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
 };
 use media_audio::{Audio, WavFormat, pending::Pending, progress::Progress, timeline::CodecOutput};
 use serde_json::{Value, json};
@@ -107,7 +107,11 @@ impl Mp4Options {
     }
 
     pub(super) fn gop_frames(self, fps: u32) -> u32 {
-        (self.keyint_s * f64::from(fps)).round() as u32
+        ((self.keyint_s * f64::from(fps)).round() as u32).max(1)
+    }
+
+    pub(super) fn keyint_fits(self, fps: u32) -> bool {
+        fps > 0 && self.keyint_s >= 1.0 / f64::from(fps)
     }
 
     pub(super) fn receipt(self, video: bool) -> Value {
@@ -138,6 +142,12 @@ pub(super) fn chunk(
     cfg.profile = options.profile;
     cfg.preset = Preset::Speed;
     cfg.rate = RateControl::Crf(f32::from(options.crf));
+    cfg.color = ColorConfig {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        full_range: false,
+    };
     cfg.keyint = options.gop_frames(v.fps);
     cfg.bframes = options.bframes;
     cfg.scenecut = false;
@@ -212,6 +222,11 @@ pub(super) struct Aac {
 
 impl Aac {
     pub(super) fn encode_checked(audio: &Audio, kbps: u32) -> Result<CodecOutput<Self>> {
+        // Audio timeline validation and mixing produce 48 kHz stereo PCM.
+        assert_eq!(
+            (audio.rate(), audio.channels()),
+            (AUDIO_RATE, AUDIO_CHANNELS as u16)
+        );
         let mut encoder = aac::Encoder::new(aac::EncoderConfig::cbr(
             AUDIO_RATE,
             AUDIO_CHANNELS,
@@ -354,10 +369,18 @@ pub(super) fn mux(
     let mut writer = Mp4Writer::new(file, opts)?;
     let v = &t.video;
     let avc = AvcConfig::parse(&video.config)?;
-    let vid = writer.add_track(TrackConfig::new(
+    let mut track = TrackConfig::new(
         SampleEntry::avc(avc, v.width as u16, v.height as u16),
         v.fps,
-    ))?;
+    );
+    if video.composition_shift != 0 {
+        track.edits.push(Edit {
+            segment_duration: video.packets * u64::from(AUDIO_RATE) / u64::from(v.fps),
+            media_time: i64::try_from(video.composition_shift)?,
+            media_rate: 0x0001_0000,
+        });
+    }
+    let vid = writer.add_track(track)?;
     let aid = audio
         .as_ref()
         .map(|audio| writer.add_track(audio.track()))
@@ -379,15 +402,15 @@ pub(super) fn mux(
             writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
         }
         let packet = read_packet(spool)?;
-        // Each GOP arrives in decode order. Rebase DTS to the sample index
-        // and retain display order with a signed composition offset.
+        // Shift composition times uniformly so older readers get ctts v0.
+        // The video edit removes the same shift from the presentation timeline.
         writer.write_sample(
             vid,
             WriteSample {
                 data: &packet.data,
                 duration: 1,
                 composition_offset: i32::try_from(
-                    i64::try_from(packet.pts)? - i64::try_from(dts)?,
+                    i64::try_from(packet.pts + video.composition_shift)? - i64::try_from(dts)?,
                 )?,
                 is_sync: packet.key_frame,
             },

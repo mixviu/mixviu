@@ -1056,6 +1056,7 @@ fn chunk(
 struct VideoResult {
     config: Vec<u8>,
     packets: u64,
+    composition_shift: u64,
     encoded: usize,
     scaling: ScaleStats,
     wall_s: f64,
@@ -1101,6 +1102,7 @@ fn encode_video(
     let mut result = VideoResult {
         config: Vec::new(),
         packets: 0,
+        composition_shift: 0,
         encoded: 0,
         scaling: ScaleStats::default(),
         wall_s: 0.0,
@@ -1153,6 +1155,11 @@ fn encode_video(
             result.scaling.frames += chunk.scaling.frames;
             result.scaling.wall_s += chunk.scaling.wall_s;
             for p in chunk.packets {
+                if matches!(format, Format::Mp4(_)) {
+                    result.composition_shift = result
+                        .composition_shift
+                        .max(result.packets.saturating_sub(p.pts));
+                }
                 spool.write_all(&p.pts.to_le_bytes())?;
                 spool.write_all(&(p.data.len() as u64).to_le_bytes())?;
                 spool.write_all(&[u8::from(p.key_frame)])?;
@@ -1323,7 +1330,7 @@ fn run_inner(
     }
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
-        Some("mp4") => Format::Mp4(options),
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => Format::Mp4(options),
         _ => Format::Webm,
     };
     let mut bytes = Vec::new();
@@ -1337,6 +1344,13 @@ fn run_inner(
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
     if let Format::Mp4(options) = format {
+        if !options.keyint_fits(t.video.fps) {
+            let _ = media_audio::cli::diagnostic(format_args!(
+                "--keyint-s must span at least one frame at {} fps",
+                t.video.fps
+            ));
+            return Ok(64);
+        }
         starts = mp4_starts(&t, options)?;
     }
     let audio_peak_estimate_bytes =
@@ -1412,6 +1426,9 @@ fn run_inner(
         ));
         let mut receipt = serde_json::to_value(&mastering)?;
         if let Format::Mp4(options) = format {
+            receipt["audio"] = serde_json::to_value(&mastering)?;
+            receipt["audio"]["codec"] = serde_json::json!("aac");
+            receipt["video_codec"] = serde_json::json!("h264");
             receipt["encode"] = options.receipt(true);
         }
         receipt["stages"] = stages;
@@ -1931,6 +1948,64 @@ mod tests {
             "audio":{"sample_rate":48000,"channels":2,"sources":[],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},
             "encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":1,"keyint_s":1}})).unwrap()
     }
+    #[test]
+    fn webm_render_bytes_stay_stable() {
+        use md5::{Digest, Md5};
+        use std::io::{Seek, SeekFrom};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut t: Timeline = serde_json::from_value(json!({
+            "version": 1, "duration_s": 0.1,
+            "video": {"width": 32, "height": 32, "fps": 30, "segments": [
+                {"solid": [10, 80, 180], "at_s": 0, "duration_s": 0.1}
+            ]},
+            "audio": {"sample_rate": 48000, "channels": 2,
+                "sources": [], "master": {"integrated_lufs": -14, "true_peak_dbtp": -1}},
+            "chapters": [{"t": 0, "title": "Start"}],
+            "encode": {"speed": 10, "qp": 100, "tile_cols": 1, "tile_rows": 1,
+                "threads": 1, "chunks": 1, "keyint_s": 1}
+        }))
+        .unwrap();
+        let (starts, directories) = t.validate(root.path()).unwrap();
+        let mut spool = tempfile::tempfile().unwrap();
+        let progress = media_audio::progress::Progress::new(false);
+        let video = encode_video(
+            &t,
+            &directories,
+            &starts,
+            &progress,
+            &mut spool,
+            Format::Webm,
+        )
+        .unwrap();
+        spool.seek(SeekFrom::Start(0)).unwrap();
+
+        // Keep the Opus packets fixed. The software encoder can produce
+        // different packets on different CPUs for the same input.
+        let head = media_opus::OpusHead {
+            channels: 2,
+            pre_skip: 312,
+            input_sample_rate: 48_000,
+            output_gain: 0,
+            mapping_family: 0,
+            stream_count: 1,
+            coupled_count: 1,
+        };
+        let audio: Vec<_> = (0..6)
+            .map(|i| media_opus::Packet {
+                data: vec![0xfc, 0xff, 0xfe],
+                discard_padding: if i == 5 { 648 } else { 0 },
+            })
+            .collect();
+        let path = root.path().join("small.webm");
+        let file = std::fs::File::create(&path).unwrap();
+        mux_webm(file, &mut spool, &t, video, &head, &audio, 4800).unwrap();
+        assert_eq!(
+            format!("{:x}", Md5::digest(std::fs::read(path).unwrap())),
+            "bece7c9c4d522cb73b7d94734e5c3e3a"
+        );
+    }
+
     #[test]
     fn repeated_vfl_opens_and_scans_once() {
         let root = tempfile::tempdir().unwrap();
