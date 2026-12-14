@@ -45,8 +45,8 @@ foreign: {
     "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av", "av2"], by: "Mark", on: "2026-11-14"},
     "rav1e": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av", "av2"], by: "Mark", on: "2026-11-14"},
     "craft-video": {kind: "rust", via: "av2 H.264 encoder and test decoder", exit: "drop av2 or copy the needed modules into libraries/media", only: ["av2"], by: "Mark 2026-12-15", on: "2026-12-15"},
-    "craft-media": {kind: "rust", via: "av2 ISO BMFF muxer", exit: "drop av2 or copy the needed modules into libraries/media", only: ["av2"], by: "Mark 2026-12-15", on: "2026-12-15"},
-    "craft-audio": {kind: "rust", via: "av2 AAC-LC encoder", exit: "drop av2 or copy the needed modules into libraries/media", only: ["av2"], by: "Mark 2026-12-15", on: "2026-12-15"},
+    "craft-media": {kind: "rust", via: "av2 ISO BMFF muxer and probe demuxer", exit: "drop av2 or copy the needed modules into libraries/media", only: ["av2"], by: "Mark 2026-12-15", on: "2026-12-15"},
+    "craft-audio": {kind: "rust", via: "av2 AAC-LC encoder and reconstruction decoder", exit: "drop av2 or copy the needed modules into libraries/media", only: ["av2"], by: "Mark 2026-12-15", on: "2026-12-15"},
     "pipewire-sys": {kind: "system", via: "pipewire (portald ScreenCast and media-out playback)", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
     "libspa-sys": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); runs bindgen; compiles generated SPA inline shims and src/{type-info,command,node-command,meta}.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},
     "libspa": {kind: "vendored", via: "pipewire (portald ScreenCast and media-out playback); compiles upstream tests/pod.c", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"}

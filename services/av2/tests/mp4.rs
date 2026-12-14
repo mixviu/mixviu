@@ -3,8 +3,7 @@ use craft_video::h264::decode::Decoder;
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
-#[test]
-fn mp4_render_round_trips() {
+fn render_mp4() -> (tempfile::TempDir, Value) {
     let root = tempfile::tempdir().unwrap();
     let path = |name| root.path().join(name);
     let samples = (0..96_000)
@@ -23,6 +22,7 @@ fn mp4_render_round_trips() {
             "segments": [{"solid": [10, 80, 180], "at_s": 0, "duration_s": 2}]},
         "audio": {"sample_rate": 48000, "channels": 2, "sources": [{"path": "tone.wav", "at_s": 0}],
             "master": {"integrated_lufs": -14, "true_peak_dbtp": -1}},
+        "chapters": [{"t": 0, "title": "Start"}, {"t": 1, "title": "Second"}],
         "encode": {"speed": 10, "qp": 100, "tile_cols": 1, "tile_rows": 1,
             "threads": 1, "chunks": 1, "keyint_s": 60}
     });
@@ -56,10 +56,39 @@ fn mp4_render_round_trips() {
     let receipt: Value = serde_json::from_slice(&render.stdout).unwrap();
     assert_eq!(receipt["video_codec"], "h264");
     assert_eq!(receipt["audio"]["codec"], "aac");
+    (root, receipt)
+}
 
-    let bytes = fs::read(path("output.mp4")).unwrap();
+#[test]
+fn mp4_probe_and_render_round_trip() {
+    let (root, _) = render_mp4();
+    let input = root.path().join("input");
+    fs::rename(root.path().join("output.mp4"), &input).unwrap();
+    let probe = Command::new(env!("CARGO_BIN_EXE_av2"))
+        .arg("probe")
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+    let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(probe["container"], "mp4");
+    assert_eq!(probe["duration"], 2.0);
+    assert_eq!(probe["frames"], 60);
+    assert_eq!(probe["tracks"][0]["codec"], "V_MPEG4/ISO/AVC");
+    assert_eq!(probe["tracks"][0]["width"], 64);
+    assert_eq!(probe["tracks"][0]["height"], 64);
+    assert_eq!(probe["tracks"][0]["fps"], 30.0);
+    assert_eq!(probe["tracks"][1]["codec"], "A_AAC");
+    assert_eq!(probe["tracks"][1]["sample_rate"], 48_000.0);
+    assert_eq!(probe["tracks"][1]["channels"], 2);
+    assert_eq!(probe["chapters"], json!([{"t": 0.0, "title": "Start"}, {"t": 1.0, "title": "Second"}]));
+
+    let bytes = fs::read(input).unwrap();
     let movie = isobmff::open(bytes.as_slice()).unwrap();
-    assert_eq!(movie.tracks.len(), 2);
+    assert_eq!(movie.tracks.len(), 3);
+    let chapters = movie.read_chapters(bytes.as_slice()).unwrap();
+    assert_eq!(chapters.len(), 2);
+    assert_eq!(chapters, movie.chpl_chapters);
     assert_eq!(movie.duration, 2 * u64::from(movie.timescale));
     let video = &movie.tracks[0];
     let audio = &movie.tracks[1];
@@ -92,4 +121,16 @@ fn mp4_render_round_trips() {
     pictures.extend(decoder.flush());
     assert_eq!(pictures.len(), 1);
     assert_eq!((pictures[0].width, pictures[0].height), (64, 64));
+}
+
+#[test]
+fn aac_reconstruction_meets_mastering_target() {
+    let (_root, receipt) = render_mp4();
+    let audio = &receipt["audio"];
+    assert_eq!(audio["target_reached"], true);
+    assert_eq!(audio["refused"], false);
+    let lufs = audio["encoded"]["integrated_lufs"].as_f64().unwrap();
+    let peak = audio["encoded"]["true_peak_dbtp"].as_f64().unwrap();
+    assert!((lufs + 14.0).abs() <= 0.5, "{lufs} LUFS");
+    assert!(peak <= -1.0, "{peak} dBTP");
 }

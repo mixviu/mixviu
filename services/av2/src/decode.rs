@@ -9,6 +9,7 @@ use std::{
     io::{self, BufWriter, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
 };
+mod mp4;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const FRAME_MARGIN: u64 = 2;
@@ -67,13 +68,15 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     if probe {
         let mut file = File::open(&input)?;
         let mut magic = [0; 12];
-        let n = file.read(&mut magic)?;
-        if n == 12 && &magic[..4] == b"RIFF" && &magic[8..] == b"WAVE" {
-            let receipt = probe_wav(Path::new(&input))?;
-            match receipt_line(&serde_json::to_string(&receipt)?) {
-                Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
-                _ => return Ok(0),
-            }
+        match file.read_exact(&mut magic) {
+            Ok(()) => match (&magic[..4], &magic[4..8], &magic[8..]) {
+                (b"\x1a\x45\xdf\xa3", _, _) => {}
+                (_, b"ftyp", _) => return print_probe(mp4::probe(&file)?),
+                (b"RIFF", _, b"WAVE") => return print_probe(probe_wav(Path::new(&input))?),
+                _ => {} // Preserve the WebM reader's diagnostics for unknown inputs.
+            },
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(e) => return Err(e.into()),
         }
     }
     let mut bytes = Vec::new();
@@ -114,14 +117,11 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 })
                 .reduce(f64::max)
         });
-        let receipt = json!({"duration":duration, "tracks":tracks,
+        let receipt = json!({"container":"webm", "duration":duration, "tracks":tracks,
             "chapters":d.chapters.iter().map(|c| json!({"t":c.start_ns as f64 / 1e9,"title":c.title})).collect::<Vec<_>>(),
             "frames":frames, "packets":d.packets().len(),
             "keyframes":d.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count(), "cues":d.cues.len()});
-        match receipt_line(&serde_json::to_string(&receipt)?) {
-            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
-            _ => return Ok(0),
-        }
+        return print_probe(receipt);
     }
     if y4m.is_none() && framemd5.is_none() {
         return Err("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required".into());
@@ -289,6 +289,13 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return Ok(4);
     }
     Ok(0)
+}
+
+fn print_probe(receipt: serde_json::Value) -> Result<u8> {
+    match receipt_line(&serde_json::to_string(&receipt)?) {
+        Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(0),
+    }
 }
 
 fn probe_wav(path: &Path) -> Result<serde_json::Value> {

@@ -10,7 +10,7 @@ use craft_media::isobmff::{
 use craft_video::h264::{
     Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
 };
-use media_audio::progress::Progress;
+use media_audio::{Audio, progress::Progress, timeline::CodecOutput};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -105,11 +105,11 @@ pub(super) struct Aac {
     config: Vec<u8>,
     priming: u32,
     samples: usize,
-    pub(super) packets: Vec<Vec<u8>>,
+    packets: Vec<Vec<u8>>,
 }
 
 impl Aac {
-    pub(super) fn encode(audio: &media_audio::Audio) -> Result<Self> {
+    pub(super) fn encode_checked(audio: &Audio) -> Result<CodecOutput<Self>> {
         let mut encoder = aac::Encoder::new(aac::EncoderConfig::cbr(
             AUDIO_RATE,
             AUDIO_CHANNELS,
@@ -127,12 +127,45 @@ impl Aac {
             packets.extend(encoder.encode(&[&left[..len], &right[..len]]));
         }
         packets.extend(encoder.flush());
-        Ok(Self {
+        let data = Self {
             config: encoder.audio_specific_config(),
             priming: encoder.priming_samples(),
             samples: audio.frames(),
             packets,
+        };
+        Ok(CodecOutput {
+            packet_count: data.packets.len(),
+            bytes: data.packets.iter().map(|p| p.len() as u64).sum(),
+            meter: data.reconstruct()?.measure()?,
+            data,
         })
+    }
+
+    fn reconstruct(&self) -> Result<Audio> {
+        let mut decoder = aac::Decoder::new(&self.config)?;
+        let mut pcm = Vec::new();
+        pcm.try_reserve_exact(self.samples * AUDIO_CHANNELS)?;
+        // Match the MP4 edit list: omit encoder priming and the padded tail.
+        let mut skip = self.priming as usize;
+        for packet in &self.packets {
+            let channels = decoder.decode(packet)?;
+            let [left, right] = channels.as_slice() else {
+                return refuse("AAC: decoded channel count");
+            };
+            if left.len() != aac::FRAME_LEN || right.len() != left.len() {
+                return refuse("AAC: decoded frame length");
+            }
+            let start = skip.min(left.len());
+            skip -= start;
+            let end = start + (left.len() - start).min(self.samples - pcm.len() / AUDIO_CHANNELS);
+            for (&l, &r) in left[start..end].iter().zip(&right[start..end]) {
+                pcm.extend([f64::from(l), f64::from(r)]);
+            }
+        }
+        if pcm.len() != self.samples * AUDIO_CHANNELS {
+            return refuse("AAC: decoded sample count");
+        }
+        Ok(Audio::new(AUDIO_RATE, AUDIO_CHANNELS as u16, pcm)?)
     }
 }
 
@@ -145,6 +178,7 @@ pub(super) fn mux(
 ) -> Result<usize> {
     let mut opts = WriterOptions::new(Brand::Mp4);
     opts.movie_timescale = AUDIO_RATE;
+    // The progressive writer emits both QuickTime text and Nero chpl chapters.
     opts.chapters = t
         .chapters
         .iter()

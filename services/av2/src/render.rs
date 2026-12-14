@@ -10,6 +10,11 @@ enum Format {
     Mp4,
 }
 
+enum AudioPackets {
+    Opus(media_opus::OpusHead, Vec<media_opus::Packet>),
+    Aac(mp4::Aac),
+}
+
 impl Format {
     fn codecs(self) -> (&'static str, &'static str) {
         match self {
@@ -1359,43 +1364,49 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     let prepare_audio = || {
         let wall = Instant::now();
         let c = thread_cpu();
-        let a = media_audio::timeline::prepare(&audio, &base).map_err(|e| e.to_string())?;
-        let aac = if format == Format::Mp4 && !a.receipt.refused {
-            Some(mp4::Aac::encode(&a.audio).map_err(|e| e.to_string())?)
-        } else {
-            None
+        use media_audio::timeline::{prepare, prepare_with_codec};
+        let (packets, receipt) = match format {
+            Format::Webm => {
+                let a = prepare(&audio, &base).map_err(|e| e.to_string())?;
+                (AudioPackets::Opus(a.head, a.packets), a.receipt)
+            }
+            Format::Mp4 => {
+                let (_, aac, receipt) = prepare_with_codec(&audio, &base, mp4::Aac::encode_checked)
+                    .map_err(|e| e.to_string())?;
+                (AudioPackets::Aac(aac), receipt)
+            }
         };
         progress.event(
             "audio",
             "end",
-            serde_json::json!({"audio_pass":a.receipt.codec_passes}),
+            serde_json::json!({"audio_pass":receipt.codec_passes}),
         );
-        Ok::<_, String>((a, aac, wall.elapsed().as_secs_f64(), thread_cpu() - c))
+        Ok::<_, String>((packets, receipt, wall.elapsed().as_secs_f64(), thread_cpu() - c))
     };
     let (a, video) = join_stages(limits.cpu == Some(1), prepare_audio, || {
         encode_video(&t, &directories, &starts, progress, &mut spool.file, format)
     });
-    let (a, aac, audio_wall, audio_cpu) = a?;
+    let (audio_packets, mastering, audio_wall, audio_cpu) = a?;
     let video = video?;
     // Process CPU over both joined stages, less the serial audio thread's CPU.
     let video_cpu = (cpu() - total_cpu - input_cpu - audio_cpu).max(0.0);
     let stages = serde_json::json!({
         "input": {"wall_s": input_wall, "cpu_s": input_cpu},
         "audio": {"wall_s": audio_wall, "cpu_s": audio_cpu,
-            "limiter_passes": a.receipt.passes, "codec_attempts": a.receipt.codec_attempts},
+            "limiter_passes": mastering.passes, "codec_attempts": mastering.codec_attempts},
         "video": {"wall_s": video.wall_s, "cpu_s": video_cpu,
             "codec_passes_per_chunk": 1, "codec_attempts": starts.len() - 1},
         "mux": {"wall_s": 0.0, "cpu_s": 0.0}
     });
-    if a.receipt.refused {
+    if mastering.refused {
         let _ = media_audio::cli::diagnostic(format_args!(
             "mastering refused: encoded {:.3} LUFS, {:.3} dBTP; target {:.3} LUFS, ceiling {:.3} dBTP",
-            a.receipt.encoded.integrated_lufs,
-            a.receipt.encoded.true_peak_dbtp,
+            mastering.encoded.integrated_lufs,
+            mastering.encoded.true_peak_dbtp,
             audio.master.integrated_lufs,
             audio.master.true_peak_dbtp
         ));
-        let mut receipt = serde_json::to_value(&a.receipt)?;
+        let mut receipt = serde_json::to_value(&mastering)?;
         receipt["stages"] = stages;
         receipt["wall_s"] = serde_json::json!(overall.elapsed().as_secs_f64());
         return deliver_receipt(&serde_json::to_string(&receipt)?, 3);
@@ -1410,28 +1421,22 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     progress.event("mux", "start", serde_json::json!({}));
     let wall = Instant::now();
     let c = cpu();
-    let mut audio_receipt = serde_json::to_value(&a.receipt)?;
+    let mut audio_receipt = serde_json::to_value(&mastering)?;
     let file = pending.file.try_clone()?;
-    let keyframes = if let Some(aac) = aac {
-        audio_receipt["packets"] = serde_json::json!(aac.packets.len());
-        audio_receipt["bytes"] = serde_json::json!(aac.packets.iter().map(Vec::len).sum::<usize>());
-        audio_receipt["encoded"] = serde_json::json!({
-            "integrated_lufs": null, "true_peak_dbtp": null, "lra_lu": null
-        });
-        audio_receipt["mastering_codec"] = serde_json::json!("opus");
-        drop(a);
-        mp4::mux(file, &mut spool_reader, &t, video, aac)?
-    } else {
-        drop(a.audio);
-        mux_webm(
+    let keyframes = match audio_packets {
+        AudioPackets::Aac(aac) => {
+            audio_receipt["mastering_codec"] = serde_json::json!("aac");
+            mp4::mux(file, &mut spool_reader, &t, video, aac)?
+        }
+        AudioPackets::Opus(head, packets) => mux_webm(
             file,
             &mut spool_reader,
             &t,
             video,
-            &a.head,
-            &a.packets,
-            a.receipt.sample_count,
-        )?
+            &head,
+            &packets,
+            mastering.sample_count,
+        )?,
     };
     let size = pending.file.metadata()?.len();
     let mux_wall = wall.elapsed().as_secs_f64();
