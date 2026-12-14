@@ -243,15 +243,5 @@
         "ddedf4133a72fd3c08837fa11266d56960218983be8bf1254c578b265cb52e4b"
       ]}
   ],
-  debt: [
-    {path: "engines/mix/src/mesh.rs", sha256: "066bab60803a29081589923b627b512d319e0c1be9ef6899713aa54f79e78ee8",
-      reason: "Module documentation describes where the mesh secrets database lives.",
-      exit: "move the default out of the public tree (separate PR)"},
-    {path: "engines/mix/src/mesh.rs", sha256: "f60a6d7f5275c473e7b5c8a7747abfa0ddd3c644736eadd0c5d2275787bc68b0",
-      reason: "The mesh CLI uses this constant as its secrets database default.",
-      exit: "move the default out of the public tree (separate PR)"},
-    {path: "engines/mix/README.md", sha256: "d0e452ecf46f4d17e5e4f484984704d1292097eb695fb37a591e7b3e44786b77",
-      reason: "The CLI reference documents the mesh secrets database default.",
-      exit: "move the default out of the public tree (separate PR)"}
-  ]
+  debt: []
 }
