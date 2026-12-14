@@ -1431,6 +1431,155 @@ mod pointer_order_tests {
     fn outside_click_preserves_preceding_text_then_surrenders_terminal_focus() {
         ordered_input(false);
     }
+
+    struct FocusFixture {
+        ctx: egui::Context,
+        views: Views,
+        sessions: Sessions,
+        widget: Widget,
+        receiver: channel::Receiver<Msg>,
+        query: String,
+    }
+
+    impl FocusFixture {
+        fn new() -> Self {
+            let sessions = Sessions::fixture();
+            let receiver = sessions
+                .get("vt-1")
+                .unwrap()
+                .lock()
+                .unwrap()
+                .listener
+                .test_input_receiver();
+            let ctx = egui::Context::default();
+            crate::fonts::install(&ctx, 400, 600);
+            let mut widget = Widget::new("vt", "terminal", "Terminal", json!("vt-1"));
+            widget.properties = json!({"focus_serial":1,"focused_handle":"vt-1"});
+            Self {
+                ctx,
+                views: Views::default(),
+                sessions,
+                widget,
+                receiver,
+                query: String::new(),
+            }
+        }
+
+        fn frame(&mut self, focused: bool, events: Vec<egui::Event>) -> Rect {
+            let mut strip = Rect::NOTHING;
+            self.ctx
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(900.0, 560.0),
+                        )),
+                        focused,
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        strip = ui
+                            .allocate_exact_size(
+                                egui::vec2(ui.available_width(), 24.0),
+                                Sense::hover(),
+                            )
+                            .0;
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.query)
+                                .id(egui::Id::unique("find"))
+                                .hint_text("Find"),
+                        );
+                        self.views.draw(
+                            ui,
+                            &self.widget,
+                            &json!("vt-1"),
+                            &self.sessions,
+                            &mut Vec::new(),
+                        );
+                    },
+                )
+                .drop_without_applying_deltas();
+            strip
+        }
+
+        fn pane_id(&self) -> egui::Id {
+            self.views.placements[0].id
+        }
+    }
+
+    #[test]
+    fn focused_window_restores_pane_after_title_bar_press() {
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        let pos = term.frame(true, vec![]).center();
+        let pane = term.pane_id();
+        assert!(term.ctx.memory(|m| m.has_focus(pane)));
+        assert!(!term.views.placements[0].area.contains(pos));
+
+        let mut click = vec![egui::Event::PointerMoved(pos)];
+        click.extend([true, false].map(|pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }));
+        term.frame(true, click);
+        assert_eq!(term.ctx.memory(|m| m.focused()), None);
+        term.frame(true, vec![]);
+        term.frame(true, vec![egui::Event::Text("a".into())]);
+
+        assert_eq!(read(&term.receiver), b"a");
+    }
+
+    #[test]
+    fn unfocused_window_sends_no_terminal_input() {
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let pane = term.pane_id();
+        assert!(term.ctx.memory(|m| m.has_focus(pane)));
+
+        term.frame(false, vec![egui::Event::Text("a".into())]);
+        assert!(read(&term.receiver).is_empty());
+
+        term.ctx.memory_mut(|m| m.surrender_focus(pane));
+        term.frame(false, vec![]);
+        term.frame(false, vec![egui::Event::Text("b".into())]);
+        assert_eq!(term.ctx.memory(|m| m.focused()), None);
+        assert!(read(&term.receiver).is_empty());
+    }
+
+    #[test]
+    fn focused_find_field_keeps_focus_and_receives_text() {
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let find = egui::Id::unique("find");
+        term.ctx.memory_mut(|m| m.request_focus(find));
+        term.frame(true, vec![]);
+        term.frame(true, vec![egui::Event::Text("a".into())]);
+
+        assert!(term.ctx.memory(|m| m.has_focus(find)));
+        assert_eq!(term.query, "a");
+        assert!(read(&term.receiver).is_empty());
+    }
+
+    #[test]
+    fn open_menu_blocks_terminal_focus_and_input() {
+        let mut term = FocusFixture::new();
+        term.frame(true, vec![]);
+        term.frame(true, vec![]);
+        let pane = term.pane_id();
+        term.ctx.memory_mut(|m| m.surrender_focus(pane));
+        toolkit::menu::toggle(&term.ctx);
+        term.frame(true, vec![]);
+        term.frame(true, vec![egui::Event::Text("a".into())]);
+
+        assert!(toolkit::menu::is_open(&term.ctx));
+        assert_eq!(term.ctx.memory(|m| m.focused()), None);
+        assert!(read(&term.receiver).is_empty());
+    }
 }
 
 #[derive(Default)]
@@ -2052,6 +2201,31 @@ impl Views {
                 action: "focus".into(),
                 value: json!(handle),
             });
+        }
+        // A focused window with no focused widget gives the keyboard to its
+        // active pane. A press on the title bar or chrome surrenders pane
+        // focus, and focus-follows-pointer brings no click to restore it.
+        // Only on a frame without key input: a key that made another widget
+        // let go (Enter in the find bar) must not land in the pane.
+        if focus_target
+            && ui.is_enabled()
+            && ui.input(|i| i.focused)
+            && !ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Ime(_)
+                    )
+                })
+            })
+            && ui.memory(|m| m.focused().is_none())
+            && !toolkit::menu::is_open(ui.ctx())
+            && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
+        {
+            response.request_focus();
         }
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
