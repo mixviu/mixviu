@@ -148,7 +148,7 @@ mod title_tests {
                 ctx.run_ui(Default::default(), |ui| {
                     frame.show_scene_frame(
                         ui,
-                        "Prefs",
+                        "prefs",
                         &serde_json::json!({
                             "window.decorations":"auto", "window.actions_place":actions.name()
                         }),

@@ -1,6 +1,6 @@
 # Four-app integrated release revalidation
 
-Runtime source `1804bb98a5ab305111bd35412bf6f3902bc24013` on `lab/gold-parity`; following commits are documentation receipts. Monitor, Ced, Prefs and Screenshot release-byte revalidation **PASS**. No installation or VT work was performed.
+Runtime source `1804bb98a5ab305111bd35412bf6f3902bc24013` on `lab/gold-parity`; following commits are documentation receipts. Monitor, Ced, prefs and Screenshot release-byte revalidation **PASS**. No installation or VT work was performed.
 
 ## Exact bytes and gates
 
@@ -17,18 +17,18 @@ The four engines are together on the build farm at source `1804bb98a5ab305111bd3
 
 ## App and visual acceptance
 
-The original frozen recipes ran in isolated native/headless sessions on the exact release viu above. Captures use matched state, dimensions, settings and data; raw PNGs, regions, perceptual figures and cleanup receipts are retained. Figures were inspected: eight Prefs sheets covering all 91 pairs, five Ced sheets, six Screenshot sheets, and all ten Monitor pairs. Normalised SSIM distortion is zero for identical images; no threshold was substituted for inspection.
+The original frozen recipes ran in isolated native/headless sessions on the exact release viu above. Captures use matched state, dimensions, settings and data; raw PNGs, regions, perceptual figures and cleanup receipts are retained. Figures were inspected: eight prefs sheets covering all 91 pairs, five Ced sheets, six Screenshot sheets, and all ten Monitor pairs. Normalised SSIM distortion is zero for identical images; no threshold was substituted for inspection.
 
 | App | Native checks | Captures and remaining differences |
 |---|---|---|
 | Monitor | Release Bus 46/46, quick Processes/Performance contract, owned PID cleanup | Ten 1040×680 pairs; full, header, options, content and status SSIM/RMSE all **0**. Existing P1 PID-start-time fence retained. |
-| Ced | All eleven release native suites, actions, mail, files, recovery, 16/64 MiB, input and live Prefs | 35 pairs, 31 exact. Problems/Output full SSIM 0.00000215932; enlarged light/compact full 0.000301469. Existing raster edges unchanged. Replace C1 whole 0.0111743, content 0.0120445, gutter 0.027558, tabs/search 0.0138192; these equal the accepted 4f2c0fd figures. A comparison with the older initial capture differs only through the already documented gold caret phase. |
-| Prefs | Ten native groups, **69/69** aggregate checks including the 40-case functional matrix, all 42 pages, CLI/input/mutations/events/live authority | 91 pairs; 88 exact. Authority-recovered, search-edited and compact each whole SSIM 0.0000927844; header 0.00166035 or 0.00191192, sidebar/content **0**. Inspected difference is the retained Macros glyph raster edge. |
+| Ced | All eleven release native suites, actions, mail, files, recovery, 16/64 MiB, input and live prefs | 35 pairs, 31 exact. Problems/Output full SSIM 0.00000215932; enlarged light/compact full 0.000301469. Existing raster edges unchanged. Replace C1 whole 0.0111743, content 0.0120445, gutter 0.027558, tabs/search 0.0138192; these equal the accepted 4f2c0fd figures. A comparison with the older initial capture differs only through the already documented gold caret phase. |
+| prefs | Ten native groups, **69/69** aggregate checks including the 40-case functional matrix, all 42 pages, CLI/input/mutations/events/live authority | 91 pairs; 88 exact. Authority-recovered, search-edited and compact each whole SSIM 0.0000927844; header 0.00166035 or 0.00191192, sidebar/content **0**. Inspected difference is the retained Macros glyph raster edge. |
 | Screenshot | Eleven native suites, **55/55** Bus commands, 53 strict comparisons plus 27 extended cases, 14 annotation/export/clipboard replies, native lifecycle and CLI | 47 region/overlay comparisons; 42 exact. About whole SSIM 0.000808611 (overlay 0.00624508): truthful own source stamp, S2. Guide whole 0.00000000178112. Fonts/compact whole 0.0000917354 / 0.000090203: Macros glyph raster edges only. All other regions **0**, including authority present/lost/recovered and all menu IDs. |
 
 Screenshot's two debug-filter readings retain the port's ten real logging targets under S2. Every shared directive and level/clamp matches; the raw differences and classification are retained. No source stamp, process reading or logging target was fabricated. Ced's C1 Replace repair and Monitor's P1 fence are existing approved deviations; no new design deviation is introduced.
 
-Deferred-reply witnesses use each bundle's actual contract: Prefs 95 seconds, Ced/default 180 seconds, Screenshot 10 seconds with explicit keep. Named and Calls reply paths survive the 22-second native witness with pings and cancellation; Screenshot's own keep witness also passes. This tests liveness past the shorter ordinary deadline, not a sleep through every maximum.
+Deferred-reply witnesses use each bundle's actual contract: prefs 95 seconds, Ced/default 180 seconds, Screenshot 10 seconds with explicit keep. Named and Calls reply paths survive the 22-second native witness with pings and cancellation; Screenshot's own keep witness also passes. This tests liveness past the shorter ordinary deadline, not a sleep through every maximum.
 
 ## Same-worker 2,000-row comparison
 
