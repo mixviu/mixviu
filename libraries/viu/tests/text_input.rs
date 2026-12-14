@@ -14,7 +14,7 @@ fn draw(ctx: &Context, view: &mut SceneView, events: Vec<Event>) -> Vec<viu::vie
             ..Default::default()
         },
         |ui| {
-            found = view.show(ui);
+            found.extend(view.show(ui));
         },
     );
     output.textures_delta.clear();
@@ -71,7 +71,10 @@ fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
     draw(&ctx, &mut view, vec![]);
     assert!(view.text_input_active(), "composer keeps native text focus");
 
-    let events = draw(&ctx, &mut view, modified_key(Key::Enter, Modifiers::SHIFT));
+    let mut shift_enter = modified_key(Key::Enter, Modifiers::SHIFT);
+    shift_enter.insert(0, Event::ModifiersChanged(Modifiers::SHIFT));
+    shift_enter.push(Event::ModifiersChanged(Modifiers::NONE));
+    let events = draw(&ctx, &mut view, shift_enter);
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0].command, "chat.edit");
     assert_eq!(events[0].body["action"], "set");
