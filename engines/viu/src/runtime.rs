@@ -152,7 +152,8 @@ mod sizing_tests {
             scale: 1.0,
         };
         let ctx = egui::Context::default();
-        for (accepted_at, name, width, expected) in [(1, "wide", 880, 880), (2, "narrow", 380, 440)] {
+        for (accepted_at, name, width, expected) in [(1, "wide", 880, 880), (2, "narrow", 380, 440)]
+        {
             let source = format!(
                 "---\nscene: 1\nname: {name}\ncitizen: loader\nwindow: {{\"kind\":\"edge\",\"edge\":\"right\",\"panel\":\"{name}\",\"w\":{width}}}\n---\n```mix\nroot: {{widget: text, text: hello}}\n```\n"
             );
@@ -535,10 +536,18 @@ impl LayerProgram for Program {
             .zip(state.output_geometry(output))
             .and_then(|((x, y), output)| {
                 let config = config.as_ref()?;
-                let w = config["w"].as_f64()?.clamp(1.0, f64::from(output.width()).max(1.0)) as u32;
-                let h = config["h"].as_f64()?.clamp(1.0, f64::from(output.height()).max(1.0)) as u32;
-                let x = x.round().clamp(0.0, (f64::from(output.width()) - f64::from(w)).max(0.0));
-                let y = y.round().clamp(0.0, (f64::from(output.height()) - f64::from(h)).max(0.0));
+                let w = config["w"]
+                    .as_f64()?
+                    .clamp(1.0, f64::from(output.width()).max(1.0)) as u32;
+                let h = config["h"]
+                    .as_f64()?
+                    .clamp(1.0, f64::from(output.height()).max(1.0)) as u32;
+                let x = x
+                    .round()
+                    .clamp(0.0, (f64::from(output.width()) - f64::from(w)).max(0.0));
+                let y = y
+                    .round()
+                    .clamp(0.0, (f64::from(output.height()) - f64::from(h)).max(0.0));
                 Some(((w, h), (y as i32, 0, 0, x as i32)))
             });
         let minimum = config
@@ -1214,7 +1223,10 @@ async fn worker(
     let client = host_client(&service, &bus::noded_url()).await?;
     let mut incoming = client.incoming().ok_or("Bus incoming already taken")?;
     let topic = window_menu::topic(&comp);
-    client.subscribe_topic(&topic).await.map_err(|e| e.to_string())?;
+    client
+        .subscribe_topic(&topic)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut connection = client.subscribe_state();
     let menu_state = state.clone();
     let menu_comp = comp.clone();
@@ -2004,7 +2016,10 @@ fn dispatch_inner(
             if let Some(hold) = shared.holds.get(&key)
                 && hold.owner != owner
             {
-                return (10, json!({"error_code":"PANEL_HELD","hold_owner":hold.owner}));
+                return (
+                    10,
+                    json!({"error_code":"PANEL_HELD","hold_owner":hold.owner}),
+                );
             }
             let page = args.get("page").filter(|p| !p.is_null());
             if page.is_some_and(|p| p.as_str().is_none()) {
@@ -2016,17 +2031,20 @@ fn dispatch_inner(
                 {
                     return (10, json!({"error_code":"UNKNOWN_PAGE"}));
                 }
-                let anchor = args.get("anchor").and_then(|anchor| {
-                    Some((anchor["x"].as_f64()?, anchor["y"].as_f64()?))
-                });
+                let anchor = args
+                    .get("anchor")
+                    .and_then(|anchor| Some((anchor["x"].as_f64()?, anchor["y"].as_f64()?)));
                 if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
                     return (10, json!({"error_code":"BAD_ARGUMENT"}));
                 }
-                shared.holds.insert(key, PanelHold {
-                    owner: owner.into(),
-                    page: page.and_then(Value::as_str).map(str::to_owned),
-                    anchor,
-                });
+                shared.holds.insert(
+                    key,
+                    PanelHold {
+                        owner: owner.into(),
+                        page: page.and_then(Value::as_str).map(str::to_owned),
+                        anchor,
+                    },
+                );
             } else {
                 shared.holds.remove(&key);
             }

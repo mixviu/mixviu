@@ -213,7 +213,10 @@ pub fn request_for(
         Some(map.to_world((f64::from(x), f64::from(y)).into()))
     });
     if location.is_some() && client_anchor.is_none() {
-        logging::info!(id = id.0, "window menu using the window anchor: no surface map");
+        logging::info!(
+            id = id.0,
+            "window menu using the window anchor: no surface map"
+        );
     }
     let Some(output) = client_anchor
         .and_then(|point| {
@@ -250,12 +253,15 @@ pub fn request_for(
     let (x, y) = client_anchor.map_or((f64::from(x), f64::from(y)), |p| (p.x, p.y));
     let output_key = comp_model::snapshot::output_key(&output.name());
     let workspace = comp.workspaces.current_for(Some(&output_key));
-    if !comp.registry.get(id).is_some_and(|record| {
-        policy::workspaces::on_workspace(&comp.registry, record, workspace)
-    }) {
+    if !comp
+        .registry
+        .get(id)
+        .is_some_and(|record| policy::workspaces::on_workspace(&comp.registry, record, workspace))
+    {
         return refused(id, "window is absent from the output workspace");
     }
-    let Ok(requested_at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+    let Ok(requested_at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    else {
         return refused(id, "system time precedes the Unix epoch");
     };
     let requested_ms = requested_at.as_secs_f64() * 1000.0;

@@ -305,8 +305,7 @@ impl NativeSession {
         self.1.lock().unwrap().broker_rebinds.contains_key(&id)
     }
     pub(crate) fn broker_rebind_ready(&self) -> bool {
-        self.1.lock().unwrap().connected
-            && clock_ms().is_some_and(|now| present(&self.2, now))
+        self.1.lock().unwrap().connected && clock_ms().is_some_and(|now| present(&self.2, now))
     }
     #[cfg(test)]
     pub(crate) fn mark_minted_for_test(&self, id: u64) {
