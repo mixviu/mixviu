@@ -64,11 +64,6 @@ pub trait DispatchWire:
 // pub trait DispatchWire: XdgShellHandler + SeatHandler {}
 // SeatHandler<KeyboardFocus = WlSurface, PointerFocus = WlSurface, TouchFocus = WlSurface>
 
-// ── Dispatch: the concrete, non-generic wayland protocol state ─────────────────
-// The wayland dispatch type `D` IS this struct now. It defers no trait bound to a generic handler type; the seat is
-// `Seat<Dispatch>`, so `impl SeatHandler for Dispatch` MUST live here (it is
-// required at the struct definition). ALL the other smithay handler impls also
-// live in this crate (orphan rule — see the `handler_impls` module below).
 pub struct WindowMenuPress {
     serial: smithay::utils::Serial,
     release: Option<smithay::utils::Serial>,
@@ -77,6 +72,11 @@ pub struct WindowMenuPress {
     at: std::time::Instant,
 }
 
+// ── Dispatch: the concrete, non-generic wayland protocol state ─────────────────
+// The wayland dispatch type `D` IS this struct now. It defers no trait bound to a generic handler type; the seat is
+// `Seat<Dispatch>`, so `impl SeatHandler for Dispatch` MUST live here (it is
+// required at the struct definition). ALL the other smithay handler impls also
+// live in this crate (orphan rule — see the `handler_impls` module below).
 pub struct Dispatch {
     pub hover: crate::hover::Hover,
     pub last_menu_press: Option<WindowMenuPress>,
@@ -2406,7 +2406,7 @@ mod handler_impls {
         ) {
             let edges = u32::from(edges);
             if edges == 0 || !self.interactive_allowed(&surface, &seat, edges) {
-                tracing::info!(?serial, edges, "xdg resize refused by interactive policy");
+                info!("xdg resize refused by interactive policy: serial={serial:?} edges={edges}");
                 return;
             }
             let handle =
@@ -2418,7 +2418,7 @@ mod handler_impls {
                 Some(serial),
                 edges,
             ) {
-                tracing::info!(?serial, edges, "xdg resize refused without a matching pointer grab");
+                info!("xdg resize refused without a matching pointer grab: serial={serial:?} edges={edges}");
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {
