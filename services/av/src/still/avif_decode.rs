@@ -1,0 +1,814 @@
+// Adapted from craft-libs crates/image-codecs/src/codecs/avif_decode.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::{Image, MAX_SIDE, Result};
+use super::image::{ChannelLayout, Cicp, Metadata, SampleType, check_buffer, luma_weights};
+
+/// Deepest box nesting followed (meta → iprp → ipco → property is 4).
+const MAX_DEPTH: u32 = 8;
+/// Most boxes, items, properties, associations or extents accepted: far above real files.
+const MAX_ITEMS: usize = 1 << 16;
+/// The `auxC` types of an alpha plane (AVIF and the older HEVC-in-HEIF spelling).
+const ALPHA_URNS: [&[u8]; 2] = [b"urn:mpeg:mpegB:cicp:systems:auxiliary:alpha", b"urn:mpeg:hevc:2015:auxid:1"];
+
+fn bad(message: impl std::fmt::Display) -> Box<dyn std::error::Error> {
+    format!("malformed AVIF: {message}").into()
+}
+
+fn unsupported(message: impl std::fmt::Display) -> Box<dyn std::error::Error> {
+    format!("unsupported AVIF: {message}").into()
+}
+
+/// A big-endian reader over a byte slice that never panics.
+struct Rd<'a> {
+    b: &'a [u8],
+    p: usize,
+}
+
+impl<'a> Rd<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Rd { b, p: 0 }
+    }
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let end = self.p.checked_add(n).ok_or_else(|| bad("box overflows"))?;
+        let s = self.b.get(self.p..end).ok_or_else(|| bad("box truncated"))?;
+        self.p = end;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8> {
+        Ok(self.take(1)?.first().copied().unwrap_or(0))
+    }
+    fn u16(&mut self) -> Result<u16> {
+        Ok(self.uint(2)? as u16)
+    }
+    fn u32(&mut self) -> Result<u32> {
+        Ok(self.uint(4)? as u32)
+    }
+    /// An unsigned big-endian number of `n` (0 to 8) bytes.
+    fn uint(&mut self, n: usize) -> Result<u64> {
+        if n > 8 {
+            return Err(bad("field too wide"));
+        }
+        Ok(self.take(n)?.iter().fold(0u64, |a, &x| (a << 8) | u64::from(x)))
+    }
+    /// A full box's version, its flags skipped.
+    fn version(&mut self) -> Result<u8> {
+        let v = self.u8()?;
+        self.take(3)?;
+        Ok(v)
+    }
+    /// An item ID: 16 bits in version 0 boxes, 32 bits otherwise.
+    fn id(&mut self, wide: bool) -> Result<u32> {
+        if wide { self.u32() } else { self.u16().map(u32::from) }
+    }
+    fn cstr(&mut self) -> Result<&'a [u8]> {
+        let rest = self.rest();
+        let n = rest.iter().position(|&c| c == 0).unwrap_or(rest.len());
+        let s = self.take(n)?;
+        if self.p < self.b.len() {
+            self.p += 1;
+        }
+        Ok(s)
+    }
+    fn rest(&self) -> &'a [u8] {
+        self.b.get(self.p..).unwrap_or(&[])
+    }
+}
+
+/// The child boxes of `b`: (type, payload).
+fn boxes(b: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
+    let mut out = Vec::new();
+    let mut p = 0usize;
+    while p < b.len() {
+        let mut r = Rd::new(b.get(p..).unwrap_or(&[]));
+        if r.b.len() < 8 {
+            break; // trailing padding
+        }
+        let size32 = r.u32()?;
+        let t = r.take(4)?;
+        let ty = [t[0], t[1], t[2], t[3]];
+        let (hdr, size) = match size32 {
+            0 => (8usize, r.b.len() as u64),
+            1 => (16, r.uint(8)?),
+            s => (8, u64::from(s)),
+        };
+        let size = usize::try_from(size).map_err(|_| bad("box too large"))?;
+        if size < hdr || size > r.b.len() {
+            return Err(bad(format!("box {} has a bad size", String::from_utf8_lossy(&ty))));
+        }
+        out.push((ty, r.b.get(hdr..size).unwrap_or(&[])));
+        if out.len() > MAX_ITEMS {
+            return Err(bad("too many boxes"));
+        }
+        p = p.checked_add(size).ok_or_else(|| bad("box overflows"))?;
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Default)]
+struct Extent {
+    offset: u64,
+    length: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Loc {
+    method: u8,
+    base: u64,
+    extents: Vec<Extent>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Transform {
+    /// Clean aperture: width, height, horizontal and vertical offset of the centre.
+    Clap { w: f64, h: f64, dx: f64, dy: f64 },
+    /// Anticlockwise rotation by `n` × 90°.
+    Rot(u8),
+    /// Mirror, as HEIF amendment 2, libheif and libavif read it: 0 = top and bottom exchanged,
+    /// 1 = left and right exchanged.
+    Mir(u8),
+}
+
+#[derive(Clone, Debug)]
+enum Prop {
+    Av1c(Vec<u8>),
+    Nclx(Cicp),
+    Icc(Vec<u8>),
+    Ispe(u32, u32),
+    AuxC(Vec<u8>),
+    T(Transform),
+    Other,
+}
+
+struct Item {
+    id: u32,
+    kind: [u8; 4],
+    /// `mime` items: the content type.
+    content_type: Option<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Container<'a> {
+    file: &'a [u8],
+    primary: u32,
+    items: Vec<Item>,
+    locs: Vec<(u32, Loc)>,
+    idat: &'a [u8],
+    props: Vec<Prop>,
+    /// item → 1-based property indices, in order.
+    assoc: Vec<(u32, Vec<usize>)>,
+    /// (type, from, to…)
+    refs: Vec<([u8; 4], u32, Vec<u32>)>,
+    /// `iloc` extents read so far, across all items (capped at [`MAX_ITEMS`]).
+    extents: usize,
+}
+
+fn parse(file: &[u8]) -> Result<Container<'_>> {
+    let top = boxes(file)?;
+    let meta = top.iter().find(|(t, _)| t == b"meta").map(|(_, b)| *b).ok_or_else(|| {
+        if top.iter().any(|(t, _)| t == b"moov") {
+            unsupported("AVIF image sequences (animated AVIF) aren't read")
+        } else {
+            bad("no meta box")
+        }
+    })?;
+    let mut c = Container { file, ..Default::default() };
+    let meta = meta.get(4..).ok_or_else(|| bad("meta box truncated"))?;
+    for (t, b) in boxes(meta)? {
+        let mut r = Rd::new(b);
+        match &t {
+            b"pitm" => {
+                let v = r.version()?;
+                c.primary = r.id(v != 0)?;
+            }
+            b"iloc" => parse_iloc(&mut r, &mut c)?,
+            b"iinf" => parse_iinf(&mut r, &mut c)?,
+            b"iref" => parse_iref(&mut r, &mut c)?,
+            b"idat" => c.idat = b,
+            b"iprp" => parse_iprp(b, &mut c, 0)?,
+            _ => {}
+        }
+    }
+    if c.primary == 0 {
+        return Err(bad("no primary item"));
+    }
+    Ok(c)
+}
+
+fn parse_iinf(r: &mut Rd, c: &mut Container) -> Result<()> {
+    let v = r.version()?;
+    let _count = r.id(v != 0)?;
+    for (t, b) in boxes(r.rest())? {
+        if &t != b"infe" {
+            continue;
+        }
+        let mut r = Rd::new(b);
+        let v = r.version()?;
+        if v < 2 {
+            continue;
+        }
+        let id = r.id(v != 2)?;
+        r.u16()?; // protection index
+        let kind = r.take(4)?;
+        let kind = [kind[0], kind[1], kind[2], kind[3]];
+        let _name = r.cstr()?;
+        let content_type = (&kind == b"mime").then(|| r.cstr().ok().map(<[u8]>::to_vec)).flatten();
+        c.items.push(Item { id, kind, content_type });
+        if c.items.len() > MAX_ITEMS {
+            return Err(bad("too many items"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_iref(r: &mut Rd, c: &mut Container) -> Result<()> {
+    let v = r.version()?;
+    for (t, b) in boxes(r.rest())? {
+        let mut r = Rd::new(b);
+        let from = r.id(v != 0)?;
+        let n = r.u16()?;
+        let mut to = Vec::with_capacity(usize::from(n).min(r.rest().len() / 2 + 1));
+        for _ in 0..n {
+            to.push(r.id(v != 0)?);
+        }
+        c.refs.push((t, from, to));
+        if c.refs.len() > MAX_ITEMS {
+            return Err(bad("too many item references"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_iloc(r: &mut Rd, c: &mut Container) -> Result<()> {
+    let v = r.version()?;
+    if v > 2 {
+        return Err(unsupported("iloc version"));
+    }
+    let a = r.u8()?;
+    let b = r.u8()?;
+    let (off_size, len_size, base_size) = (usize::from(a >> 4), usize::from(a & 15), usize::from(b >> 4));
+    let index_size = if v >= 1 { usize::from(b & 15) } else { 0 };
+    let count = if v < 2 { u32::from(r.u16()?) } else { r.u32()? };
+    for _ in 0..count {
+        let id = r.id(v >= 2)?;
+        let method = if v >= 1 { (r.u16()? & 15) as u8 } else { 0 };
+        r.u16()?; // data reference index
+        let base = r.uint(base_size)?;
+        let n = r.u16()?;
+        let mut extents = Vec::with_capacity(usize::from(n).min(64));
+        for _ in 0..n {
+            r.uint(index_size)?;
+            let offset = r.uint(off_size)?;
+            let length = r.uint(len_size)?;
+            extents.push(Extent { offset, length });
+            // Zero-width offset and length fields read no bytes, so the file size alone doesn't
+            // bound this.
+            c.extents += 1;
+            if c.extents > MAX_ITEMS {
+                return Err(bad("too many item extents"));
+            }
+        }
+        c.locs.push((id, Loc { method, base, extents }));
+        if c.locs.len() > MAX_ITEMS {
+            return Err(bad("too many items"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_iprp(b: &[u8], c: &mut Container, depth: u32) -> Result<()> {
+    if depth > MAX_DEPTH {
+        return Err(bad("boxes nested too deep"));
+    }
+    for (t, b) in boxes(b)? {
+        match &t {
+            b"ipco" => {
+                for (t, b) in boxes(b)? {
+                    c.props.push(parse_prop(&t, b)?);
+                    if c.props.len() > MAX_ITEMS {
+                        return Err(bad("too many properties"));
+                    }
+                }
+            }
+            b"ipma" => parse_ipma(b, c)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn parse_ipma(b: &[u8], c: &mut Container) -> Result<()> {
+    let mut r = Rd::new(b);
+    let v = r.u8()?;
+    let flags = r.take(3)?;
+    let wide = flags.get(2).is_some_and(|f| f & 1 != 0);
+    let n = r.u32()?;
+    for _ in 0..n {
+        let id = r.id(v != 0)?;
+        let k = r.u8()?;
+        let mut list = Vec::with_capacity(usize::from(k));
+        for _ in 0..k {
+            let idx = if wide { usize::from(r.u16()? & 0x7fff) } else { usize::from(r.u8()? & 0x7f) };
+            list.push(idx);
+        }
+        c.assoc.push((id, list));
+        if c.assoc.len() > MAX_ITEMS {
+            return Err(bad("too many property associations"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_prop(t: &[u8; 4], b: &[u8]) -> Result<Prop> {
+    let mut r = Rd::new(b);
+    Ok(match t {
+        b"av1C" => Prop::Av1c(b.get(4..).unwrap_or(&[]).to_vec()),
+        b"colr" => match r.take(4)? {
+            b"nclx" => Prop::Nclx(Cicp { primaries: r.u16()?, transfer: r.u16()?, matrix: r.u16()?, full_range: r.u8()? & 0x80 != 0 }),
+            b"prof" | b"rICC" => Prop::Icc(r.rest().to_vec()),
+            _ => Prop::Other,
+        },
+        b"ispe" => {
+            r.version()?;
+            Prop::Ispe(r.u32()?, r.u32()?)
+        }
+        b"auxC" => {
+            r.version()?;
+            Prop::AuxC(r.cstr()?.to_vec())
+        }
+        b"irot" => Prop::T(Transform::Rot(r.u8()? & 3)),
+        b"imir" => Prop::T(Transform::Mir(r.u8()? & 1)),
+        b"clap" => {
+            // Width and height are unsigned fractions; the centre offsets have signed numerators
+            // (and unsigned denominators), as libavif and libheif read them.
+            let mut q = |signed: bool| -> Result<f64> {
+                let raw = r.u32()?;
+                let n = if signed { f64::from(raw as i32) } else { f64::from(raw) };
+                let d = r.u32()?;
+                if d == 0 {
+                    return Err(bad("clap with a zero denominator"));
+                }
+                Ok(n / f64::from(d))
+            };
+            let (w, h, dx, dy) = (q(false)?, q(false)?, q(true)?, q(true)?);
+            Prop::T(Transform::Clap { w, h, dx, dy })
+        }
+        _ => Prop::Other,
+    })
+}
+
+impl Container<'_> {
+    fn item_type(&self, id: u32) -> Option<[u8; 4]> {
+        self.items.iter().find(|t| t.id == id).map(|t| t.kind)
+    }
+    fn props_of(&self, id: u32) -> impl Iterator<Item = &Prop> {
+        self.assoc.iter().filter(move |a| a.0 == id).flat_map(|a| a.1.iter()).filter_map(|&i| i.checked_sub(1).and_then(|i| self.props.get(i)))
+    }
+    fn data(&self, id: u32) -> Result<Vec<u8>> {
+        let loc = self.locs.iter().find(|l| l.0 == id).map(|l| &l.1).ok_or_else(|| bad(format!("item {id} has no location")))?;
+        let src = match loc.method {
+            0 => self.file,
+            1 => self.idat,
+            _ => return Err(unsupported("item data by reference to another item")),
+        };
+        let mut out = Vec::new();
+        for e in &loc.extents {
+            let start = loc.base.checked_add(e.offset).ok_or_else(|| bad("item offset overflows"))?;
+            let start = usize::try_from(start).map_err(|_| bad("item offset out of range"))?;
+            let end = if e.length == 0 {
+                src.len()
+            } else {
+                usize::try_from(e.length).ok().and_then(|l| start.checked_add(l)).ok_or_else(|| bad("item length overflows"))?
+            };
+            let chunk = src.get(start..end).ok_or_else(|| bad("item data runs past the end of the file"))?;
+            // Every byte comes from the file, so a real item is never larger than it; repeated or
+            // overlapping extents that add up to more are refused before they allocate.
+            if out.len().saturating_add(chunk.len()) > self.file.len() {
+                return Err(bad("item data is larger than the file"));
+            }
+            out.extend_from_slice(chunk);
+        }
+        Ok(out)
+    }
+    fn refs_from(&self, kind: &[u8; 4], from: u32) -> Vec<u32> {
+        self.refs.iter().filter(|r| &r.0 == kind && r.1 == from).flat_map(|r| r.2.iter().copied()).collect()
+    }
+    /// Items with a `kind` reference to `to`.
+    fn refs_to(&self, kind: &[u8; 4], to: u32) -> impl Iterator<Item = u32> {
+        self.refs.iter().filter(move |r| &r.0 == kind && r.2.contains(&to)).map(|r| r.1)
+    }
+    fn ispe(&self, id: u32) -> Option<(u32, u32)> {
+        self.props_of(id).find_map(|p| if let Prop::Ispe(w, h) = p { Some((*w, *h)) } else { None })
+    }
+    /// The item's transformative properties in association order. HEIF allows each of `clap`,
+    /// `irot` and `imir` at most once per item; a file that associates one more often (repeated
+    /// `ipma` entries could otherwise ask for a quarter of a million full-image rotations) is
+    /// refused before any pixels are touched.
+    fn transforms(&self, id: u32) -> Result<Vec<Transform>> {
+        // Three is the most a valid item has, so a fourth is already a repeat.
+        let ts: Vec<Transform> = self.props_of(id).filter_map(|p| if let Prop::T(t) = p { Some(*t) } else { None }).take(4).collect();
+        for (i, t) in ts.iter().enumerate() {
+            if ts[..i].iter().any(|u| std::mem::discriminant(u) == std::mem::discriminant(t)) {
+                return Err(bad("an image item has a transformative property (clap, irot or imir) more than once"));
+            }
+        }
+        Ok(ts)
+    }
+    fn nclx(&self, id: u32) -> Option<Cicp> {
+        self.props_of(id).find_map(|p| if let Prop::Nclx(n) = p { Some(*n) } else { None })
+    }
+    fn icc(&self, id: u32) -> Option<Vec<u8>> {
+        self.props_of(id).find_map(|p| if let Prop::Icc(b) = p { Some(b.clone()) } else { None })
+    }
+    /// The primary item's alpha plane: an auxiliary image (`auxl`) whose `auxC` says alpha.
+    fn alpha_item(&self) -> Option<u32> {
+        self.refs_to(b"auxl", self.primary).find(|&id| {
+            matches!(self.item_type(id), Some(t) if &t == b"av01" || &t == b"grid")
+                && self.props_of(id).any(|p| matches!(p, Prop::AuxC(urn) if ALPHA_URNS.contains(&urn.as_slice())))
+        })
+    }
+    /// The primary item's colour is premultiplied by its alpha (`prem` from colour to alpha).
+    fn premultiplied(&self, alpha: u32) -> bool {
+        self.refs_from(b"prem", self.primary).contains(&alpha)
+    }
+    /// The first item of a metadata kind that describes (`cdsc`) the primary item.
+    fn metadata_item(&self, is: impl Fn(&Item) -> bool) -> Option<u32> {
+        let described: Vec<u32> = self.refs_to(b"cdsc", self.primary).collect();
+        self.items.iter().filter(|i| is(i)).map(|i| i.id).find(|id| described.contains(id))
+    }
+}
+
+/// The size of an image item (`av01` or `grid`) before its transforms.
+fn item_size(c: &Container, id: u32) -> Result<(u32, u32)> {
+    let kind = c.item_type(id).ok_or_else(|| bad("an image item is not described"))?;
+    let (w, h) = match (c.ispe(id), &kind) {
+        (_, b"grid") => grid_header(&c.data(id)?)?.2,
+        (Some(s), b"av01") => s,
+        (None, b"av01") => return Err(bad("an AV1 image item has no size (ispe)")),
+        _ => return Err(unsupported("the image item is not an AV1 image or a grid")),
+    };
+    if w == 0 || h == 0 {
+        return Err(bad("zero dimension"));
+    }
+    Ok((w, h))
+}
+
+/// (rows, columns, output size) of a `grid` item.
+fn grid_header(d: &[u8]) -> Result<(u32, u32, (u32, u32))> {
+    let mut r = Rd::new(d);
+    r.u8()?; // version
+    let flags = r.u8()?;
+    let rows = u32::from(r.u8()?) + 1;
+    let cols = u32::from(r.u8()?) + 1;
+    let n = if flags & 1 != 0 { 4 } else { 2 };
+    let w = r.uint(n)? as u32;
+    let h = r.uint(n)? as u32;
+    Ok((rows, cols, (w, h)))
+}
+
+/// One decoded AV1 picture.
+struct Pic {
+    w: usize,
+    h: usize,
+    bits: u8,
+    ssx: usize,
+    ssy: usize,
+    mono: bool,
+    planes: [Vec<u16>; 3],
+    cicp: Cicp,
+}
+
+/// Decodes the image item, keeping subsampled planes until colour reconstruction.
+fn decode_av1(c: &Container, id: u32) -> Result<Pic> {
+    if c.item_type(id) != Some(*b"av01") {
+        return Err(unsupported("an image tile is not an AV1 image"));
+    }
+    if let Some((w, h)) = c.ispe(id) {
+        check_buffer(w, h, ChannelLayout::Rgb, SampleType::U16)?;
+    }
+    let data = c.data(id)?;
+    let config = c.props_of(id).find_map(|p| if let Prop::Av1c(o) = p { Some(o.as_slice()) } else { None });
+    let p = catch_unwind(AssertUnwindSafe(|| media_av1::decode_still(config.unwrap_or_default(), &data, MAX_SIDE)))
+        .map_err(|_| bad("the AV1 decoder failed on this file"))??;
+    check_buffer(p.width, p.height, ChannelLayout::Rgb, SampleType::U16)?;
+    Ok(Pic {
+        w: p.width as usize, h: p.height as usize, bits: p.depth,
+        ssx: p.subsampling.0, ssy: p.subsampling.1, mono: p.monochrome, planes: p.planes,
+        cicp: Cicp { primaries: p.primaries, transfer: p.transfer, matrix: p.matrix, full_range: p.full_range },
+    })
+}
+
+/// Kr, Kb of an H.273 matrix code point; `None` = identity (GBR).
+fn coefficients(matrix: u16, primaries: u16) -> Result<Option<(f32, f32)>> {
+    Ok(match matrix {
+        0 => None,
+        1 => Some((0.2126, 0.0722)),
+        4 => Some((0.30, 0.11)),
+        7 => Some((0.212, 0.087)),
+        // 9 is BT.2020 non-constant luminance; 10 (constant luminance) needs other equations and
+        // is refused below.
+        9 => Some((0.2627, 0.0593)),
+        // Chromaticity-derived non-constant luminance; unspecified primaries are read as BT.709,
+        // as `cicp::linearize` reads them for the HLG gain.
+        12 => {
+            let [kr, _, kb] = luma_weights(primaries);
+            Some((kr, kb))
+        }
+        // 2 (unspecified: AVIF readers assume BT.601), 5, 6 (BT.601) and reserved values.
+        2 | 5 | 6 | 3 | 15.. => Some((0.299, 0.114)),
+        _ => return Err(unsupported(format!("matrix coefficients {matrix} (YCgCo, constant luminance or ICtCp)"))),
+    })
+}
+
+/// A chroma sample at luma position (x, y), bilinear between chroma sites centred on their
+/// luma pairs.
+#[inline]
+fn chroma_at(plane: &[u16], cw: usize, ch: usize, ssx: usize, ssy: usize, x: usize, y: usize) -> f32 {
+    let pos = |v: usize, ss: usize, n: usize| -> (usize, usize, f32) {
+        if ss == 0 {
+            return (v.min(n - 1), v.min(n - 1), 0.0);
+        }
+        let f = ((v as f32 + 0.5) / 2.0 - 0.5).max(0.0);
+        let i = f as usize;
+        (i.min(n - 1), (i + 1).min(n - 1), f - i as f32)
+    };
+    let (x0, x1, fx) = pos(x, ssx, cw);
+    let (y0, y1, fy) = pos(y, ssy, ch);
+    let s = |xx: usize, yy: usize| f32::from(plane.get(yy * cw + xx).copied().unwrap_or(0));
+    let top = s(x0, y0) * (1.0 - fx) + s(x1, y0) * fx;
+    let bot = s(x0, y1) * (1.0 - fx) + s(x1, y1) * fx;
+    top * (1.0 - fy) + bot * fy
+}
+
+/// The sample scaling of a picture: luma offset and range, chroma range and midpoint.
+struct Levels {
+    yoff: f32,
+    yrange: f32,
+    crange: f32,
+    mid: f32,
+}
+
+impl Levels {
+    fn new(bits: u8, full_range: bool) -> Self {
+        let max = ((1u32 << bits) - 1) as f32;
+        let scale = f32::from(1u16 << (bits - 8).min(8));
+        let (yoff, yrange, crange) = if full_range { (0.0, max, max) } else { (16.0 * scale, 219.0 * scale, 224.0 * scale) };
+        Levels { yoff, yrange, crange, mid: f32::from(1u16 << (bits - 1).min(15)) }
+    }
+}
+
+fn to_u16(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
+}
+
+/// Where a decoded picture goes: an interleaved 16-bit canvas of `ch` channels.
+struct Canvas {
+    w: usize,
+    h: usize,
+    ch: usize,
+    data: Vec<u16>,
+}
+
+impl Canvas {
+    fn new(w: u32, h: u32, layout: ChannelLayout) -> Result<Self> {
+        check_buffer(w, h, layout, SampleType::U16)?;
+        let (w, h, ch) = (w as usize, h as usize, layout.channels());
+        let len = w.checked_mul(h).and_then(|n| n.checked_mul(ch)).ok_or_else(|| bad("image too large"))?;
+        Ok(Canvas { w, h, ch, data: vec![0; len] })
+    }
+
+    /// The picture's YCbCr as non-linear R'G'B' into channels 0..3, its top-left at (x0, y0).
+    fn put_colour(&mut self, p: &Pic, cicp: Cicp, x0: usize, y0: usize) -> Result<()> {
+        let lv = Levels::new(p.bits, cicp.full_range);
+        let k = coefficients(cicp.matrix, cicp.primaries)?;
+        let (cw, chh) = ((p.w + p.ssx) >> p.ssx, (p.h + p.ssy) >> p.ssy);
+        for y in 0..p.h.min(self.h.saturating_sub(y0)) {
+            for x in 0..p.w.min(self.w.saturating_sub(x0)) {
+                let luma = (f32::from(p.planes[0][y * p.w + x]) - lv.yoff) / lv.yrange;
+                let (cb, cr) = if p.mono {
+                    (lv.mid, lv.mid)
+                } else {
+                    (chroma_at(&p.planes[1], cw, chh, p.ssx, p.ssy, x, y), chroma_at(&p.planes[2], cw, chh, p.ssx, p.ssy, x, y))
+                };
+                let rgb = match k {
+                    // Identity (GBR): Y = G, Cb = B, Cr = R, all three at the luma levels.
+                    None => [(cr - lv.yoff) / lv.yrange, luma, (cb - lv.yoff) / lv.yrange],
+                    Some((kr, kb)) => {
+                        let (cb, cr) = ((cb - lv.mid) / lv.crange, (cr - lv.mid) / lv.crange);
+                        let r = luma + 2.0 * (1.0 - kr) * cr;
+                        let b = luma + 2.0 * (1.0 - kb) * cb;
+                        [r, (luma - kr * r - kb * b) / (1.0 - kr - kb), b]
+                    }
+                };
+                let o = ((y0 + y) * self.w + x0 + x) * self.ch;
+                for (d, v) in self.data[o..o + 3].iter_mut().zip(rgb) {
+                    *d = to_u16(v);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The picture's luma as alpha into channel 3, its top-left at (x0, y0).
+    fn put_alpha(&mut self, p: &Pic, x0: usize, y0: usize) {
+        let lv = Levels::new(p.bits, p.cicp.full_range);
+        for y in 0..p.h.min(self.h.saturating_sub(y0)) {
+            for x in 0..p.w.min(self.w.saturating_sub(x0)) {
+                let a = (f32::from(p.planes[0][y * p.w + x]) - lv.yoff) / lv.yrange;
+                self.data[((y0 + y) * self.w + x0 + x) * self.ch + 3] = to_u16(a);
+            }
+        }
+    }
+}
+
+/// Decodes the image item `id` (one `av01` or a `grid` of them) into `canvas`, through `put`.
+/// Returns the first picture's bit depth and colour description.
+fn render(
+    c: &Container,
+    id: u32,
+    canvas: &mut Canvas,
+    put: &mut dyn FnMut(&mut Canvas, &Pic, usize, usize) -> Result<()>,
+) -> Result<(u8, Cicp)> {
+    if c.item_type(id) != Some(*b"grid") {
+        let p = decode_av1(c, id)?;
+        if (p.w, p.h) != (canvas.w, canvas.h) {
+            return Err(bad("the AV1 picture's size differs from its item's"));
+        }
+        put(canvas, &p, 0, 0)?;
+        return Ok((p.bits, p.cicp));
+    }
+    let (rows, cols, _) = grid_header(&c.data(id)?)?;
+    let tiles = c.refs_from(b"dimg", id);
+    if tiles.is_empty() || tiles.len() as u64 != u64::from(rows) * u64::from(cols) {
+        return Err(bad("grid tile count doesn't match its rows and columns"));
+    }
+    let mut first: Option<(usize, usize, u8, Cicp)> = None;
+    for (i, &t) in tiles.iter().enumerate() {
+        let p = decode_av1(c, t)?;
+        let (tw, th, ..) = *first.get_or_insert((p.w, p.h, p.bits, p.cicp));
+        if (p.w, p.h) != (tw, th) {
+            return Err(bad("grid tiles differ in size"));
+        }
+        if tw.saturating_mul(cols as usize) < canvas.w || th.saturating_mul(rows as usize) < canvas.h {
+            return Err(bad("grid tiles don't cover the grid"));
+        }
+        put(canvas, &p, (i % cols as usize) * tw, (i / cols as usize) * th)?;
+    }
+    first.map(|(_, _, bits, cicp)| (bits, cicp)).ok_or_else(|| bad("grid without tiles"))
+}
+
+/// Applies the container's transforms in order to an interleaved canvas.
+fn apply_transforms(mut cv: Canvas, ts: &[Transform]) -> Canvas {
+    for t in ts {
+        cv = match *t {
+            Transform::Clap { w, h, dx, dy } => clap(cv, w, h, dx, dy),
+            Transform::Rot(n) => (0..n).fold(cv, |cv, _| rotate(cv)),
+            Transform::Mir(axis) => mirror(cv, axis),
+        };
+    }
+    cv
+}
+
+fn clap(cv: Canvas, cw: f64, chh: f64, dx: f64, dy: f64) -> Canvas {
+    if !(cw >= 1.0 && chh >= 1.0 && cw.is_finite() && chh.is_finite() && dx.is_finite() && dy.is_finite()) {
+        return cv;
+    }
+    let (w, h, ch) = (cv.w, cv.h, cv.ch);
+    let nw = (cw.round() as usize).clamp(1, w);
+    let nh = (chh.round() as usize).clamp(1, h);
+    // The centre of the aperture is the image centre plus the offset.
+    let x0 = ((w as f64 - 1.0) / 2.0 + dx - (nw as f64 - 1.0) / 2.0).round().clamp(0.0, (w - nw) as f64) as usize;
+    let y0 = ((h as f64 - 1.0) / 2.0 + dy - (nh as f64 - 1.0) / 2.0).round().clamp(0.0, (h - nh) as f64) as usize;
+    let mut data = Vec::with_capacity(nw * nh * ch);
+    for y in y0..y0 + nh {
+        data.extend_from_slice(&cv.data[(y * w + x0) * ch..(y * w + x0 + nw) * ch]);
+    }
+    Canvas { w: nw, h: nh, ch, data }
+}
+
+/// 90° anticlockwise: (x, y) → (y, w - 1 - x), the new size h × w.
+fn rotate(cv: Canvas) -> Canvas {
+    let (w, h, ch) = (cv.w, cv.h, cv.ch);
+    let mut data = vec![0u16; cv.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((w - 1 - x) * h + y) * ch;
+            let s = (y * w + x) * ch;
+            data[d..d + ch].copy_from_slice(&cv.data[s..s + ch]);
+        }
+    }
+    Canvas { w: h, h: w, ch, data }
+}
+
+fn mirror(mut cv: Canvas, axis: u8) -> Canvas {
+    let (w, h, ch) = (cv.w, cv.h, cv.ch);
+    if axis == 0 {
+        for y in 0..h / 2 {
+            let (top, bottom) = cv.data.split_at_mut((h - 1 - y) * w * ch);
+            top[y * w * ch..(y + 1) * w * ch].swap_with_slice(&mut bottom[..w * ch]);
+        }
+    } else {
+        for row in cv.data.chunks_exact_mut(w * ch) {
+            for x in 0..w / 2 {
+                for c in 0..ch {
+                    row.swap(x * ch + c, (w - 1 - x) * ch + c);
+                }
+            }
+        }
+    }
+    cv
+}
+
+/// Straight colour from colour premultiplied by alpha.
+fn unpremultiply(cv: &mut Canvas) {
+    for px in cv.data.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        if a == 0 {
+            continue;
+        }
+        for v in &mut px[..3] {
+            *v = (u32::from(*v) * 65535 / a).min(65535) as u16;
+        }
+    }
+}
+
+/// The primary item's Exif (TIFF structure, its offset prefix dropped) and XMP.
+fn read_metadata(c: &Container) -> (Option<Vec<u8>>, Option<String>) {
+    let exif = c.metadata_item(|i| &i.kind == b"Exif").and_then(|id| c.data(id).ok()).and_then(|d| {
+        let offset = usize::try_from(u32::from_be_bytes(d.get(..4)?.try_into().ok()?)).ok()?;
+        let tiff = d.get(4usize.checked_add(offset)?..)?;
+        (tiff.starts_with(b"II*\0") || tiff.starts_with(b"MM\0*")).then(|| tiff.to_vec())
+    });
+    let xmp = c
+        .metadata_item(|i| &i.kind == b"mime" && i.content_type.as_deref() == Some(b"application/rdf+xml"))
+        .and_then(|id| c.data(id).ok())
+        .map(|d| String::from_utf8_lossy(&d).trim_end_matches('\0').to_owned());
+    (exif, xmp)
+}
+
+/// Decodes the primary image, applying container transforms in association order.
+pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
+    let c = parse(bytes)?;
+    let id = c.primary;
+    let (w, h) = item_size(&c, id)?;
+    let alpha = c.alpha_item().filter(|&a| item_size(&c, a).is_ok_and(|s| s == (w, h)));
+    let transforms = c.transforms(id)?;
+    // The alpha plane is composed in stored orientation and turned with the colour, which is right
+    // when it has no transforms of its own (what encoders write) or the colour's. Others would put
+    // transparency in the wrong place, so they are refused rather than ignored.
+    if let Some(a) = alpha {
+        let own = c.transforms(a)?;
+        if !own.is_empty() && own != transforms {
+            return Err(unsupported("an alpha plane with transforms (clap, irot, imir) that differ from the image's"));
+        }
+    }
+    let layout = if alpha.is_some() { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
+    // The declared size, before any picture is decoded.
+    let mut canvas = Canvas::new(w, h, layout)?;
+    let file_cicp = c.nclx(id);
+    let mut colour = |cv: &mut Canvas, p: &Pic, x: usize, y: usize| cv.put_colour(p, file_cicp.unwrap_or(p.cicp), x, y);
+    let (bits, stream_cicp) = render(&c, id, &mut canvas, &mut colour)?;
+    if let Some(a) = alpha {
+        render(&c, a, &mut canvas, &mut |cv, p, x, y| {
+            cv.put_alpha(p, x, y);
+            Ok(())
+        })?;
+        if c.premultiplied(a) {
+            unpremultiply(&mut canvas);
+        }
+    }
+    canvas = apply_transforms(canvas, &transforms);
+    let (w, h) = (canvas.w as u32, canvas.h as u32);
+    let mut cicp = file_cicp.unwrap_or(stream_cicp);
+    let mut icc = c.icc(id);
+    let (sample, pixels) = if cicp.is_hdr() {
+        check_buffer(w, h, layout, SampleType::F32)?;
+        let mut pixels = Vec::with_capacity(canvas.data.len() * 4);
+        for pixel in canvas.data.chunks_exact(canvas.ch) {
+            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(v) / 65535.0);
+            let rgb = if bits == 8 { rgb.map(|v| (v * 255.0).round() / 255.0) } else { rgb };
+            pixels.extend(cicp.linear_rgb(rgb).into_iter().flat_map(f32::to_ne_bytes));
+            if canvas.ch == 4 {
+                let alpha = f32::from(pixel[3]) / 65535.0;
+                let alpha = if bits == 8 { (alpha * 255.0).round() / 255.0 } else { alpha };
+                pixels.extend(alpha.to_ne_bytes());
+            }
+        }
+        cicp = Cicp { transfer: 8, matrix: 0, full_range: true, ..cicp };
+        icc = None;
+        (SampleType::F32, pixels)
+    } else if bits > 8 {
+        (SampleType::U16, canvas.data.into_iter().flat_map(u16::to_ne_bytes).collect())
+    } else {
+        (SampleType::U8, canvas.data.into_iter().map(|v| ((u32::from(v) + 128) / 257) as u8).collect())
+    };
+    let mut image = Image::new(w, h, layout, sample, pixels)?;
+    image.icc = icc;
+    image.cicp = Some(cicp);
+    let (exif, xmp) = read_metadata(&c);
+    image.meta = Metadata { exif, xmp, ..Metadata::default() };
+    image.upright(false);
+    Ok((image, bits))
+}

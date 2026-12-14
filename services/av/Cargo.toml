@@ -21,17 +21,17 @@ path = "src/main.rs"
 
 [features]
 default = ["image-png", "image-jpeg", "image-avif", "image-webp", "image-gif"]
-image-png = ["dep:craft-image-codecs", "dep:craft-cms", "dep:tempfile"]
+image-png = ["dep:craft-color", "dep:craft-cms", "dep:tempfile"]
 image-jpeg = ["image-png", "dep:craft-jpeg"]
-image-avif = ["image-png", "craft-image-codecs/avif-decode", "dep:rav1e", "dep:avif-serialize"]
+image-avif = ["image-png", "dep:rav1e", "dep:avif-serialize"]
 image-webp = ["image-png", "craft-video/vp8-encode", "dep:craft-webp", "dep:image-webp"]
 image-gif = ["image-png", "dep:craft-gif", "dep:gif"]
 
 [dependencies]
-craft-image-codecs = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["cms"] }
 craft-cms = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
+craft-color = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
 craft-jpeg = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
-craft-gif = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["frames"] }
+craft-gif = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
 craft-webp = { optional = true, git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
 avif-serialize = { version = "=0.8.9", optional = true }
 rav1e = { optional = true, version = "=0.8.1", default-features = false }

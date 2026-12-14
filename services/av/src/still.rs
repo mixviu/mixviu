@@ -1,11 +1,22 @@
 #[cfg(feature = "image-avif")]
 mod avif_metadata;
 
-use craft_image_codecs::{ChannelLayout, DecodeOptions, EncodeOptions, Image, Limits};
+#[cfg(feature = "image-avif")]
+mod avif_decode;
+#[cfg(feature = "image-gif")]
+pub mod gif_image;
+mod image;
+#[cfg(feature = "image-jpeg")]
+mod jpeg;
+mod orientation;
+mod png_image;
+
+pub use image::Image;
+use image::ChannelLayout;
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Cursor, Write},
+    io::{Read, Write},
     path::Path,
 };
 
@@ -36,14 +47,18 @@ impl Format {
     }
 
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
-        use craft_image_codecs::Format as Codec;
-        match craft_image_codecs::detect(bytes)? {
-            Codec::Png => Some(Self::Png),
-            Codec::Jpeg => Some(Self::Jpeg),
-            Codec::Avif => Some(Self::Avif),
-            Codec::WebP => Some(Self::Webp),
-            Codec::Gif => Some(Self::Gif),
-            _ => None,
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if bytes.starts_with(b"\xff\xd8\xff") && !jpeg_ls(bytes) {
+            Some(Self::Jpeg)
+        } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            Some(Self::Webp)
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some(Self::Gif)
+        } else if avif_brand(bytes) {
+            Some(Self::Avif)
+        } else {
+            None
         }
     }
 
@@ -68,11 +83,48 @@ impl Format {
     }
 }
 
+// Adapted from craft-libs crates/image-codecs/src/format.rs @1076f1a27c8b07c367d4f53dac715e18b1a8203a
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
+fn avif_brand(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.first_chunk::<12>().filter(|h| &h[4..8] == b"ftyp") else {
+        return false;
+    };
+    let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+    bytes[8..size.clamp(12, bytes.len())].as_chunks::<4>().0.iter()
+        .enumerate().any(|(i, brand)| i != 1 && matches!(brand, b"avif" | b"avis"))
+}
+
+fn jpeg_ls(bytes: &[u8]) -> bool {
+    let mut at = 2;
+    while let Some([0xff, marker]) = bytes.get(at..).and_then(|s| s.first_chunk::<2>()).copied() {
+        match marker {
+            0xf7 => return true,
+            0x00 | 0xc0..=0xcf | 0xd9..=0xdc | 0xde..=0xdf => return false,
+            0xff => at += 1,
+            0x01 | 0xd0..=0xd7 => at += 2,
+            _ => {
+                let Some([hi, lo]) = bytes.get(at + 2..).and_then(|s| s.first_chunk::<2>()).copied() else {
+                    return false;
+                };
+                at += 2 + usize::from(u16::from_be_bytes([hi, lo]));
+            }
+        }
+    }
+    false
+}
+
 pub fn read(path: &Path) -> Result<Vec<u8>> {
-    Ok(craft_image_codecs::read_bounded(
-        File::open(path)?,
-        64 * 1024 * 1024,
-    )?)
+    const MAX_INPUT: u64 = 64 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    File::open(path)?.take(MAX_INPUT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("the image input is longer than {MAX_INPUT} bytes"),
+        ).into());
+    }
+    Ok(bytes)
 }
 
 pub fn check_size(width: u32, height: u32) -> Result<()> {
@@ -87,12 +139,8 @@ pub fn check_size(width: u32, height: u32) -> Result<()> {
     Ok(())
 }
 
-fn limits() -> Limits {
-    Limits::new(MAX_SIDE, MAX_SIDE, MAX_PIXELS, MAX_BYTES as u64)
-}
-
 pub fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<Image> {
-    Ok(Image::from_u8(width, height, ChannelLayout::Rgba, pixels)?)
+    Image::from_u8(width, height, ChannelLayout::Rgba, pixels)
 }
 
 pub struct Picture {
@@ -106,7 +154,7 @@ impl Picture {
         let image = &self.image;
         json!({
             "format": format.name(), "width": image.width(), "height": image.height(),
-            "bit_depth": self.depth, "alpha": image.layout().has_alpha(),
+            "bit_depth": self.depth, "alpha": image.layout.has_alpha(),
             "colour_profile": if image.icc.is_some() { "icc" }
                 else if image.cicp.is_some() { "cicp" } else { "unspecified" },
             "icc_bytes": image.icc.as_ref().map(Vec::len),
@@ -117,96 +165,22 @@ impl Picture {
 }
 
 pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
-    let opts = DecodeOptions {
-        limits: limits(),
-        ..Default::default()
-    };
-    use craft_image_codecs::Format as Codec;
-    let (image, depth, frames) = match format {
-        Format::Png => {
-            let header = png::Decoder::new(Cursor::new(bytes)).read_info()?;
-            let info = header.info();
-            let frames = info
-                .animation_control
-                .map_or(1, |animation| animation.num_frames);
-            (
-                craft_image_codecs::decode_as_with(Codec::Png, bytes, &opts)?,
-                info.bit_depth as u8,
-                frames,
-            )
-        }
+    match format {
+        Format::Png => png_image::decode(bytes),
         #[cfg(feature = "image-jpeg")]
-        Format::Jpeg => {
-            let depth = craft_jpeg::frame(bytes)
-                .ok_or("JPEG has no frame header")?
-                .precision;
-            (
-                craft_image_codecs::decode_as_with(Codec::Jpeg, bytes, &opts)?,
-                depth,
-                1,
-            )
-        }
+        Format::Jpeg => jpeg::decode(bytes),
         #[cfg(feature = "image-avif")]
         Format::Avif => {
-            let (image, depth) = craft_image_codecs::decode_avif_with_depth(bytes, &opts)?;
-            (image, depth, 1)
+            let (image, depth) = avif_decode::decode(bytes)?;
+            Ok(Picture { image, depth, frames: 1 })
         }
         #[cfg(feature = "image-webp")]
-        Format::Webp => return webp(bytes),
+        Format::Webp => webp(bytes),
         #[cfg(feature = "image-gif")]
-        Format::Gif => {
-            let info = craft_gif::scan(bytes, 100_001).ok_or("invalid GIF header")?;
-            if !info.complete {
-                return Err("GIF is truncated or has too many frames".into());
-            }
-            let (width, height) = (u32::from(info.width), u32::from(info.height));
-            check_size(width, height)?;
-            let first = craft_gif::frames::read_frames(bytes, &gif_limits(1))?
-                .frames
-                .into_iter()
-                .next()
-                .ok_or("GIF has no complete frame")?;
-            let alpha = info.frames.iter().any(|frame| frame.transparent.is_some());
-            let mut image = if alpha {
-                rgba(width, height, first.rgba)?
-            } else {
-                from_web_pixels(
-                    width,
-                    height,
-                    first
-                        .rgba
-                        .chunks_exact(4)
-                        .flat_map(|p| [p[0], p[1], p[2]])
-                        .collect(),
-                    false,
-                )?
-            };
-            image.icc = craft_gif::frames::icc_profile(bytes);
-            let depth = if bytes[10] & 0x80 != 0 {
-                (bytes[10] & 7) + 1
-            } else {
-                (bytes[info.frames[0].offset + 9] & 7) + 1
-            };
-            (image, depth, info.frames.len().try_into()?)
-        }
+        Format::Gif => gif_image::decode(bytes),
         #[allow(unreachable_patterns)]
-        _ => return Err("image family disabled in this av build".into()),
-    };
-    Ok(Picture {
-        image,
-        depth,
-        frames,
-    })
-}
-
-#[cfg(feature = "image-gif")]
-pub fn gif_limits(max_frames: usize) -> craft_gif::frames::FrameLimits {
-    let mut limits = craft_gif::frames::FrameLimits::default();
-    limits.max_frames = max_frames;
-    limits.max_bytes = MAX_BYTES as u64;
-    limits.max_canvas_bytes = MAX_PIXELS * 4;
-    limits.max_decode_bytes = Some(MAX_BYTES as u64);
-    limits
+        _ => Err("image family disabled in this av build".into()),
+    }
 }
 
 #[cfg(any(feature = "image-webp", feature = "image-gif"))]
@@ -216,12 +190,12 @@ pub fn from_web_pixels(width: u32, height: u32, pixels: Vec<u8>, alpha: bool) ->
     } else {
         ChannelLayout::Rgb
     };
-    Ok(Image::from_u8(width, height, layout, pixels)?)
+    Image::from_u8(width, height, layout, pixels)
 }
 
 #[cfg(feature = "image-webp")]
 fn webp(bytes: &[u8]) -> Result<Picture> {
-    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))?;
+    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))?;
     decoder.set_memory_limit(MAX_BYTES);
     let (width, height) = decoder.dimensions();
     check_size(width, height)?;
@@ -279,11 +253,7 @@ pub fn resize(image: &mut Image, (width, height): (u32, u32)) -> Result<()> {
 
 pub fn srgb(image: &mut Image) -> Result<()> {
     if image.icc.is_some() || image.cicp.is_some() {
-        let pixels = image.to_display_rgba8(
-            craft_cms::builtin::srgb(),
-            craft_cms::TransformOptions::default(),
-            &limits(),
-        )?;
+        let pixels = image.to_srgb()?;
         replace_pixels(image, image.width(), image.height(), pixels)?;
     }
     image.icc = None;
@@ -301,16 +271,7 @@ pub fn encode(
     let (width, height) = (image.width(), image.height());
     let _ = (width, height, quality, lossless);
     if format == Format::Png {
-        return Ok(craft_image_codecs::encode_to(
-            out,
-            image,
-            craft_image_codecs::Format::Png,
-            &EncodeOptions {
-                embed_icc: true,
-                embed_metadata: true,
-                ..Default::default()
-            },
-        )?);
+        return png_image::encode(out, image);
     }
     #[cfg(any(
         feature = "image-jpeg",
@@ -325,13 +286,7 @@ pub fn encode(
         Format::Png => unreachable!(),
         #[cfg(feature = "image-jpeg")]
         Format::Jpeg => {
-            use craft_image_codecs::raw_metadata::{JpegMetadata, jpeg_segments};
-            let segments = jpeg_segments(JpegMetadata {
-                icc: image.icc.as_deref(),
-                exif: image.meta.exif.as_deref(),
-                xmp: image.meta.xmp.as_deref(),
-                ppi: None,
-            })?;
+            let segments = jpeg::segments(image)?;
             // Composite transparency on white for JPEG.
             let rgb: Vec<_> = pixels
                 .chunks_exact(4)
