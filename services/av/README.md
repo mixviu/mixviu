@@ -43,15 +43,18 @@ the selected depth. `--wav` on encode still writes the float PCM master.
 | FLAC | `--bits N` | 16 or 24 | 24 |
 | Ogg Vorbis | `--vorbis-quality Q` | Number from -1 to 10 | 6 |
 
-MP3 writes an Info header for CBR and a Xing header for VBR, with gapless
-delay and padding in both. Each codec flag requires its listed output.
+MP3 writes an Info header for CBR and a Xing header for VBR. Both include
+a seek table and LAME-style gapless delay and padding. If a VBR frame needs
+its original bit reservoir, the stream retains its original CBR frames.
+Each codec flag requires its listed output.
 `--title`, `--artist`, `--album`, `--date` and `--comment` take UTF-8 text up
 to 64 KiB per tag. MP3 writes ID3v2.4. FLAC and Ogg write Vorbis comments.
 The pinned MP4 muxer lacks an `ilst` writer, so `.m4a` refuses tag flags.
 
 Decode writes 8-bit 4:2:0 Y4M, [frame hashes](FRAMEMD5.md) and optional float
-WAV, using the same formats for both containers. WebM requires `--y4m` or
-`--framemd5`. MP4 also supports `--wav` alone, including AAC-only files,
+WAV, using the same formats for both containers. Video WebM requires `--y4m`
+or `--framemd5`. Audio WebM, including the `.opus` files av writes, can be
+probed and decoded to WAV. MP4 also supports `--wav` alone, including AAC-only files,
 and uses the AAC edit list to trim priming and padding. A leading empty edit
 adds silence for AAC or offsets the video timestamps. Decode accepts one
 normal-speed media segment per track and refuses edits that trim AVC samples.
@@ -75,7 +78,8 @@ zero.
 For MP3, FLAC and Ogg Vorbis, `av decode INPUT` validates and decodes the
 audio. Add `--wav OUT.wav` to save it. MP3 and Vorbis write float WAV.
 FLAC writes integer WAV, preserving the coded samples at their full precision.
-These audio inputs refuse video output flags.
+MP3 and FLAC accept trailing ID3v1 or APEv2 tags and zero padding.
+These audio inputs refuse video output flags and suggest the WAV command.
 
 Help prints usage and exits 0. Unknown subcommands and flags print usage
 and exit 64.

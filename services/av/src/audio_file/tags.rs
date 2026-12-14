@@ -59,6 +59,8 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
                 }..,
         )
         .ok_or("ID3: truncated footer")?;
+    // ID3v2.2 shares the ten-byte tag header. Its three-byte sizes
+    // are in the frame headers, which av skips.
     if !matches!(version, 3 | 4) || flags & 0x80 != 0 {
         return Ok((rest, tags));
     }
@@ -67,8 +69,13 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
         let len = if version == 4 {
             from_syncsafe(len)?
         } else {
-            u32::from_be_bytes(len.try_into()?) as usize + 4
+            (u32::from_be_bytes(len.try_into()?) as usize)
+                .checked_add(4)
+                .ok_or("ID3: invalid extended header size")?
         };
+        if len < if version == 4 { 6 } else { 10 } {
+            return Err("ID3: invalid extended header size".into());
+        }
         frames = frames.get(len..).ok_or("ID3: truncated extended header")?;
     }
     while let Some(head) = frames.get(..10).filter(|h| h[0] != 0) {
@@ -77,8 +84,10 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
         } else {
             u32::from_be_bytes(head[4..8].try_into()?) as usize
         };
-        let body = frames.get(10..10 + len).ok_or("ID3: truncated frame")?;
-        frames = &frames[10 + len..];
+        let (body, remaining) = frames[10..]
+            .split_at_checked(len)
+            .ok_or("ID3: truncated frame")?;
+        frames = remaining;
         let field = FIELDS
             .iter()
             .find(|(_, id)| **id == head[..4])
@@ -92,7 +101,74 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
             }
         }
     }
+    if !is_padding(frames) {
+        return Err("ID3: truncated frame header or invalid padding".into());
+    }
     Ok((rest, tags))
+}
+
+pub(super) fn is_padding(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&byte| byte == 0)
+}
+
+pub(super) fn strip_trailing_metadata<'a>(mut bytes: &'a [u8], tags: &mut Tags) -> Result<&'a [u8]> {
+    loop {
+        // Test the actual end first so zero-filled ID3v1 fields or APEv2
+        // reserved bytes are never mistaken for trailing padding.
+        if let Some((data, tag)) = bytes.split_at_checked(bytes.len().saturating_sub(128))
+            && tag.len() == 128 && tag.starts_with(b"TAG")
+        {
+            for (name, range) in [
+                ("title", 3..33),
+                ("artist", 33..63),
+                ("album", 63..93),
+                ("date", 93..97),
+                ("comment", 97..127),
+            ] {
+                let text: String = tag[range].iter().take_while(|&&byte| byte != 0)
+                    .map(|&byte| char::from(byte)).collect();
+                let text = text.trim_end();
+                if !text.is_empty() {
+                    tags.entry(name.into()).or_insert_with(|| text.into());
+                }
+            }
+            bytes = data;
+            continue;
+        }
+        // An APEv2 footer ends in eight reserved zeros. Find it even if
+        // further zero padding follows, without shortening an audio frame.
+        let nonzero = bytes.iter().rposition(|&byte| byte != 0).map_or(0, |i| i + 1);
+        // Version, size, count and flags may themselves end in zero bytes.
+        let start = bytes[..nonzero].len().saturating_sub(24);
+        let Some(footer_at) = bytes[start..nonzero].windows(8).rposition(|p| p == b"APETAGEX").map(|i| start + i) else {
+            break;
+        };
+        let Some(footer) = bytes.get(footer_at..footer_at + 32) else {
+            break;
+        };
+        if !is_padding(&bytes[footer_at + 24..]) || !is_padding(&footer[24..]) {
+            break;
+        }
+        let version = u32::from_le_bytes(footer[8..12].try_into()?);
+        if version != 2000 {
+            break;
+        }
+        let size = u32::from_le_bytes(footer[12..16].try_into()?) as usize;
+        let flags = u32::from_le_bytes(footer[20..24].try_into()?);
+        if size < 32 || flags & 0x6000_0000 != 0 {
+            return Err("APEv2: invalid footer".into());
+        }
+        let mut at = (footer_at + 32).checked_sub(size).ok_or("APEv2: truncated tag")?;
+        if flags & 0x8000_0000 != 0 {
+            let header = at.checked_sub(32).ok_or("APEv2: missing header")?;
+            if !bytes[header..at].starts_with(b"APETAGEX") {
+                return Err("APEv2: missing header".into());
+            }
+            at = header;
+        }
+        bytes = &bytes[..at];
+    }
+    Ok(bytes)
 }
 
 fn read_text(bytes: &[u8], comment: bool) -> Option<String> {

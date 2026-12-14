@@ -1,4 +1,4 @@
-use crate::audio_file::{self, Samples};
+use crate::{audio_file::{self, Samples}, quote_arg, refusal};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
 use media_opus::{Channels, Decoder as _, OpusDecoder};
@@ -81,7 +81,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     if !is_mp4 && audio_file::Source::sniff(&bytes) {
         if y4m.is_some() || framemd5.is_some() {
-            return Err("audio input accepts only WAV output".into());
+            return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
         }
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
@@ -111,6 +111,8 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         file.take(remaining).read_to_end(&mut bytes)?;
         Source::Webm(Demuxer::new(&bytes)?)
     };
+    let audio_webm = matches!(&source, Source::Webm(d)
+        if d.tracks.iter().all(|t| t.kind != 1) && d.tracks.iter().any(|t| t.codec == "A_OPUS"));
     if probe && let Source::Webm(d) = &source {
         let mut tracks = Vec::new();
         for t in &d.tracks {
@@ -151,7 +153,10 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(receipt);
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
-    if !wants_video && (!is_mp4 || wav.is_none()) {
+    if audio_webm && wants_video {
+        return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
+    }
+    if !wants_video && (!(is_mp4 || audio_webm) || wav.is_none()) {
         return Err("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required".into());
     }
     let input_path = lexical_path(Path::new(&input))?;
@@ -542,7 +547,17 @@ fn header_rate(rate: Option<f64>, duration: Option<u64>) -> String {
     )
 }
 
-fn receipt_line(receipt: &str) -> io::Result<()> {
+fn wav_only(input: &std::ffi::OsStr, wav: Option<&std::ffi::OsStr>, limit: Option<u64>) -> Box<dyn std::error::Error> {
+    let default_output = Path::new(input).with_extension("wav");
+    let wav = wav.unwrap_or_else(|| default_output.as_os_str());
+    let mut command = format!("av decode {} --wav {}", quote_arg(input), quote_arg(wav));
+    if let Some(limit) = limit {
+        command.push_str(&format!(" --max-output-bytes {limit}"));
+    }
+    refusal("audio input accepts only WAV output".into(), command)
+}
+
+pub(super) fn receipt_line(receipt: &str) -> io::Result<()> {
     let mut out = io::stdout().lock();
     writeln!(out, "{receipt}").and_then(|()| out.flush())
 }
