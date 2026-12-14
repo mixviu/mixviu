@@ -1,6 +1,7 @@
-use super::{Info, Result, Samples, Tags, tags};
+use super::{Info, Result, Samples, Tags, plane_len, tags};
 use craft_audio::{mp3, mpa};
 use craft_media::bitstream::BitReader;
+use std::borrow::Cow;
 
 // The gapless tag splits the total codec delay into the LAME encoder delay
 // and the conventional 529-sample decoder delay.
@@ -32,31 +33,8 @@ pub(super) struct Stream<'a> {
 }
 
 impl<'a> Stream<'a> {
-    pub(super) fn open(mut bytes: &'a [u8], mut tags: Tags) -> Result<(Info, Self)> {
-        if bytes.len() >= 128
-            && let Some(legacy) = bytes
-                .get(bytes.len() - 128..)
-                .filter(|tail| tail.starts_with(b"TAG"))
-        {
-            for (name, range) in [
-                ("title", 3..33),
-                ("artist", 33..63),
-                ("album", 63..93),
-                ("date", 93..97),
-                ("comment", 97..127),
-            ] {
-                let text: String = legacy[range]
-                    .iter()
-                    .take_while(|&&b| b != 0)
-                    .map(|&b| char::from(b))
-                    .collect();
-                let text = text.trim_end();
-                if !text.is_empty() {
-                    tags.entry(name.into()).or_insert_with(|| text.into());
-                }
-            }
-            bytes = &bytes[..bytes.len() - 128];
-        }
+    pub(super) fn open(bytes: &'a [u8], mut tags: Tags) -> Result<(Info, Self)> {
+        let mut bytes = tags::strip_trailing_metadata(bytes, &mut tags)?;
         let (_, first) = frame(bytes)?;
         let gapless = mp3::InfoTag::parse(first).and_then(|tag| {
             bytes = &bytes[first.len()..];
@@ -67,7 +45,7 @@ impl<'a> Stream<'a> {
         let mut packets = 0;
         let mut samples = 0;
         let mut rates = 0_u64;
-        while !rest.is_empty() {
+        while !tags::is_padding(rest) {
             let (h, packet) = frame(rest)?;
             if h.sample_rate != first.sample_rate || h.channels() != first.channels() {
                 return Err("MP3: sample rate or channel count changes inside the stream".into());
@@ -103,7 +81,7 @@ impl<'a> Stream<'a> {
         Ok((
             info,
             Self {
-                bytes,
+                bytes: &bytes[..bytes.len() - rest.len()],
                 packets,
                 skip,
                 frames,
@@ -119,7 +97,7 @@ impl<'a> Stream<'a> {
         while !bytes.is_empty() {
             let (_, packet) = frame(bytes)?;
             let mut pcm = decoder.decode(packet)?.channels;
-            let len = pcm[0].len() as u64;
+            let len = plane_len(&pcm)? as u64;
             let start = skip.min(len);
             skip -= start;
             let n = (len - start).min(remaining);
@@ -152,39 +130,106 @@ pub(super) fn encode(
     let mut encoder = mp3::Encoder::new(mp3::Config::cbr(rate, pcm.len(), bitrate))?;
     let mut frames = encoder.encode(pcm);
     frames.extend(encoder.flush());
-    let (_, first) = frame(&frames)?;
+    let (header, _) = frame(&frames)?;
     let side = if pcm.len() == 1 { 17 } else { 32 };
-    let mut info = first.to_vec();
-    info[4..].fill(0);
-    if vbr.is_some() {
-        frames = reframe(&frames, side)?;
-    }
+    let frames = if vbr.is_some() {
+        reframe(&frames, side)?
+    } else {
+        Cow::Borrowed(frames.as_slice())
+    };
+    let variable = matches!(frames, Cow::Owned(_));
+    let at = 4 + side;
+    let (info_header, size) = fit_frame(&frames[..4], &header, at + 156, bitrate)
+        .ok_or("MP3: no bitrate fits the Xing/Info header")?;
+    let mut info = vec![0; size];
+    info[..4].copy_from_slice(&info_header);
     let count = u32::try_from(encoder.frames())?;
     let audio_bytes = u32::try_from(info.len() + frames.len())?;
-    let delay = encoder.delay() - DECODER_DELAY;
-    let padding =
-        u32::try_from(encoder.frames() * encoder.frame_samples() as u64 - pcm[0].len() as u64)?
-            - delay;
-    let at = 4 + side;
-    info[at..at + 4].copy_from_slice(if vbr.is_some() { b"Xing" } else { b"Info" });
-    info[at + 4..at + 8].copy_from_slice(&3_u32.to_be_bytes());
+    // craft-audio reports the total analysis, synthesis and overlap delay.
+    let delay = encoder
+        .delay()
+        .checked_sub(DECODER_DELAY)
+        .filter(|&n| n <= 0xfff)
+        .ok_or("MP3: encoder delay does not fit the gapless tag")?;
+    let padding = (u64::from(count) * encoder.frame_samples() as u64)
+        .checked_sub(pcm[0].len() as u64)
+        .and_then(|n| n.checked_sub(u64::from(delay)))
+        .filter(|&n| (u64::from(DECODER_DELAY)..=0xfff).contains(&n))
+        .ok_or("MP3: encoder padding does not fit the gapless tag")? as u32;
+    info[at..at + 4].copy_from_slice(if variable { b"Xing" } else { b"Info" });
+    info[at + 4..at + 8].copy_from_slice(&15_u32.to_be_bytes());
+    // As in LAME, the frame count excludes this tag frame and the byte count includes it.
     info[at + 8..at + 12].copy_from_slice(&count.to_be_bytes());
     info[at + 12..at + 16].copy_from_slice(&audio_bytes.to_be_bytes());
+    let mut offset = size;
+    let mut frame_index = 0;
+    for (percent, entry) in info[at + 16..at + 116].iter_mut().enumerate().skip(1) {
+        let target = u64::from(count) * percent as u64 / 100;
+        while frame_index < target {
+            let (_, packet) = frame(&frames[offset - size..])?;
+            offset += packet.len();
+            frame_index += 1;
+        }
+        *entry = (offset as u64 * 256 / u64::from(audio_bytes)).min(255) as u8;
+    }
+    let quality = if variable {
+        u32::from(vbr.unwrap_or_default()) * 10
+    } else {
+        0
+    };
+    info[at + 116..at + 120].copy_from_slice(&quality.to_be_bytes());
     // The LAME-style extension signals gapless trimming to external decoders.
-    let extension = &mut info[at + 16..at + 40];
+    let extension = &mut info[at + 120..at + 156];
     extension[..9].copy_from_slice(b"LAME-av  ");
+    extension[9] = if variable { 4 } else { 1 }; // rev 0, VBR or CBR
+    extension[20] = bitrate.min(255) as u8;
     extension[21..24].copy_from_slice(&((delay << 12) | padding).to_be_bytes()[1..]);
+    extension[28..32].copy_from_slice(&audio_bytes.to_be_bytes());
+    extension[32..34].copy_from_slice(&lame_crc(&frames).to_be_bytes());
+    let crc = lame_crc(&info[..at + 154]);
+    info[at + 154..at + 156].copy_from_slice(&crc.to_be_bytes());
     let mut output = tags::write_id3(tags);
     output.extend(info);
-    output.extend(frames);
+    output.extend_from_slice(&frames);
     Ok(output)
+}
+
+fn lame_crc(bytes: &[u8]) -> u16 {
+    let mut crc = 0;
+    for &byte in bytes {
+        crc ^= u16::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xa001 * (crc & 1));
+        }
+    }
+    crc
+}
+
+// Try MPEG-1 bitrates while retaining the original padding and other low bits.
+fn fit_frame(
+    bytes: &[u8],
+    h: &mpa::Header,
+    min_size: usize,
+    min_rate: u32,
+) -> Option<([u8; 4], usize)> {
+    let padding = usize::from((bytes[2] >> 1) & 1);
+    let (index, size) = mp3::bitrates(h.sample_rate)
+        .iter()
+        .enumerate()
+        .filter(|&(_, rate)| *rate >= min_rate)
+        .map(|(index, rate)| (index, (144_000 * rate / h.sample_rate) as usize + padding))
+        .find(|&(_, size)| size >= min_size)?;
+    let mut header: [u8; 4] = bytes[..4].try_into().ok()?;
+    header[2] = header[2] & 0x0f | ((index + 1) as u8) << 4;
+    Some((header, size))
 }
 
 // Repack the native MPEG-1 encoder's long-block frames. Its bit reservoir
 // places each frame's main data in a concatenation of slots, potentially
 // beginning in an earlier frame. Recover that byte-aligned data and place it
 // wholly in the new frame, with main_data_begin reset to zero.
-fn reframe(mut bytes: &[u8], side: usize) -> Result<Vec<u8>> {
+fn reframe(original: &[u8], side: usize) -> Result<Cow<'_, [u8]>> {
+    let mut bytes = original;
     let mut output = Vec::new();
     let mut reservoir = Vec::new();
     let slot = 4 + side;
@@ -206,16 +251,14 @@ fn reframe(mut bytes: &[u8], side: usize) -> Result<Vec<u8>> {
         let coded = reservoir
             .get(start..start + bits.div_ceil(8))
             .ok_or("MP3: truncated reservoir payload")?;
-        let rates = mp3::bitrates(h.sample_rate);
-        let (index, size) = rates
-            .iter()
-            .map(|rate| (144_000 * rate / h.sample_rate) as usize)
-            .enumerate()
-            .find(|&(_, n)| n >= slot + coded.len())
-            .ok_or("MP3: VBR frame exceeds maximum bitrate")?;
+        let Some((header, size)) = fit_frame(packet, &h, slot + coded.len(), 0) else {
+            // This frame still needs main data stored in previous frames. Keep
+            // the original stream intact so those reservoir references survive.
+            return Ok(Cow::Borrowed(original));
+        };
         let offset = output.len();
-        output.extend_from_slice(&packet[..slot]);
-        output[offset + 2] = output[offset + 2] & 0x0d | ((index + 1) as u8) << 4;
+        output.extend_from_slice(&header);
+        output.extend_from_slice(&packet[4..slot]);
         output[offset + 4] = 0;
         output[offset + 5] &= 0x7f;
         output.extend_from_slice(coded);
@@ -225,5 +268,65 @@ fn reframe(mut bytes: &[u8], side: usize) -> Result<Vec<u8>> {
         reservoir.drain(..discard);
         bytes = &bytes[packet.len()..];
     }
-    Ok(output)
+    Ok(Cow::Owned(output))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_media::bitstream::BitWriter;
+
+    #[test]
+    fn bitrate_rewrite_preserves_the_44100_hz_padding_slot() {
+        let original = [0xff, 0xfb, 0x92, 0xc4];
+        let (rewritten, len) =
+            fit_frame(&original, &mpa::parse_header(&original).unwrap(), 262, 0).unwrap();
+        assert_eq!(rewritten, [0xff, 0xfb, 0x62, 0xc4]);
+        assert_eq!(len, 262);
+        assert_eq!(mpa::parse_header(&rewritten).unwrap().frame_bytes, len);
+    }
+
+    #[test]
+    fn oversized_vbr_frame_keeps_its_original_reservoir() {
+        // MPEG-1 mono at 48 kHz: 960-byte frames, 939-byte data slots.
+        // The second frame needs 940 bytes, including data from the first.
+        let mut bytes = Vec::new();
+        for (back, bits) in [(0, 0), (16, 3760)] {
+            let mut side = BitWriter::new();
+            side.write_bits(back, 9);
+            side.write_bits(0, 9);
+            for _ in 0..2 {
+                side.write_bits(bits, 12);
+                side.write_bits(0, 31);
+                side.write_bits(0, 16);
+            }
+            bytes.extend_from_slice(&[0xff, 0xfb, 0xe4, 0xc4]);
+            bytes.extend(side.finish());
+            bytes.resize(bytes.len() + 939, 0x55);
+        }
+        let output = reframe(&bytes, 17).unwrap();
+        assert!(matches!(output, Cow::Borrowed(_)));
+        assert_eq!(output.as_ref(), bytes);
+    }
+
+    #[test]
+    fn mono_cbr_and_vbr_keep_gapless_samples() {
+        let pcm: Vec<_> = (0..1153).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
+        for (quality, kind) in [(None, b"Info"), (Some(4), b"Xing")] {
+            let bytes = encode(48_000, &[&pcm], 32, quality, &Tags::new()).unwrap();
+            assert_eq!(&bytes[21..25], kind);
+            assert_eq!(&bytes[162..165], &[0x21, 0x02, 0x6f]); // 528 delay, 623 padding
+            let (info, stream) = Stream::open(&bytes, Tags::new()).unwrap();
+            assert_eq!(info.channels, 1);
+            assert_eq!(info.frames, Some(1153));
+            let mut decoded = 0;
+            stream
+                .decode(|block| {
+                    decoded += block.frames();
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(decoded, pcm.len());
+        }
+    }
 }

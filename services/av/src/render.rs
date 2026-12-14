@@ -1331,7 +1331,13 @@ fn run_inner(
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if ext.eq_ignore_ascii_case("mp4") => Format::Mp4(options),
-        _ => Format::Webm,
+        Some(ext) if ext.eq_ignore_ascii_case("webm") => Format::Webm,
+        _ => {
+            let _ = media_audio::cli::diagnostic(format_args!(
+                "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4\nFor audio output use av audio TIMELINE.json --out FILE.m4a"
+            ));
+            return Ok(64);
+        }
     };
     let mut bytes = Vec::new();
     let (file, base) = opened_timeline(path)?;

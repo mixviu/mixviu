@@ -39,16 +39,19 @@ fn receipt(output: Output) -> Value {
 }
 
 fn fixture() -> tempfile::TempDir {
+    let (frames, channels) = (SAMPLES, 2);
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let samples = (0..SAMPLES)
+    let samples = (0..frames)
         .flat_map(|i| {
             let t = f64::from(i) * std::f64::consts::TAU / f64::from(RATE);
-            let mix = if i < SAMPLES / 2 { 0.07 } else { 0.01 };
+            let mix = if i < frames / 2 { 0.07 } else { 0.01 };
             [0.1 * (440.0 * t).sin(), mix * (783.0 * t).sin()]
+                .into_iter()
+                .take(usize::from(channels))
         })
         .collect();
-    media_audio::Audio::new(RATE, 2, samples)
+    media_audio::Audio::new(RATE, channels, samples)
         .unwrap()
         .write_wav(
             fs::File::create(root.join("tone.wav")).unwrap(),
@@ -58,8 +61,8 @@ fn fixture() -> tempfile::TempDir {
     fs::write(
         root.join("audio.json"),
         json!({
-            "version":1, "duration_s":f64::from(SAMPLES)/f64::from(RATE),
-            "channels":2,"sample_rate":RATE,"sources":[{"path":"tone.wav","at_s":0}],
+            "version":1, "duration_s":f64::from(frames)/f64::from(RATE),
+            "channels":channels,"sample_rate":RATE,"sources":[{"path":"tone.wav","at_s":0}],
             "master":{"integrated_lufs":-14.0,"true_peak_dbtp":-1.0}
         })
         .to_string(),
@@ -122,11 +125,25 @@ fn assert_mp3_frames(root: &Path, name: &[u8; 4], constant: Option<u32>) {
     let bytes = fs::read(root.join("out.mp3")).unwrap();
     assert_eq!(&bytes[..6], b"ID3\x04\0\0");
     let tag_size = bytes[6..10].iter().fold(0, |n, &b| n << 7 | usize::from(b));
-    let mut stream = &bytes[10 + tag_size..];
-    assert_eq!(&stream[36..40], name);
+    let stream = &bytes[10 + tag_size..];
+    let header = mpa::parse_header(stream).unwrap();
+    let at = if header.channels() == 1 { 21 } else { 36 };
+    assert_eq!(&stream[at..at + 4], name);
+    let integer =
+        |offset| u32::from_be_bytes(stream[at + offset..at + offset + 4].try_into().unwrap());
+    assert_eq!(integer(4), 15);
+    assert_eq!(integer(8), 23);
+    assert_eq!(integer(12) as usize, stream.len());
+    let toc = &stream[at + 16..at + 116];
+    assert_eq!(toc[0], 0);
+    assert!(toc.windows(2).all(|pair| pair[0] <= pair[1]));
+    assert!(toc[99] > 200);
+    assert_eq!(integer(116), if constant.is_some() { 0 } else { 40 });
+    assert_eq!(&stream[at + 120..at + 129], b"LAME-av  ");
+    assert_eq!(&stream[at + 141..at + 144], &[0x21, 0x02, 0xe1]); // 528 delay, 737 padding
     let tag = mp3::InfoTag::parse(stream).unwrap();
-    assert!(tag.delay_padding.is_some());
-    stream = &stream[mpa::parse_header(stream).unwrap().frame_bytes..];
+    assert_eq!(tag.delay_padding, Some((528, 737)));
+    let mut stream = &stream[header.frame_bytes..];
     let mut rates = std::collections::BTreeSet::new();
     let mut count = 0;
     while !stream.is_empty() {
@@ -319,4 +336,209 @@ fn mp3_refuses_free_format_headers() {
     let output = run(root.path(), &["probe", "free.mp3"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("free-format bitrate"));
+}
+
+fn refusal_hint(output: Output, expected: &str) {
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["published"], false);
+    assert_eq!(receipt["hint"]["command"], expected);
+    assert!(receipt["hint"]["reason"].as_str().is_some());
+}
+
+#[test]
+fn mismatches_print_copyable_commands_and_receipts() {
+    let root = fixture();
+    let root = root.path();
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "out.webm",
+                "--mp3-kbps",
+                "160",
+                "--json",
+            ],
+        ),
+        "av audio audio.json --out out.mp3 --mp3-kbps 160",
+    );
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "Coast mix.m4a",
+                "--title",
+                "Coast at dusk",
+                "--json",
+            ],
+        ),
+        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk'",
+    );
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "song.mp3",
+                "--aac-kbps",
+                "192",
+                "--json",
+            ],
+        ),
+        "av audio audio.json --out song.mp4 --aac-kbps 192",
+    );
+    receipt(run(root, &["audio", "audio.json", "--out", "out.flac"]));
+    refusal_hint(
+        run(
+            root,
+            &[
+                "decode",
+                "out.flac",
+                "--y4m",
+                "out.y4m",
+                "--max-output-bytes",
+                "999999",
+                "--json",
+            ],
+        ),
+        "av decode out.flac --wav out.wav --max-output-bytes 999999",
+    );
+}
+
+#[test]
+fn av_opus_extension_probes_and_decodes_as_webm() {
+    let root = fixture();
+    let root = root.path();
+    receipt(run(root, &["audio", "audio.json", "--out", "out.opus"]));
+    assert!(
+        fs::read(root.join("out.opus"))
+            .unwrap()
+            .starts_with(b"\x1a\x45\xdf\xa3")
+    );
+    let probe = receipt(run(root, &["probe", "out.opus"]));
+    assert_eq!(probe["tracks"][0]["codec"], "A_OPUS");
+    receipt(run(root, &["decode", "out.opus", "--wav", "out.wav"]));
+    assert_eq!(
+        hound::WavReader::open(root.join("out.wav"))
+            .unwrap()
+            .duration(),
+        SAMPLES
+    );
+}
+
+fn flac20() -> (Vec<u8>, [i32; 5]) {
+    let pcm = [-524_288, -17, 0, 19, 524_287];
+    let mut encoder =
+        craft_audio::flac::Encoder::new(craft_audio::flac::EncoderConfig::new(RATE, 1, 20))
+            .unwrap();
+    let mut bytes = encoder.header(&[]);
+    bytes.extend(encoder.encode(&[&pcm]).unwrap());
+    bytes.extend(encoder.finish());
+    let start = craft_audio::flac::STREAMINFO_OFFSET as usize;
+    bytes[start..start + 34].copy_from_slice(&encoder.streaminfo());
+    (bytes, pcm)
+}
+
+fn append_ape_footer(bytes: &mut Vec<u8>) {
+    let item = b"\x01\0\0\0\0\0\0\0Title\0x";
+    bytes.extend_from_slice(item);
+    bytes.extend_from_slice(b"APETAGEX");
+    for field in [2000, (item.len() + 32) as u32, 1, 0, 0, 0] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+}
+
+#[test]
+fn flac_20_bit_decode_and_trailers_preserve_pcm() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let (mut bytes, pcm) = flac20();
+    append_ape_footer(&mut bytes);
+    bytes.extend([0; 12]);
+    fs::write(root.join("foreign.flac"), bytes).unwrap();
+    let probe = receipt(run(root, &["probe", "foreign.flac"]));
+    assert_eq!(probe["tracks"][0]["bits_per_sample"], 20);
+    receipt(run(root, &["decode", "foreign.flac", "--wav", "out.wav"]));
+    let wav = hound::WavReader::open(root.join("out.wav")).unwrap();
+    assert_eq!(wav.spec().bits_per_sample, 24);
+    assert!(
+        wav.into_samples::<i32>()
+            .map(Result::unwrap)
+            .eq(pcm.map(|x| x << 4))
+    );
+}
+
+fn small_mp3() -> Vec<u8> {
+    let mut encoder = mp3::Encoder::new(mp3::Config::cbr(RATE, 1, 128)).unwrap();
+    let mut bytes = encoder.encode(&[&[0.1; 1153]]);
+    bytes.extend(encoder.flush());
+    bytes
+}
+
+#[test]
+fn id3_versions_and_mp3_trailers() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let audio = small_mp3();
+    let mut id3v22 = b"ID3\x02\0\0\0\0\0\x07TT2\0\0\x01\0".to_vec();
+    id3v22.extend_from_slice(&audio);
+    append_ape_footer(&mut id3v22);
+    let mut legacy = [0; 128];
+    legacy[..9].copy_from_slice(b"TAGLegacy");
+    id3v22.extend(legacy);
+    fs::write(root.join("v22.mp3"), id3v22).unwrap();
+    let probe = receipt(run(root, &["probe", "v22.mp3"]));
+    assert_eq!(probe["tags"]["title"], "Legacy");
+    receipt(run(root, &["decode", "v22.mp3", "--wav", "v22.wav"]));
+
+    let mut id3v23 = b"ID3\x03\0\x40\0\0\0\x1d\0\0\0\x06\0\0\0\0\0\0".to_vec();
+    id3v23.extend_from_slice(b"TIT2\0\0\0\x09\0\0\x01\xff\xfeJ\0\xf3\0\0\0");
+    id3v23.extend_from_slice(&audio);
+    id3v23.extend([0; 128]);
+    fs::write(root.join("v23.mp3"), id3v23).unwrap();
+    let probe = receipt(run(root, &["probe", "v23.mp3"]));
+    assert_eq!(probe["tags"]["title"], "Jó");
+    receipt(run(root, &["decode", "v23.mp3", "--wav", "v23.wav"]));
+}
+
+#[test]
+fn hostile_flac_ogg_and_id3_refuse_cleanly() {
+    let root = fixture();
+    let root = root.path();
+    let (mut flac, _) = flac20();
+    flac.pop();
+    receipt(run(root, &["audio", "audio.json", "--out", "out.ogg"]));
+    let mut ogg = fs::read(root.join("out.ogg")).unwrap();
+    ogg.pop();
+    for (name, bytes) in [
+        ("header.flac", b"fLaC\x80\x00\x00\x22\xff".as_slice()),
+        ("frame.flac", &flac),
+        ("header.ogg", b"OggS\0".as_slice()),
+        ("page.ogg", &ogg),
+        ("header.mp3", b"ID3\x02\0\0\0\0\0".as_slice()),
+        ("tag.mp3", b"ID3\x04\0\0\0\0\0\x20short".as_slice()),
+        ("ext3.mp3", b"ID3\x03\0\x40\0\0\0\x04\0\0\0\0".as_slice()),
+        ("ext4.mp3", b"ID3\x04\0\x40\0\0\0\x04\0\0\0\x03".as_slice()),
+    ] {
+        fs::write(root.join(name), bytes).unwrap();
+        let wav = root.join("previous.wav");
+        fs::write(&wav, "previous").unwrap();
+        let out = run(root, &["decode", name, "--wav", "previous.wav"]);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(fs::read_to_string(wav).unwrap(), "previous", "{name}");
+    }
 }

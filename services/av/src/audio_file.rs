@@ -22,6 +22,15 @@ pub(super) const FLAGS: &[&str] = &[
     "--vorbis-quality",
 ];
 
+pub(super) fn option_extension(flag: &str) -> Option<&'static str> {
+    match flag {
+        "--mp3-kbps" | "--mp3-vbr" => Some("mp3"),
+        "--flac-level" | "--bits" => Some("flac"),
+        "--vorbis-quality" => Some("ogg"),
+        _ => None,
+    }
+}
+
 pub(super) enum Options {
     Mp3 { kbps: u32, vbr: Option<u8> },
     Flac { level: u8, bits: u8 },
@@ -33,31 +42,14 @@ impl Options {
         ext: Option<&str>,
         flags: &[(String, OsString)],
     ) -> Result<Option<(Self, Tags)>> {
-        let allowed = match ext {
-            Some("mp3") => &FLAGS[..2],
-            Some("flac") => &FLAGS[2..4],
-            Some("ogg") => &FLAGS[4..],
-            _ => &[],
-        };
         let mut tags = Tags::new();
         for (flag, value) in flags {
-            if TAG_FLAGS.contains(&flag.as_str()) && !allowed.is_empty() {
+            if TAG_FLAGS.contains(&flag.as_str()) {
                 let value = value
                     .to_str()
                     .filter(|v| v.len() <= 64 * 1024)
                     .ok_or("tag must be valid UTF-8 and at most 64 KiB")?;
                 tags.insert(flag[2..].into(), value.into());
-            } else if !allowed.contains(&flag.as_str()) {
-                return Err(format!(
-                    "{flag} requires {}",
-                    match flag.as_str() {
-                        "--mp3-kbps" | "--mp3-vbr" => ".mp3 output",
-                        "--flac-level" | "--bits" => ".flac output",
-                        "--vorbis-quality" => ".ogg output",
-                        _ => ".mp3, .flac or .ogg output (MP4 tag writing is unavailable)",
-                    }
-                )
-                .into());
             }
         }
         let options = match ext {
@@ -304,11 +296,19 @@ impl Samples<'_> {
     }
 }
 
+fn plane_len<T>(planes: &[Vec<T>]) -> Result<usize> {
+    let len = planes.first().ok_or("audio: missing channel planes")?.len();
+    if planes.iter().any(|plane| plane.len() != len) {
+        return Err("audio: unequal channel plane lengths".into());
+    }
+    Ok(len)
+}
+
 pub(super) fn interleave<T: Copy>(
     planes: &[Vec<T>],
     mut emit: impl FnMut(T) -> Result<()>,
 ) -> Result<()> {
-    for i in 0..planes[0].len() {
+    for i in 0..plane_len(planes)? {
         for plane in planes {
             emit(plane[i])?;
         }
@@ -330,7 +330,8 @@ impl<'a> Source<'a> {
         }
         let (bytes, id3) = tags::read_id3(bytes)?;
         if let Some(bytes) = bytes.strip_prefix(b"fLaC") {
-            let (stream, tags, bytes) = tags::read_flac(bytes)?;
+            let (stream, mut tags, bytes) = tags::read_flac(bytes)?;
+            let bytes = tags::strip_trailing_metadata(bytes, &mut tags)?;
             if stream.sample_rate == 0 {
                 return Err("FLAC: zero sample rate".into());
             }
@@ -356,6 +357,9 @@ impl<'a> Source<'a> {
                 .stream_of(ogg::Codec::Vorbis)
                 .ok_or("Ogg: no Vorbis stream")?;
             let stream = &file.streams[index];
+            if !stream.saw_eos {
+                return Err("Ogg: truncated Vorbis stream (missing end page)".into());
+            }
             let [id, comments, ..] = stream.headers.as_slice() else {
                 return Err("Ogg: missing Vorbis headers".into());
             };
@@ -453,11 +457,15 @@ impl<'a> Source<'a> {
                 let decoder = flac::Decoder::new(*stream);
                 let mut count = 0;
                 let mut frames = 0;
-                while !bytes.is_empty() {
+                while !tags::is_padding(bytes) {
                     let frame = decoder.decode_frame(bytes)?;
+                    if frame.size == 0 {
+                        return Err("FLAC: zero-size frame".into());
+                    }
                     if frame.channels.len() != usize::from(stream.channels)
                         || frame.sample_rate != stream.sample_rate
                         || frame.bits_per_sample != stream.bits_per_sample
+                        || plane_len(&frame.channels)? != frame.block_size
                     {
                         return Err("FLAC: frame format differs from STREAMINFO".into());
                     }
@@ -491,7 +499,12 @@ impl<'a> Source<'a> {
                     file.read_packet_into(*bytes, *index, i, &mut packet)?;
                     let mut pcm = decoder.decode_packet(&packet)?;
                     let pos = timing.starts[i].saturating_sub(timing.first);
-                    let len = pcm[0].len();
+                    if pcm.len() != usize::from(self.info.channels) {
+                        return Err(
+                            "Vorbis: decoded channel count differs from identification".into()
+                        );
+                    }
+                    let len = plane_len(&pcm)?;
                     let start = usize::try_from(pos.saturating_neg()).unwrap_or(0).min(len);
                     let end = usize::try_from(timing.total.saturating_sub(pos))
                         .unwrap_or(0)
@@ -517,6 +530,45 @@ impl<'a> Source<'a> {
                     return Err("Ogg: decoded samples differ from Vorbis timing".into());
                 }
                 Ok(stream.packets.len())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interleaving_rejects_unequal_planes_before_emitting() {
+        let error = interleave(&[vec![1, 2], vec![3]], |_| {
+            panic!("invalid audio must not emit samples")
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("unequal channel plane lengths"));
+    }
+
+    #[test]
+    fn codecs_round_trip_short_timeline_lengths() {
+        for frames in [1, 1151, 1152, 1153] {
+            let timeline: media_audio::timeline::Timeline = serde_json::from_value(json!({
+                "version": 1, "duration_s": f64::from(frames) / 48_000.0,
+                "channels": 2, "sample_rate": 48_000, "sources": [],
+                "master": {"integrated_lufs": -14.0, "true_peak_dbtp": -1.0}
+            }))
+            .unwrap();
+            let audio = timeline.mix(std::path::Path::new(".")).unwrap();
+            assert_eq!(audio.frames(), frames as usize);
+            // The loudness gate needs 400 ms. Exercise each encoder on the
+            // timeline mix directly, including the reconstruction sample check.
+            for ext in ["mp3", "flac", "ogg"] {
+                let (options, tags) = Options::parse(Some(ext), &[]).unwrap().unwrap();
+                let encoded = options
+                    .encode(&audio, &tags)
+                    .unwrap_or_else(|error| panic!("{ext}/{frames}: {error}"));
+                assert!(encoded.packet_count > 0);
+                let source = Source::open(&encoded.data).unwrap().unwrap();
+                assert_eq!(source.frames(), Some(frames as u64), "{ext}");
             }
         }
     }

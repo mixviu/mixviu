@@ -67,6 +67,12 @@ av focuses on common jobs and uses its own command syntax. Use ffmpeg for
 filter graphs, capture and streaming. HEVC (H.265) is patent-encumbered and
 will stay out of av.
 
+`av render` writes MP4 and WebM. Use `av audio` for an audio-only output.
+The `.opus` files that av writes contain Opus in WebM. Probe recognises
+them by their container header, and decode accepts `--wav` alone.
+MP3 writes a seek table and LAME-style gapless metadata. MP3 and FLAC read
+audio followed by ID3v1 or APEv2 metadata or zero padding.
+
 For unsupported formats and options with a known workaround, av explains the
 reason and prints a `Try:` command with your filenames. With `--json`, the
 same details appear in `hint.reason` and `hint.command`. For example, probing
@@ -78,14 +84,20 @@ ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm
 
 ## Limits on untrusted files
 
-`av probe` and `av decode` are written for files from anywhere. Input is
-capped at 256 MiB, MP4 sample tables are checked against the file before
-it is opened, H.264 frames are capped at 8192 × 8192, and every decoded
-output counts against `--max-output-bytes` (64 GiB by default). MP4 decode
-accepts one normal-speed edit per track, including a leading gap; for other
-edit lists it prints the ffmpeg stream-copy command that rewrites them and
-the av command to carry on with. MP4 files av writes use unsigned
-composition offsets (`ctts` version 0), which older players expect.
+`av probe` and `av decode` cap input at 256 MiB. MP4 preflight checks
+sample tables against the file and caps the scan at 250,000 boxes
+(`MAX_BOXES`), 256 tracks and 1,000,000 samples across tracks and fragments
+(`MAX_SAMPLES`). H.264 coded dimensions are capped at 8192 × 8192.
+Decode-memory admission requires one coded frame to fit the remaining
+output budget, including for hash-only decodes. Every decoded output
+counts against `--max-output-bytes` (64 GiB by default).
+
+MP4 decode accepts one normal-speed edit per track with an optional
+leading gap. For other edit lists it prints an ffmpeg stream-copy
+command that drops the edits, including any AAC priming trim, followed by
+the av command to continue. Negative video presentation timestamps get
+an ffmpeg re-encode command. MP4 files av writes use unsigned composition
+offsets (`ctts` version 0), which older players expect.
 
 ## Build it on its own
 
