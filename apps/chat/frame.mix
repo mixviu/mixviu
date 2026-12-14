@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$options = require("options.mix")
 $frame = require("../../libraries/viu/mix/gold-frame.mix")
 $actions = json_parse(read_file(path_join(dirname(script_path()), "actions.json")))
 fn target($args)
@@ -23,6 +24,7 @@ fn apply($model, $s)
   $model.window_close = $s.closed
   $model.room_ratio = $s.ratio ?? 0.28
   $model.scroll_to = {id: $s.scroll_target, serial: $s.scroll_serial}
+  $model.native_overlays=$options.dialog($s)
   return $frame.apply($model, {icon: "message-square", title: "Chat", native_title: "Chat",
-    menus: [], toolbar: [], status: nil})
+    menus: $options.menus($s), toolbar: [], status: nil})
 end

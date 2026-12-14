@@ -110,6 +110,62 @@ fn run_delivery_checks($check, $tmp)
   $client.direct_put($c, $s)
   $check("concurrent local and remote DM users survive the next PUT", deep_eq($matrix_delivery_put["@local:example.org"], ["!local:example.org"]) and deep_eq($matrix_delivery_put["@remote:example.org"], ["!remote:example.org"]))
   $check("same-user DM additions merge per room without undoing remote removals", deep_eq(sort($matrix_delivery_put["@shared:example.org"]), sort(["!base:example.org", "!remote-shared:example.org", "!local-shared:example.org"])) and not has_key($matrix_delivery_put, "@old:example.org"))
+  menu_checks($check)
+end
+
+$menu_requests=[];$menu_rules={override:[],room:[]}
+fn menu_http($m,$u,$b,$h,$o)
+  global $menu_requests,$menu_rules
+  push($menu_requests,{method:$m,url:$u,body:$b})
+  $id="!room:example.org"
+  if contains($u,"/pushrules/global/") and not ends_with($u,"/enabled") then
+    $kind=if contains($u,"/override/") then "override" else "room" end
+    $menu_rules[$kind]=if $m=="DELETE" then [] else [{rule_id:$id,enabled:true,actions:$b.actions}] end
+  end
+  $data=if ends_with($u,"/state") then [{type:"m.room.name",content:{name:"Test"}},{type:"m.room.topic",content:{topic:"Topic"}},{type:"m.room.canonical_alias",content:{alias:"#test:example.org"}},{type:"m.room.encryption",content:{algorithm:"m.megolm.v1.aes-sha2"}}]
+    elif ends_with($u,"/joined_members") then {joined:{"@user:example.org":{display_name:"User"}}}
+    elif ends_with($u,"/pushrules/") then {global:$menu_rules}
+    else {} end
+  return {status:200,body:json_encode($data)}
+end
+fn menu_checks($check)
+  global $menu_requests,$menu_rules,$menu_events
+  $menu_requests=[];$menu_rules={override:[],room:[]}
+  $c={homeserver:"https://matrix.example.org",token:"synthetic",user_id:"@user:example.org",rooms:{},http:fn($m,$u,$b,$h,$o)=menu_http($m,$u,$b,$h,$o)}
+  $s=$client.initial()
+  $_=$client.perform($c,$s,"invite",{room:"!room:example.org",user:"@friend:example.org"})
+  $check("invite transcript",$menu_requests[0].method=="POST" and ends_with($menu_requests[0].url,"/rooms/%21room%3Aexample.org/invite") and $menu_requests[0].body.user_id=="@friend:example.org")
+  $v=$client.perform($c,$s,"info",{room:"!room:example.org"}).result
+  $check("room info projects state and joined members",$v.name=="Test" and $v.topic=="Topic" and $v.alias=="#test:example.org" and $v.encrypted and $v.member_count==1 and $v.members[0].user=="@user:example.org")
+  for $mode in ["all","mentions","mute","all"]
+    $v=$client.perform($c,$s,"notifications",{room:"!room:example.org",mode:$mode}).result
+    $check("push rule roundtrip "..$mode,$v.mode==$mode)
+  end
+  $check("mentions uses a room rule below global mention overrides",any($menu_requests,fn($v)=contains($v.url,"/room/") and deep_eq($v.body.actions,["dont_notify"])))
+  $check("mute uses room matched override",any($menu_requests,fn($v)=contains($v.url,"/override/") and (($v.body.conditions ?? [])[0] ?? {}).pattern=="!room:example.org"))
+  $_=$client.perform($c,$s,"display_name",{name:"New name"})
+  $check("display name transcript",$menu_requests[-1].method=="PUT" and ends_with($menu_requests[-1].url,"/profile/%40user%3Aexample.org/displayname") and $menu_requests[-1].body.displayname=="New name")
+  $v=$client.perform($c,$s,"logout",{}).result
+  $check("logout ends only this token session",ends_with($menu_requests[-1].url,"/logout") and $menu_requests[-1].method=="POST" and $v.logged_in==false)
+  $c.http=fn($m,$u,$b,$h,$o)={status:503,body:"{}"}
+  $v=$client.perform($c,$s,"logout",{}).result
+  $check("offline logout allows local credential removal and reports revocation failure",$v.logged_in==false and not $v.remote_revoked)
+  $check("push rule writes explicitly enable selected rules",len(filter($menu_requests,fn($v)=ends_with($v.url,"/enabled") and $v.body.enabled==true))==4)
+  $menu_events=[]
+  $batch={next_batch:"membership",rooms:{join:{"!room:example.org":{timeline:{events:[{type:"m.room.member",sender:"@friend:example.org",state_key:"@friend:example.org",event_id:"$join",origin_server_ts:1000,content:{membership:"join"}},{type:"m.room.name",sender:"@friend:example.org",event_id:"$name",origin_server_ts:1001,content:{name:"Changed"}}]}}}}}
+  $s=$client.batch($s,$batch,$c.user_id,fn($command,$body);global $menu_events;push($menu_events,$command);return 0;end)
+  $check("membership/name events never publish message notifications",deep_eq($menu_events,["matrix.room_event","matrix.room_event"]))
+  $menu_events=[]
+  $s.rooms["!room:example.org"].encrypted=true
+  $s.seen=[]
+  $s=$client.batch($s,$batch,$c.user_id,fn($command,$body);global $menu_events;push($menu_events,$command);return 0;end)
+  $check("encrypted membership/name events also avoid notifications",deep_eq($menu_events,["matrix.room_event","matrix.room_event"]))
+  $actions=require("../scripts/lib/actions.mix")
+  for $verb in ["info","notifications","display_name","logout","invite"]
+    $refused=false
+    try $actions.check_origin($verb,{broker_origin:"mesh"}) catch $e $refused=true end
+    $check("local-only "..$verb,$refused)
+  end
 end
 
 

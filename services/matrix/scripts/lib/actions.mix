@@ -17,6 +17,11 @@ fn list()
     spec("read", ["room", "event"], {room: $TEXT, event: $TEXT}, false),
     spec("react", ["room", "event", "key"], {room: $TEXT, event: $TEXT, key: $TEXT}, false),
     spec("status", [], {}, true)
+    ,spec("invite", ["room", "user"], {room: $TEXT, user: $TEXT}, false)
+    ,spec("info", ["room"], {room: $TEXT}, true)
+    ,spec("notifications", ["room"], {room: $TEXT, mode: $TEXT}, false)
+    ,spec("display_name", ["name"], {name: $TEXT}, false)
+    ,spec("logout", [], {}, false)
   ]
 end
 fn check_params($id, $params)
@@ -36,10 +41,12 @@ fn check_params($id, $params)
     if not has_key($params, $k) then raise("ARGUMENT", "required action parameter missing") end
   end
   if $id == "dm" and (not starts_with($params.user, "@") or not contains($params.user, ":")) then raise("ARGUMENT", "user must be a Matrix user ID") end
+  if $id == "invite" and not re_match($params.user, "^@[^\\s:]+:[^\\s]+$") then raise("ARGUMENT", "user must be a Matrix user ID") end
+  if $id == "notifications" and $params.mode != nil and not contains(["all", "mentions", "mute"], $params.mode) then raise("ARGUMENT", "unknown notification mode") end
 end
 
 fn check_origin($id, $headers)
-  if contains(["history", "timeline", "read"], $id) and $headers.broker_origin != "local" then
+  if contains(["history", "timeline", "read", "info", "notifications", "display_name", "logout", "invite"], $id) and $headers.broker_origin != "local" then
     raise("FORBIDDEN", "action requires the local operator")
   end
 end

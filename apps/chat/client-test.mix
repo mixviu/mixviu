@@ -2,7 +2,7 @@
 -- Run the same integration under app_mix's eight-worker host runtime.
 $bins = require("../../tests/lib/binaries.mix")
 $test = realpath(dirname(script_path()) .. "/tests/chat_test.mix")
-$out = run_argv([$bins.binary("mix"), $test], {timeout: env("CHAT_TEST_POOL","")=="1" ? 25 : 5, env: {
+$out = run_argv([$bins.binary("mix"), $test], {timeout: env("CHAT_TEST_POOL","")=="1" ? 25 : (env("MIX_TEST_CHAT_HOST_EXE","")!="" ? 10 : 5), env: {
   MIX_TEST_MIX_EXE: $bins.binary("mix"), MIX_TEST_NODED_EXE: $bins.binary("noded"),
   MIX_TEST_CHAT_HOST_EXE:env("MIX_TEST_CHAT_HOST_EXE",""),CHAT_NATIVE_CHILD:env("MIX_TEST_CHAT_HOST_EXE","")!="" ? "1" : "",CHAT_TEST_POOL:env("CHAT_TEST_POOL","")}})
 print($out.stdout)

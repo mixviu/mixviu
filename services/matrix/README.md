@@ -31,6 +31,19 @@ the direct verbs use the same validation and implementation:
 | `matrix.read` / `read` | `room, event` |
 | `matrix.react` / `react` | `room, event, key` |
 | `matrix.status` / `status` | none |
+| `matrix.invite` / `invite` | `room, user` (local only) |
+| `matrix.info` / `info` | `room` (local only) |
+| `matrix.notifications` / `notifications` | `room, mode?` (`all`, `mentions`, `mute`; local only) |
+| `matrix.display_name` / `display_name` | `name` (local only) |
+| `matrix.logout` / `logout` | none (local only) |
+
+Info returns name, topic, canonical alias, joined member count/list and the
+encryption flag. Notifications reads the room's rule; a mode writes and
+explicitly enables a room rule or a room-matched mute override. Mentions uses
+a non-notifying room rule below the global mention overrides. Logout attempts
+remote revocation once, removes this desk's token, stops the citizen and returns
+`{logged_in:false, remote_revoked, desk_token_removed:true}`. Remote failure
+does not prevent local sign-out. It never calls logout-all.
 
 History returns `{rows, end}` from `/rooms/{id}/messages`, newest first.
 Each row has `ts_utc, node, source, seq, kind, class, ref, data`; it contains
@@ -54,6 +67,7 @@ Events use matching topic and command names:
 
 - `matrix.message {room, room_name, sender, text, event_id, ts, thread?, reply_to?}`
 - `matrix.invite {room, sender}`
+- `matrix.room_event {room, sender, text, event_id, ts, kind:"event"}` for membership/name changes; these never use the message notification topic.
 
 Own messages are suppressed. Encrypted messages carry `encrypted: true`
 and omit `text` and relations; `matrix.rooms` marks encrypted rooms. Sending
