@@ -27,6 +27,12 @@ fn dialog($s)
   $v={open:true,instance:$d.serial,title:$d.title,body:$d.body ?? "",choices:[{id:"ok",label:"Continue",enabled:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true,default:true}]}
   if $d.field!=nil then $v.field=$d.value ?? "";$v.field_label=$d.field;$v.hint=$d.hint ?? "" end
   if $d.id=="room.info" then $v.choices=[{id:"cancel",label:"Done",enabled:true,default:true}] end
+  if $d.id=="help.keys" then
+    $search=filter($base,fn($a)=$a.id=="view.search")[0]
+    $v.grid=[{label:$search.label,keys:[$search.shortcut]},{label:"Clear search",keys:["Escape"]},{label:"Send message",keys:["Enter"]}]
+    $v.grid_striped=true;$v.grid_monospace=true
+    $v.choices=[{id:"done",label:"Close",enabled:true,cancel:true,default:true}]
+  end
   return [{command:"chat.dialog",definition:{id:"chat-options",kind:"dialog-form",label:"",initial:$v,properties:{style:"gold"}}}]
 end
 fn message_row($row,$settings)
