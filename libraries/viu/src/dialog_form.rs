@@ -386,6 +386,7 @@ pub(crate) fn draw(
     let primary = options(widget, value);
     let opening = !draft.focused;
     let list = value["choice_layout"] == "list";
+    let items = value["items"].as_array().filter(|items| !items.is_empty());
     let mut choices: Vec<_> = value["choices"]
         .as_array()
         .into_iter()
@@ -403,9 +404,17 @@ pub(crate) fn draw(
         .enabled(ui.is_enabled())
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
-            egui::ScrollArea::vertical()
+            let height = body_height(ui);
+            let mut body = egui::ScrollArea::vertical()
                 .id_salt(draft.dialog.with("body"))
-                .max_height(body_height(ui))
+                .max_height(height);
+            if items.is_some() {
+                // Measure item layouts against the body limit even if the
+                // dialog was shorter on the previous frame. The body still
+                // shrinks to fit its contents.
+                body = body.min_scrolled_height(height);
+            }
+            body
                 .show(ui, |ui| {
                     if (draft.field.is_none() || widget.properties["presentation"] == "form")
                         && !text(value, "body").is_empty()
@@ -591,8 +600,7 @@ pub(crate) fn draw(
                         }
                         ui.label(label);
                     }
-                    if let Some(items) = value["items"].as_array().filter(|items| !items.is_empty())
-                    {
+                    if let Some(items) = items {
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
