@@ -1,6 +1,6 @@
-use craft_cms::{ColorSpace, Profile, TransformOptions, builtin, cached};
+use craft_cms::{ColorSpace, Profile, TransformOptions, cached};
 
-use super::{MAX_BYTES, Result, check_size, orientation};
+use super::{MAX_BYTES, Result, check_size, orientation, rgb_profiles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelLayout {
@@ -91,13 +91,7 @@ impl Cicp {
         } else {
             self.transfer
         };
-        builtin::cicp_rgb(self.primaries(), transfer, self.is_hdr()).ok_or_else(|| {
-            format!(
-                "no RGB profile for CICP primaries {} and transfer {}",
-                self.primaries, self.transfer
-            )
-            .into()
-        })
+        rgb_profiles::profile(self.primaries(), transfer, self.is_hdr())
     }
 
     pub fn linear_rgb(self, rgb: [f32; 3]) -> [f32; 3] {
@@ -282,7 +276,8 @@ impl Image {
             )
             .into());
         }
-        let transform = cached(&profile, builtin::srgb(), TransformOptions::default())?;
+        let display = rgb_profiles::profile(1, 13, false)?;
+        let transform = cached(&profile, &display, TransformOptions::default())?;
         let channels = self.layout.channels();
         let count = self.width as usize * self.height as usize;
         let mut result = vec![255; count * 4];
