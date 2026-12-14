@@ -68,6 +68,8 @@ fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
     );
     view.request_focus("compose_text").unwrap();
     draw(&ctx, &mut view, vec![]);
+    draw(&ctx, &mut view, vec![]);
+    assert!(view.text_input_active(), "composer keeps native text focus");
 
     let events = draw(&ctx, &mut view, modified_key(Key::Enter, Modifiers::SHIFT));
     assert_eq!(events.len(), 1, "{events:?}");

@@ -1804,7 +1804,10 @@ impl Widgets {
                         let output = egui::ScrollArea::vertical()
                             .id_salt((id, "multiline-scroll"))
                             .max_height(height)
-                            .min_scrolled_height(0.0)
+                            // Intrinsic-height docks initially offer the last
+                            // measured height. Measure up to the row cap and
+                            // let auto-shrink return the content height.
+                            .min_scrolled_height(height)
                             .show(ui, show);
                         let mut response = output.inner;
                         response.rect = response.rect.intersect(output.inner_rect);
