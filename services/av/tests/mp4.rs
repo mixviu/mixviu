@@ -295,7 +295,14 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
     assert!(String::from_utf8_lossy(&failed.stderr).contains("OUTPUT_LIMIT_EXCEEDED"));
     refusal(
         root,
-        &["decode", "output.MP4", "--framemd5", "out.md5", "--max-output-bytes", "6143"],
+        &[
+            "decode",
+            "output.MP4",
+            "--framemd5",
+            "out.md5",
+            "--max-output-bytes",
+            "6143",
+        ],
         "one AVC frame exceeds remaining output budget",
     );
     for name in ["out.y4m", "out.md5", "out.wav"] {
@@ -397,29 +404,35 @@ fn audio_m4a_masters_probes_and_decodes() {
             < 1e-6
     );
 
-    let edit = movie.tracks[0].edits[0].clone();
+    let edit = movie.tracks[0].edits[0];
     let gap = isobmff::Edit {
         segment_duration: 480,
         media_time: -1,
         media_rate: 0x10000,
     };
     for (name, edits) in [
-        ("gap.m4a", vec![gap, edit.clone()]),
-        ("segments.m4a", vec![edit.clone(), edit]),
+        ("gap.m4a", vec![gap, edit]),
+        ("segments.m4a", vec![edit, edit]),
     ] {
         let mut options = isobmff::WriterOptions::new(isobmff::Brand::Mp4);
         options.movie_timescale = movie.timescale;
-        let mut writer = isobmff::Mp4Writer::new(fs::File::create(root.join(name)).unwrap(), options).unwrap();
+        let mut writer =
+            isobmff::Mp4Writer::new(fs::File::create(root.join(name)).unwrap(), options).unwrap();
         let mut config = isobmff::TrackConfig::new(movie.tracks[0].entries[0].clone(), 48_000);
         config.edits = edits;
         let track = writer.add_track(config).unwrap();
         for (i, sample) in movie.tracks[0].samples.iter().enumerate() {
-            writer.write_sample(track, isobmff::WriteSample {
-                data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
-                duration: sample.duration,
-                composition_offset: 0,
-                is_sync: true,
-            }).unwrap();
+            writer
+                .write_sample(
+                    track,
+                    isobmff::WriteSample {
+                        data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
+                        duration: sample.duration,
+                        composition_offset: 0,
+                        is_sync: true,
+                    },
+                )
+                .unwrap();
         }
         writer.finish().unwrap();
     }
@@ -430,10 +443,18 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert!(samples.by_ref().take(480 * 2).all(|sample| sample == 0.0));
     let decoded = hound::WavReader::open(root.join("decoded.wav")).unwrap();
     assert!(samples.eq(decoded.into_samples::<f32>().map(|sample| sample.unwrap())));
-    let error = refusal(root, &["decode", "segments.m4a", "--wav", "segments.wav"], "unsupported AAC edit list");
+    let error = refusal(
+        root,
+        &["decode", "segments.m4a", "--wav", "segments.wav"],
+        "unsupported AAC edit list",
+    );
     let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
     let command = hint["hint"]["command"].as_str().unwrap();
-    assert!(command.contains("segments.m4a") && command.contains("&& av decode") && command.contains("--wav 'segments.wav'"));
+    assert!(
+        command.contains("segments.m4a")
+            && command.contains("&& av decode")
+            && command.contains("--wav 'segments.wav'")
+    );
     assert!(!root.join("segments.wav").exists());
 }
 
@@ -592,7 +613,11 @@ fn mp4_probe_refuses_large_and_malformed_inputs() {
     let elst = child(&trimmed, edts, b"elst").start;
     trimmed[elst + 8..elst + 12].copy_from_slice(&(SAMPLES - 4800).to_be_bytes());
     fs::write(root.join("trimmed.mp4"), trimmed).unwrap();
-    refusal(root, &["decode", "trimmed.mp4", "--y4m", "no.y4m"], "unsupported AVC trimming edit list");
+    refusal(
+        root,
+        &["decode", "trimmed.mp4", "--y4m", "no.y4m"],
+        "unsupported AVC trimming edit list",
+    );
     assert!(!root.join("no.y4m").exists());
 }
 
@@ -669,5 +694,8 @@ fn mp4_refuses_odd_dimensions_and_webm_bytes_stay_stable() {
         &["render", "timeline.json", "--out", "small.WEBM"],
     ));
     let bytes = fs::read(root.join("small.WEBM")).unwrap();
-    assert_eq!(format!("{:x}", Md5::digest(bytes)), "GOLDEN");
+    assert_eq!(
+        format!("{:x}", Md5::digest(bytes)),
+        "c8878b9a3aef098b4dda8140e9ec5d84"
+    );
 }
