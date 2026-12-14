@@ -909,7 +909,13 @@ pub fn visit_video(
             return Err(crate::hint::HEVC.into());
         }
         source.video_info()?;
-        return source.video(emit);
+        // Frame grabs write image files, not decode output, so the decoder
+        // gets the default output budget for its per-frame size check.
+        let mut budget = OutputBudget {
+            limit: DEFAULT_MAX_OUTPUT_BYTES,
+            used: 0,
+        };
+        return source.video(&mut budget, |frame, _| emit(frame));
     }
     if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
         return Err("unsupported video container".into());
@@ -924,7 +930,11 @@ pub fn visit_video(
     let source = Source::Webm(demuxer);
     let (_, _, limit) = source.video_info()?;
     let mut count = 0;
-    source.video(|frame| {
+    let mut budget = OutputBudget {
+        limit: DEFAULT_MAX_OUTPUT_BYTES,
+        used: 0,
+    };
+    source.video(&mut budget, |frame, _| {
         count += 1;
         if count > limit {
             return Err("video frame limit exceeded".into());
