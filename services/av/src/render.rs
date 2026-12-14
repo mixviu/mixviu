@@ -1156,7 +1156,9 @@ fn encode_video(
             result.scaling.wall_s += chunk.scaling.wall_s;
             for p in chunk.packets {
                 if matches!(format, Format::Mp4(_)) {
-                    result.composition_shift = result.composition_shift.max(result.packets.saturating_sub(p.pts));
+                    result.composition_shift = result
+                        .composition_shift
+                        .max(result.packets.saturating_sub(p.pts));
                 }
                 spool.write_all(&p.pts.to_le_bytes())?;
                 spool.write_all(&(p.data.len() as u64).to_le_bytes())?;
@@ -1342,7 +1344,8 @@ fn run_inner(
     if let Format::Mp4(options) = format {
         if !options.keyint_fits(t.video.fps) {
             let _ = media_audio::cli::diagnostic(format_args!(
-                "--keyint-s must span at least one frame at {} fps", t.video.fps
+                "--keyint-s must span at least one frame at {} fps",
+                t.video.fps
             ));
             return Ok(64);
         }

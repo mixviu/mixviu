@@ -153,7 +153,11 @@ fn mp4_probe_and_render_round_trip() {
     assert!(video.samples.iter().all(|s| s.pts >= s.dts));
     let mut pts: Vec<_> = video.samples.iter().map(|s| s.pts).collect();
     pts.sort_unstable();
-    assert!(pts.into_iter().map(|pts| pts + video.edit_offset).eq(0..FRAMES as i64));
+    assert!(
+        pts.into_iter()
+            .map(|pts| pts + video.edit_offset)
+            .eq(0..FRAMES as i64)
+    );
     assert_raw_timing(&bytes);
 
     let CodecConfig::Avc(config) = &video.entries[0].codec else {
@@ -163,7 +167,14 @@ fn mp4_probe_and_render_round_trip() {
     let sps = Sps::parse(&unescape_rbsp(&config.sps[0][1..])).unwrap();
     let vui = sps.vui.unwrap();
     assert!(!vui.full_range);
-    assert_eq!((vui.colour_primaries, vui.transfer_characteristics, vui.matrix_coefficients), (1, 1, 1));
+    assert_eq!(
+        (
+            vui.colour_primaries,
+            vui.transfer_characteristics,
+            vui.matrix_coefficients
+        ),
+        (1, 1, 1)
+    );
     let mut decoder = Decoder::with_threads(1);
     decoder.configure_avcc(&config.to_bytes()).unwrap();
     let sample = movie.read_sample(bytes.as_slice(), 0, 0).unwrap();
@@ -282,6 +293,11 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
     let failed = run(root, &limited);
     assert_eq!(failed.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&failed.stderr).contains("OUTPUT_LIMIT_EXCEEDED"));
+    refusal(
+        root,
+        &["decode", "output.MP4", "--framemd5", "out.md5", "--max-output-bytes", "6143"],
+        "one AVC frame exceeds remaining output budget",
+    );
     for name in ["out.y4m", "out.md5", "out.wav"] {
         assert!(!root.join(name).exists());
     }
@@ -317,9 +333,15 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
         .map(|name| fs::metadata(root.join(name)).unwrap().len())
         .sum();
     assert_eq!(decoded["output_bytes"], size);
-    let audio_only = receipt(&run(root, &["decode", "output.MP4", "--wav", "audio-only.wav"]));
+    let audio_only = receipt(&run(
+        root,
+        &["decode", "output.MP4", "--wav", "audio-only.wav"],
+    ));
     assert_eq!(audio_only["frames"], 0);
-    assert_eq!(fs::read(root.join("audio-only.wav")).unwrap(), fs::read(root.join("out.wav")).unwrap());
+    assert_eq!(
+        fs::read(root.join("audio-only.wav")).unwrap(),
+        fs::read(root.join("out.wav")).unwrap()
+    );
 }
 
 #[test]
@@ -374,6 +396,45 @@ fn audio_m4a_masters_probes_and_decodes() {
         (meter.integrated_lufs - output["encoded"]["integrated_lufs"].as_f64().unwrap()).abs()
             < 1e-6
     );
+
+    let edit = movie.tracks[0].edits[0].clone();
+    let gap = isobmff::Edit {
+        segment_duration: 480,
+        media_time: -1,
+        media_rate: 0x10000,
+    };
+    for (name, edits) in [
+        ("gap.m4a", vec![gap, edit.clone()]),
+        ("segments.m4a", vec![edit.clone(), edit]),
+    ] {
+        let mut options = isobmff::WriterOptions::new(isobmff::Brand::Mp4);
+        options.movie_timescale = movie.timescale;
+        let mut writer = isobmff::Mp4Writer::new(fs::File::create(root.join(name)).unwrap(), options).unwrap();
+        let mut config = isobmff::TrackConfig::new(movie.tracks[0].entries[0].clone(), 48_000);
+        config.edits = edits;
+        let track = writer.add_track(config).unwrap();
+        for (i, sample) in movie.tracks[0].samples.iter().enumerate() {
+            writer.write_sample(track, isobmff::WriteSample {
+                data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
+                duration: sample.duration,
+                composition_offset: 0,
+                is_sync: true,
+            }).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    receipt(&run(root, &["decode", "gap.m4a", "--wav", "gap.wav"]));
+    let mut gap = hound::WavReader::open(root.join("gap.wav")).unwrap();
+    assert_eq!(gap.duration(), 480 + SAMPLES);
+    let mut samples = gap.samples::<f32>().map(|sample| sample.unwrap());
+    assert!(samples.by_ref().take(480 * 2).all(|sample| sample == 0.0));
+    let decoded = hound::WavReader::open(root.join("decoded.wav")).unwrap();
+    assert!(samples.eq(decoded.into_samples::<f32>().map(|sample| sample.unwrap())));
+    let error = refusal(root, &["decode", "segments.m4a", "--wav", "segments.wav"], "unsupported AAC edit list");
+    let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    let command = hint["hint"]["command"].as_str().unwrap();
+    assert!(command.contains("segments.m4a") && command.contains("&& av decode") && command.contains("--wav 'segments.wav'"));
+    assert!(!root.join("segments.wav").exists());
 }
 
 #[test]
@@ -411,7 +472,11 @@ fn u32_at(bytes: &[u8], pos: usize) -> u32 {
     u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap())
 }
 
-fn boxes(bytes: &[u8], parent: std::ops::Range<usize>, kind: &[u8; 4]) -> Vec<std::ops::Range<usize>> {
+fn boxes(
+    bytes: &[u8],
+    parent: std::ops::Range<usize>,
+    kind: &[u8; 4],
+) -> Vec<std::ops::Range<usize>> {
     let mut matches = Vec::new();
     let mut at = parent.start;
     while at < parent.end {
@@ -441,7 +506,8 @@ fn sample_table(bytes: &[u8], track: std::ops::Range<usize>) -> std::ops::Range<
 
 fn assert_raw_timing(bytes: &[u8]) {
     let tracks = tracks(bytes);
-    let elst = |track: usize| &bytes[child(bytes, child(bytes, tracks[track].clone(), b"edts"), b"elst")];
+    let elst =
+        |track: usize| &bytes[child(bytes, child(bytes, tracks[track].clone(), b"edts"), b"elst")];
     let video = elst(0);
     let audio = elst(1);
     for (edit, media_time) in [(video, 1), (audio, 1024)] {
@@ -457,13 +523,19 @@ fn assert_raw_timing(bytes: &[u8]) {
     assert_eq!(ctts.len(), 8 + 8 * u32_at(ctts, 4) as usize);
     let mut pts = Vec::new();
     let mut offsets = Vec::new();
-    for (count, offset) in ctts[8..].chunks_exact(8).map(|entry| (u32_at(entry, 0), u32_at(entry, 4))) {
+    for (count, offset) in ctts[8..]
+        .chunks_exact(8)
+        .map(|entry| (u32_at(entry, 0), u32_at(entry, 4)))
+    {
         offsets.push(offset);
         for _ in 0..count {
             pts.push(pts.len() as u32 + offset);
         }
     }
-    assert_eq!((offsets.iter().min(), offsets.iter().max()), (Some(&0), Some(&3)));
+    assert_eq!(
+        (offsets.iter().min(), offsets.iter().max()),
+        (Some(&0), Some(&3))
+    );
     pts.sort_unstable();
     assert!(pts.into_iter().eq(1..=FRAMES as u32));
 }
@@ -483,8 +555,12 @@ fn mp4_probe_refuses_large_and_malformed_inputs() {
     let bytes = fs::read(root.join("output.MP4")).unwrap();
     let huge = root.join("huge.mp4");
     fs::write(&huge, &bytes[..12]).unwrap();
-    fs::OpenOptions::new().write(true).open(&huge).unwrap()
-        .set_len(256 * 1024 * 1024 + 1).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&huge)
+        .unwrap()
+        .set_len(256 * 1024 * 1024 + 1)
+        .unwrap();
     refusal(root, &["probe", "huge.mp4"], "INPUT_LIMIT");
 
     let table = sample_table(&bytes, tracks(&bytes)[0].clone());
@@ -504,7 +580,19 @@ fn mp4_probe_refuses_large_and_malformed_inputs() {
     }
     fs::write(root.join("damaged.mp4"), &bytes[..bytes.len() - 1]).unwrap();
     refusal(root, &["probe", "damaged.mp4"], "truncated mdat");
-    refusal(root, &["decode", "damaged.mp4", "--y4m", "no.y4m"], "truncated mdat");
+    refusal(
+        root,
+        &["decode", "damaged.mp4", "--y4m", "no.y4m"],
+        "truncated mdat",
+    );
+    assert!(!root.join("no.y4m").exists());
+
+    let mut trimmed = bytes;
+    let edts = child(&trimmed, tracks(&trimmed)[0].clone(), b"edts");
+    let elst = child(&trimmed, edts, b"elst").start;
+    trimmed[elst + 8..elst + 12].copy_from_slice(&(SAMPLES - 4800).to_be_bytes());
+    fs::write(root.join("trimmed.mp4"), trimmed).unwrap();
+    refusal(root, &["decode", "trimmed.mp4", "--y4m", "no.y4m"], "unsupported AVC trimming edit list");
     assert!(!root.join("no.y4m").exists());
 }
 
@@ -528,16 +616,31 @@ fn mp4_decode_refuses_huge_sps_before_decoding() {
     let mut writer = isobmff::Mp4Writer::new(
         fs::File::create(root.path().join("sps.mp4")).unwrap(),
         isobmff::WriterOptions::new(isobmff::Brand::Mp4),
-    ).unwrap();
-    let track = writer.add_track(isobmff::TrackConfig::new(
-        isobmff::SampleEntry::avc(isobmff::AvcConfig::new(vec![nal], vec![], 4), 64, 64),
-        30,
-    )).unwrap();
-    writer.write_sample(track, isobmff::WriteSample {
-        data: &[0, 0, 0, 1, 0x65], duration: 1, composition_offset: 0, is_sync: true,
-    }).unwrap();
+    )
+    .unwrap();
+    let track = writer
+        .add_track(isobmff::TrackConfig::new(
+            isobmff::SampleEntry::avc(isobmff::AvcConfig::new(vec![nal], vec![], 4), 64, 64),
+            30,
+        ))
+        .unwrap();
+    writer
+        .write_sample(
+            track,
+            isobmff::WriteSample {
+                data: &[0, 0, 0, 1, 0x65],
+                duration: 1,
+                composition_offset: 0,
+                is_sync: true,
+            },
+        )
+        .unwrap();
     writer.finish().unwrap();
-    refusal(root.path(), &["decode", "sps.mp4", "--y4m", "no.y4m"], "coded dimensions exceed 8192x8192");
+    refusal(
+        root.path(),
+        &["decode", "sps.mp4", "--y4m", "no.y4m"],
+        "coded dimensions exceed 8192x8192",
+    );
     assert!(!root.path().join("no.y4m").exists());
 }
 
@@ -547,17 +650,24 @@ fn mp4_refuses_odd_dimensions_and_webm_bytes_stay_stable() {
     let root = root.path();
     let path = root.join("timeline.json");
     let mut timeline: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    timeline["duration_s"] = json!(0.2);
-    timeline["video"]["segments"][0]["duration_s"] = json!(0.2);
+    timeline["duration_s"] = json!(1);
+    timeline["video"]["segments"][0]["duration_s"] = json!(1);
     timeline["chapters"] = json!([{"t": 0, "title": "Start"}]);
     timeline["video"]["width"] = json!(33);
     fs::write(&path, timeline.to_string()).unwrap();
-    refusal(root, &["render", "timeline.json", "--out", "odd.MP4"], "MP4 requires even dimensions");
+    refusal(
+        root,
+        &["render", "timeline.json", "--out", "odd.MP4"],
+        "MP4 requires even dimensions",
+    );
     assert!(!root.join("odd.MP4").exists());
     timeline["video"]["width"] = json!(32);
     timeline["video"]["height"] = json!(32);
     fs::write(&path, timeline.to_string()).unwrap();
-    receipt(&run(root, &["render", "timeline.json", "--out", "small.WEBM"]));
+    receipt(&run(
+        root,
+        &["render", "timeline.json", "--out", "small.WEBM"],
+    ));
     let bytes = fs::read(root.join("small.WEBM")).unwrap();
     assert_eq!(format!("{:x}", Md5::digest(bytes)), "GOLDEN");
 }

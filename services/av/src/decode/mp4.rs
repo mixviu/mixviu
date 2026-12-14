@@ -1,7 +1,7 @@
 use super::{OutputBudget, Result, charge_wav_header};
 use craft_audio::aac;
-use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_media::bitstream::unescape_rbsp;
+use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_video::h264::decode::{Decoder, params::Sps};
 use media_av1::DecodedFrame;
 use serde_json::{Value, json};
@@ -22,9 +22,12 @@ fn open(file: &File) -> Result<Mp4File> {
         return Err("MP4: zero movie timescale".into());
     }
     // Check every sample, including chapter data and tracks probe only counts.
-    if movie.tracks.iter().flat_map(|t| &t.samples).any(|s| {
-        s.offset > len || u64::from(s.size) > len - s.offset
-    }) {
+    if movie
+        .tracks
+        .iter()
+        .flat_map(|t| &t.samples)
+        .any(|s| s.offset > len || u64::from(s.size) > len - s.offset)
+    {
         return Err("MP4: sample size or offset exceeds remaining input".into());
     }
     Ok(movie)
@@ -59,8 +62,10 @@ fn check_sps(nal: &[u8], remaining: u64) -> Result<()> {
         return Err("MP4: invalid AVC sequence parameter set".into());
     }
     let sps = Sps::parse(&unescape_rbsp(&nal[1..]))?;
-    if !sps.frame_mbs_only || sps.chroma_format_idc != 1
-        || sps.bit_depth_luma != 8 || sps.bit_depth_chroma != 8
+    if !sps.frame_mbs_only
+        || sps.chroma_format_idc != 1
+        || sps.bit_depth_luma != 8
+        || sps.bit_depth_chroma != 8
     {
         return Err("MP4: expected progressive 8-bit 4:2:0 AVC".into());
     }
@@ -147,7 +152,8 @@ impl<'a> Source<'a> {
             let start = i128::from(edit.media_time);
             let scale = i128::from(self.movie.timescale);
             let duration = (i128::from(edit.segment_duration) * i128::from(track.timescale)
-                + scale / 2) / scale;
+                + scale / 2)
+                / scale;
             if track.samples.iter().any(|s| {
                 let pts = i128::from(s.pts);
                 pts < start || pts + i128::from(s.duration) > start + duration
@@ -161,14 +167,19 @@ impl<'a> Source<'a> {
         let mut decoder = Decoder::with_threads(4);
         decoder.configure_avcc(&config.to_bytes())?;
         let mut count = 0;
-        let mut emit_pictures = |pictures: Vec<craft_video::h264::decode::Picture>, budget: &mut OutputBudget| -> Result<()> {
+        let mut emit_pictures = |pictures: Vec<craft_video::h264::decode::Picture>,
+                                 budget: &mut OutputBudget|
+         -> Result<()> {
             for picture in pictures {
-                emit(DecodedFrame {
-                    width: picture.width as usize,
-                    height: picture.height as usize,
-                    timestamp_ns: picture.pts,
-                    planes: [picture.y, picture.u, picture.v],
-                }, budget)?;
+                emit(
+                    DecodedFrame {
+                        width: picture.width as usize,
+                        height: picture.height as usize,
+                        timestamp_ns: picture.pts,
+                        planes: [picture.y, picture.u, picture.v],
+                    },
+                    budget,
+                )?;
                 count += 1;
             }
             Ok(())
@@ -184,8 +195,12 @@ impl<'a> Source<'a> {
             let mut rest = data.as_slice();
             while !rest.is_empty() {
                 let prefix = rest.get(..n).ok_or("MP4: truncated AVC NAL length")?;
-                let len = prefix.iter().fold(0usize, |v, &b| (v << 8) | usize::from(b));
-                let (nal, tail) = rest[n..].split_at_checked(len).ok_or("MP4: truncated AVC NAL")?;
+                let len = prefix
+                    .iter()
+                    .fold(0usize, |v, &b| (v << 8) | usize::from(b));
+                let (nal, tail) = rest[n..]
+                    .split_at_checked(len)
+                    .ok_or("MP4: truncated AVC NAL")?;
                 if nal.first().is_some_and(|header| header & 31 == 7) {
                     check_sps(nal, budget.limit - budget.used)?;
                 }
@@ -233,7 +248,8 @@ impl<'a> Source<'a> {
         };
         let silence = rescale(gap, self.movie.timescale)?;
         charge_wav_header(spec, budget)?;
-        let payload = (frames as u64).checked_add(silence as u64)
+        let payload = (frames as u64)
+            .checked_add(silence as u64)
             .and_then(|n| n.checked_mul(channels as u64 * 4))
             .filter(|bytes| *bytes <= u64::from(u32::MAX) - 128)
             .ok_or("OUTPUT_LIMIT_EXCEEDED: float WAV size")?;

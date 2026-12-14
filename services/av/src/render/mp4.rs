@@ -142,7 +142,12 @@ pub(super) fn chunk(
     cfg.profile = options.profile;
     cfg.preset = Preset::Speed;
     cfg.rate = RateControl::Crf(f32::from(options.crf));
-    cfg.color = ColorConfig { primaries: 1, transfer: 1, matrix: 1, full_range: false };
+    cfg.color = ColorConfig {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        full_range: false,
+    };
     cfg.keyint = options.gop_frames(v.fps);
     cfg.bframes = options.bframes;
     cfg.scenecut = false;
@@ -218,7 +223,10 @@ pub(super) struct Aac {
 impl Aac {
     pub(super) fn encode_checked(audio: &Audio, kbps: u32) -> Result<CodecOutput<Self>> {
         // Audio timeline validation and mixing produce 48 kHz stereo PCM.
-        assert_eq!((audio.rate(), audio.channels()), (AUDIO_RATE, AUDIO_CHANNELS as u16));
+        assert_eq!(
+            (audio.rate(), audio.channels()),
+            (AUDIO_RATE, AUDIO_CHANNELS as u16)
+        );
         let mut encoder = aac::Encoder::new(aac::EncoderConfig::cbr(
             AUDIO_RATE,
             AUDIO_CHANNELS,

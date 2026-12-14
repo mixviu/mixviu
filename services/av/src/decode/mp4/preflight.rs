@@ -30,7 +30,10 @@ struct Scan<'a> {
 impl Scan<'_> {
     fn boxes(&mut self, parent: [u8; 4], mut pos: u64, end: u64) -> Result<()> {
         while pos < end {
-            self.boxes_left = self.boxes_left.checked_sub(1).ok_or("MP4: too many boxes")?;
+            self.boxes_left = self
+                .boxes_left
+                .checked_sub(1)
+                .ok_or("MP4: too many boxes")?;
             let mut buf = [0; 32];
             let n = (end - pos).min(buf.len() as u64) as usize;
             self.file.read_exact_at(&mut buf[..n], pos)?;
@@ -109,14 +112,18 @@ impl Scan<'_> {
                         total += u64::from(u32::from_be_bytes(entry[..4].try_into()?));
                     }
                     if total > self.len.min(MAX_SAMPLES) {
-                        return Err("MP4: timing run sample count exceeds input or table limit".into());
+                        return Err(
+                            "MP4: timing run sample count exceeds input or table limit".into()
+                        );
                     }
                 }
                 return Ok(());
             }
             _ => {}
         }
-        self.samples_left = self.samples_left.checked_sub(count)
+        self.samples_left = self
+            .samples_left
+            .checked_sub(count)
             .ok_or("MP4: total sample count exceeds input or table limit")?;
         Ok(())
     }

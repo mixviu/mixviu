@@ -131,7 +131,8 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         if let Err(error) = &result
             && error.is::<mp4::UnsupportedEdit>()
         {
-            let quote = |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
+            let quote =
+                |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
             let mut rewritten = input_path.as_os_str().to_os_string();
             rewritten.push(".rewritten.mp4");
             let rewritten = quote(&rewritten);
@@ -148,10 +149,15 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 "ffmpeg -ignore_editlist 1 -i {} -c copy -use_editlist 0 {rewritten} && {decode}",
                 quote(input_path.as_os_str())
             );
-            let reason = format!("{error}. av handles one normal-speed segment with an optional leading gap. Rewriting with external ffmpeg drops the edit timing.");
-            let _ = receipt_line(&json!({
-                "published": false, "hint": {"command": command, "reason": reason}
-            }).to_string());
+            let reason = format!(
+                "{error}. av handles one normal-speed segment with an optional leading gap. Rewriting with external ffmpeg drops the edit timing."
+            );
+            let _ = receipt_line(
+                &json!({
+                    "published": false, "hint": {"command": command, "reason": reason}
+                })
+                .to_string(),
+            );
             return Err(format!("{reason}\n{command}").into());
         }
         result
@@ -350,7 +356,8 @@ impl Source<'_> {
                     .find(|t| t.codec == "V_AV1")
                     .ok_or("no AV1 track")?;
                 let mut decoder = media_av1::Decoder::new(4, 500_000)?;
-                let mut emit = |frame| emit(frame, budget).map_err(|e| media_av1::Error(e.to_string()));
+                let mut emit =
+                    |frame| emit(frame, budget).map_err(|e| media_av1::Error(e.to_string()));
                 for packet in d.packets().iter().filter(|p| p.track == track.number) {
                     let ns = (packet.timestamp as i128 * d.scale_ns as i128)
                         .try_into()
