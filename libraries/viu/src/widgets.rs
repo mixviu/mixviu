@@ -1799,8 +1799,7 @@ impl Widgets {
                     if let Some(max_rows) =
                         whole(&widget.properties["max_rows"]).filter(|n| multiline && *n > 0)
                     {
-                        let height =
-                            max_rows as f32 * ui.text_style_height(&egui::TextStyle::Body);
+                        let height = max_rows as f32 * ui.text_style_height(&egui::TextStyle::Body);
                         let output = egui::ScrollArea::vertical()
                             .id_salt((id, "multiline-scroll"))
                             .max_height(height)
