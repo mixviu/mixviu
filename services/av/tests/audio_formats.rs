@@ -538,4 +538,3 @@ fn hostile_flac_ogg_and_id3_refuse_cleanly() {
         assert_eq!(fs::read_to_string(wav).unwrap(), "previous", "{name}");
     }
 }
-

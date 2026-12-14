@@ -559,14 +559,16 @@ mod tests {
                 "version": 1, "duration_s": f64::from(frames) / 48_000.0,
                 "channels": 2, "sample_rate": 48_000, "sources": [],
                 "master": {"integrated_lufs": -14.0, "true_peak_dbtp": -1.0}
-            })).unwrap();
+            }))
+            .unwrap();
             let audio = timeline.mix(std::path::Path::new(".")).unwrap();
             assert_eq!(audio.frames(), frames as usize);
             // The loudness gate needs 400 ms. Exercise each encoder on the
             // timeline mix directly, including the reconstruction sample check.
             for ext in ["mp3", "flac", "ogg"] {
                 let (options, tags) = Options::parse(Some(ext), &[]).unwrap().unwrap();
-                let encoded = options.encode(&audio, &tags)
+                let encoded = options
+                    .encode(&audio, &tags)
                     .unwrap_or_else(|error| panic!("{ext}/{frames}: {error}"));
                 assert!(encoded.packet_count > 0);
                 let source = Source::open(&encoded.data).unwrap().unwrap();

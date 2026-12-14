@@ -320,10 +320,12 @@ mod tests {
             assert_eq!(info.channels, 1);
             assert_eq!(info.frames, Some(1153));
             let mut decoded = 0;
-            stream.decode(|block| {
-                decoded += block.frames();
-                Ok(())
-            }).unwrap();
+            stream
+                .decode(|block| {
+                    decoded += block.frames();
+                    Ok(())
+                })
+                .unwrap();
             assert_eq!(decoded, pcm.len());
         }
     }
