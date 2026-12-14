@@ -21,7 +21,10 @@ async fn upstream(app: Router) -> String {
 }
 
 fn request(method: &str, path: &str) -> axum::http::request::Builder {
-    axum::http::Request::builder().method(method).uri(path).header(header::HOST, "pim.example")
+    axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "pim.example")
 }
 
 #[tokio::test]
@@ -80,7 +83,10 @@ async fn propfind_forwards_dav_headers_and_multistatus() {
     assert_eq!(response.headers()["etag"], "\"current\"");
     assert_eq!(response.headers()["allow"], "OPTIONS, PROPFIND");
     assert_eq!(response.headers()["content-type"], "application/xml");
-    assert_eq!(to_bytes(response.into_body(), 64).await.unwrap(), "<multistatus/>");
+    assert_eq!(
+        to_bytes(response.into_body(), 64).await.unwrap(),
+        "<multistatus/>"
+    );
 }
 
 #[tokio::test]
@@ -89,12 +95,21 @@ async fn discovery_redirects_pass_through_on_public_origin() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let absolute = format!("{base}/dav/");
     let stub = Router::new()
-        .route("/.well-known/carddav", axum::routing::get(move || async move {
-            (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, absolute)])
-        }))
-        .route("/.well-known/caldav", axum::routing::get(|| async {
-            (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, "/dav/")])
-        }));
+        .route(
+            "/.well-known/carddav",
+            axum::routing::get(move || async move {
+                (
+                    StatusCode::MOVED_PERMANENTLY,
+                    [(header::LOCATION, absolute)],
+                )
+            }),
+        )
+        .route(
+            "/.well-known/caldav",
+            axum::routing::get(|| async {
+                (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, "/dav/")])
+            }),
+        );
     serve_upstream(listener, stub);
     let td = TempDir::new().unwrap();
     let app = build_router(synth_jmap_node(&td, &base));
@@ -114,35 +129,48 @@ async fn move_rewrites_destination_to_upstream_origin() {
     let base = upstream(Router::new().fallback(|req: Request| async move {
         assert_eq!(req.method(), "MOVE");
         assert_eq!(req.headers()["overwrite"], "F");
-        assert_eq!(
-            req.headers()["destination"],
-            format!("http://{}/dav/new%20name.vcf?version=1", req.headers()[header::HOST])
-        );
+        let host = req.headers()[header::HOST].to_str().unwrap();
+        let destination = format!("http://{host}/dav/new%20name.vcf?version=1");
+        assert_eq!(req.headers()["destination"], destination.as_str());
         StatusCode::CREATED
     }))
     .await;
     let td = TempDir::new().unwrap();
     let app = build_router(synth_jmap_node(&td, &base));
     let req = request("MOVE", "/dav/old.vcf")
-        .header("destination", "https://PIM.example:443/dav/new%20name.vcf?version=1")
+        .header(
+            "destination",
+            "https://PIM.example:443/dav/new%20name.vcf?version=1",
+        )
         .header("overwrite", "F")
         .body(Body::empty())
         .unwrap();
-    assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::CREATED);
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::CREATED
+    );
 }
 
 #[tokio::test]
 async fn dav_auth_challenge_passes_through() {
     let base = upstream(Router::new().fallback(|| async {
-        (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Basic realm=\"maild\"")])
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Basic realm=\"maild\"")],
+        )
     }))
     .await;
     let td = TempDir::new().unwrap();
     let app = build_router(synth_jmap_node(&td, &base));
-    let response = app.oneshot(request("PROPFIND", "/dav").body(Body::empty()).unwrap())
-        .await.unwrap();
+    let response = app
+        .oneshot(request("PROPFIND", "/dav").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Basic realm=\"maild\"");
+    assert_eq!(
+        response.headers()[header::WWW_AUTHENTICATE],
+        "Basic realm=\"maild\""
+    );
 }
 
 #[tokio::test]
@@ -152,7 +180,10 @@ async fn report_streams_before_upstream_finishes() {
     let base = upstream(Router::new().fallback(move |req: Request| async move {
         let wait = wait.lock().unwrap().take().unwrap();
         assert_eq!(req.method(), "REPORT");
-        assert_eq!(to_bytes(req.into_body(), 64).await.unwrap(), "<sync-collection/>");
+        assert_eq!(
+            to_bytes(req.into_body(), 64).await.unwrap(),
+            "<sync-collection/>"
+        );
         let chunks = futures_util::stream::once(async {
             Ok::<_, std::io::Error>(Bytes::from_static(b"<multistatus>"))
         })
@@ -165,11 +196,20 @@ async fn report_streams_before_upstream_finishes() {
     .await;
     let td = TempDir::new().unwrap();
     let app = build_router(synth_jmap_node(&td, &base));
-    let req = request("REPORT", "/dav/contacts/").body(Body::from("<sync-collection/>")).unwrap();
-    let response = timeout(Duration::from_secs(5), app.oneshot(req)).await.unwrap().unwrap();
+    let req = request("REPORT", "/dav/contacts/")
+        .body(Body::from("<sync-collection/>"))
+        .unwrap();
+    let response = timeout(Duration::from_secs(5), app.oneshot(req))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(response.status(), StatusCode::MULTI_STATUS);
     let mut body = response.into_body();
-    let start = timeout(Duration::from_secs(5), body.frame()).await.unwrap().unwrap().unwrap();
+    let start = timeout(Duration::from_secs(5), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(start.into_data().unwrap(), "<multistatus>");
     finish.send(()).unwrap();
     assert_eq!(to_bytes(body, 64).await.unwrap(), "</multistatus>");
@@ -178,7 +218,10 @@ async fn report_streams_before_upstream_finishes() {
 #[tokio::test]
 async fn dav_accepts_all_methods_and_takes_precedence_over_local_content() {
     let base = upstream(Router::new().fallback(|req: Request| async move {
-        (StatusCode::NO_CONTENT, [("x-method", req.method().as_str().to_owned())])
+        (
+            StatusCode::NO_CONTENT,
+            [("x-method", req.method().as_str().to_owned())],
+        )
     }))
     .await;
     let td = TempDir::new().unwrap();
@@ -186,8 +229,20 @@ async fn dav_accepts_all_methods_and_takes_precedence_over_local_content() {
     write_local_dav_content(&node);
     let app = build_router(node);
     for method in [
-        "OPTIONS", "PROPFIND", "PROPPATCH", "REPORT", "MKCOL", "MKCALENDAR",
-        "PUT", "DELETE", "MOVE", "COPY", "GET", "HEAD", "POST", "DAV-EXTENSION",
+        "OPTIONS",
+        "PROPFIND",
+        "PROPPATCH",
+        "REPORT",
+        "MKCOL",
+        "MKCALENDAR",
+        "PUT",
+        "DELETE",
+        "MOVE",
+        "COPY",
+        "GET",
+        "HEAD",
+        "POST",
+        "DAV-EXTENSION",
     ] {
         for path in ["/dav/", "/dav/handler"] {
             let req = request(method, path).body(Body::empty()).unwrap();
@@ -202,19 +257,24 @@ fn write_local_dav_content(node: &NodeState) {
     let vhost = node.vhost_for_host("pim.example").unwrap();
     std::fs::create_dir(vhost.www_dir.join("dav")).unwrap();
     std::fs::write(vhost.www_dir.join("dav/index.html"), "local file").unwrap();
-    std::fs::write(vhost.www_dir.join("local.mix"), "return \"local handler\"\n").unwrap();
-    node.handlers.store(Arc::new(mix_handler::HandlerTable::from_rows(vec![
-        handlers_namespace::HandlerRow {
-            route_id: "local-dav".into(),
-            vhost_fqdn: "pim.example".into(),
-            method: "GET".into(),
-            path_pattern: "/dav/handler".into(),
-            handler_kind: "mix".into(),
-            handler_ref: "local.mix".into(),
-            enabled: true,
-            capabilities: vec![],
-        },
-    ])));
+    std::fs::write(
+        vhost.www_dir.join("local.mix"),
+        "return \"local handler\"\n",
+    )
+    .unwrap();
+    node.handlers
+        .store(Arc::new(mix_handler::HandlerTable::from_rows(vec![
+            handlers_namespace::HandlerRow {
+                route_id: "local-dav".into(),
+                vhost_fqdn: "pim.example".into(),
+                method: "GET".into(),
+                path_pattern: "/dav/handler".into(),
+                handler_kind: "mix".into(),
+                handler_ref: "local.mix".into(),
+                enabled: true,
+                capabilities: vec![],
+            },
+        ])));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -244,6 +304,9 @@ async fn dav_guard_rejects_dot_segments_before_forwarding() {
     let app = build_router(synth_jmap_node(&td, "http://127.0.0.1:0"));
     for path in ["/dav/../jmap", "/dav/%2e%2E/jmap", "/dav/a%2fb"] {
         let req = request("PROPFIND", path).body(Body::empty()).unwrap();
-        assert_eq!(app.clone().oneshot(req).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 }

@@ -3309,15 +3309,21 @@ fn mail_proxy_path_is_safe(path: &str) -> bool {
     // Deliberately path-only: the download template puts the filename in the
     // query, where encoded slashes/dots are data and must pass through unchanged.
     let lower = path.to_ascii_lowercase();
-    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || path.contains('\\') {
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || path.contains('\\')
+    {
         return false;
     }
     !path.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 fn is_dav_path(path: &str) -> bool {
-    matches!(path, "/dav" | "/.well-known/caldav" | "/.well-known/carddav")
-        || path.starts_with("/dav/")
+    matches!(
+        path,
+        "/dav" | "/.well-known/caldav" | "/.well-known/carddav"
+    ) || path.starts_with("/dav/")
 }
 
 fn dav_proxy_client(accept_invalid_certs: bool) -> Result<reqwest::Client, reqwest::Error> {
@@ -3394,7 +3400,11 @@ async fn proxy_maild(
     // from the upstream path actually hit.
     let is_dav = is_dav_path(&path);
     if !mail_proxy_path_is_safe(&path) {
-        let message = if is_dav { "bad dav path" } else { "bad jmap path" };
+        let message = if is_dav {
+            "bad dav path"
+        } else {
+            "bad jmap path"
+        };
         return Ok((StatusCode::BAD_REQUEST, message).into_response());
     }
     let query = req
@@ -4186,8 +4196,7 @@ async fn serve_static(
     if let Some(upstream) = vhost.jmap_upstream.as_deref()
         && is_dav_path(req.uri().path())
     {
-        return match proxy_maild(&node.dav_proxy_client, upstream, req, JMAP_BLOB_UPLOAD_CAP)
-            .await
+        return match proxy_maild(&node.dav_proxy_client, upstream, req, JMAP_BLOB_UPLOAD_CAP).await
         {
             Ok(response) => response,
             Err(error) => error.into_response(),
