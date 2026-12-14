@@ -59,11 +59,11 @@ pub fn attach(file: Vec<u8>, icc: Option<&[u8]>, xmp: Option<&str>) -> Result<Ve
     for item in BoxIter::new(&meta.payload[4..]) {
         let item = item?;
         let mut payload = item.payload.to_vec();
+        if &item.kind.0 == b"iprp" && let Some(icc) = icc {
+            metadata.extend(add_properties(item.payload, icc)?);
+            continue;
+        }
         match &item.kind.0 {
-            b"iprp" if icc.is_some() => {
-                metadata.extend(add_properties(item.payload, icc.unwrap())?);
-                continue;
-            }
             b"iinf" if xmp.is_some() => {
                 let count = u16::from_be_bytes(payload[4..6].try_into()?);
                 payload[4..6].copy_from_slice(&(count + 1).to_be_bytes());
@@ -79,13 +79,13 @@ pub fn attach(file: Vec<u8>, icc: Option<&[u8]>, xmp: Option<&str>) -> Result<Ve
                 }
             }
             b"iloc" => {
-                if xmp.is_some() {
+                if let Some(xmp) = xmp {
                     let count = u16::from_be_bytes(payload[6..8].try_into()?);
                     payload[6..8].copy_from_slice(&(count + 1).to_be_bytes());
                     payload.extend(XMP_ID.to_be_bytes());
                     payload.extend([0, 0, 0, 1]);
                     payload.extend(u32::try_from(media.end())?.to_be_bytes());
-                    payload.extend(u32::try_from(xmp.unwrap().len())?.to_be_bytes());
+                    payload.extend(u32::try_from(xmp.len())?.to_be_bytes());
                 }
                 location = Some(metadata.len() + 8);
             }

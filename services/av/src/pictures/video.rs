@@ -1,4 +1,4 @@
-use super::{Args, extension, is_video, publish, receipt};
+use super::{Args, extension, publish, receipt};
 use crate::{decode, hint, still::{self, Format, Result}};
 use craft_image_codecs::Image;
 use media_audio::pending::Pending;
@@ -8,6 +8,10 @@ use std::{ffi::{OsStr, OsString}, fs, io, path::{Path, PathBuf}};
 const SECOND: u64 = 1_000_000_000;
 const MAX_OUTPUT_FRAMES: usize = 10_000;
 const MAX_SLIDES: usize = 256;
+
+pub fn is_video(path: &Path) -> bool {
+    ["mp4", "webm"].iter().any(|ext| extension(path).eq_ignore_ascii_case(ext))
+}
 
 fn time(value: &str) -> Result<u64> {
     let parts: Vec<_> = value.trim_end_matches('s').split(':').collect();

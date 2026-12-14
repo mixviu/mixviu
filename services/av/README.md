@@ -312,3 +312,63 @@ composition path. Captures and benchmark outputs must stay outside the repositor
 The example QP, keyframe interval and chunk count are provisional measurement
 settings. Choosing the YouTube master settings requires quality/performance
 results; this command does not upload or install anything.
+
+## Still images and image sequences
+
+| Format | Read | Write |
+| --- | --- | --- |
+| PNG | Still PNG | Lossless |
+| JPEG | JPEG, including progressive | Baseline JPEG |
+| AVIF | Still AVIF, including alpha | Lossy AVIF, including alpha |
+| WebP | Lossy, lossless and animated WebP | Lossy VP8 and lossless VP8L stills |
+| GIF | Stills and animated GIF | Stills and animated clips |
+
+AVIF and WebP are web choices for photos with transparency. JPEG has the
+widest compatibility and composites transparency onto white. Use WebP with
+`--lossless` or PNG for bit-exact 8-bit pixels. The rav1e AVIF encoder
+cannot encode bit-exact AVIF.
+
+```text
+av convert poster.png poster.avif --quality 78 --max-size 1920
+av convert *.jpg --to webp --out web --quality 80 --strip
+av convert poster.png poster.webp --lossless --srgb
+av probe poster.webp --json
+av frame clip.mp4 cover.jpg --at 0:42
+av thumbs clip.webm thumbs --every 10s --max-size 320
+av frames clip.webm frames --fps 12
+av slideshow slides slideshow.mp4 --each 3s --size 1280x720
+av gif clip.mp4 excerpt.gif --from 2s --to 5s --fps 12 --width 480 --loop 0
+av convert excerpt.gif excerpt.webm
+av convert excerpt.webm excerpt-again.gif
+```
+
+- File extensions select input and output formats for conversion. Batch
+  conversion creates the output directory and keeps each input's stem.
+  Outputs must be new files.
+- `--quality` runs from 0 to 100 and defaults to 80 for JPEG, AVIF and
+  WebP. PNG and GIF refuse the quality flag. `--lossless` selects VP8L
+  for WebP. `--size` sets exact dimensions. `--max-size` fits within a
+  square, preserving aspect ratio without upscaling.
+- `--strip` removes EXIF and XMP and keeps ICC. `--srgb` converts
+  managed colours to sRGB and removes the original profile. GIF can
+  carry an ICC profile. Use `--strip` before writing GIF from a file with
+  EXIF or XMP.
+- `probe` reports width, height, bit depth, alpha, ICC or CICP information
+  and frame count. An animated input needs an animation output path.
+  Use `convert` on GIF to produce MP4 or WebM.
+- `frame` grabs the picture at the given presentation timestamp. `thumbs`
+  defaults to one frame every 10 seconds. `frames` defaults to all video
+  frames. Both write numbered PNG files to the given directory.
+- `slideshow` uses directory name order or the order of explicit inputs.
+  It holds each picture for three seconds by default. Slideshows and
+  animated GIF conversions to video use the 30 fps render path and omit
+  audio. GIF clips use a shared palette with ordered dithering, and
+  `--loop 0` repeats indefinitely.
+- Image commands accept `--dry-run` to print the job and `--json` to include
+  a machine-readable `hint` on unsupported formats and options.
+
+All image families are on by default. A lean binary can be built with
+`cargo build --release -p av --no-default-features`. Enable selected
+families with `--features image-png,image-jpeg,image-avif,image-webp,image-gif`.
+The other image features enable `image-png` for common PNG I/O and frame
+staging. Timeline rendering retains its existing PNG support in lean builds.

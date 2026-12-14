@@ -137,10 +137,6 @@ fn extension(path: &Path) -> &str {
     path.extension().and_then(OsStr::to_str).unwrap_or("")
 }
 
-fn is_video(path: &Path) -> bool {
-    ["mp4", "webm"].iter().any(|ext| extension(path).eq_ignore_ascii_case(ext))
-}
-
 fn convert(args: &Args) -> Result<u8> {
     let max = args.number("--max-size", 1, still::MAX_SIDE)?;
     let size = args.size()?;
@@ -189,7 +185,7 @@ fn convert(args: &Args) -> Result<u8> {
                     options: Default::default(), switches: args.switches.clone() });
             }
             #[cfg(feature = "image-gif")]
-            if is_video(output) && Format::from_path(input) == Some(Format::Gif) {
+            if video::is_video(output) && Format::from_path(input) == Some(Format::Gif) {
                 return video::gif_to_video(input, output, args.has("--dry-run"));
             }
         }

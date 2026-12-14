@@ -280,7 +280,7 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
         #[cfg(feature = "image-gif")]
         Format::Gif => {
             let bytes = craft_gif::write::animation(width, height,
-                &[craft_gif::write::RgbaFrame { pixels: &pixels, delay_cs: 0 }], &Default::default())?;
+                &[craft_gif::write::RgbaFrame { pixels: &pixels, delay_cs: 0 }], Default::default())?;
             if let Some(icc) = &image.icc {
                 // The application extension follows the logical screen and global colour table.
                 let end = 13 + if bytes[10] & 0x80 != 0 { 3 * (2 << (bytes[10] & 7)) } else { 0 };
