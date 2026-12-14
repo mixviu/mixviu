@@ -19,12 +19,15 @@ $state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,se
   seen:[],versions:{},unknown:[],open:false,draft:"",dm:"",note:"",loading:false,sending:false,
   refreshing:false,refresh_again:false,refresh_waiters:[],reading:false,last_read:nil,
   last_result:{},jobs:{},waiting:[],running:0,serial:0,publications:0,shown:{},
-  settings:$settings,notifications:{},dialog:nil,dialog_serial:0,message:nil,reply_to:nil}
+  settings:$settings,notifications:{},dialog:nil,dialog_serial:0,message:nil,reply_to:nil,macros_open:false,
+  search:nil,search_serial:0,session_mode:"dark",mode:nil}
 fn model()
-  $rooms = $room_view.project($state.rooms,$state.room)
+  $query=lower(trim($state.search ?? ""))
+  $rooms = $room_view.project($state.rooms,$state.room,$query)
   $rows = []
   for $row in $state.rows
     if $row.kind=="event" and not $state.settings.events then continue end
+    if $query!="" and not contains(lower($row.text),$query) then continue end
     push($rows,$options.message_row($row,$state.settings))
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
@@ -33,6 +36,7 @@ fn model()
     encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
     can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
     settings:$state.settings,notifications:$state.notifications,dialog:$state.dialog,message:$state.message,reply_to:$state.reply_to,
+    search:$state.search,mode:$state.mode ?? $state.session_mode,
     reply_note:if $state.reply_to!=nil then "Replying to "..$state.reply_to else "" end,
     message_padding:if $state.settings.compact then "design.space_xs" else "design.tool_margin" end,
     earlier: $state.before != nil and len($state.rows) < 500 and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
@@ -355,7 +359,7 @@ on chat.open
   try $r.respond(open_target($view.target($event.args)))
   catch $message $r.respond($r.failure("INVALID_ARGUMENT",$message)) end
 end
-on chat.actions reply(0,json_encode({actions:$view.actions})) end
+on chat.actions reply(0,json_encode({actions:$view.registry($state)})) end
 on chat.execute
   if $event.args.id=="open" or $event.args.id=="chat.open" then
     try $r.respond(open_target($view.target($event.args.params ?? {})))
@@ -369,7 +373,18 @@ fn show_dialog($id,$title,$field=nil,$body="",$value="")
 end
 fn execute_action($id,$p,$source)
   if not any($view.actions,fn($a)=$a.id==$id) then $r.respond($r.failure("INVALID_ARGUMENT","Unknown Chat action"));return end
-  if starts_with($id,"view.") then
+  if $id=="view.search" then
+    if $p.value!=nil and type($p.value)!="string" then $r.respond($r.failure("INVALID_ARGUMENT","Search text must be a string"));return end
+    $state.search=$p.value ?? $state.search ?? ""
+    $state.search_serial=$state.search_serial+1
+  elif $id=="help.macros" then
+    if not $options.macros_enabled($state) then $r.respond($r.failure("DISABLED","Close the dialog before opening Macros"));return end
+    $state.macros_open=not $state.macros_open
+  elif $id=="help.keys" then
+    show_dialog($id,"Keyboard shortcuts")
+  elif $id=="view.mode" then
+    $state.mode=if ($state.mode ?? $state.session_mode)=="dark" then "light" else "dark" end
+  elif starts_with($id,"view.") then
     $key=split($id,".")[1]
     $next=$state.settings;$next[$key]=not $next[$key]
     try
@@ -414,6 +429,36 @@ fn execute_action($id,$p,$source)
   $_=display();$r.respond(accepted())
 end
 on viu.frame.intent execute_action($event.args.value.command,{},$event) end
+on viu.macros.changed $state.macros_open=$event.args.open;$_=display();reply(0,"{}") end
+fn clear_search()
+  $state.search=nil
+  $_=display()
+end
+on chat.search
+  if $state.search!=nil then
+    if $event.args.action=="cancel" then clear_search()
+    elif $event.args.action=="set" and type($event.args.value)=="string" then
+      $state.search=$event.args.value;$_=display()
+    end
+  end
+  reply(0,"{}")
+end
+on viu.key
+  $a=$event.args
+  if $state.dialog==nil and not ($a.alt or $a.shift) then
+    if $a.ctrl and $a.key=="F" then execute_action("view.search",{},$event);return end
+    if not $a.ctrl and $a.key=="Escape" and $state.search!=nil then clear_search() end
+  end
+  reply(0,"{}")
+end
+fn follow_mode($mode)
+  if contains(["light","dark"],$mode) and $state.session_mode!=$mode then
+    $state.session_mode=$mode
+    if $state.mode==nil then $_=display() end
+  end
+end
+on viu.session follow_mode($event.args.appearance.mode);reply(0,"{}") end
+on viu.theme.changed follow_mode($event.args.mode);reply(0,"{}") end
 on chat.message
   $state.message=$r.item_id($event);$_=display();reply(0,"{}")
 end
