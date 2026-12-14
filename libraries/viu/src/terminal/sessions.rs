@@ -649,7 +649,8 @@ impl Sessions {
                                 }
                                 if broker_unavailable && native.watch_broker_rebind(pane_id) {
                                     if !terminal.request_rebind() {
-                                        native.rebind_status(pane_id, "shell in use; staying local");
+                                        native
+                                            .rebind_status(pane_id, "shell in use; staying local");
                                     }
                                 }
                                 if !terminal.rebind_requested {
@@ -1195,7 +1196,12 @@ mod tests {
         let pane = sessions.get(handle).unwrap();
         wait_for(
             || pane.lock().unwrap().launch_label(Instant::now()) == Some("no Bus session"),
-            || format!("Pane did not fall back while the broker was down: {}", native.status()),
+            || {
+                format!(
+                    "Pane did not fall back while the broker was down: {}",
+                    native.status()
+                )
+            },
         );
         // The startup fixture emits CSI ?996n and OSC 11 before DA.
         // DA produces a PTY reply even when the colour queries go unanswered.
@@ -1273,7 +1279,12 @@ mod tests {
                     .and_then(|generation| native.child_binding(1, generation))
                     .is_some()
             },
-            || format!("Pane did not enrol on the recovered broker: {}", native.status()),
+            || {
+                format!(
+                    "Pane did not enrol on the recovered broker: {}",
+                    native.status()
+                )
+            },
         );
         assert_eq!(pane.lock().unwrap().launch_label(Instant::now()), None);
         assert!(!native.watching_broker_rebind_for_test(1));
@@ -1281,7 +1292,12 @@ mod tests {
         assert_eq!(unsafe { libc::kill(old_pid, 0) }, -1);
         wait_for(
             || native.creates_for_test(5) > 0,
-            || format!("Pool did not move past the allocated pane IDs: {}", native.status()),
+            || {
+                format!(
+                    "Pool did not move past the allocated pane IDs: {}",
+                    native.status()
+                )
+            },
         );
         assert_eq!(native.creates_for_test(2), 0);
         drop(second_lock);
@@ -1298,7 +1314,12 @@ mod tests {
         assert_eq!(native.creates_for_test(2), 1);
         wait_for(
             || native.status()["panes"]["4"] == "shell in use; staying local",
-            || format!("The touched pane did not report its refusal: {}", native.status()),
+            || {
+                format!(
+                    "The touched pane did not report its refusal: {}",
+                    native.status()
+                )
+            },
         );
         assert_eq!(local.lock().unwrap().pid, local_pid);
         assert_eq!(native.creates_for_test(4), 0);

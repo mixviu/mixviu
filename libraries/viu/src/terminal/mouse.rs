@@ -64,16 +64,13 @@ impl Terminal {
         let mut writes = self.listener.writes.lock().unwrap();
         // Mouse input has the same human-input authority as keyboard input.
         Listener::revoke_writer(&mut writes);
-        match self
-            .listener
-            .enqueue(
-                &mut writes,
-                bytes,
-                WriteSource::TimedInput(Instant::now()),
-                None,
-                false,
-            )
-        {
+        match self.listener.enqueue(
+            &mut writes,
+            bytes,
+            WriteSource::TimedInput(Instant::now()),
+            None,
+            false,
+        ) {
             Ok(()) => {
                 drop(writes);
                 if follow_input {
