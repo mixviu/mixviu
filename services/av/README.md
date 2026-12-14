@@ -325,8 +325,9 @@ results; this command does not upload or install anything.
 
 AVIF and WebP are web choices for photos with transparency. JPEG has the
 widest compatibility and composites transparency onto white. Use WebP with
-`--lossless` or PNG for bit-exact 8-bit pixels. The rav1e AVIF encoder
-cannot encode bit-exact AVIF.
+`--lossless` or PNG for bit-exact 8-bit pixels. The rav1e (BSD-2-Clause)
+AVIF encoder cannot encode bit-exact AVIF. The pure-Rust container wrapper
+is avif-serialize (BSD-3-Clause), also used by ravif.
 
 ```text
 av convert poster.png poster.avif --quality 78 --max-size 1920

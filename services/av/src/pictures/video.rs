@@ -233,8 +233,11 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
                     || error.to_string() == "unsupported video container"
                     || error.to_string().starts_with("HEVC")) =>
         {
-            let message = if error.to_string() == hint::HEVC { hint::HEVC.to_owned() }
-                else { format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first.") };
+            let message = if error.to_string() == hint::HEVC {
+                hint::HEVC.to_owned()
+            } else {
+                format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first.")
+            };
             return hint::refuse(message, video_hint(command, args, input, output));
         }
         other => {

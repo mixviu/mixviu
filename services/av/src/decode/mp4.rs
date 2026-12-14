@@ -24,8 +24,11 @@ impl<'a> Source<'a> {
     }
 
     pub(super) fn has_hevc(&self) -> bool {
-        self.movie.tracks.iter().flat_map(|t| &t.entries).any(|entry|
-            matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe"))
+        self.movie
+            .tracks
+            .iter()
+            .flat_map(|t| &t.entries)
+            .any(|entry| matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe"))
     }
 
     fn track<'b, C>(

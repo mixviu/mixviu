@@ -164,7 +164,10 @@ fn main() -> ExitCode {
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
         if !mp4 && let Some((name, _)) = options.first() {
-            return hint::refuse(format!("{name} requires MP4 output"), legacy_command(command, &plain));
+            return hint::refuse(
+                format!("{name} requires MP4 output"),
+                legacy_command(command, &plain),
+            );
         }
         let settings = Mp4Options::parse(&options).map_err(|error| hint::Refusal {
             reason: error.to_string(),
@@ -193,7 +196,11 @@ fn main() -> ExitCode {
 }
 
 fn legacy_command(command: &str, args: &[OsString]) -> String {
-    hint::command([OsString::from("av"), OsString::from(command)].into_iter().chain(args.iter().cloned()))
+    hint::command(
+        [OsString::from("av"), OsString::from(command)]
+            .into_iter()
+            .chain(args.iter().cloned()),
+    )
 }
 
 fn finish(result: Result<u8>, json: bool) -> ExitCode {
@@ -213,8 +220,12 @@ fn finish_with_code(result: Result<u8>, json: bool, error_code: u8) -> ExitCode 
                     }})
                 );
             }
-            let _ = media_audio::cli::diagnostic(format_args!("{e}"));
-            ExitCode::from(error_code)
+            if error_code == 64 {
+                usage_error(&e.to_string())
+            } else {
+                let _ = media_audio::cli::diagnostic(format_args!("{e}"));
+                ExitCode::from(error_code)
+            }
         }
     }
 }
