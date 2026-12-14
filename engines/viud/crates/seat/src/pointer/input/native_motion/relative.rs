@@ -25,4 +25,7 @@ pub fn input_received_normalized<I: InputBackend>(
         Some(delta),
         was_constrain_locked,
     );
+    if !was_constrain_locked {
+        crate::pointer::input::hover::motion(_loop);
+    }
 }

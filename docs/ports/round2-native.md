@@ -1,6 +1,6 @@
 # Round 2 shared native changes
 
-Screenshot and Prefs are Mix bundles under the existing generic `viu run`
+Screenshot and prefs are Mix bundles under the existing generic `viu run`
 host. Each adds **zero per-app Rust lines**, no Cargo package and no dependency.
 `libraries/mix` remains the embedded 0.117 interpreter; P2 owns unification.
 Dopus and the original application sources are unchanged.

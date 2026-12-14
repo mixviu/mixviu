@@ -6,7 +6,7 @@
 > its successor, without the in-process egui toolkit).
 
 An acceptance record covers behaviour, appearance, ABP compatibility and live
-Prefs response. Passing one does not substitute for another. Use the pinned
+prefs response. Passing one does not substitute for another. Use the pinned
 gold original at `8779f33284b7d3f1178c3d57a699efb9b0867b22` and the exact CI
 artifact for the candidate. Record both source revisions and binary hashes.
 Do not use a dirty source checkout as the oracle.
@@ -16,7 +16,7 @@ Do not use a dirty source checkout as the oracle.
 1. Start an owned native Bus and headless/nested compositor with the existing
    native test harness. Give the run its own home, runtime, config, data,
    cache, settings root and Bus credentials. Remove live display/session
-   variables. Never reuse a desktop service identity or change live Prefs.
+   variables. Never reuse a desktop service identity or change live prefs.
 2. Start a private settingsd. Create its instance/profile, then set identical
    appearance, framing, scale and app overrides for both applications. Force
    the same client decoration/menu/action placement for client readbacks;
@@ -28,7 +28,7 @@ Do not use a dirty source checkout as the oracle.
    fixture hashes and every request/reply. A fixture used to measure pixels
    does not replace functional testing against the real daemon.
 4. Use the same canonical service identity sequentially (Monitor: `monitor`),
-   so per-app Prefs, menu hosting, macros and theme lookup see the same app.
+   so per-app prefs, menu hosting, macros and theme lookup see the same app.
    Capture gold first at 1040×680 logical client pixels and scale 1. Set
    Processes, default CPU sort, no selection/filter and paused state; wait
    for data and the applied state, then request `monitor.ui.capture`.
@@ -96,7 +96,7 @@ anti-aliasing/font hinting remains, or record Fable's explicit approval and
 reason. Never label a deferred capability or an unexplained low score as an
 accepted deviation. New screenshots do not overwrite earlier evidence.
 
-## Functional, ABP and Prefs acceptance
+## Functional, ABP and prefs acceptance
 
 Inventory the pinned app's actions, commands, topics, properties, payloads,
 return codes, errors and asynchronous delivery rules. Drive the gold and Mix
@@ -136,7 +136,7 @@ Each checkpoint records:
 - Fixture/service revisions and hashes; size, state, theme and scale.
 - Capture filenames, native readback receipts, tool version and diff figures.
 - Whole-image and region metrics with inspected differences listed by region.
-- Behaviour/ABP/Prefs cases, expected and actual outcomes, including refusals.
+- Behaviour/ABP/prefs cases, expected and actual outcomes, including refusals.
 - Every remaining difference, its owner and closure evidence; any Fable
   decision includes the question, options, evidence, answer and rationale.
 - Explicit overall verdict and process-cleanup receipt.
@@ -156,7 +156,7 @@ does not install it or restart a desk.
 
 The [Monitor acceptance record](monitor.md#acceptance-2026-11-07) is the
 completed example: exact release source/bytes, 1040×680 whole/region figures,
-46/46 matched Bus replies, live Prefs on unchanged PIDs, inspected raster
+46/46 matched Bus replies, live prefs on unchanged PIDs, inspected raster
 differences, P1's approved non-visual fence and native cleanup receipts.
 Its private archive includes the executed scripts, seeded fixtures, all
 55 comparison sets and a machine-readable index. Earlier failed receipts
@@ -205,7 +205,7 @@ Remaining differences belong to the Monitor parity job:
 At that historical checkpoint no difference had Fable approval. P1 has since
 been decided; [monitor.md](monitor.md) records the approved invisible process
 identity fence and corrects the old inventory's UID/confirmation claim.
-Five live Prefs variants plus settings authority loss/recovery and Mix-owned
+Five live prefs variants plus settings authority loss/recovery and Mix-owned
 close passed on one candidate PID; that separate frame test does not grant
 Monitor visual, functional or ABP acceptance. Overall verdict: **FAIL**.
 

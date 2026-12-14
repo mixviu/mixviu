@@ -70,6 +70,7 @@ pub trait DispatchWire:
 // required at the struct definition). ALL the other smithay handler impls also
 // live in this crate (orphan rule — see the `handler_impls` module below).
 pub struct Dispatch {
+    pub hover: crate::hover::Hover,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
@@ -473,6 +474,7 @@ pub fn establish_popup_grab(
         return;
     }
     dispatch.popup_grab = Some(grab);
+    dispatch.hover.cancel();
     dispatch.schedule_redraw(RedrawReason::Popup);
 }
 
@@ -892,6 +894,7 @@ impl Dispatch {
         &mut self,
         pointer: &smithay::input::pointer::PointerHandle<Dispatch>,
     ) {
+        self.hover.cancel();
         self.seat.constraints_suspended = true;
         self.abandon_active_constraint(pointer);
     }
@@ -962,6 +965,9 @@ impl SeatHandler for Dispatch {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        if *seat == self.seat.seat {
+            self.hover.cancel();
+        }
         let client = focused
             .and_then(|s| self.output.display_handle.get_client(s.id()).ok())
             // X11 PRIMARY/CLIPBOARD are global, not per-seat. Only the primary
@@ -3086,6 +3092,9 @@ mod handler_impls {
                     };
                     self.dnd.for_seat_mut(kind).icon = icon;
                     self.dnd.for_seat_mut(kind).active = true;
+                    if kind == surfaces::SeatKind::Human {
+                        self.hover.cancel();
+                    }
                     let grab =
                         DnDGrab::new_pointer(&self.output.display_handle, start_data, source, seat);
                     match attached {

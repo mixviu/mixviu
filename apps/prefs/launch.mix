@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Gold-compatible Prefs launch policy; the native host owns the connection.
+-- Gold-compatible prefs launch policy; the native host owns the connection.
 $nav=require("navigation.mix")
 $service="prefs";$comp=env("MIX_COMP_SERVICE","comp")
 $url=env("MIX_NODED_URL","")

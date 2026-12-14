@@ -54,6 +54,7 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
     );
+    _loop.state.hover.cancel();
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();

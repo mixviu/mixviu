@@ -272,6 +272,9 @@ pub fn pointer_at_on(
         seat,
         Some(focus),
     );
+    if seat == surfaces::SeatKind::Human {
+        crate::pointer::input::hover::motion(lp);
+    }
 }
 
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {

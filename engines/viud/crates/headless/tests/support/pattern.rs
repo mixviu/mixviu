@@ -98,6 +98,7 @@ pub struct State {
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
     pub keyboard_focus: Option<WlSurface>,
+    pub activated: bool,
     pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
@@ -884,6 +885,38 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
+    pub fn commit_configured_size(&mut self) {
+        let (width, height) = self.state.size;
+        self.xdg.set_window_geometry(0, 0, width, height);
+        self.buffer = buffer(&self.shm, &self.queue.handle(), width, height, |_, _| {
+            0xff336699
+        });
+        self.commit(true);
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    /// Offset zero names the live press; a nonzero offset is a stale-serial control.
+    pub fn request_move(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top._move(&seat, serial.wrapping_add(offset));
+        self.conn.flush().unwrap();
+    }
+    pub fn request_foreign_move(&mut self, other: &Pattern) {
+        let serial = other.state.last_press.as_ref().expect("foreign press").0;
+        let seat = self.state.last_press.as_ref().expect("own seat").1.clone();
+        self._top._move(&seat, serial);
+        self.conn.flush().unwrap();
+    }
+    pub fn request_resize(&mut self, offset: u32) {
+        let (serial, seat) = self.state.last_press.clone().expect("pressed pointer");
+        self._top.resize(
+            &seat,
+            serial.wrapping_add(offset),
+            wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge::BottomRight,
+        );
+        self.conn.flush().unwrap();
+    }
+
     pub fn fullscreen(&mut self, on: bool) {
         if on {
             self._top.set_fullscreen(None);
@@ -1075,6 +1108,10 @@ impl Dispatch<XdgToplevel, ()> for State {
             states,
         } = event
         {
+            state.activated = states.chunks_exact(4).any(|bytes| {
+                u32::from_ne_bytes(bytes.try_into().unwrap())
+                    == xdg_toplevel::State::Activated as u32
+            });
             state.log_scale(ScaleEvent::Configure(
                 width,
                 height,

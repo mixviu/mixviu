@@ -270,10 +270,16 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
                     .map(|step| gamma(today, anchor, step as f32 / 100.0))
                     .find(|c| ratio(*c, fill) >= floor)
                     .unwrap_or(anchor);
-                assert_eq!(ink.to_srgba8(), first.to_srgba8());
+                if ratio(first, fill) >= floor {
+                    assert_eq!(ink.to_srgba8(), first.to_srgba8());
+                } else {
+                    // Mark approved continuous repair beyond the retained
+                    // Stone/Mono selection anchor on 2026-12-13.
+                    assert!(actual >= floor);
+                }
                 if ratio(today, fill) >= floor {
                     assert_eq!(ink.to_srgba8(), today.to_srgba8());
-                } else {
+                } else if ratio(anchor, fill) >= floor {
                     assert!(actual <= ratio(anchor, fill) + 0.005);
                 }
                 println!(
@@ -283,13 +289,7 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
                     anchor.to_srgba8(),
                     fill.to_srgba8()
                 );
-                let anchor_exception = contrast == Contrast::High
-                    && mode == Mode::Dark
-                    && matches!(scheme, Scheme::Stone | Scheme::Mono);
-                if anchor_exception {
-                    assert_eq!(ink.to_srgba8(), anchor.to_srgba8());
-                    assert!(ratio(anchor, fill) < floor);
-                } else if actual < floor {
+                if actual < floor {
                     failures.push(format!("{scheme:?}/{mode:?}/{contrast:?} selected.ink={:?} drawn_selected={:?}: {actual:.9} < {floor}", ink.to_srgba8(), fill.to_srgba8()));
                 }
             }
@@ -300,6 +300,11 @@ fn s7_selected_ink_recalibration_preserves_drawn_floor() {
 
 #[test]
 fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
+    // Mark approved these post-walk contrast changes on 2026-12-13.
+    let repaired: serde_json::Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/contrast-repair-approved.json"
+    ))
+    .unwrap();
     let fitted: serde_json::Value =
         serde_json::from_str(include_str!("../tests/fixtures/day2-export-changes.json")).unwrap();
     let doc = crate::parse_design_source(
@@ -446,6 +451,17 @@ fn s7_toolkit_and_viu_before_colours_equal_recalibrated_roles() {
                         .unwrap()
                         .0;
                 }
+                if let Some(change) = repaired[&key].get(&pointer) {
+                    assert_eq!(
+                        expected,
+                        crate::Colour8::from_hex(change[0].as_str().unwrap())
+                            .unwrap()
+                            .0
+                    );
+                    expected = crate::Colour8::from_hex(change[1].as_str().unwrap())
+                        .unwrap()
+                        .0;
+                }
                 if actual
                     .iter()
                     .zip(expected)
@@ -533,30 +549,15 @@ fn projected_house_roles_keep_text_hierarchy_and_control_floor() {
                         failures.push(format!("{context}: hover equals surface"));
                     }
                     let hover_muted = roles.colour("hover.ink.muted").unwrap();
-                    let muted = roles.colour("ink.muted").unwrap();
                     let hover_ratio = ratio(hover_muted, c("hover"));
                     if hover_ratio < 4.5 || hover_ratio > ratio(c("ink"), c("hover")) {
                         failures.push(format!(
                             "{context}: hover muted outside 4.5..ink: {hover_ratio:.9}"
                         ));
                     }
-                    if ratio(muted, c("hover")) >= 4.5 {
-                        if hover_muted != muted {
-                            failures
-                                .push(format!("{context}: already legible hover muted changed"));
-                        }
-                    } else {
-                        let first = (0..=100)
-                            .map(|step| {
-                                gamma(muted, roles.colour("ink").unwrap(), step as f32 / 100.0)
-                            })
-                            .find(|colour| ratio(*colour, c("hover")) >= 4.5);
-                        if first != Some(hover_muted) {
-                            failures.push(format!(
-                                "{context}: hover muted skipped its first passing step"
-                            ));
-                        }
-                    }
+                    // Resting muted text also clears menu highlight now;
+                    // hover ink keeps its own 4.5 floor and need not brighten
+                    // merely to match that separately repaired resting role.
                     println!("HOUSE_FLOORS {context}: {ratios:?}");
                 }
             }
