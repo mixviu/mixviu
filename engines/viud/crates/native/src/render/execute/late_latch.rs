@@ -164,7 +164,7 @@ mod tests {
         // Build the loop and timer before reading the clock, and give the
         // fixed refresh a long period: the assertion below is about deferral,
         // and a 16 ms deadline can expire while a busy test host is descheduled
-        // (CBC 20261201-195859-7c4442cb-a1, late_latch.rs:188).
+        // (CBC 20261201-195859-7c4442cb-a1, "the frame waits for its deadline").
         let mut event_loop: EventLoop<'static, bool> = EventLoop::try_new().unwrap();
         let timer = DeadlineTimer::new(&event_loop.handle(), "fixed".into(), |fired, _| {
             *fired = true;
