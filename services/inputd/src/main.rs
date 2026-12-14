@@ -120,7 +120,9 @@ fn main() -> anyhow::Result<()> {
             // the grab with the fd; exit so systemd starts a fresh broker
             // rather than leaving one with no keyboard. A panic exits too:
             // a broker whose reader died must not stay up looking healthy.
-            if let Err((status, error)) = reader_outcome(|| reader::run_grab(options, shared, tx, status)) {
+            if let Err((status, error)) =
+                reader_outcome(|| reader::run_grab(options, shared, tx, status))
+            {
                 tracing::error!(%error, "grab reader stopped");
                 std::process::exit(status);
             }

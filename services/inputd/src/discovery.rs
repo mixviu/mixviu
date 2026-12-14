@@ -56,9 +56,9 @@ impl Device {
 }
 
 fn event_node(token: &str) -> bool {
-    token.strip_prefix("event").is_some_and(|suffix| {
-        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-    })
+    token
+        .strip_prefix("event")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Kernel KEY bitmaps print the highest unsigned-long word first. The
@@ -75,38 +75,48 @@ fn has_letters(bitmap: &str) -> bool {
 }
 
 pub fn parse(text: &str) -> Vec<Device> {
-    text.split("\n\n").filter_map(|block| {
-        let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
-        let name = field("N: Name=")?.trim().trim_matches('"').to_owned();
-        let handlers = field("H: Handlers=")?;
-        let handler = |name| handlers.split_whitespace().any(|token| token == name);
-        let node = handlers.split_whitespace().find(|token| event_node(token))?;
-        let id = field("I: ").unwrap_or_default();
-        let id_value = |prefix| {
-            id.split_whitespace().find_map(|word| word.strip_prefix(prefix))
-                .unwrap_or("0000").to_owned()
-        };
-        let bits = |prefix| {
-            u64::from_str_radix(field(prefix).unwrap_or_default().trim(), 16).unwrap_or(0)
-        };
-        let phys = field("P: Phys=").unwrap_or_default();
-        let physical = phys.rsplit_once("/input").map_or(phys, |(parent, _)| parent);
-        let ev_key = bits("B: EV=") & (1 << crate::grab::EV_KEY) != 0;
-        let primary = (handler("kbd") && handler("leds"))
-            || ev_key && has_letters(field("B: KEY=").unwrap_or_default());
-        Some(Device {
-            name,
-            node: format!("/dev/input/{node}"),
-            vendor: id_value("Vendor="),
-            product: id_value("Product="),
-            pointer: handlers.split_whitespace().any(|token| token.starts_with("mouse"))
-                || bits("B: REL=") & 3 == 3,
-            sysfs: field("S: Sysfs=").unwrap_or_default().to_owned(),
-            physical: physical.to_owned(),
-            primary,
-            has_keys: ev_key && handler("kbd"),
+    text.split("\n\n")
+        .filter_map(|block| {
+            let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
+            let name = field("N: Name=")?.trim().trim_matches('"').to_owned();
+            let handlers = field("H: Handlers=")?;
+            let handler = |name| handlers.split_whitespace().any(|token| token == name);
+            let node = handlers
+                .split_whitespace()
+                .find(|token| event_node(token))?;
+            let id = field("I: ").unwrap_or_default();
+            let id_value = |prefix| {
+                id.split_whitespace()
+                    .find_map(|word| word.strip_prefix(prefix))
+                    .unwrap_or("0000")
+                    .to_owned()
+            };
+            let bits = |prefix| {
+                u64::from_str_radix(field(prefix).unwrap_or_default().trim(), 16).unwrap_or(0)
+            };
+            let phys = field("P: Phys=").unwrap_or_default();
+            let physical = phys
+                .rsplit_once("/input")
+                .map_or(phys, |(parent, _)| parent);
+            let ev_key = bits("B: EV=") & (1 << crate::grab::EV_KEY) != 0;
+            let primary = (handler("kbd") && handler("leds"))
+                || ev_key && has_letters(field("B: KEY=").unwrap_or_default());
+            Some(Device {
+                name,
+                node: format!("/dev/input/{node}"),
+                vendor: id_value("Vendor="),
+                product: id_value("Product="),
+                pointer: handlers
+                    .split_whitespace()
+                    .any(|token| token.starts_with("mouse"))
+                    || bits("B: REL=") & 3 == 3,
+                sysfs: field("S: Sysfs=").unwrap_or_default().to_owned(),
+                physical: physical.to_owned(),
+                primary,
+                has_keys: ev_key && handler("kbd"),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,7 +128,10 @@ pub struct NodeIdentity {
 impl NodeIdentity {
     pub fn read(path: &str) -> io::Result<Self> {
         let metadata = fs::metadata(path)?;
-        Ok(Self { device: metadata.dev(), inode: metadata.ino() })
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
     }
 }
 
@@ -139,40 +152,49 @@ pub fn candidates(
         _ => None,
     };
     let mut matched_name = false;
-    inventory.iter().map(|device| {
-        let identity = probe(&device.node);
-        let named = matches!(selection, Some(Selection::Name(name)) if *name == device.name);
-        let skipped = if selection.is_none() {
-            Some("grabbing disabled".to_owned())
-        } else if device.name == VIRTUAL_KEYBOARD {
-            Some("inputd re-emitter".to_owned())
-        } else if device.pointer {
-            Some("pointer node".to_owned())
-        } else if !device.keyboard(inventory) {
-            Some("no keyboard capabilities".to_owned())
-        } else {
-            match selection {
-                Some(Selection::Keyboards | Selection::Path(_)) if device.virtual_device() => {
-                    Some("virtual keyboard requires --grab-name".to_owned())
-                }
-                Some(Selection::Name(_)) if !named => Some("name does not match".to_owned()),
-                Some(Selection::Name(_)) if matched_name => {
-                    Some("an earlier keyboard node has this name".to_owned())
-                }
-                Some(Selection::Path(_)) if explicit.is_none() || identity.as_ref().ok() != explicit.as_ref() => {
-                    Some("node does not match".to_owned())
-                }
-                _ => match &identity {
-                    Ok(_) => {
-                        matched_name |= named;
-                        None
+    inventory
+        .iter()
+        .map(|device| {
+            let identity = probe(&device.node);
+            let named = matches!(selection, Some(Selection::Name(name)) if *name == device.name);
+            let skipped = if selection.is_none() {
+                Some("grabbing disabled".to_owned())
+            } else if device.name == VIRTUAL_KEYBOARD {
+                Some("inputd re-emitter".to_owned())
+            } else if device.pointer {
+                Some("pointer node".to_owned())
+            } else if !device.keyboard(inventory) {
+                Some("no keyboard capabilities".to_owned())
+            } else {
+                match selection {
+                    Some(Selection::Keyboards | Selection::Path(_)) if device.virtual_device() => {
+                        Some("virtual keyboard requires --grab-name".to_owned())
                     }
-                    Err(error) => Some(format!("node unavailable: {error}")),
+                    Some(Selection::Name(_)) if !named => Some("name does not match".to_owned()),
+                    Some(Selection::Name(_)) if matched_name => {
+                        Some("an earlier keyboard node has this name".to_owned())
+                    }
+                    Some(Selection::Path(_))
+                        if explicit.is_none() || identity.as_ref().ok() != explicit.as_ref() =>
+                    {
+                        Some("node does not match".to_owned())
+                    }
+                    _ => match &identity {
+                        Ok(_) => {
+                            matched_name |= named;
+                            None
+                        }
+                        Err(error) => Some(format!("node unavailable: {error}")),
+                    },
                 }
+            };
+            Candidate {
+                device: device.clone(),
+                identity: identity.ok(),
+                skipped,
             }
-        };
-        Candidate { device: device.clone(), identity: identity.ok(), skipped }
-    }).collect()
+        })
+        .collect()
 }
 
 #[derive(Default, Serialize)]
@@ -229,8 +251,14 @@ impl InputWatch {
             libc::inotify_add_watch(
                 self.fd(),
                 c"/dev/input".as_ptr(),
-                libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM
-                    | libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR,
+                libc::IN_CREATE
+                    | libc::IN_DELETE
+                    | libc::IN_MOVED_TO
+                    | libc::IN_MOVED_FROM
+                    | libc::IN_ATTRIB
+                    | libc::IN_DELETE_SELF
+                    | libc::IN_MOVE_SELF
+                    | libc::IN_ONLYDIR,
             )
         };
         if result < 0 {
@@ -254,10 +282,16 @@ impl InputWatch {
                     while events.len() >= header {
                         // SAFETY: inotify returned a full header, which may be unaligned.
                         let event = unsafe {
-                            events.as_ptr().cast::<libc::inotify_event>().read_unaligned()
+                            events
+                                .as_ptr()
+                                .cast::<libc::inotify_event>()
+                                .read_unaligned()
                         };
                         let end = header + event.len as usize;
-                        let name = events[header..end].split(|&b| b == 0).next().unwrap_or_default();
+                        let name = events[header..end]
+                            .split(|&b| b == 0)
+                            .next()
+                            .unwrap_or_default();
                         events = &events[end..];
                         changed |= if event.wd == self.parent {
                             name == b"input"
@@ -312,7 +346,12 @@ pub mod tests {
         assert_eq!(devices[2].product, "024f");
         assert_eq!(
             selected(&devices, Selection::Keyboards),
-            ["/dev/input/event15", "/dev/input/event4", "/dev/input/event5", "/dev/input/event3"]
+            [
+                "/dev/input/event15",
+                "/dev/input/event4",
+                "/dev/input/event5",
+                "/dev/input/event3"
+            ]
         );
 
         // Put the Flow84 pointer first to prove that name matching filters
@@ -333,6 +372,9 @@ pub mod tests {
         );
         assert!(selected(&devices, Selection::Name(VIRTUAL_KEYBOARD.into())).is_empty());
         assert!(selected(&devices, Selection::Path("/dev/input/event20".into())).is_empty());
-        assert_eq!(selected(&devices, Selection::Path("/dev/input/event3".into())), ["/dev/input/event3"]);
+        assert_eq!(
+            selected(&devices, Selection::Path("/dev/input/event3".into())),
+            ["/dev/input/event3"]
+        );
     }
 }

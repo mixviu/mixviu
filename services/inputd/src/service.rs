@@ -25,7 +25,12 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new("input.query", &[], "Read the keymap and input mode", true),
-        CommandDescriptor::new(commands::DEVICES, &[], "List grabbed and skipped input devices", true),
+        CommandDescriptor::new(
+            commands::DEVICES,
+            &[],
+            "List grabbed and skipped input devices",
+            true,
+        ),
         CommandDescriptor::new(
             "input.bind",
             &["body"],
@@ -143,16 +148,24 @@ pub fn dispatch(
 }
 
 fn devices(store: &Store) -> (u8, String) {
-    if let Some(report) = store.devices.lock().expect("device report poisoned").as_ref() {
+    if let Some(report) = store
+        .devices
+        .lock()
+        .expect("device report poisoned")
+        .as_ref()
+    {
         return (0, json!(report).to_string());
     }
     let mut report = Report::default();
     match scan() {
         Ok(devices) => {
-            report.skipped = devices.into_iter().map(|device| Skipped {
-                device,
-                reason: "grabbing disabled or starting".into(),
-            }).collect();
+            report.skipped = devices
+                .into_iter()
+                .map(|device| Skipped {
+                    device,
+                    reason: "grabbing disabled or starting".into(),
+                })
+                .collect();
         }
         Err(error) => report.error = Some(error.to_string()),
     }

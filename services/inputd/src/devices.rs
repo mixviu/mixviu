@@ -319,5 +319,4 @@ mod tests {
         assert_eq!(console.active().unwrap(), Some(4));
         assert_eq!(console.active().unwrap(), Some(4));
     }
-
 }
