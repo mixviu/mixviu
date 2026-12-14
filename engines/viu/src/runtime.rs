@@ -89,7 +89,7 @@ mod sizing_tests {
                 );
             }
             let mut state = shared.lock().unwrap();
-            state.fit_panel("o", edge, 80.0);
+            state.fit_panel("o", edge, None, 80.0);
             assert_eq!(state.panel("o", edge).snapshot().thickness_px, 80.0);
         }
     }
@@ -107,12 +107,12 @@ mod sizing_tests {
             314.0,
             "seed from real output"
         );
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         state.panel("o", "left").restore_thickness(350.0).unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 350.0);
         state.outputs["o"]["width"] = json!(1536);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 353.0);
         state.preferences =
             crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
@@ -120,12 +120,59 @@ mod sizing_tests {
                 ("shell.panels.left.width_pct", json!(30)),
             ]))
             .unwrap();
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
-        state.fit_panel("o", "left", 900.0);
+        state.fit_panel("o", "left", None, 900.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 900.0);
-        state.fit_panel("o", "left", 0.0);
+        state.fit_panel("o", "left", None, 0.0);
         assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+    }
+
+    #[test]
+    fn right_panel_shrinks_after_wide_scene() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1920,"height":1080}});
+        state.input("o", "right", PanelInput::Pin);
+        let shared = Arc::new(Mutex::new(state));
+        let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            edge: "right".into(),
+            state: shared.clone(),
+            send,
+            views: BTreeMap::new(),
+            last: BTreeMap::new(),
+            cold: false,
+            cold_frame: false,
+        };
+        let info = SurfaceInfo {
+            output: Some("o".into()),
+            width: 440,
+            height: 1080,
+            scale: 1.0,
+        };
+        let ctx = egui::Context::default();
+        for (accepted_at, name, width, expected) in [(1, "wide", 880, 880), (2, "narrow", 380, 440)] {
+            let source = format!(
+                "---\nscene: 1\nname: {name}\ncitizen: loader\nwindow: {{\"kind\":\"edge\",\"edge\":\"right\",\"panel\":\"{name}\",\"w\":{width}}}\n---\n```mix\nroot: {{widget: text, text: hello}}\n```\n"
+            );
+            let mount = SceneMount {
+                output: "o",
+                owner: "loader",
+                accepted_at,
+            };
+            let mut state = shared.lock().unwrap();
+            state
+                .store
+                .request_mounted(SceneCommand::Load, &source, &Value::Null, Some(&mount))
+                .unwrap();
+            state
+                .selected
+                .insert(("o".into(), "right".into()), name.into());
+            drop(state);
+            let presentation = program.presentation(&ctx, &info);
+            assert!(presentation.visible);
+            assert_eq!(presentation.size, Some((expected, 0)));
+        }
     }
 }
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
@@ -137,6 +184,14 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
         _ => return None,
     })
 }
+
+#[derive(PartialEq)]
+struct PanelFit {
+    scene: Option<String>,
+    requested: f32,
+    minimum: f32,
+}
+
 struct State {
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
@@ -152,7 +207,7 @@ struct State {
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
-    percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
+    panel_fits: BTreeMap<Key, PanelFit>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -212,7 +267,7 @@ impl State {
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
-            percent_fits: BTreeMap::new(),
+            panel_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -256,28 +311,7 @@ impl State {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref
-            .and_then(|p| {
-                if p.is_percentage() {
-                    geometry.map(|g| p.requested_px(g))
-                } else {
-                    Some(p.thickness())
-                }
-            })
-            .unwrap_or_else(|| {
-                if edge == "left" || edge == "right" {
-                    440.0
-                } else {
-                    40.0
-                }
-            });
-        // Preferences are validated at admission; keep read-time fallback
-        // construction safe even if an older preference escaped that boundary.
-        let thickness = if thickness.is_finite() {
-            thickness.clamp(1.0, 2048.0)
-        } else {
-            40.0
-        };
+        let thickness = Self::requested_thickness(pref, edge, geometry);
         let mut model = PanelStateMachine::new(
             PanelConfig::new(
                 thickness,
@@ -297,6 +331,34 @@ impl State {
             .unwrap();
         model
     }
+    fn requested_thickness(
+        preference: Option<edges::PanelPreference>,
+        edge: &str,
+        geometry: Option<edges::LogicalSize>,
+    ) -> f32 {
+        let thickness = preference
+            .and_then(|p| {
+                if p.is_percentage() {
+                    geometry.map(|g| p.requested_px(g))
+                } else {
+                    Some(p.thickness())
+                }
+            })
+            .unwrap_or_else(|| {
+                if edge == "left" || edge == "right" {
+                    440.0
+                } else {
+                    40.0
+                }
+            });
+        // Preferences are validated at admission; keep read-time fallback
+        // construction safe even if an older preference escaped that boundary.
+        if thickness.is_finite() {
+            thickness.clamp(1.0, 2048.0)
+        } else {
+            40.0
+        }
+    }
     fn release_absent_holders(&mut self, names: &[Value]) {
         let gone: Vec<_> = self
             .holds
@@ -309,25 +371,27 @@ impl State {
             self.input(&output, &edge, PanelInput::Hold(false));
         }
     }
-    fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
+    fn fit_panel(&mut self, output: &str, edge: &str, scene: Option<String>, minimum: f32) {
         let key = (output.into(), edge.into());
         let preference = shell_edge(edge)
             .and_then(|e| self.preferences.record(e))
             .map(|r| r.preference);
-        let requested = self.requested_px(output, edge);
-        let fit = preference
-            .filter(|p| p.is_percentage())
-            .zip(self.output_geometry(output))
-            .map(|(p, g)| (p, g.width(), g.height(), minimum));
-        let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();
-        if let Some(fit) = fit {
-            self.percent_fits.insert(key.clone(), fit);
-        } else {
-            self.percent_fits.remove(&key);
-        }
+        let requested = Self::requested_thickness(preference, edge, self.output_geometry(output));
+        let has_scene = scene.is_some();
+        let fit = PanelFit {
+            scene,
+            requested,
+            minimum,
+        };
+        // Keep live resizes across frames with the same sizing inputs.
+        let changed = self
+            .panel_fits
+            .get(&key)
+            .map_or(has_scene, |previous| previous != &fit);
+        self.panel_fits.insert(key, fit);
         let model = self.panel(output, edge);
         if changed {
-            let _ = model.restore_thickness(requested.unwrap().max(minimum));
+            let _ = model.restore_thickness(requested.max(minimum));
         } else if model.snapshot().thickness_px < minimum {
             let _ = model.restore_thickness(minimum);
         }
@@ -461,7 +525,7 @@ impl LayerProgram for Program {
             })
             .unwrap_or(0.0) as f32;
         let now = state.started.elapsed();
-        state.fit_panel(output, &self.edge, minimum);
+        state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
         let model = state.panel(output, &self.edge);
         let before = model.snapshot().mode;
         let _ = model.tick(now);
