@@ -6,7 +6,7 @@ use scene::evaluator::{Compiled, DEFAULT_EVALUATOR, Limits};
 use std::sync::{OnceLock, Weak};
 use toolkit::menu::{self, Entry, Menu, Row};
 
-const SOURCE: &str = include_str!("window_menu.mix");
+const SOURCE: &str = include_str!("window_menu.mx");
 
 fn policy() -> &'static (Arc<dyn Compiled>, Arc<dyn Compiled>) {
     static POLICY: OnceLock<(Arc<dyn Compiled>, Arc<dyn Compiled>)> = OnceLock::new();
