@@ -8,11 +8,19 @@ const FRAMES: usize = 63;
 const SAMPLES: u32 = 100_800;
 
 fn run(root: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_av2")).current_dir(root).args(args).output().unwrap()
+    Command::new(env!("CARGO_BIN_EXE_av2"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn receipt(output: &std::process::Output) -> Value {
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -53,7 +61,13 @@ fn fixture() -> tempfile::TempDir {
 
 fn render_mp4(flags: &[&str]) -> (tempfile::TempDir, Value) {
     let root = fixture();
-    let mut args = vec!["render", "timeline.json", "--out", "output.mp4", "--progress"];
+    let mut args = vec![
+        "render",
+        "timeline.json",
+        "--out",
+        "output.mp4",
+        "--progress",
+    ];
     args.extend_from_slice(flags);
     let render = run(root.path(), &args);
     let receipt = receipt(&render);
@@ -75,8 +89,11 @@ fn render_mp4(flags: &[&str]) -> (tempfile::TempDir, Value) {
 #[test]
 fn mp4_probe_and_render_round_trip() {
     let (root, receipt) = render_mp4(&[]);
-    assert_eq!(receipt["encode"], json!({"h264_crf":18,"h264_profile":"high","keyint_s":2.0,
-        "bframes":2,"aac_kbps":384}));
+    assert_eq!(
+        receipt["encode"],
+        json!({"h264_crf":18,"h264_profile":"high","keyint_s":2.0,
+        "bframes":2,"aac_kbps":384})
+    );
     let input = root.path().join("input");
     fs::rename(root.path().join("output.mp4"), &input).unwrap();
     let probe = Command::new(env!("CARGO_BIN_EXE_av2"))
@@ -162,12 +179,20 @@ fn assert_aac_bitrate(track: &isobmff::Track, target: u32) {
     let bytes: u64 = track.samples.iter().map(|s| u64::from(s.size)).sum();
     let ticks: u64 = track.samples.iter().map(|s| u64::from(s.duration)).sum();
     let kbps = bytes as f64 * 8.0 * f64::from(track.timescale) / ticks as f64 / 1000.0;
-    assert!((0.9..=1.1).contains(&(kbps / f64::from(target))), "{kbps} vs {target} kbit/s");
+    assert!(
+        (0.9..=1.1).contains(&(kbps / f64::from(target))),
+        "{kbps} vs {target} kbit/s"
+    );
 }
 
 fn assert_stream_controls(
-    bytes: &[u8], movie: &isobmff::Mp4File, profile: u8, crf: u8, gop: usize,
-    has_b: bool, kbps: u32,
+    bytes: &[u8],
+    movie: &isobmff::Mp4File,
+    profile: u8,
+    crf: u8,
+    gop: usize,
+    has_b: bool,
+    kbps: u32,
 ) {
     let video = &movie.tracks[0];
     let CodecConfig::Avc(config) = &video.entries[0].codec else {
@@ -195,7 +220,10 @@ fn assert_stream_controls(
             }
         }
     }
-    assert_eq!(idrs, (0..video.samples.len()).step_by(gop).collect::<Vec<_>>());
+    assert_eq!(
+        idrs,
+        (0..video.samples.len()).step_by(gop).collect::<Vec<_>>()
+    );
     assert_eq!(b_slice, has_b);
     assert_aac_bitrate(&movie.tracks[1], kbps);
 }
@@ -203,11 +231,22 @@ fn assert_stream_controls(
 #[test]
 fn mp4_render_uses_non_default_codec_settings() {
     let (root, receipt) = render_mp4(&[
-        "--h264-crf", "27", "--h264-profile", "main", "--keyint-s", "0.5",
-        "--bframes", "0", "--aac-kbps", "128",
+        "--h264-crf",
+        "27",
+        "--h264-profile",
+        "main",
+        "--keyint-s",
+        "0.5",
+        "--bframes",
+        "0",
+        "--aac-kbps",
+        "128",
     ]);
-    assert_eq!(receipt["encode"], json!({"h264_crf":27,"h264_profile":"main",
-        "keyint_s":0.5,"bframes":0,"aac_kbps":128}));
+    assert_eq!(
+        receipt["encode"],
+        json!({"h264_crf":27,"h264_profile":"main",
+        "keyint_s":0.5,"bframes":0,"aac_kbps":128})
+    );
     let bytes = fs::read(root.path().join("output.mp4")).unwrap();
     let movie = isobmff::open(bytes.as_slice()).unwrap();
     assert_stream_controls(&bytes, &movie, 77, 27, 15, false, 128);
@@ -217,8 +256,16 @@ fn mp4_render_uses_non_default_codec_settings() {
 fn mp4_cli_decode_round_trip_and_output_budget() {
     let (root, _) = render_mp4(&[]);
     let root = root.path();
-    let args = ["decode", "output.mp4", "--y4m", "out.y4m", "--framemd5", "out.md5",
-        "--wav", "out.wav"];
+    let args = [
+        "decode",
+        "output.mp4",
+        "--y4m",
+        "out.y4m",
+        "--framemd5",
+        "out.md5",
+        "--wav",
+        "out.wav",
+    ];
     let mut limited = args.to_vec();
     limited.extend(["--max-output-bytes", "15000"]);
     let failed = run(root, &limited);
@@ -236,8 +283,15 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
     assert_eq!(lines.clone().count(), FRAMES);
     for (i, line) in lines.enumerate() {
         let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        assert_eq!(fields, [i.to_string(), fields[1].to_string(), "6144".into(),
-            (i as u64 * 1_000_000_000 / 30).to_string()]);
+        assert_eq!(
+            fields,
+            [
+                i.to_string(),
+                fields[1].to_string(),
+                "6144".into(),
+                (i as u64 * 1_000_000_000 / 30).to_string()
+            ]
+        );
         assert_eq!(fields[1].len(), 32);
         assert!(fields[1].bytes().all(|b| b.is_ascii_hexdigit()));
     }
@@ -247,8 +301,10 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
     assert_eq!(wav.duration(), SAMPLES);
     assert_eq!(wav.spec().sample_rate, 48_000);
     assert_eq!(wav.spec().channels, 2);
-    let size: u64 = ["out.y4m", "out.md5", "out.wav"].iter()
-        .map(|name| fs::metadata(root.join(name)).unwrap().len()).sum();
+    let size: u64 = ["out.y4m", "out.md5", "out.wav"]
+        .iter()
+        .map(|name| fs::metadata(root.join(name)).unwrap().len())
+        .sum();
     assert_eq!(decoded["output_bytes"], size);
 }
 
@@ -256,8 +312,19 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
 fn audio_m4a_masters_probes_and_decodes() {
     let root = fixture();
     let root = root.path();
-    let output = receipt(&run(root, &["audio", "audio.json", "--out", "master.m4a",
-        "--wav", "master.wav", "--aac-kbps", "128"]));
+    let output = receipt(&run(
+        root,
+        &[
+            "audio",
+            "audio.json",
+            "--out",
+            "master.m4a",
+            "--wav",
+            "master.wav",
+            "--aac-kbps",
+            "128",
+        ],
+    ));
     assert_eq!(output["codec"], "aac");
     assert_eq!(output["encode"], json!({"aac_kbps":128}));
     assert_eq!(output["target_reached"], true);
@@ -274,13 +341,25 @@ fn audio_m4a_masters_probes_and_decodes() {
     };
     assert_eq!(parse_asc(&config.asc), Some((2, 48_000, 2)));
     assert_aac_bitrate(&movie.tracks[0], 128);
-    assert_eq!(hound::WavReader::open(root.join("master.wav")).unwrap().duration(), SAMPLES);
-    let decoded = receipt(&run(root, &["decode", "master.m4a", "--wav", "decoded.wav"]));
+    assert_eq!(
+        hound::WavReader::open(root.join("master.wav"))
+            .unwrap()
+            .duration(),
+        SAMPLES
+    );
+    let decoded = receipt(&run(
+        root,
+        &["decode", "master.m4a", "--wav", "decoded.wav"],
+    ));
     assert_eq!(decoded["frames"], 0);
-    let audio = media_audio::Audio::read_wav(fs::File::open(root.join("decoded.wav")).unwrap()).unwrap();
+    let audio =
+        media_audio::Audio::read_wav(fs::File::open(root.join("decoded.wav")).unwrap()).unwrap();
     assert_eq!(audio.frames(), SAMPLES as usize);
     let meter = audio.measure().unwrap();
-    assert!((meter.integrated_lufs - output["encoded"]["integrated_lufs"].as_f64().unwrap()).abs() < 1e-6);
+    assert!(
+        (meter.integrated_lufs - output["encoded"]["integrated_lufs"].as_f64().unwrap()).abs()
+            < 1e-6
+    );
 }
 
 #[test]
@@ -306,7 +385,10 @@ fn mp4_codec_flags_refuse_invalid_values_and_webm() {
             }
         }
     }
-    let four = run(temp.path(), &["render", "unused", "--out", "out.mp4", "--bframes", "4"]);
+    let four = run(
+        temp.path(),
+        &["render", "unused", "--out", "out.mp4", "--bframes", "4"],
+    );
     assert_eq!(four.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&four.stderr).contains("supports at most 3"));
 }

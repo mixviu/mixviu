@@ -49,15 +49,8 @@ fn main() -> ExitCode {
     let mut plain = Vec::new();
     let mut options = Vec::<(String, OsString)>::new();
     let mut mp4 = false;
-    if let Some(input) = args.next() {
-        if input.as_encoded_bytes().starts_with(b"--") {
-            return usage_error(&format!(
-                "expected input path, got {}",
-                input.to_string_lossy()
-            ));
-        }
-        plain.push(input);
-    }
+    // The first argument is a path, including literal names like --progress.
+    plain.extend(args.next());
     while let Some(arg) = args.next() {
         if encoding && arg == "--progress" {
             plain.push(arg);
