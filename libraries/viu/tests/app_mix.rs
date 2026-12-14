@@ -70,6 +70,8 @@ fn run_script(path: &std::path::Path) {
         ]
     } else if path.ends_with("scenes_upgrade_negative_test.mix") {
         vec!["--negative-no-rearm".to_owned()]
+    } else if path.ends_with("chat/client-test.mix") {
+        vec!["--pool".to_owned()]
     } else {
         Vec::new()
     };
