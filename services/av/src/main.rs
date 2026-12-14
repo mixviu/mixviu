@@ -70,7 +70,8 @@ fn main() -> ExitCode {
             if let Some(value) = args.next() {
                 if plain.last().is_some_and(|arg| arg == "--out") {
                     let ext = Path::new(&value).extension().and_then(|ext| ext.to_str());
-                    mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
+                    mp4 = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")
+                        || (command == "audio" && ext.eq_ignore_ascii_case("m4a")));
                 }
                 plain.push(value);
             }

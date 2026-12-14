@@ -177,7 +177,8 @@ composed source with maximum absolute error of 3 in each 8-bit Y/U/V plane.
 Scaling uses media-frame's separable Catmull-Rom bicubic filter (a=-0.5), with
 pixel-centre alignment, clamped edges and an antialias kernel for reduction.
 It maintains aspect ratio and centres on opaque black padding. Conversion is
-BT.709 limited-range I420 with centred 2x2 box chroma. Filtering stays in
+BT.709 limited-range I420 with centred 2x2 box chroma. MP4 signals this colour
+description in the H.264 SPS VUI. Filtering stays in
 gamma-encoded BGRA space to match the current UI/video and
 crossfade contract; it does not introduce a separate linear-light workflow.
 

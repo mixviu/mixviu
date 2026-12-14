@@ -88,7 +88,7 @@ where
 {
     progress.event("input", "start", serde_json::json!({}));
     if a.len() < 3 {
-        return Err("usage: av audio TIMELINE.json --out FILE.webm [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress]".into());
+        return Err("usage: av audio TIMELINE.json --out FILE.webm|FILE.m4a|FILE.mp4 [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress]".into());
     }
     let input = PathBuf::from(&a[0]);
     let mut out = None;

@@ -77,9 +77,6 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(probe_wav(Path::new(&input))?);
     }
     let source = if is_mp4 {
-        if file.metadata()?.len() > INPUT_LIMIT {
-            return Err("INPUT_LIMIT: MP4 input exceeds 256 MiB".into());
-        }
         Source::Mp4(mp4::Source::open(&file)?)
     } else {
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
@@ -130,6 +127,35 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return Err("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required".into());
     }
     let input_path = lexical_path(Path::new(&input))?;
+    let edit_result = |result: Result<()>| -> Result<()> {
+        if let Err(error) = &result
+            && error.is::<mp4::UnsupportedEdit>()
+        {
+            let quote = |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
+            let mut rewritten = input_path.as_os_str().to_os_string();
+            rewritten.push(".rewritten.mp4");
+            let rewritten = quote(&rewritten);
+            let mut decode = format!("av decode {rewritten}");
+            for (flag, path) in [("--y4m", &y4m), ("--framemd5", &framemd5), ("--wav", &wav)] {
+                if let Some(path) = path {
+                    decode.push_str(&format!(" {flag} {}", quote(path)));
+                }
+            }
+            if let Some(limit) = max_output_bytes {
+                decode.push_str(&format!(" --max-output-bytes {limit}"));
+            }
+            let command = format!(
+                "ffmpeg -ignore_editlist 1 -i {} -c copy -use_editlist 0 {rewritten} && {decode}",
+                quote(input_path.as_os_str())
+            );
+            let reason = format!("{error}. av handles one normal-speed segment with an optional leading gap. Rewriting with external ffmpeg drops the edit timing.");
+            let _ = receipt_line(&json!({
+                "published": false, "hint": {"command": command, "reason": reason}
+            }).to_string());
+            return Err(format!("{reason}\n{command}").into());
+        }
+        result
+    };
     let paths: Vec<_> = [&y4m, &framemd5, &wav]
         .into_iter()
         .flatten()
@@ -165,7 +191,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     let mut hashes = md5_output.as_mut().map(|p| BufWriter::new(&mut p.file));
     let mut size = None;
     let mut frames = 0u64;
-    let mut emit = |f: media_av1::DecodedFrame| {
+    let mut emit = |f: media_av1::DecodedFrame, budget: &mut OutputBudget| {
         (|| -> Result<()> {
             let next = frames.checked_add(1).ok_or("FRAME_COUNT_LIMIT_EXCEEDED")?;
             if next > max_frames {
@@ -233,7 +259,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         })()
     };
     if wants_video {
-        source.video(&mut emit)?;
+        edit_result(source.video(&mut budget, &mut emit))?;
         if frames == 0 {
             return Err("NO_VIDEO_FRAMES: stream emitted no video frames".into());
         }
@@ -249,7 +275,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     if let Some(wav) = &mut wav_output {
         match &source {
             Source::Webm(d) => audio(d, &mut wav.file, &mut budget)?,
-            Source::Mp4(source) => source.audio(&mut wav.file, &mut budget)?,
+            Source::Mp4(source) => edit_result(source.audio(&mut wav.file, &mut budget))?,
         }
     }
     let receipt = serde_json::to_string(
@@ -310,9 +336,13 @@ impl Source<'_> {
         }
     }
 
-    fn video(&self, mut emit: impl FnMut(media_av1::DecodedFrame) -> Result<()>) -> Result<()> {
+    fn video(
+        &self,
+        budget: &mut OutputBudget,
+        mut emit: impl FnMut(media_av1::DecodedFrame, &mut OutputBudget) -> Result<()>,
+    ) -> Result<()> {
         match self {
-            Self::Mp4(source) => source.video(emit),
+            Self::Mp4(source) => source.video(budget, emit),
             Self::Webm(d) => {
                 let track = d
                     .tracks
@@ -320,7 +350,7 @@ impl Source<'_> {
                     .find(|t| t.codec == "V_AV1")
                     .ok_or("no AV1 track")?;
                 let mut decoder = media_av1::Decoder::new(4, 500_000)?;
-                let mut emit = |frame| emit(frame).map_err(|e| media_av1::Error(e.to_string()));
+                let mut emit = |frame| emit(frame, budget).map_err(|e| media_av1::Error(e.to_string()));
                 for packet in d.packets().iter().filter(|p| p.track == track.number) {
                     let ns = (packet.timestamp as i128 * d.scale_ns as i128)
                         .try_into()

@@ -9,6 +9,10 @@ unmodified git dependencies (Mark, 2026-12-15). They come from
 
 Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
 
+The pinned upstream files are [LICENSE-MIT](licences/craft-libs/LICENSE-MIT),
+[LICENSE-APACHE](licences/craft-libs/LICENSE-APACHE) and
+[NOTICE](licences/craft-libs/NOTICE).
+
 Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
 
 ## Code imports
