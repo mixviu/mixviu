@@ -580,7 +580,7 @@ mod tests {
             assert_eq!(writes.control_bytes, 0);
             assert_eq!(writes.pending.len(), 1, "paste is one FIFO entry");
             assert!(
-                writes.pending[0].key.is_none(),
+                matches!(writes.pending[0].source, WriteSource::Paste),
                 "paste is not a key-latency sample"
             );
             assert!(writes.pending[0].permit.is_none());
