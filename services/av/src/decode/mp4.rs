@@ -44,6 +44,17 @@ impl std::fmt::Display for UnsupportedEdit {
 
 impl std::error::Error for UnsupportedEdit {}
 
+#[derive(Debug)]
+pub(super) struct NegativeVideoTimestamp;
+
+impl std::fmt::Display for NegativeVideoTimestamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MP4: negative AVC presentation timestamps are unsupported")
+    }
+}
+
+impl std::error::Error for NegativeVideoTimestamp {}
+
 // Accept one normal-speed media segment with an optional leading empty edit.
 fn edits<'a>(track: &'a Track, kind: &'static str) -> Result<(u64, Option<&'a isobmff::Edit>)> {
     let media = |e: &isobmff::Edit| e.media_time >= 0 && e.media_rate == 0x0001_0000;
@@ -76,7 +87,7 @@ fn check_sps(nal: &[u8], remaining: u64) -> Result<()> {
         return Err("MP4: AVC coded dimensions exceed 8192x8192".into());
     }
     if width * height * 3 / 2 > remaining {
-        return Err("OUTPUT_LIMIT_EXCEEDED: one AVC frame exceeds remaining output budget".into());
+        return Err("OUTPUT_LIMIT_EXCEEDED: decode-memory admission requires one AVC frame to fit the remaining output budget".into());
     }
     Ok(())
 }
@@ -130,7 +141,7 @@ impl<'a> Source<'a> {
         let (_, track, _) = self.avc()?;
         let count = track.samples.len() as u64;
         if count > 500_000 {
-            return Err("FRAME_COUNT_LIMIT_EXCEEDED: MP4 video sample count".into());
+            return Err("FRAME_COUNT_LIMIT_EXCEEDED: MP4 video exceeds 500,000 samples".into());
         }
         let duration = track.samples.first().map(|s| s.duration).filter(|d| *d > 0);
         let rate = duration
@@ -185,7 +196,12 @@ impl<'a> Source<'a> {
             Ok(())
         };
         for (i, sample) in track.samples.iter().enumerate() {
+            // craft-media converts the leading empty edit into track ticks and
+            // subtracts the first media edit's start time.
             let pts = i128::from(sample.pts) + i128::from(track.edit_offset);
+            if pts < 0 {
+                return Err(NegativeVideoTimestamp.into());
+            }
             let ns = (pts * 1_000_000_000 / i128::from(track.timescale))
                 .try_into()
                 .map_err(|_| "TIMESTAMP_OVERFLOW")?;

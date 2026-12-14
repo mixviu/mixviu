@@ -223,10 +223,9 @@ pub(super) struct Aac {
 impl Aac {
     pub(super) fn encode_checked(audio: &Audio, kbps: u32) -> Result<CodecOutput<Self>> {
         // Audio timeline validation and mixing produce 48 kHz stereo PCM.
-        assert_eq!(
-            (audio.rate(), audio.channels()),
-            (AUDIO_RATE, AUDIO_CHANNELS as u16)
-        );
+        if (audio.rate(), audio.channels()) != (AUDIO_RATE, AUDIO_CHANNELS as u16) {
+            return refuse("AAC: expected 48 kHz stereo PCM");
+        }
         let mut encoder = aac::Encoder::new(aac::EncoderConfig::cbr(
             AUDIO_RATE,
             AUDIO_CHANNELS,

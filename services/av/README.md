@@ -59,10 +59,13 @@ For unsupported edits it prints an external ffmpeg stream-copy command that
 drops the edit timing, followed by the command to resume decoding.
 
 MP4 probe and decode detect the format by its file header, cap input at
-256 MiB and check the sample tables before opening the file. Probe lists
+256 MiB and check the sample tables before opening the file. Preflight caps
+the scan at 250,000 boxes (`MAX_BOXES`), 256 tracks and 1,000,000 samples
+across tracks and fragments (`MAX_SAMPLES`). Probe lists
 audio and video tracks, with chapters reported separately. Decode also caps
-AVC coded dimensions at 8192 × 8192 and checks that one coded frame fits
-the output budget before decoding. All selected outputs count against
+AVC coded dimensions at 8192 × 8192. Decode-memory admission requires one
+coded frame to fit the remaining output budget, including for hash-only
+decodes. All selected outputs count against
 `--max-output-bytes` (64 GiB by default).
 
 MP4 renders with B-frame reordering use unsigned composition offsets

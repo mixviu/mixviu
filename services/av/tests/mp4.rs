@@ -302,7 +302,7 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
             "--max-output-bytes",
             "6143",
         ],
-        "one AVC frame exceeds remaining output budget",
+        "decode-memory admission requires one AVC frame",
     );
     for name in ["out.y4m", "out.md5", "out.wav"] {
         assert!(!root.join(name).exists());
@@ -348,6 +348,60 @@ fn mp4_cli_decode_round_trip_and_output_budget() {
         fs::read(root.join("audio-only.wav")).unwrap(),
         fs::read(root.join("out.wav")).unwrap()
     );
+}
+
+#[test]
+fn mp4_video_timestamps_include_a_leading_empty_edit() {
+    let (root, _) = render_mp4(&[]);
+    let root = root.path();
+    let bytes = fs::read(root.join("output.MP4")).unwrap();
+    let movie = isobmff::open(bytes.as_slice()).unwrap();
+    let video = &movie.tracks[0];
+    let mut options = isobmff::WriterOptions::new(isobmff::Brand::Mp4);
+    options.movie_timescale = movie.timescale;
+    let mut config = isobmff::TrackConfig::new(video.entries[0].clone(), video.timescale);
+    config.edits = vec![
+        isobmff::Edit {
+            segment_duration: u64::from(movie.timescale) / 2,
+            media_time: -1,
+            media_rate: 0x10000,
+        },
+        video.edits[0],
+    ];
+    let mut writer =
+        isobmff::Mp4Writer::new(fs::File::create(root.join("gap.mp4")).unwrap(), options).unwrap();
+    let track = writer.add_track(config).unwrap();
+    for (i, sample) in video.samples.iter().enumerate() {
+        writer
+            .write_sample(
+                track,
+                isobmff::WriteSample {
+                    data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
+                    duration: sample.duration,
+                    composition_offset: (sample.pts - sample.dts as i64).try_into().unwrap(),
+                    is_sync: sample.is_sync,
+                },
+            )
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    receipt(&run(root, &["decode", "gap.mp4", "--framemd5", "gap.md5"]));
+    let hashes = fs::read_to_string(root.join("gap.md5")).unwrap();
+    let timestamps: Vec<u64> = hashes
+        .lines()
+        .skip(1)
+        .map(|line| {
+            line.split_ascii_whitespace()
+                .last()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(timestamps.len(), FRAMES);
+    for (i, timestamp) in timestamps.into_iter().enumerate() {
+        assert_eq!(timestamp, 500_000_000 + i as u64 * 1_000_000_000 / 30);
+    }
 }
 
 #[test]
@@ -448,6 +502,12 @@ fn audio_m4a_masters_probes_and_decodes() {
         "unsupported AAC edit list",
     );
     let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    assert!(
+        hint["hint"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("priming trim")
+    );
     let command = hint["hint"]["command"].as_str().unwrap();
     assert!(
         command.contains("segments.m4a")
@@ -460,6 +520,12 @@ fn audio_m4a_masters_probes_and_decodes() {
 #[test]
 fn mp4_codec_flags_refuse_invalid_values_and_webm() {
     let temp = tempfile::tempdir().unwrap();
+    for output in ["out.m4a", "out.MP3", "no-extension"] {
+        let error = run(temp.path(), &["render", "unused", "--out", output]);
+        assert_eq!(error.status.code(), Some(64));
+        assert!(String::from_utf8_lossy(&error.stderr).contains("av audio"));
+        assert!(!temp.path().join(output).exists());
+    }
     for (flag, bad, good) in [
         ("--h264-crf", "52", "18"),
         ("--h264-profile", "high10", "high"),

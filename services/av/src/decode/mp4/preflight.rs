@@ -12,11 +12,16 @@ pub(super) fn check(file: &File, len: u64) -> Result<()> {
     Scan {
         file,
         len,
-        samples_left: len.min(MAX_SAMPLES),
+        samples_left: sample_limit(len),
         tracks: 0,
         boxes_left: MAX_BOXES,
     }
     .boxes(*b"root", 0, len)
+}
+
+fn sample_limit(len: u64) -> u64 {
+    // A 4-bit stz2 table packs two samples into each byte.
+    (2 * len).min(MAX_SAMPLES)
 }
 
 struct Scan<'a> {
@@ -33,7 +38,7 @@ impl Scan<'_> {
             self.boxes_left = self
                 .boxes_left
                 .checked_sub(1)
-                .ok_or("MP4: too many boxes")?;
+                .ok_or_else(|| format!("MP4: box count exceeds MAX_BOXES ({MAX_BOXES})"))?;
             let mut buf = [0; 32];
             let n = (end - pos).min(buf.len() as u64) as usize;
             self.file.read_exact_at(&mut buf[..n], pos)?;
@@ -52,7 +57,9 @@ impl Scan<'_> {
                 (b"moov", b"trak") => {
                     self.tracks += 1;
                     if self.tracks > MAX_TRACKS {
-                        return Err("MP4: too many tracks".into());
+                        return Err(
+                            format!("MP4: track count exceeds MAX_TRACKS ({MAX_TRACKS})").into(),
+                        );
                     }
                     self.boxes(kind, body, pos)?;
                 }
@@ -85,8 +92,9 @@ impl Scan<'_> {
             field
         };
         let available = len - header_len as u64;
-        if count > self.len.min(MAX_SAMPLES) {
-            return Err("MP4: sample count exceeds input or table limit".into());
+        let limit = sample_limit(self.len);
+        if count > limit {
+            return Err(format!("MP4: sample count exceeds {limit} (MAX_SAMPLES {MAX_SAMPLES}, at most two per input byte)").into());
         }
         match &kind {
             b"stsz" if field != 0 && count * field > self.len => {
@@ -111,10 +119,8 @@ impl Scan<'_> {
                     for entry in buf[..n].chunks_exact(8) {
                         total += u64::from(u32::from_be_bytes(entry[..4].try_into()?));
                     }
-                    if total > self.len.min(MAX_SAMPLES) {
-                        return Err(
-                            "MP4: timing run sample count exceeds input or table limit".into()
-                        );
+                    if total > limit {
+                        return Err(format!("MP4: timing run sample count exceeds {limit} (MAX_SAMPLES {MAX_SAMPLES}, at most two per input byte)").into());
                     }
                 }
                 return Ok(());
@@ -124,7 +130,7 @@ impl Scan<'_> {
         self.samples_left = self
             .samples_left
             .checked_sub(count)
-            .ok_or("MP4: total sample count exceeds input or table limit")?;
+            .ok_or_else(|| format!("MP4: total sample count exceeds {limit} (MAX_SAMPLES {MAX_SAMPLES}, at most two per input byte)"))?;
         Ok(())
     }
 }
