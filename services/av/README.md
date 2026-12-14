@@ -346,8 +346,9 @@ av convert excerpt.webm excerpt-again.gif
 - File extensions select input and output formats for conversion. Batch
   conversion creates the output directory and keeps each input's stem.
   Outputs must be new files.
-- `--quality` runs from 0 to 100 and defaults to 80 for JPEG, AVIF and
-  WebP. PNG and GIF refuse the quality flag. `--lossless` selects VP8L
+- `--quality` runs from 0 to 100 and defaults to 80 for JPEG, AVIF, WebP
+  and still GIF, where it controls palette quantisation effort. PNG refuses
+  the quality flag. `--lossless` selects VP8L
   for WebP. `--size` sets exact dimensions. `--max-size` fits within a
   square, preserving aspect ratio without upscaling.
 - `--strip` removes EXIF and XMP and keeps ICC. `--srgb` converts

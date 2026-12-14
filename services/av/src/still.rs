@@ -397,7 +397,10 @@ pub fn encode(
                     pixels: &pixels,
                     delay_cs: 0,
                 }],
-                Default::default(),
+                craft_gif::write::Options {
+                    speed: 1 + i32::from(100 - quality) * 29 / 100,
+                    ..Default::default()
+                },
             )?;
             if let Some(icc) = &image.icc {
                 // The application extension follows the logical screen and global colour table.

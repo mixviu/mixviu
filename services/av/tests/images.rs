@@ -120,6 +120,11 @@ fn options_and_batch() {
     assert_eq!(info["exif"], true);
     ok(
         &root,
+        &["convert", "first.png", "palette.gif", "--quality", "30", "--strip"],
+    );
+    assert_eq!(ok(&root, &["probe", "palette.gif"])["colour_profile"], "icc");
+    ok(
+        &root,
         &[
             "convert",
             "first.png",
