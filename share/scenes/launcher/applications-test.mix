@@ -2,6 +2,20 @@ $root = dirname(dirname(dirname(dirname(realpath(script_path())))))
 $probe = require("tests/probe.mix")
 $probe.run_case($root, '
 check($state.tab=="mixviu", "MixViu is the default")
+-- launcher.search before the first refresh reads the owners live and leaves
+-- the panel state alone; a current cache answers without a read.
+check(len($state.entries)==0 and $state.fresh!=$state.sequence, "no cache before the first refresh")
+ui_launcher_search({args:{query:"Firefox",tab:"other"}})
+check($calls.last.ok and $calls.last.value.count==1 and $calls.last.value.items[0].name=="Firefox", "search before the first refresh finds an installed app")
+check($calls.last.value.tab=="other" and $calls.last.value.category=="other", "search reply names the tab, and keeps category")
+check(len($state.entries)==0 and len($calls.models)==0, "search changes no panel state")
+$state.fresh=$state.sequence
+$before=len($calls.rows)
+ui_launcher_search({args:{query:"Firefox",tab:"other"}})
+check($calls.last.value.count==0 and len($calls.rows)==$before, "a current cache answers without a live read")
+$state.fresh=-1
+ui_launcher_search({args:{query:"Firefox",tab:"nowhere"}})
+check(not $calls.last.ok, "unknown search tab refused")
 $initial = model()
 $scene = read_file(' .. json_encode($root .. "/share/scenes/launcher/scene.mix") .. ')
 $header = json_parse(before(after($scene,"model: "),"\n---"))

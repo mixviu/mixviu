@@ -22,7 +22,7 @@ print("PASS placement checks, native toggles and close")
 $tmp=trim(run_argv_must(["mktemp","-d","/tmp/placement-test.XXXXXXXX"]))
 try
  write_file($tmp.."/test.mix",$policy..$case)
- $r=run_argv([env("MIX_TEST_MIX_EXE","/usr/local/bin/mix"),$tmp.."/test.mix"],{timeout:5})
+ $r=run_argv([env("MIX_TEST_MIX_EXE","/proc/"..to_string(pid()).."/exe"),$tmp.."/test.mix"],{timeout:5})
  print($r.stdout..$r.stderr)
  if not $r.ok then raise("PLACEMENT_TEST","behaviour failed") end
 finally
