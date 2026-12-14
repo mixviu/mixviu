@@ -404,17 +404,17 @@ pub(crate) fn draw(
         .enabled(ui.is_enabled())
         .buttons(if list { Vec::new() } else { choices.clone() })
         .show_with_choices(ui.ctx(), |ui, footer| {
-            let height = body_height(ui);
-            let mut body = egui::ScrollArea::vertical()
-                .id_salt(draft.dialog.with("body"))
-                .max_height(height);
+            let max_body_height = body_height(ui);
+            let mut body_scroll = egui::ScrollArea::vertical();
             if items.is_some() {
                 // Measure item layouts against the body limit even if the
                 // dialog was shorter on the previous frame. The body still
                 // shrinks to fit its contents.
-                body = body.min_scrolled_height(height);
+                body_scroll = body_scroll.min_scrolled_height(max_body_height);
             }
-            body
+            body_scroll
+                .id_salt(draft.dialog.with("body"))
+                .max_height(max_body_height)
                 .show(ui, |ui| {
                     if (draft.field.is_none() || widget.properties["presentation"] == "form")
                         && !text(value, "body").is_empty()
