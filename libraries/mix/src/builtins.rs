@@ -14622,15 +14622,22 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
     }
 
     if first.contains(['*', '?', '[']) {
+        let mut matched = false;
         if let Ok(entries) = std::fs::read_dir(base) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if glob_match(first, &name) {
+                    matched = true;
                     glob_expand(&e.path(), rest, out);
                 }
             }
         }
-        return;
+        // A bracket-only component that matched nothing falls back to
+        // the literal name, so a path such as `run[1]` that was found
+        // before classes existed is still found.
+        if matched || first.contains(['*', '?']) {
+            return;
+        }
     }
 
     // Literal component — join without touching the filesystem so
@@ -14742,6 +14749,12 @@ mod glob_tests {
         let mut literal = Vec::new();
         glob_expand(&dir, &["b.service"], &mut literal);
         assert_eq!(literal, vec![dir.join("b.service")]);
+        // A literal name with brackets is still found when the class
+        // matches nothing.
+        std::fs::write(dir.join("run[1]"), "").unwrap();
+        let mut bracketed = Vec::new();
+        glob_expand(&dir, &["run[1]"], &mut bracketed);
+        assert_eq!(bracketed, vec![dir.join("run[1]")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
