@@ -9,7 +9,9 @@ unmodified git dependencies (Mark, 2026-12-15). They come from
 
 Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
 
-Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
+Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
+Vorbis implementations. The audio integration uses the native per-codec
+features and the Ogg container feature, with default features disabled.
 
 ## Code imports
 

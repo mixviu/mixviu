@@ -1,3 +1,4 @@
+use crate::audio_file::{self, Samples};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
 use media_opus::{Channels, Decoder as _, OpusDecoder};
@@ -61,7 +62,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             max_output_bytes = Some(limit);
         } else {
             return Err(
-                "usage: av decode FILE.webm|FILE.mp4|FILE.m4a [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]"
+                "usage: av decode INPUT [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]"
                     .into(),
             );
         }
@@ -75,6 +76,25 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     if probe && bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
         return print_probe(probe_wav(Path::new(&input))?);
+    }
+    if !is_mp4 && audio_file::Source::sniff(&bytes) {
+        if y4m.is_some() || framemd5.is_some() {
+            return Err("audio input accepts only WAV output".into());
+        }
+        let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
+        file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: audio input exceeds 256 MiB".into());
+        }
+        let source = audio_file::Source::open(&bytes)?.ok_or("invalid audio input")?;
+        if probe {
+            return print_probe(source.probe()?);
+        }
+        let wav = wav.as_deref().map(Path::new);
+        if let Some(wav) = wav && lexical_path(wav)? == lexical_path(Path::new(&input))? {
+            return Err("OUTPUT_PATH_CONFLICT: input and output paths must differ".into());
+        }
+        return decode_audio(&source, wav, max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES));
     }
     let source = if is_mp4 {
         if file.metadata()?.len() > INPUT_LIMIT {
@@ -279,6 +299,54 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     {
         let _ =
             media_audio::cli::diagnostic(format_args!("published but receipt not written: {e}"));
+        return Ok(4);
+    }
+    Ok(0)
+}
+
+fn decode_audio(source: &audio_file::Source<'_>, wav: Option<&Path>, limit: u64) -> Result<u8> {
+    let mut budget = OutputBudget { limit, used: 0 };
+    let mut pending = wav.map(Pending::new).transpose()?;
+    let spec = source.wav_spec();
+    let mut buffered = pending.as_mut().map(|p| BufWriter::new(&mut p.file));
+    let stride = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
+    if buffered.is_some() {
+        budget.limit = budget.limit.min(u64::from(u32::MAX) - 1);
+        charge_wav_header(spec, &mut budget)?;
+        if source.frames().is_some_and(|frames| frames.saturating_mul(stride) > budget.limit - budget.used) {
+            return Err("OUTPUT_LIMIT_EXCEEDED: WAV size".into());
+        }
+    }
+    let mut writer = buffered.as_mut().map(|w| hound::WavWriter::new(w, spec)).transpose()?;
+    let mut samples = 0;
+    let packets = source.decode(|block| {
+        samples += block.frames();
+        if let Some(writer) = &mut writer {
+            budget.charge(block.frames() as u64 * stride)?;
+            match block {
+                Samples::Float(planes) => audio_file::interleave(planes, |v| Ok(writer.write_sample(v)?))?,
+                Samples::Int(planes) => audio_file::interleave(planes, |v| Ok(writer.write_sample(v << source.wav_shift())?))?,
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(writer) = writer {
+        writer.finalize()?;
+    }
+    if let Some(buffered) = &mut buffered {
+        buffered.flush()?;
+    }
+    drop(buffered);
+    if let Some(pending) = &mut pending {
+        pending.publish()?;
+        pending.commit();
+    }
+    let receipt = json!({"published":wav.is_some(),"frames":0,"output_bytes":budget.used,
+        "framemd5":false,"framemd5_lines":0,"sample_count":samples,"packets":packets});
+    if let Err(e) = receipt_line(&serde_json::to_string(&receipt)?)
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        let _ = media_audio::cli::diagnostic(format_args!("decode receipt not written: {e}"));
         return Ok(4);
     }
     Ok(0)
