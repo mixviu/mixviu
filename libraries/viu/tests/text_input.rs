@@ -14,7 +14,7 @@ fn draw(ctx: &Context, view: &mut SceneView, events: Vec<Event>) -> Vec<viu::vie
             ..Default::default()
         },
         |ui| {
-            found = view.show(ui);
+            found.extend(view.show(ui));
         },
     );
     output.textures_delta.clear();
@@ -22,6 +22,9 @@ fn draw(ctx: &Context, view: &mut SceneView, events: Vec<Event>) -> Vec<viu::vie
     found
 }
 fn key(key: Key) -> Vec<Event> {
+    modified_key(key, Modifiers::NONE)
+}
+fn modified_key(key: Key, modifiers: Modifiers) -> Vec<Event> {
     [true, false]
         .into_iter()
         .map(|pressed| Event::Key {
@@ -29,9 +32,117 @@ fn key(key: Key) -> Vec<Event> {
             physical_key: None,
             pressed,
             repeat: false,
-            modifiers: Modifiers::NONE,
+            modifiers,
         })
         .collect()
+}
+
+#[test]
+fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
+    let source = include_str!("../../../apps/chat/scene.mix");
+    let mut model = json!({
+        "room_ratio": 0.25, "rooms": [], "rows": [], "settings": {},
+        "title": "Chat", "topic": "", "empty": "", "encryption_note": "", "note": "",
+        "encrypted": false, "earlier": false, "reply_note": "",
+        "can_send": true, "draft_sendable": true, "values": {"compose_text": "first"}
+    });
+    let mut view = SceneView::with_model(source, model.clone()).unwrap();
+    let ctx = Context::default();
+    viu::appearance::install(&ctx);
+    for _ in 0..3 {
+        draw(&ctx, &mut view, vec![]);
+    }
+    let one_line = view.geometry["compose"].height();
+    view.request_widget_rectangles();
+    draw(&ctx, &mut view, vec![]);
+    let controls = view
+        .widget_rectangles(&json!({"ids":["compose_text","compose_send"],"visible_only":true}))
+        .unwrap();
+    assert_eq!(controls[0]["id"], "compose_text");
+    assert_eq!(controls[1]["id"], "compose_send");
+    assert_eq!(controls[1]["enabled"], true);
+    let text = &controls[0]["rect"];
+    assert!(
+        controls[1]["rect"]["x"].as_f64().unwrap() + 1.0
+            >= text["x"].as_f64().unwrap() + text["w"].as_f64().unwrap()
+    );
+    view.request_focus("compose_text").unwrap();
+    draw(&ctx, &mut view, vec![]);
+    draw(&ctx, &mut view, vec![]);
+    assert!(view.text_input_active(), "composer keeps native text focus");
+
+    let mut shift_enter = modified_key(Key::Enter, Modifiers::SHIFT);
+    shift_enter.insert(0, Event::ModifiersChanged(Modifiers::SHIFT));
+    shift_enter.push(Event::ModifiersChanged(Modifiers::NONE));
+    let events = draw(&ctx, &mut view, shift_enter);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].command, "chat.edit");
+    assert_eq!(events[0].body["action"], "set");
+    assert_eq!(events[0].body["value"], "first\n");
+
+    let events = draw(&ctx, &mut view, key(Key::Enter));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].command, "chat.edit");
+    assert_eq!(events[0].body["action"], "submit");
+    assert_eq!(events[0].body["value"], "first\n");
+    assert!(view.text_input_active());
+
+    draw(
+        &ctx,
+        &mut view,
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "に".into(),
+            active_range_chars: None,
+        })],
+    );
+    assert!(draw(&ctx, &mut view, key(Key::Enter)).is_empty());
+    let mut commit = key(Key::Enter);
+    commit.push(Event::Ime(egui::ImeEvent::Commit("日本".into())));
+    assert!(
+        draw(&ctx, &mut view, commit)
+            .iter()
+            .all(|event| event.body["action"] != "submit")
+    );
+    let events = draw(&ctx, &mut view, key(Key::Enter));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].body["action"], "submit");
+    assert_eq!(events[0].body["value"], "first\n日本");
+
+    model["values"]["compose_text"] = json!("line\n".repeat(5) + "line");
+    view.apply_model(model.clone()).unwrap();
+    for _ in 0..3 {
+        draw(&ctx, &mut view, vec![]);
+    }
+    let six_lines = view.geometry["compose"].height();
+    assert!(six_lines > one_line);
+    model["values"]["compose_text"] = json!("line\n".repeat(30));
+    view.apply_model(model.clone()).unwrap();
+    for _ in 0..3 {
+        draw(&ctx, &mut view, vec![]);
+    }
+    assert!((view.geometry["compose"].height() - six_lines).abs() < 1.0);
+
+    model["values"]["compose_text"] = json!("");
+    model["draft_sendable"] = json!(false);
+    view.apply_model(model).unwrap();
+    view.request_widget_rectangles();
+    draw(&ctx, &mut view, vec![]);
+    let send = view
+        .widget_rectangles(&json!({"ids":["compose_send"]}))
+        .unwrap();
+    assert_eq!(send[0]["enabled"], false);
+
+    let source = "---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n\
+        root: {widget:\"control\",on_intent:\"input\",definition:{id:\"root\",kind:\"multiline\",label:\"\",initial:\"first\"}}\n```\n";
+    let mut view = SceneView::new(source).unwrap();
+    let ctx = Context::default();
+    draw(&ctx, &mut view, vec![]);
+    view.request_focus("root").unwrap();
+    draw(&ctx, &mut view, vec![]);
+    let events = draw(&ctx, &mut view, key(Key::Enter));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].body["action"], "set");
+    assert_eq!(events[0].body["value"], "first\n");
 }
 #[test]
 fn gold_dialog_tab_keeps_button_focus_and_enter_cancels() {

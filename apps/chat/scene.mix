@@ -31,7 +31,11 @@ message_head: {"widget":"row","children":["sender","time"],"gap":"design.tool_ma
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":"design.body_size"}
 time: {"widget":"text","text":"= $item.cells[1]","hidden":"= not $model.settings.timestamps","color":"design.text_dim","size":"design.body_size"}
 message_text: {"widget":"text","text":"= $item.cells[2]","color":"design.text","wrap":true,"size":"design.body_size"}
-compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
+compose: {widget:"column",fill:true,children:["compose_rule","compose_row"]}
+compose_rule: {widget:"control",definition:{id:"compose_rule",kind:"separator",label:"",initial:"",properties:{style:"hairline"}}}
+compose_row: {widget:"row",fill:true,children:["compose_text","compose_send"],padding:"design.tool_margin",gap:"design.tool_margin"}
+compose_text: {widget:"control",grow:1,enabled:"= $model.can_send",on_intent:"chat.edit",definition:{id:"compose_text",kind:"multiline",label:"",initial:"",properties:{accessible_name:"Message",placeholder:"Message · Enter to send, Shift+Enter for a new line",submit_on_enter:true,frameless:true,max_rows:6}}}
+compose_send: {widget:"control",enabled:"= $model.draft_sendable",on_intent:"chat.send",definition:{id:"compose_send",kind:"button",label:"Send",initial:"",properties:{style:"icon",icon:"send"}}}
 note: {"widget":"text","text":"= $model.note","color":"design.text_dim","wrap":true}
 message_actions: {widget:"row",children:["reply_action","react_action","copy_action","link_action"],hidden:"= $model.message != $item.id",gap:"design.tool_margin"}
 reply_action: {widget:"row",children:["reply_label"],on_click:"chat.message.reply",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}

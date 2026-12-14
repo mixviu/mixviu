@@ -31,10 +31,11 @@ fn model()
     push($rows,$options.message_row($row,$state.settings))
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
+  $can_send = $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending
   return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? (len($state.rooms) == 0 ? "No rooms yet. Start a direct message or join an invitation" : "Select a room") : "") : "Matrix is not configured on this desk",
     rooms: $rooms, rows: $rows, room: $state.room, title: $room.name ?? "Chat", topic: $room.topic ?? "",
     encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
-    can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
+    can_send: $can_send, draft_sendable: $can_send and trim($state.draft) != "",
     settings:$state.settings,notifications:$state.notifications,dialog:$state.dialog,message:$state.message,reply_to:$state.reply_to,
     search:$state.search,mode:$state.mode ?? $state.session_mode,
     reply_note:if $state.reply_to!=nil then "Replying to "..$state.reply_to else "" end,
@@ -328,18 +329,25 @@ end
 on chat.earlier
   load_page(true,receipt($event,"chat.earlier"));reply(0,"{}")
 end
-on chat.edit
-  if type($event.args.value)=="string" then $state.draft=$event.args.value end
-  reply(0,"{}")
-end
-on chat.send
-  $value=$event.args.value
+fn send_message($event,$value)
   if type($value)!="string" or trim($value)=="" or not model().can_send then $r.respond($r.failure("no_message","Select a plain-text room and enter a message"));return end
   $state.draft=$value;$state.sending=true
   $args={room:$state.room,text:$value}
   if $state.reply_to!=nil then $args.reply_to=$state.reply_to end
   start_job("send",$args,{selection:$state.selection,text:$value},receipt($event,"chat.send"))
   reply(0,"{}")
+end
+on chat.edit
+  $value=$event.args.value
+  if $event.args.id=="compose_text" and $event.args.action=="submit" then
+    send_message($event,$value);return
+  end
+  if type($value)=="string" and $state.draft!=$value then $state.draft=$value;$_=display() end
+  reply(0,"{}")
+end
+on chat.send
+  $value=if $event.args.id=="compose_send" and $event.args.action=="activate" then $state.draft else $event.args.value end
+  send_message($event,$value)
 end
 on chat.dm
   $user=$event.args.value
