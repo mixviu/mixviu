@@ -28,7 +28,7 @@ message: {"widget":"row","fill":true,"children":["message_content"],"on_click":"
 message_content: {widget:"column",fill:true,children:["message_head","message_text","message_actions"],gap:"design.tool_margin"}
 message_head: {"widget":"row","children":["sender","time"],"gap":"design.tool_margin"}
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":"design.body_size"}
-time: {"widget":"text","text":"= $item.cells[1]","hidden":"= not $model.settings.timestamps","color":"design.text_dim","size":"design.body_size"}
+time: {"widget":"text","text":"= $item.cells[1]","hidden":"= not (($model.settings ?? {}).timestamps ?? true)","color":"design.text_dim","size":"design.body_size"}
 message_text: {"widget":"text","text":"= $item.cells[2]","color":"design.text","wrap":true,"size":"design.body_size"}
 compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
 note: {"widget":"text","text":"= $model.note","color":"design.text_dim","wrap":true}
