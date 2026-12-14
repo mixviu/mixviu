@@ -560,7 +560,7 @@
     ],
     "startup": "startup.mix",
     "text_replies": true,
-    "title": "Term",
+    "title": "Terminal",
     "unknown_handler": "term.unknown.request",
     "unknown_reply": "unknown command; use HELP",
     "window_app_id": "mixviu.term"
