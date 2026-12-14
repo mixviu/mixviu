@@ -217,3 +217,8 @@ pub(super) fn probe(file: &File) -> super::Result<Value> {
         "packets": packets, "keyframes": keyframes, "cues": 0
     }))
 }
+
+pub(super) fn hevc(file: &File) -> Result<bool> {
+    Ok(isobmff::open(file)?.tracks.iter().flat_map(|t| &t.entries).any(|entry|
+        matches!(&entry.format.0, b"hvc1" | b"hev1")))
+}

@@ -7,12 +7,27 @@ use std::{
 };
 mod audio_file;
 mod decode;
+mod hint;
+mod pictures;
+mod still;
 
 const USAGE: &str = "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
        av decode FILE.webm|FILE.mp4|FILE.m4a|FILE.mp3|FILE.flac|FILE.ogg [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
        av probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav|FILE.mp3|FILE.flac|FILE.ogg
+       av convert IN OUT [--quality N | --lossless] [--max-size N | --size WxH] [--strip] [--srgb]
+       av convert FILES... --to png|jpg|avif|webp|gif --out DIR [CONVERT OPTIONS]
+       av frame VIDEO OUT.png|OUT.jpg|OUT.avif|OUT.webp --at TIME
+       av thumbs VIDEO DIR --every 10s [--max-size N]
+       av frames VIDEO DIR [--fps N]
+       av gif VIDEO OUT.gif [--from TIME --to TIME] [--fps 12] [--width 480] [--loop N]
+       av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
+       av probe IMAGE [--json]
        av help | av --help
+
+Image commands accept --dry-run and --json. Image quality is 0–100 (default 80).
+WebP supports lossy and lossless writes. GIF and video conversions use the image track.
+--strip drops EXIF and XMP, and --srgb converts colours to sRGB and drops the ICC profile.
 
 MP4 options (defaults in parentheses):
   --h264-crf N               0–51 (18)
@@ -47,6 +62,14 @@ fn main() -> ExitCode {
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
         return usage_error("expected a subcommand");
     };
+    if args.len() == 1 && args.clone().next().is_some_and(|arg| arg == "--help") {
+        let _ = writeln!(io::stdout().lock(), "{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let json = args.clone().skip(1).any(|arg| arg == "--json");
+    if matches!(command, "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow") {
+        return finish(pictures::run(command, &args.collect::<Vec<_>>()), json);
+    }
     let flags: &[&str] = match command {
         "--help" | "help" if args.len() == 0 => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
@@ -66,6 +89,9 @@ fn main() -> ExitCode {
     // The first argument is a path, including literal names like --progress.
     plain.extend(args.next());
     while let Some(arg) = args.next() {
+        if arg == "--json" {
+            continue;
+        }
         if encoding && arg == "--progress" {
             plain.push(arg);
             continue;
@@ -126,9 +152,18 @@ fn main() -> ExitCode {
             _ => decode::run(command == "probe", args),
         }
     })();
+    finish(result, json)
+}
+
+fn finish(result: still::Result<u8>, json: bool) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
+            if json && let Some(hint) = e.downcast_ref::<hint::Refusal>() {
+                let _ = pictures::receipt(serde_json::json!({"published": false, "hint": {
+                    "command": hint.command, "reason": hint.reason
+                }}));
+            }
             let _ = media_audio::cli::diagnostic(format_args!("{e}"));
             ExitCode::from(2)
         }
