@@ -316,7 +316,12 @@ fn prepare_with_encoder(
             meter,
         })
     })?;
-    Ok(Encoded { audio, head, packets, receipt })
+    Ok(Encoded {
+        audio,
+        head,
+        packets,
+        receipt,
+    })
 }
 
 pub struct CodecOutput<T> {

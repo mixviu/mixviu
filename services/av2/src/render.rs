@@ -1381,7 +1381,12 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
             "end",
             serde_json::json!({"audio_pass":receipt.codec_passes}),
         );
-        Ok::<_, String>((packets, receipt, wall.elapsed().as_secs_f64(), thread_cpu() - c))
+        Ok::<_, String>((
+            packets,
+            receipt,
+            wall.elapsed().as_secs_f64(),
+            thread_cpu() - c,
+        ))
     };
     let (a, video) = join_stages(limits.cpu == Some(1), prepare_audio, || {
         encode_video(&t, &directories, &starts, progress, &mut spool.file, format)

@@ -69,7 +69,11 @@ fn mp4_probe_and_render_round_trip() {
         .arg(&input)
         .output()
         .unwrap();
-    assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
     let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
     assert_eq!(probe["container"], "mp4");
     assert_eq!(probe["duration"], 2.0);
@@ -81,7 +85,10 @@ fn mp4_probe_and_render_round_trip() {
     assert_eq!(probe["tracks"][1]["codec"], "A_AAC");
     assert_eq!(probe["tracks"][1]["sample_rate"], 48_000.0);
     assert_eq!(probe["tracks"][1]["channels"], 2);
-    assert_eq!(probe["chapters"], json!([{"t": 0.0, "title": "Start"}, {"t": 1.0, "title": "Second"}]));
+    assert_eq!(
+        probe["chapters"],
+        json!([{"t": 0.0, "title": "Start"}, {"t": 1.0, "title": "Second"}])
+    );
 
     let bytes = fs::read(input).unwrap();
     let movie = isobmff::open(bytes.as_slice()).unwrap();
