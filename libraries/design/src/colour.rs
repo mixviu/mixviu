@@ -234,7 +234,7 @@ pub(crate) fn compile_colour_tokens_with_registry(
     let mut non_text = BTreeMap::new();
     for (name, token) in &source.semantics.non_text {
         let path = format!("design.v1.semantics.non_text.{name}");
-        let Some(value) = primitive_ref(&primitives, &token.value, &path, &mut errors) else {
+        let Some(mut value) = primitive_ref(&primitives, &token.value, &path, &mut errors) else {
             continue;
         };
         if token.adjacent.is_empty() {
@@ -244,6 +244,31 @@ pub(crate) fn compile_colour_tokens_with_registry(
                 "non-text colours must declare at least one adjacent semantic pair",
             ));
             continue;
+        }
+        // A palette recipe derives this ring from the base accent. Extreme
+        // unauthored seeds can need lightness repair before admission, which
+        // precedes the semantic-role pass. Explicit authored ring colours
+        // retain their strict validation below.
+        if source.palette.is_some()
+            && name == "ring"
+            && token.value == "palette.accent.default"
+            && value.opaque()
+        {
+            let backgrounds: Vec<_> = token
+                .adjacent
+                .iter()
+                .filter_map(|name| pairs.get(name).map(|pair| pair.rendered_surface))
+                .collect();
+            value = crate::roles::repair_lightness(value, |colour| {
+                backgrounds
+                    .iter()
+                    .map(|background| {
+                        contrast_ratio(colour, *background)
+                            .min(crate::roles::ratio(colour, *background))
+                            / crate::colour_model::NON_TEXT_CONTRAST
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            });
         }
         let mut adjacent = BTreeSet::new();
         for pair_name in &token.adjacent {
