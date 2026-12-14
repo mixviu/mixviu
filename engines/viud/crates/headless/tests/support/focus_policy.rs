@@ -1322,6 +1322,7 @@ fn window_menu_csd_click_admission_and_dismissal() {
     let form = f.bus.call("calc", "calc.ui.titlebar.form", json!({}));
     let height = form["bands"][""].as_f64().unwrap();
     assert!(height > 0.0, "{form}");
+    let launcher_reveals = menu(&f)["launcher_reveals"].clone();
     let open = |f: &mut Fixture, count: usize, shell: &mut TitlebarApp| {
         call(
             f,
@@ -1408,9 +1409,9 @@ fn window_menu_csd_click_admission_and_dismissal() {
     assert_eq!(workspace, 3);
     assert_launcher_hidden(&f);
     assert_eq!(
-        menu(&f)["panel_commands"],
-        0,
-        "window actions must leave panels alone"
+        menu(&f)["launcher_reveals"],
+        launcher_reveals,
+        "window actions must not reveal the launcher"
     );
 }
 

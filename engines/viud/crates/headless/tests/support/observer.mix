@@ -4,7 +4,7 @@
 $first = 0
 $second = 0
 $menu = []
-$panel_commands = 0
+$launcher_reveals = 0
 subscribe("comp-headless.surface.mapped")
 subscribe("comp-rec.surface.mapped")
 subscribe("comp-headless.window.menu.changed")
@@ -15,10 +15,14 @@ on window.menu.changed
   end
 end
 on panel.command
-  if $event.headers.topic == "comp-headless.panel.command" then $panel_commands = $panel_commands + 1 end
+  if $event.headers.topic != "comp-headless.panel.command" then return end
+  $panel = json_parse($event.body)
+  if $panel.edge == "left" and $panel.action == "reveal" then
+    $launcher_reveals = $launcher_reveals + 1
+  end
 end
 on observer.menu
-  reply(0, json_encode({events:$menu, panel_commands:$panel_commands}))
+  reply(0, json_encode({events:$menu, launcher_reveals:$launcher_reveals}))
 end
 -- viud's command is the suffix; the broker preserves the full topic header.
 on surface.mapped
