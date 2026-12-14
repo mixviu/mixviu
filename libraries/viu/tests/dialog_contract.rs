@@ -67,8 +67,8 @@ fn selectable_items_answer_with_only_the_chosen_id_and_instance() {
     let mut h = fixture("gold", "", json!("seed"), json!([]));
     h.state_mut().widget.initial["row_layout"] = json!("selectable");
     h.state_mut().widget.initial["items"] = json!([
-        {"choices":[{"id":"archive","label":"Archive","enabled":true}]},
-        {"choices":[{"id":"inbox","label":"Inbox","enabled":true}]}
+        {"label":"Archive","choices":[{"id":"archive","label":"Archive","enabled":true}]},
+        {"label":"Inbox","choices":[{"id":"inbox","label":"Inbox","enabled":true}]}
     ]);
     h.run_steps(3);
     h.get_by_label("Inbox").click();
