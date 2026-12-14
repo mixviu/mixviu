@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scoped CBC verification. No desktop installation or full merge gate.
+fn checked($argv,$opts={})
+  $out=run_argv($argv,merge({timeout:1200,stderr:"stdout",max_output:16000000},$opts))
+  print($out.stdout)
+  if not $out.ok then exit($out.exit_code ?? 124) end
+end
+for $p in ["mix","noded"] checked(["cargo","build","--locked","-p",$p]) end
+$mix=realpath("target/debug/mix")
+$env={MIX_TEST_MIX_EXE:$mix,MIX_TEST_NODED_EXE:realpath("target/debug/noded")}
+for $p in ["apps/chat/app.mix","apps/chat/options.mix","apps/chat/frame.mix","apps/chat/job.mix","apps/chat/scene.mix","apps/chat/rooms-test.mix","apps/chat/tests/chat_test.mix","apps/chat/menus-check.mix","services/matrix/scripts/lib/actions.mix","services/matrix/scripts/lib/client.mix","services/matrix/scripts/matrix.mix","services/matrix/tests/delivery_test.mix"] checked([$mix,"lint",$p]) end
+for $p in ["apps/chat/rooms-test.mix","services/matrix/tests/delivery_test.mix","services/matrix/tests/rooms_metadata_test.mix","services/matrix/tests/service_test.mix","apps/chat/client-test.mix"] checked([$mix,$p],{env:$env,timeout:15}) end
+checked([$mix,"tools/ci/test_pool.mix","--jobs","8","--","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:merge($env,{MIX_TEST_VIU_APP_SCRIPT:realpath("apps/chat/client-test.mix"),CHAT_TEST_POOL:"1"})})
+-- Draw and validate the real scene/menus/dialogs, then run the same integration
+-- with native Jobs and reply receipts. No window or desk is opened.
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"],{env:$env})
+checked([$mix,"lint","services/matrix/tests/service_test.mix"])
+checked([$mix,"tools/ci/scene_literals.mix","--check"])
+checked([$mix,"tools/ci/unrun_tests.mix","--check"])

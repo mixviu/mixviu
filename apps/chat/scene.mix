@@ -5,7 +5,7 @@ citizen: chat
 ---
 ```mix
 root: {widget:"split",children:["left","right"],ratio:"= $model.room_ratio",minimum:0.15,maximum:0.5,on_change:"chat.split"}
-left: {widget:"dock",children:["rooms_title","dm","rooms"],placements:{rooms_title:{edge:"top",size:"content"},dm:{edge:"bottom",size:"content"},rooms:{edge:"fill"}}}
+left: {widget:"dock",children:["rooms_title","rooms"],placements:{rooms_title:{edge:"top",size:"content"},rooms:{edge:"fill"}}}
 rooms_title: {widget:"column",children:["rooms_label"],padding:"design.tool_margin"}
 rooms_label: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
 rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:"design.tool_bar",on_click:"chat.pick"}
@@ -15,9 +15,8 @@ room_name: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","b
 room_subtitle: {widget:"text",text:"= $item.subtitle",color:"= $item.muted",hidden:"= $item.subtitle == ''",elide:true,size:"design.body_size"}
 room_flags: {"widget":"text","text":"= $item.cells[1]","hidden":"= $item.cells[1] == ''","color":"= $item.muted","elide":true,"size":"design.body_size"}
 unread: {"widget":"text","text":"= $item.badge","hidden":"= not $item.has_unread","bold":true,"color":"= $item.color","size":"design.body_size"}
-dm: {"widget":"field","value":"= $model.dm","placeholder":"New direct message: @user:example.org","on_submit":"chat.dm"}
 right: {widget:"dock",children:["header","compose","messages"],placements:{header:{edge:"top",size:"content"},compose:{edge:"bottom",size:"content"},messages:{edge:"fill"}}}
-header: {widget:"column",native_spacing:true,padding:"design.tool_margin",children:["title","topic","empty","encrypted","note","earlier"]}
+header: {widget:"column",native_spacing:true,padding:"design.tool_margin",children:["title","topic","empty","encrypted","note","earlier","reply_note"]}
 empty: {widget:"text",text:"= $model.empty",color:"design.text_dim",wrap:true,hidden:"= $model.empty == \"\""}
 messages: {widget:"column",fill:true,children:["timeline"]}
 title: {"widget":"text","text":"= $model.title","bold":true,"color":"design.text"}
@@ -25,11 +24,22 @@ topic: {"widget":"text","text":"= $model.topic","hidden":"= $model.topic == ''",
 encrypted: {"widget":"text","text":"= $model.encryption_note","hidden":"= not $model.encrypted","color":"design.text_dim","wrap":true}
 earlier: {"widget":"button","label":"Load earlier","on_click":"chat.earlier","hidden":"= not $model.earlier"}
 timeline: {"widget":"list","fill":true,"viewport":true,"stick_to_bottom":true,"scroll_to":"= $model.scroll_to","gap":"design.tool_margin","rows":"= $model.rows","row":"message","row_height":"design.tool_bar","hidden":"= $model.encrypted"}
-message: {"widget":"column","children":["message_head","message_text"],"background":"design.card","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
+message: {"widget":"row","fill":true,"children":["message_content"],"on_click":"chat.message","on_hover":"chat.message","background":"= if $model.message == $item.id then 'design.row_selected' else 'design.card' end","hover":"design.hover","padding":"= $model.message_padding","radius":"design.tool_margin"}
+message_content: {widget:"column",fill:true,children:["message_head","message_text","message_actions"],gap:"design.tool_margin"}
 message_head: {"widget":"row","children":["sender","time"],"gap":"design.tool_margin"}
 sender: {"widget":"text","text":"= $item.cells[0]","color":"= $item.color","bold":true,"size":"design.body_size"}
-time: {"widget":"text","text":"= $item.cells[1]","color":"design.text_dim","size":"design.body_size"}
+time: {"widget":"text","text":"= $item.cells[1]","hidden":"= not $model.settings.timestamps","color":"design.text_dim","size":"design.body_size"}
 message_text: {"widget":"text","text":"= $item.cells[2]","color":"design.text","wrap":true,"size":"design.body_size"}
 compose: {"widget":"field","value":"= $model.draft","placeholder":"Message · Enter to send","on_change":"chat.edit","on_submit":"chat.send","enabled":"= $model.can_send"}
 note: {"widget":"text","text":"= $model.note","color":"design.text_dim","wrap":true}
+message_actions: {widget:"row",children:["reply_action","react_action","copy_action","link_action"],hidden:"= $model.message != $item.id",gap:"design.tool_margin"}
+reply_action: {widget:"row",children:["reply_label"],on_click:"chat.message.reply",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+react_action: {widget:"row",children:["react_label"],on_click:"chat.message.react",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+copy_action: {widget:"row",children:["copy_label"],on_click:"chat.message.copy",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+link_action: {widget:"row",children:["link_label"],on_click:"chat.message.link",padding:"design.tool_margin",background:"design.card",hover:"design.hover",radius:"design.tool_margin"}
+reply_label: {widget:"text",text:"Reply",color:"design.text"}
+react_label: {widget:"text",text:"👍",color:"design.text"}
+copy_label: {widget:"text",text:"Copy text",color:"design.text"}
+link_label: {widget:"text",text:"Copy link",color:"design.text"}
+reply_note: {widget:"text",text:"= $model.reply_note",hidden:"= $model.reply_note == ''",color:"design.text_dim"}
 ```

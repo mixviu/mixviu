@@ -30,7 +30,7 @@ fn response($c, $method, $path, $body)
     $data = {}
     try
       $data = json_parse($r.body ?? "{}")
-      if type($data) != "map" then $data = {} end
+      if type($data) != "map" and type($data) != "list" then $data = {} end
     catch $message
       return {status: 0, data: {}, error: "INVALID_RESPONSE", headers: {}}
     end
@@ -54,7 +54,16 @@ end
 
 fn error_code($r)
   if $r.status == 0 then return $r.error ?? "HTTP_TRANSPORT" end
+  -- Only protocol codes we recognise cross the boundary. Never forward an
+  -- arbitrary homeserver error string: it can reflect credentials or content.
+  $code=if type($r.data)=="map" then $r.data.errcode else nil end
+  if contains(["M_FORBIDDEN","M_UNAUTHORIZED","M_UNKNOWN_TOKEN","M_MISSING_TOKEN","M_NOT_FOUND","M_LIMIT_EXCEEDED","M_BAD_JSON","M_NOT_JSON","M_INVALID_PARAM","M_UNRECOGNIZED","M_UNKNOWN","M_USER_IN_USE","M_INVALID_USERNAME","M_RESOURCE_LIMIT_EXCEEDED"],$code) then return $code end
   return "HTTP_" .. to_string($r.status)
+end
+
+fn error_message($code)
+  $messages={M_FORBIDDEN:"The homeserver refused this action",M_UNAUTHORIZED:"Authentication is required",M_UNKNOWN_TOKEN:"The access token is no longer valid",M_MISSING_TOKEN:"Authentication is required",M_NOT_FOUND:"The homeserver could not find the requested resource",M_LIMIT_EXCEEDED:"The homeserver is rate limiting requests",ARGUMENT:"Invalid or missing Matrix action arguments",FORBIDDEN:"This action requires the local operator",UNAVAILABLE:"Waiting for Matrix session verification",ENCRYPTED:"Encrypted messages are unsupported",NOT_JOINED:"This action requires a joined room",HTTP_TRANSPORT:"Could not contact the homeserver",INVALID_RESPONSE:"The homeserver returned an invalid response"}
+  return $messages[$code] ?? "Matrix request failed"
 end
 
 fn api($c, $method, $path, $body)
@@ -65,7 +74,8 @@ fn api($c, $method, $path, $body)
     if $attempt < 2 and ($r.status == 429 or ($method == "GET" and ($r.status == 0 or $r.status >= 500))) then
       $c.wait(delay($r, $attempt))
     else
-      raise(error_code($r), "Matrix request failed", {retry_after: delay($r, $attempt)})
+      $code=error_code($r)
+      raise($code, error_message($code), {retry_after: delay($r, $attempt)})
     end
   end
 end
@@ -210,20 +220,25 @@ fn batch($s, $b, $user, $announce, $direct_before = nil)
     end
     $s.rooms[$id] = $meta
     for $e in ($r.timeline ?? {}).events ?? []
-      if $e.sender == $user then continue end
-      if $e.type == "m.room.message" or $e.type == "m.room.encrypted" then
+      if $e.sender == $user and not contains(["m.room.member", "m.room.name"], $e.type) then continue end
+      if contains(["m.room.message", "m.room.encrypted", "m.room.member", "m.room.name"], $e.type) then
         if contains($s.seen, $e.event_id) then continue end
         $encrypted = $meta.encrypted or $e.type == "m.room.encrypted"
         $v = {room: $id, room_name: $meta.name, sender: $e.sender, event_id: $e.event_id, ts: $e.origin_server_ts}
+        if contains(["m.room.member", "m.room.name"], $e.type) then $v.kind = "event" end
         if $encrypted then
           $v.encrypted = true
         else
           $v.text = ($e.content ?? {}).body ?? ""
+          if $e.type == "m.room.member" or $e.type == "m.room.name" then
+            $v.kind = "event"
+            $v.text = if $e.type == "m.room.name" then "Room name: "..($e.content.name ?? "") else ($e.state_key ?? $e.sender)..": "..($e.content.membership ?? "profile changed") end
+          end
           $rel = ($e.content ?? {})["m.relates_to"] ?? {}
           if $rel.rel_type == "m.thread" then $v.thread = $rel.event_id end
           if $rel["m.in_reply_to"] != nil then $v.reply_to = $rel["m.in_reply_to"].event_id end
         end
-        if $announce("matrix.message", $v) != 0 then raise("BUS_PUBLISH", "Matrix event publication failed") end
+        if $announce(if $v.kind=="event" then "matrix.room_event" else "matrix.message" end, $v) != 0 then raise("BUS_PUBLISH", "Matrix event publication failed") end
         $s.seen = concat($s.seen, [$e.event_id])
       end
     end
@@ -269,6 +284,14 @@ fn history($c, $id, $limit, $encrypted)
 end
 
 fn perform($c, $s, $id, $p)
+  if $id == "display_name" then
+    $_ = api($c, "PUT", "/profile/" .. url_encode($c.user_id) .. "/displayname", {displayname: $p.name})
+    return {state: $s, result: {}}
+  end
+  if $id == "logout" then
+    $remote=response($c, "POST", "/logout", {})
+    return {state: initial(), result: {logged_in: false, remote_revoked: $remote.status>=200 and $remote.status<300, desk_token_removed: false}}
+  end
   if $id == "status" then
     return {state: $s, result: {user: $c.user_id, sync_state: $s.sync_state, last_sync: $s.last_sync, last_error: $s.last_error}}
   end
@@ -302,7 +325,43 @@ fn perform($c, $s, $id, $p)
     return {state: $s, result: {room: $rid}, direct_pending: true}
   end
   $rid = if $id == "join" then room($c, $p.room) else room_id($c, $p.room) end
-  if $id == "send" then
+  if $id == "invite" then
+    $_ = api($c, "POST", "/rooms/" .. url_encode($rid) .. "/invite", {user_id: $p.user})
+    $result = {}
+  elif $id == "info" then
+    $events = api($c, "GET", "/rooms/" .. url_encode($rid) .. "/state", {})
+    $members = api($c, "GET", "/rooms/" .. url_encode($rid) .. "/joined_members", {}).joined ?? {}
+    $result = {room: $rid, name: $rid, topic: "", alias: "", encrypted: false, members: [], member_count: len(keys($members))}
+    for $e in $events
+      if $e.type == "m.room.name" then $result.name = $e.content.name ?? $rid end
+      if $e.type == "m.room.topic" then $result.topic = $e.content.topic ?? "" end
+      if $e.type == "m.room.canonical_alias" then $result.alias = $e.content.alias ?? "" end
+      if $e.type == "m.room.encryption" then $result.encrypted = true end
+    end
+    for $u in sort(keys($members))
+      $result.members = push($result.members, {user: $u, name: $members[$u].display_name ?? $u})
+    end
+  elif $id == "notifications" then
+    $base = "/pushrules/global/"
+    $key = url_encode($rid)
+    if $p.mode != nil then
+      -- A room override takes priority over global mention rules when muted.
+      if $p.mode == "mute" then
+        $_ = api($c, "PUT", $base .. "override/" .. $key, {conditions: [{kind: "event_match", key: "room_id", pattern: $rid}], actions: ["dont_notify"]})
+        $_ = api($c, "PUT", $base .. "override/" .. $key .. "/enabled", {enabled: true})
+      else
+        $old = response($c, "DELETE", $base .. "override/" .. $key, {})
+        if $old.status != 404 and ($old.status < 200 or $old.status >= 300) then raise(error_code($old), "cannot remove room mute") end
+        $_ = api($c, "PUT", $base .. "room/" .. $key, {actions: if $p.mode == "all" then ["notify"] else ["dont_notify"] end})
+        $_ = api($c, "PUT", $base .. "room/" .. $key .. "/enabled", {enabled: true})
+      end
+    end
+    $rules = api($c, "GET", "/pushrules/", {}).global ?? {}
+    $muted = any($rules.override ?? [], fn($v) = $v.rule_id == $rid and $v.enabled != false and contains($v.actions, "dont_notify"))
+    $room_rules = filter($rules.room ?? [], fn($v) = $v.rule_id == $rid and $v.enabled != false)
+    $mode = if $muted then "mute" elif len($room_rules) > 0 and contains($room_rules[0].actions, "dont_notify") then "mentions" elif len($room_rules) > 0 then "all" else "default" end
+    $result = {mode: $mode}
+  elif $id == "send" then
     check_encryption($c, $s, $rid)
     $result = send_event($c, $rid, "m.room.message", message($p))
   elif $id == "react" then
@@ -324,6 +383,7 @@ fn perform($c, $s, $id, $p)
   elif $id == "read" then
     if ($s.rooms[$rid] ?? {}).membership != "join" then raise("NOT_JOINED", "read requires a joined room") end
     $_ = api($c, "POST", "/rooms/" .. url_encode($rid) .. "/receipt/m.read/" .. url_encode($p.event), {})
+    $s.rooms[$rid].unread = 0
     $result = {}
   else
     raise("UNKNOWN_ACTION", "unknown matrix action")
@@ -351,6 +411,10 @@ fn timeline($c, $s, $rid, $p)
   for $e in reverse(slice($page.chunk ?? [], 0, $limit))
     -- Fail closed if encryption appeared after the latest sync.
     if $e.type == "m.room.encrypted" or $e.type == "m.room.encryption" then return {encrypted: true, rows: []} end
+    if contains(["m.room.member", "m.room.name"], $e.type) and type($e.event_id)=="string" and type($e.sender)=="string" and type($e.origin_server_ts)=="number" then
+      push($rows,{event_id:$e.event_id,sender:$e.sender,ts:$e.origin_server_ts,kind:"event",text:if $e.type=="m.room.name" then "Room name: "..($e.content.name ?? "") else ($e.state_key ?? $e.sender)..": "..($e.content.membership ?? "profile changed") end})
+      continue
+    end
     if $e.type != "m.room.message" or type(($e.content ?? {}).body) != "string" or type($e.event_id) != "string" or type($e.sender) != "string" or type($e.origin_server_ts) != "number" then continue end
     $row = {event_id: $e.event_id, sender: $e.sender, text: $e.content.body, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}
     $rel = $e.content["m.relates_to"] ?? {}

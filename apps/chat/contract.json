@@ -1,27 +1,539 @@
 {
   "host": {
     "app_id": "mixviu.chat",
-    "service": "chat",
-    "title": "Chat",
-    "size": [960, 680],
+    "bus_surface": {
+      "actions": [
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "open",
+          "label": "Open room",
+          "schema": {
+            "properties": {
+              "event_id": {
+                "type": "string"
+              },
+              "room": {
+                "type": "string"
+              },
+              "service": {
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "room"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "class": "query",
+          "enabled": true,
+          "id": "state",
+          "label": "Chat state",
+          "schema": {
+            "properties": {},
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.join",
+          "label": "Join room…",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.leave",
+          "label": "Leave room…",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.invite",
+          "label": "Invite user…",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.dm",
+          "label": "Start direct message…",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.read_all",
+          "label": "Mark all as read",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "room.info",
+          "label": "Room info",
+          "menu": "Room",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "message.reply",
+          "label": "Reply",
+          "menu": "Message",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "message.react",
+          "label": "React 👍",
+          "menu": "Message",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "message.copy",
+          "label": "Copy text",
+          "menu": "Message",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "message.link",
+          "label": "Copy matrix.to link",
+          "menu": "Message",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "notifications.all",
+          "label": "All messages",
+          "menu": "Notifications",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "notifications.mentions",
+          "label": "Mentions only",
+          "menu": "Notifications",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "notifications.mute",
+          "label": "Mute",
+          "menu": "Notifications",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "view.events",
+          "label": "Show membership and name events",
+          "menu": "View",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "view.compact",
+          "label": "Compact layout",
+          "menu": "View",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "view.timestamps",
+          "label": "Show timestamps",
+          "menu": "View",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "account.name",
+          "label": "Set display name…",
+          "menu": "Account",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        {
+          "class": "intent",
+          "enabled": true,
+          "id": "account.logout",
+          "label": "Sign out of this desk…",
+          "menu": "Account",
+          "schema": {
+            "properties": {
+              "event": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        }
+      ],
+      "commands": [
+        {
+          "args": {
+            "event_id": "optional event ID",
+            "room": "Matrix room ID",
+            "service": "optional source service",
+            "thread": "optional event ID (opens the room)"
+          },
+          "description": "Select a room; target a loaded event, otherwise the newest. apps.activate owns launch and window focus. Unknown keys ignored.",
+          "name": "chat.open",
+          "read_only": false
+        },
+        {
+          "args": {},
+          "description": "Room/timeline model, job count and most recent completed action. Focus and bottom state are after Solstice.",
+          "name": "chat.state",
+          "read_only": true
+        },
+        {
+          "args": {},
+          "description": "List Chat actions",
+          "name": "chat.actions",
+          "read_only": true
+        },
+        {
+          "args": {
+            "id": "Any declared Chat action ID",
+            "params": "action arguments"
+          },
+          "description": "Execute a Chat action",
+          "name": "chat.execute",
+          "read_only": false
+        },
+        {
+          "args": {},
+          "description": "Refresh rooms from the Matrix citizen",
+          "name": "chat.refresh",
+          "read_only": false
+        },
+        {
+          "args": {
+            "item": "{id: room ID}"
+          },
+          "description": "Select or join a room",
+          "name": "chat.pick",
+          "read_only": false
+        },
+        {
+          "args": {},
+          "description": "Load the preceding page",
+          "name": "chat.earlier",
+          "read_only": false
+        },
+        {
+          "args": {
+            "value": "text"
+          },
+          "description": "Update the message draft",
+          "name": "chat.edit",
+          "read_only": false
+        },
+        {
+          "args": {
+            "value": "text"
+          },
+          "description": "Send the composer text",
+          "name": "chat.send",
+          "read_only": false
+        },
+        {
+          "args": {
+            "value": "Matrix user ID"
+          },
+          "description": "Find or create a direct message",
+          "name": "chat.dm",
+          "read_only": false
+        }
+      ],
+      "schema": "chat.v1"
+    },
+    "commands": [
+      "chat.open",
+      "chat.state",
+      "chat.actions",
+      "chat.execute",
+      "chat.refresh",
+      "chat.pick",
+      "chat.earlier",
+      "chat.edit",
+      "chat.send",
+      "chat.dm",
+      "chat.split",
+      "matrix.message",
+      "matrix.invite",
+      "props.changed",
+      "viu.window.focused",
+      "viu.frame.close",
+      "viu.tick",
+      "viu.job.completed",
+      "viu.frame.intent",
+      "chat.dialog",
+      "chat.message",
+      "chat.message.reply",
+      "chat.message.react",
+      "chat.message.copy",
+      "chat.message.link",
+      "matrix.room_event"
+    ],
     "frame": "gold",
     "native_ui": true,
+    "service": "chat",
+    "size": [
+      960,
+      680
+    ],
     "tick_ms": 250,
-    "commands": ["chat.open", "chat.state", "chat.actions", "chat.execute", "chat.refresh", "chat.pick", "chat.earlier", "chat.edit", "chat.send", "chat.dm", "chat.split", "matrix.message", "matrix.invite", "props.changed", "viu.window.focused", "viu.frame.close", "viu.tick", "viu.job.completed"],
-    "bus_surface": {
-      "schema": "chat.v1",
-      "commands": [
-        {"name":"chat.open","description":"Select a room; target a loaded event, otherwise the newest. apps.activate owns launch and window focus. Unknown keys ignored.","args":{"room":"Matrix room ID","event_id":"optional event ID","thread":"optional event ID (opens the room)","service":"optional source service"},"read_only":false},
-        {"name":"chat.state","description":"Room/timeline model, job count and most recent completed action. Focus and bottom state are after Solstice.","args":{},"read_only":true},
-        {"name":"chat.actions","description":"List Chat actions","args":{},"read_only":true},
-        {"name":"chat.execute","description":"Execute a Chat action","args":{"id":"open or state","params":"action arguments"},"read_only":false},
-        {"name":"chat.refresh","description":"Refresh rooms from the Matrix citizen","args":{},"read_only":false},
-        {"name":"chat.pick","description":"Select or join a room","args":{"item":"{id: room ID}"},"read_only":false},
-        {"name":"chat.earlier","description":"Load the preceding page","args":{},"read_only":false},
-        {"name":"chat.edit","description":"Update the message draft","args":{"value":"text"},"read_only":false},
-        {"name":"chat.send","description":"Send the composer text","args":{"value":"text"},"read_only":false},
-        {"name":"chat.dm","description":"Find or create a direct message","args":{"value":"Matrix user ID"},"read_only":false}
-      ]
-    }
+    "title": "Chat"
   }
 }

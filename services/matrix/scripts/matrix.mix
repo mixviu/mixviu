@@ -31,18 +31,38 @@ fn announce($command, $value)
   return publish($command, json_encode($value), {command: $command})
 end
 
+fn warn_action($id,$code)
+  $known=any($actions.list(),fn($a)=$a.id==$id) or contains(["execute","stop"],$id)
+  -- systemd's native stderr priority prefix: warning (4). No parameters,
+  -- remote text, transport diagnostics, names or credentials enter the journal.
+  eprint("<4>matrix action failed id="..(if $known then $id else "unknown" end).." code="..$code)
+end
+
 fn answer($id, $params)
-  global $S
+  global $S, $running, $verified
   try
     $actions.check_params($id, $params)
     -- Match existing disclosure citizens: history is for the local operator,
     -- whose origin is stamped by noded, never supplied in the request body.
     $actions.check_origin($id, $event.headers ?? {})
-    if not $verified and not contains(["status", "rooms"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
+    if not $verified and not contains(["status", "rooms", "logout"], $id) then raise("UNAVAILABLE", "waiting for Matrix identity verification") end
     if $id == "dm" and $S.since == nil then raise("UNAVAILABLE", "waiting for the initial m.direct account data") end
     $out = $client.perform($C, $S, $id, $params)
     if $id == "status" then $out.result.logged_in = $verified end
     $S = $out.state
+    if $id == "logout" then
+      -- Stop continuations before removing this desk's credential. Never keep
+      -- using the token held in memory, even if a poll was already in flight.
+      $running = false
+      $verified = false
+      remove($C.token_file)
+      $C.token = ""
+      $out.result.desk_token_removed = true
+      $client.save($STATE, $S)
+      reply(0, json_encode($out.result))
+      quit()
+      return
+    end
     if not contains(["status", "rooms", "history", "timeline", "read"], $id) then $client.save($STATE, $S) end
     if $out.direct_pending == true then
       $client.direct_put($C, $S)
@@ -56,9 +76,10 @@ fn answer($id, $params)
     reply(0, json_encode($out.result))
   catch $message, $err
     $code = $err.code ?? "MATRIX"
+    if type($code)!="string" or not re_match($code,"^[A-Z][A-Z0-9_]{0,63}$") then $code="MATRIX" end
     $S.last_error = $code
-    -- Codes are ours; never expose parser/transport diagnostics or values.
-    reply(10, json_encode({error_code: $code, message: "Matrix action refused (" .. $code .. ")"}))
+    warn_action($id,$code)
+    reply(10, json_encode({error_code: $code, message: $client.error_message($code)}))
   end
 end
 
@@ -71,6 +92,7 @@ end
 on matrix.execute desc "run an action {id, params?}; same implementation as direct commands"
   $b = $event.args
   if type($b) != "map" or type($b.id) != "string" or len(filter(keys($b), fn($k) = not contains(["id", "params"], $k))) != 0 then
+    warn_action("execute","ARGUMENT")
     reply(10, json_encode({error_code: "ARGUMENT", message: "expected {id, params?}"}))
   else
     answer($b.id, $b.params ?? {})
@@ -106,6 +128,11 @@ end
 on matrix.status desc "logged-in user, sync state, last sync time and last error"
   answer("status", $event.args ?? {})
 end
+on matrix.invite answer("invite", $event.args ?? {}) end
+on matrix.info answer("info", $event.args ?? {}) end
+on matrix.notifications answer("notifications", $event.args ?? {}) end
+on matrix.display_name answer("display_name", $event.args ?? {}) end
+on matrix.logout answer("logout", $event.args ?? {}) end
 
 -- A single async long poll and a serial commit. HTTP yields to the Bus;
 -- neither a stale whole state nor a stale DM map may replace current state.
@@ -172,6 +199,7 @@ end
 on matrix.stop desc "save state and request graceful shutdown"
   -- Local operator only (systemd ExecStop runs on this node), like history.
   if ($event.headers ?? {}).broker_origin != "local" then
+    warn_action("stop","FORBIDDEN")
     reply(10, json_encode({error_code: "FORBIDDEN", message: "Matrix action refused (FORBIDDEN)"}))
     return
   end
