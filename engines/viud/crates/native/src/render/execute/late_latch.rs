@@ -161,8 +161,17 @@ mod tests {
     fn requested_vrr_with_fixed_refresh_still_defers_but_active_vrr_is_immediate() {
         let mut config = default_settings();
         config.vrr = true;
+        // Build the loop and timer before reading the clock, and give the
+        // fixed refresh a long period: the assertion below is about deferral,
+        // and a 16 ms deadline can expire while a busy test host is descheduled
+        // (CBC 20261201-195859-7c4442cb-a1, late_latch.rs:188).
+        let mut event_loop: EventLoop<'static, bool> = EventLoop::try_new().unwrap();
+        let timer = DeadlineTimer::new(&event_loop.handle(), "fixed".into(), |fired, _| {
+            *fired = true;
+        })
+        .unwrap();
         let now = Instant::now();
-        let period = Duration::from_millis(16);
+        let period = Duration::from_secs(1);
         let margin = Duration::from_micros(config.late_latch_margin_us);
         let mut latch = LateLatch::default();
         latch.committed(now, margin, false);
@@ -174,11 +183,6 @@ mod tests {
         // Unsupported, refused, off and not-yet-committed requests all have
         // vrr_active=false, independently for each pipe.
         assert_eq!(sync_reason(config.late_latch, false, false), None);
-        let mut event_loop: EventLoop<'static, bool> = EventLoop::try_new().unwrap();
-        let timer = DeadlineTimer::new(&event_loop.handle(), "fixed".into(), |fired, _| {
-            *fired = true;
-        })
-        .unwrap();
         latch.begin(now, plan);
         assert!(timer.arm(plan.deadline.unwrap()));
         let mut fired = false;
