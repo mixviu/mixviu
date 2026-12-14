@@ -300,6 +300,10 @@ impl NativeSession {
     pub(crate) fn unwatch_broker_rebind(&self, id: u64) {
         self.1.lock().unwrap().broker_rebinds.remove(&id);
     }
+    #[cfg(test)]
+    pub(crate) fn watching_broker_rebind_for_test(&self, id: u64) -> bool {
+        self.1.lock().unwrap().broker_rebinds.contains_key(&id)
+    }
     pub(crate) fn broker_rebind_ready(&self) -> bool {
         self.1.lock().unwrap().connected
             && clock_ms().is_some_and(|now| present(&self.2, now))

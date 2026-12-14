@@ -647,10 +647,12 @@ impl Sessions {
                                     native.unwatch_broker_rebind(pane_id);
                                     return;
                                 }
-                                if !(broker_unavailable
-                                    && native.watch_broker_rebind(pane_id)
-                                    && terminal.request_rebind())
-                                {
+                                if broker_unavailable && native.watch_broker_rebind(pane_id) {
+                                    if !terminal.request_rebind() {
+                                        native.rebind_status(pane_id, "shell in use; staying local");
+                                    }
+                                }
+                                if !terminal.rebind_requested {
                                     terminal.arm_rebind_wake();
                                     drop(terminal);
                                     std::thread::park();
@@ -658,6 +660,7 @@ impl Sessions {
                                 }
                             }
                             if terminal.rebind_requested {
+                                native.unwatch_broker_rebind(pane_id);
                                 native.rebind_status(pane_id, "rebind starting");
                                 if let Err(error) = terminal.reset_for_rebind(scrollback) {
                                     native
@@ -1194,6 +1197,13 @@ mod tests {
             || pane.lock().unwrap().launch_label(Instant::now()) == Some("no Bus session"),
             || format!("Pane did not fall back while the broker was down: {}", native.status()),
         );
+        // The startup fixture emits CSI ?996n and OSC 11 before DA.
+        // DA produces a PTY reply even when the colour queries go unanswered.
+        wait_for(
+            || pane.lock().unwrap().stats.lock().unwrap().reply_written > 0,
+            || "The fallback shell received no startup query reply".into(),
+        );
+        assert_eq!(pane.lock().unwrap().stats.lock().unwrap().input_written, 0);
         let old_pid = pane.lock().unwrap().pid;
         assert!(old_pid > 0);
         assert_eq!(
@@ -1208,6 +1218,36 @@ mod tests {
             || second.lock().unwrap().launch_label(Instant::now()) == Some("no Bus session"),
             || format!("Second pane did not fall back: {}", native.status()),
         );
+
+        let closed = sessions
+            .call("create", "", json!({"source":"startup","pane_id":3}))
+            .unwrap();
+        let closed_handle = closed["handle"].as_str().unwrap();
+        wait_for(
+            || native.watching_broker_rebind_for_test(3),
+            || "The third pane did not watch for broker recovery".into(),
+        );
+        let closed_worker = sessions.state.lock().unwrap().launches.pop().unwrap();
+        sessions.call("close", closed_handle, json!({})).unwrap();
+        wait_for(
+            || closed_worker.is_finished(),
+            || "The closed recovery-parked pane's worker did not exit".into(),
+        );
+        closed_worker.join().unwrap();
+
+        let local = sessions
+            .call("create", "", json!({"source":"startup","pane_id":4}))
+            .unwrap();
+        let local_handle = local["handle"].as_str().unwrap();
+        let local = sessions.get(local_handle).unwrap();
+        wait_for(
+            || native.watching_broker_rebind_for_test(4),
+            || "The local pane did not watch for broker recovery".into(),
+        );
+        let local_pid = local.lock().unwrap().pid;
+        sessions
+            .call("paste", local_handle, json!({"text":"x"}))
+            .unwrap();
 
         // Recover one pane at a time. The pool's next look-ahead must skip
         // the second graphics-only pane while its worker is still parked.
@@ -1236,11 +1276,12 @@ mod tests {
             || format!("Pane did not enrol on the recovered broker: {}", native.status()),
         );
         assert_eq!(pane.lock().unwrap().launch_label(Instant::now()), None);
+        assert!(!native.watching_broker_rebind_for_test(1));
         assert_eq!(native.creates_for_test(1), 1);
         assert_eq!(unsafe { libc::kill(old_pid, 0) }, -1);
         wait_for(
-            || native.creates_for_test(3) > 0,
-            || format!("Pool did not move past both allocated pane IDs: {}", native.status()),
+            || native.creates_for_test(5) > 0,
+            || format!("Pool did not move past the allocated pane IDs: {}", native.status()),
         );
         assert_eq!(native.creates_for_test(2), 0);
         drop(second_lock);
@@ -1255,6 +1296,12 @@ mod tests {
         );
         assert_eq!(second.lock().unwrap().launch_label(Instant::now()), None);
         assert_eq!(native.creates_for_test(2), 1);
+        wait_for(
+            || native.status()["panes"]["4"] == "shell in use; staying local",
+            || format!("The touched pane did not report its refusal: {}", native.status()),
+        );
+        assert_eq!(local.lock().unwrap().pid, local_pid);
+        assert_eq!(native.creates_for_test(4), 0);
         sessions.shutdown();
     }
 
@@ -1304,7 +1351,10 @@ mod tests {
             .unwrap();
             std::fs::write(
                 home.path().join(".mixrc"),
-                "fn prompt()\nreturn \"VIU_OWNER> \"\nend\n",
+                "fn prompt()\nreturn \"VIU_OWNER> \"\nend\n\
+                 if starts_with(env(\"VIU_TERM_OWNER_CHILD\", \"\"), \"reconnect\") then\n\
+                 print_raw(chr(27) + \"[?996n\" + chr(27) + \"]11;?\" + chr(7) + chr(27) + \"[c\")\n\
+                 end\n",
             )
             .unwrap();
             // The embedded broker runs as this test's user, unlike the installed
