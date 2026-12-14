@@ -612,11 +612,20 @@ fn wav_only(
 ) -> Result<u8> {
     let default_output = Path::new(input).with_extension("wav");
     let wav = wav.unwrap_or_else(|| default_output.as_os_str());
-    let mut argv = vec!["av".into(), "decode".into(), input.to_owned(), "--wav".into(), wav.to_owned()];
+    let mut argv = vec![
+        "av".into(),
+        "decode".into(),
+        input.to_owned(),
+        "--wav".into(),
+        wav.to_owned(),
+    ];
     if let Some(limit) = limit {
         argv.extend(["--max-output-bytes".into(), limit.to_string().into()]);
     }
-    crate::hint::refuse("audio input accepts only WAV output", crate::hint::command(argv))
+    crate::hint::refuse(
+        "audio input accepts only WAV output",
+        crate::hint::command(argv),
+    )
 }
 
 fn receipt_line(receipt: &str) -> io::Result<()> {
