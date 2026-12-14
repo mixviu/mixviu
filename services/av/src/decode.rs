@@ -1,4 +1,7 @@
-use crate::{audio_file::{self, Samples}, quote_arg, refusal};
+use crate::{
+    audio_file::{self, Samples},
+    quote_arg, refusal,
+};
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
 use media_opus::{Channels, Decoder as _, OpusDecoder};
@@ -547,7 +550,11 @@ fn header_rate(rate: Option<f64>, duration: Option<u64>) -> String {
     )
 }
 
-fn wav_only(input: &std::ffi::OsStr, wav: Option<&std::ffi::OsStr>, limit: Option<u64>) -> Box<dyn std::error::Error> {
+fn wav_only(
+    input: &std::ffi::OsStr,
+    wav: Option<&std::ffi::OsStr>,
+    limit: Option<u64>,
+) -> Box<dyn std::error::Error> {
     let default_output = Path::new(input).with_extension("wav");
     let wav = wav.unwrap_or_else(|| default_output.as_os_str());
     let mut command = format!("av decode {} --wav {}", quote_arg(input), quote_arg(wav));

@@ -146,7 +146,9 @@ pub(super) fn encode(
     let count = u32::try_from(encoder.frames())?;
     let audio_bytes = u32::try_from(info.len() + frames.len())?;
     // craft-audio reports the total analysis, synthesis and overlap delay.
-    let delay = encoder.delay().checked_sub(DECODER_DELAY)
+    let delay = encoder
+        .delay()
+        .checked_sub(DECODER_DELAY)
         .filter(|&n| n <= 0xfff)
         .ok_or("MP3: encoder delay does not fit the gapless tag")?;
     let padding = (u64::from(count) * encoder.frame_samples() as u64)
@@ -170,7 +172,11 @@ pub(super) fn encode(
         }
         *entry = (offset as u64 * 256 / u64::from(audio_bytes)).min(255) as u8;
     }
-    let quality = if variable { u32::from(vbr.unwrap_or_default()) * 10 } else { 0 };
+    let quality = if variable {
+        u32::from(vbr.unwrap_or_default()) * 10
+    } else {
+        0
+    };
     info[at + 116..at + 120].copy_from_slice(&quality.to_be_bytes());
     // The LAME-style extension signals gapless trimming to external decoders.
     let extension = &mut info[at + 120..at + 156];
@@ -184,7 +190,7 @@ pub(super) fn encode(
     info[at + 154..at + 156].copy_from_slice(&crc.to_be_bytes());
     let mut output = tags::write_id3(tags);
     output.extend(info);
-    output.extend(frames);
+    output.extend_from_slice(&frames);
     Ok(output)
 }
 
@@ -200,7 +206,12 @@ fn lame_crc(bytes: &[u8]) -> u16 {
 }
 
 // Try MPEG-1 bitrates while retaining the original padding and other low bits.
-fn fit_frame(bytes: &[u8], h: &mpa::Header, min_size: usize, min_rate: u32) -> Option<([u8; 4], usize)> {
+fn fit_frame(
+    bytes: &[u8],
+    h: &mpa::Header,
+    min_size: usize,
+    min_rate: u32,
+) -> Option<([u8; 4], usize)> {
     let padding = usize::from((bytes[2] >> 1) & 1);
     let (index, size) = mp3::bitrates(h.sample_rate)
         .iter()
@@ -268,7 +279,8 @@ mod tests {
     #[test]
     fn bitrate_rewrite_preserves_the_44100_hz_padding_slot() {
         let original = [0xff, 0xfb, 0x92, 0xc4];
-        let (rewritten, len) = fit_frame(&original, &mpa::parse_header(&original).unwrap(), 262, 0).unwrap();
+        let (rewritten, len) =
+            fit_frame(&original, &mpa::parse_header(&original).unwrap(), 262, 0).unwrap();
         assert_eq!(rewritten, [0xff, 0xfb, 0x62, 0xc4]);
         assert_eq!(len, 262);
         assert_eq!(mpa::parse_header(&rewritten).unwrap().frame_bytes, len);
@@ -295,5 +307,24 @@ mod tests {
         let output = reframe(&bytes, 17).unwrap();
         assert!(matches!(output, Cow::Borrowed(_)));
         assert_eq!(output.as_ref(), bytes);
+    }
+
+    #[test]
+    fn mono_cbr_and_vbr_keep_gapless_samples() {
+        let pcm: Vec<_> = (0..1153).map(|i| (i as f32 * 0.05).sin() * 0.1).collect();
+        for (quality, kind) in [(None, b"Info"), (Some(4), b"Xing")] {
+            let bytes = encode(48_000, &[&pcm], 32, quality, &Tags::new()).unwrap();
+            assert_eq!(&bytes[21..25], kind);
+            assert_eq!(&bytes[162..165], &[0x21, 0x02, 0x6f]); // 528 delay, 623 padding
+            let (info, stream) = Stream::open(&bytes, Tags::new()).unwrap();
+            assert_eq!(info.channels, 1);
+            assert_eq!(info.frames, Some(1153));
+            let mut decoded = 0;
+            stream.decode(|block| {
+                decoded += block.frames();
+                Ok(())
+            }).unwrap();
+            assert_eq!(decoded, pcm.len());
+        }
     }
 }

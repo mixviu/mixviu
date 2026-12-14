@@ -44,7 +44,9 @@ fn usage_error(message: &str) -> ExitCode {
 fn quote_arg(value: &OsStr) -> String {
     let value = value.to_string_lossy();
     if !value.is_empty()
-        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
     {
         value.into_owned()
     } else {
@@ -73,7 +75,9 @@ fn encode_alternative(
     }
     while let Some(flag) = args.next() {
         command.push_str(&format!(" {}", quote_arg(flag)));
-        if flag != "--progress" && let Some(value) = args.next() {
+        if flag != "--progress"
+            && let Some(value) = args.next()
+        {
             let value = if flag == "--out" {
                 quote_arg(Path::new(value).with_extension(ext).as_os_str())
             } else {
@@ -151,8 +155,11 @@ fn main() -> ExitCode {
         if encoding && output.is_none() {
             return Err(format!("{command}: missing --out").into());
         }
-        let extension = output.as_deref().and_then(|out| Path::new(out).extension())
-            .and_then(OsStr::to_str).map(str::to_ascii_lowercase);
+        let extension = output
+            .as_deref()
+            .and_then(|out| Path::new(out).extension())
+            .and_then(OsStr::to_str)
+            .map(str::to_ascii_lowercase);
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
         if !mp4 && let Some((name, _)) = options.first() {
@@ -164,14 +171,27 @@ fn main() -> ExitCode {
         let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
         for (flag, _) in &audio_options {
             let (needed, reason) = match audio_file::option_extension(flag) {
-                Some(needed) if ext != Some(needed) => (needed, format!("{flag} requires .{needed} output")),
-                None if !tagged => ("mp3", format!("{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)")),
+                Some(needed) if ext != Some(needed) => {
+                    (needed, format!("{flag} requires .{needed} output"))
+                }
+                None if !tagged => (
+                    "mp3",
+                    format!(
+                        "{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)"
+                    ),
+                ),
                 _ => continue,
             };
-            let compatible = audio_options.iter().filter(|(option, _)| {
-                audio_file::option_extension(option).is_none_or(|e| e == needed)
-            }).cloned();
-            return Err(refusal(reason, encode_alternative(command, &plain, needed, compatible)));
+            let compatible = audio_options
+                .iter()
+                .filter(|(option, _)| {
+                    audio_file::option_extension(option).is_none_or(|e| e == needed)
+                })
+                .cloned();
+            return Err(refusal(
+                reason,
+                encode_alternative(command, &plain, needed, compatible),
+            ));
         }
         let settings = Mp4Options::parse(&options)?;
         let standalone = if command == "audio" {

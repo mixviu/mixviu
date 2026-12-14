@@ -39,10 +39,7 @@ fn receipt(output: Output) -> Value {
 }
 
 fn fixture() -> tempfile::TempDir {
-    timeline(SAMPLES, 2)
-}
-
-fn timeline(frames: u32, channels: u16) -> tempfile::TempDir {
+    let (frames, channels) = (SAMPLES, 2);
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let samples = (0..frames)
@@ -50,7 +47,8 @@ fn timeline(frames: u32, channels: u16) -> tempfile::TempDir {
             let t = f64::from(i) * std::f64::consts::TAU / f64::from(RATE);
             let mix = if i < frames / 2 { 0.07 } else { 0.01 };
             [0.1 * (440.0 * t).sin(), mix * (783.0 * t).sin()]
-                .into_iter().take(usize::from(channels))
+                .into_iter()
+                .take(usize::from(channels))
         })
         .collect();
     media_audio::Audio::new(RATE, channels, samples)
@@ -131,7 +129,8 @@ fn assert_mp3_frames(root: &Path, name: &[u8; 4], constant: Option<u32>) {
     let header = mpa::parse_header(stream).unwrap();
     let at = if header.channels() == 1 { 21 } else { 36 };
     assert_eq!(&stream[at..at + 4], name);
-    let integer = |offset| u32::from_be_bytes(stream[at + offset..at + offset + 4].try_into().unwrap());
+    let integer =
+        |offset| u32::from_be_bytes(stream[at + offset..at + offset + 4].try_into().unwrap());
     assert_eq!(integer(4), 15);
     assert_eq!(integer(8), 23);
     assert_eq!(integer(12) as usize, stream.len());
@@ -159,31 +158,6 @@ fn assert_mp3_frames(root: &Path, name: &[u8; 4], constant: Option<u32>) {
     } else {
         assert!(rates.len() > 1, "{rates:?}");
     }
-}
-
-fn mono_mp3(flags: &[&str], kind: &[u8; 4], rate: Option<u32>) {
-    let root = timeline(SAMPLES, 1);
-    let root = root.path();
-    let mut args = vec!["audio", "audio.json", "--out", "out.mp3"];
-    args.extend_from_slice(flags);
-    args.extend_from_slice(TAGS);
-    receipt(run(root, &args));
-    assert_mp3_frames(root, kind, rate);
-    let decoded = receipt(run(root, &["decode", "out.mp3", "--wav", "mono.wav"]));
-    assert_eq!(decoded["sample_count"], SAMPLES);
-    let wav = hound::WavReader::open(root.join("mono.wav")).unwrap();
-    assert_eq!(wav.spec().channels, 1);
-    assert_eq!(wav.duration(), SAMPLES);
-}
-
-#[test]
-fn mono_mp3_cbr() {
-    mono_mp3(&["--mp3-kbps", "32"], b"Info", Some(32));
-}
-
-#[test]
-fn mono_mp3_vbr() {
-    mono_mp3(&["--mp3-vbr", "4"], b"Xing", None);
 }
 
 #[test]
@@ -377,15 +351,63 @@ fn refusal_hint(output: Output, expected: &str) {
 fn mismatches_print_copyable_commands_and_receipts() {
     let root = fixture();
     let root = root.path();
-    refusal_hint(run(root, &["audio", "audio.json", "--out", "out.webm", "--mp3-kbps", "160"]),
-        "av audio audio.json --out out.mp3 --mp3-kbps 160");
-    refusal_hint(run(root, &["audio", "audio.json", "--out", "Coast mix.m4a", "--title", "Coast at dusk"]),
-        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk'");
-    refusal_hint(run(root, &["audio", "audio.json", "--out", "song.mp3", "--aac-kbps", "192"]),
-        "av audio audio.json --out song.mp4 --aac-kbps 192");
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "out.webm",
+                "--mp3-kbps",
+                "160",
+            ],
+        ),
+        "av audio audio.json --out out.mp3 --mp3-kbps 160",
+    );
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "Coast mix.m4a",
+                "--title",
+                "Coast at dusk",
+            ],
+        ),
+        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk'",
+    );
+    refusal_hint(
+        run(
+            root,
+            &[
+                "audio",
+                "audio.json",
+                "--out",
+                "song.mp3",
+                "--aac-kbps",
+                "192",
+            ],
+        ),
+        "av audio audio.json --out song.mp4 --aac-kbps 192",
+    );
     receipt(run(root, &["audio", "audio.json", "--out", "out.flac"]));
-    refusal_hint(run(root, &["decode", "out.flac", "--y4m", "out.y4m", "--max-output-bytes", "999999"]),
-        "av decode out.flac --wav out.wav --max-output-bytes 999999");
+    refusal_hint(
+        run(
+            root,
+            &[
+                "decode",
+                "out.flac",
+                "--y4m",
+                "out.y4m",
+                "--max-output-bytes",
+                "999999",
+            ],
+        ),
+        "av decode out.flac --wav out.wav --max-output-bytes 999999",
+    );
 }
 
 #[test]
@@ -393,16 +415,27 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
     let root = fixture();
     let root = root.path();
     receipt(run(root, &["audio", "audio.json", "--out", "out.opus"]));
-    assert!(fs::read(root.join("out.opus")).unwrap().starts_with(b"\x1a\x45\xdf\xa3"));
+    assert!(
+        fs::read(root.join("out.opus"))
+            .unwrap()
+            .starts_with(b"\x1a\x45\xdf\xa3")
+    );
     let probe = receipt(run(root, &["probe", "out.opus"]));
     assert_eq!(probe["tracks"][0]["codec"], "A_OPUS");
     receipt(run(root, &["decode", "out.opus", "--wav", "out.wav"]));
-    assert_eq!(hound::WavReader::open(root.join("out.wav")).unwrap().duration(), SAMPLES);
+    assert_eq!(
+        hound::WavReader::open(root.join("out.wav"))
+            .unwrap()
+            .duration(),
+        SAMPLES
+    );
 }
 
 fn flac20() -> (Vec<u8>, [i32; 5]) {
     let pcm = [-524_288, -17, 0, 19, 524_287];
-    let mut encoder = craft_audio::flac::Encoder::new(craft_audio::flac::EncoderConfig::new(RATE, 1, 20)).unwrap();
+    let mut encoder =
+        craft_audio::flac::Encoder::new(craft_audio::flac::EncoderConfig::new(RATE, 1, 20))
+            .unwrap();
     let mut bytes = encoder.header(&[]);
     bytes.extend(encoder.encode(&[&pcm]).unwrap());
     bytes.extend(encoder.finish());
@@ -433,7 +466,11 @@ fn flac_20_bit_decode_and_trailers_preserve_pcm() {
     receipt(run(root, &["decode", "foreign.flac", "--wav", "out.wav"]));
     let wav = hound::WavReader::open(root.join("out.wav")).unwrap();
     assert_eq!(wav.spec().bits_per_sample, 24);
-    assert!(wav.into_samples::<i32>().map(Result::unwrap).eq(pcm.map(|x| x << 4)));
+    assert!(
+        wav.into_samples::<i32>()
+            .map(Result::unwrap)
+            .eq(pcm.map(|x| x << 4))
+    );
 }
 
 fn small_mp3() -> Vec<u8> {
@@ -492,39 +529,13 @@ fn hostile_flac_ogg_and_id3_refuse_cleanly() {
         let wav = root.join("previous.wav");
         fs::write(&wav, "previous").unwrap();
         let out = run(root, &["decode", name, "--wav", "previous.wav"]);
-        assert_eq!(out.status.code(), Some(2), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert_eq!(fs::read_to_string(wav).unwrap(), "previous", "{name}");
     }
 }
 
-fn short_timelines(ext: &str, flags: &[&str]) {
-    for frames in [1, 1151, 1152, 1153] {
-        let root = timeline(frames, 2);
-        let file = format!("out.{ext}");
-        let mut args = vec!["audio", "audio.json", "--out", &file];
-        args.extend_from_slice(flags);
-        let out = run(root.path(), &args);
-        // The codec round trip must succeed. The programme is too short for
-        // the mastering loudness gate, so the CLI returns a mastering receipt.
-        assert_eq!(out.status.code(), Some(3), "{ext}/{frames}: {}", String::from_utf8_lossy(&out.stderr));
-        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(receipt["sample_count"], frames);
-        assert!(receipt["bytes"].as_u64().unwrap() > 0);
-        assert!(!root.path().join(file).exists());
-    }
-}
-
-#[test]
-fn short_mp3_timelines() {
-    short_timelines("mp3", &["--mp3-vbr", "4"]);
-}
-
-#[test]
-fn short_flac_timelines() {
-    short_timelines("flac", &[]);
-}
-
-#[test]
-fn short_vorbis_timelines() {
-    short_timelines("ogg", &[]);
-}

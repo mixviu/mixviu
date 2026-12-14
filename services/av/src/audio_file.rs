@@ -504,7 +504,9 @@ impl<'a> Source<'a> {
                     let mut pcm = decoder.decode_packet(&packet)?;
                     let pos = timing.starts[i].saturating_sub(timing.first);
                     if pcm.len() != usize::from(self.info.channels) {
-                        return Err("Vorbis: decoded channel count differs from identification".into());
+                        return Err(
+                            "Vorbis: decoded channel count differs from identification".into()
+                        );
                     }
                     let len = plane_len(&pcm)?;
                     let start = usize::try_from(pos.saturating_neg()).unwrap_or(0).min(len);
@@ -545,7 +547,31 @@ mod tests {
     fn interleaving_rejects_unequal_planes_before_emitting() {
         let error = interleave(&[vec![1, 2], vec![3]], |_| {
             panic!("invalid audio must not emit samples")
-        }).unwrap_err();
+        })
+        .unwrap_err();
         assert!(error.to_string().contains("unequal channel plane lengths"));
+    }
+
+    #[test]
+    fn codecs_round_trip_short_timeline_lengths() {
+        for frames in [1, 1151, 1152, 1153] {
+            let timeline: media_audio::timeline::Timeline = serde_json::from_value(json!({
+                "version": 1, "duration_s": f64::from(frames) / 48_000.0,
+                "channels": 2, "sample_rate": 48_000, "sources": [],
+                "master": {"integrated_lufs": -14.0, "true_peak_dbtp": -1.0}
+            })).unwrap();
+            let audio = timeline.mix(std::path::Path::new(".")).unwrap();
+            assert_eq!(audio.frames(), frames as usize);
+            // The loudness gate needs 400 ms. Exercise each encoder on the
+            // timeline mix directly, including the reconstruction sample check.
+            for ext in ["mp3", "flac", "ogg"] {
+                let (options, tags) = Options::parse(Some(ext), &[]).unwrap().unwrap();
+                let encoded = options.encode(&audio, &tags)
+                    .unwrap_or_else(|error| panic!("{ext}/{frames}: {error}"));
+                assert!(encoded.packet_count > 0);
+                let source = Source::open(&encoded.data).unwrap().unwrap();
+                assert_eq!(source.frames(), Some(frames as u64), "{ext}");
+            }
+        }
     }
 }

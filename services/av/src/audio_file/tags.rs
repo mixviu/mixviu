@@ -111,12 +111,16 @@ pub(super) fn is_padding(bytes: &[u8]) -> bool {
     bytes.iter().all(|&byte| byte == 0)
 }
 
-pub(super) fn strip_trailing_metadata<'a>(mut bytes: &'a [u8], tags: &mut Tags) -> Result<&'a [u8]> {
+pub(super) fn strip_trailing_metadata<'a>(
+    mut bytes: &'a [u8],
+    tags: &mut Tags,
+) -> Result<&'a [u8]> {
     loop {
         // Test the actual end first so zero-filled ID3v1 fields or APEv2
         // reserved bytes are never mistaken for trailing padding.
         if let Some((data, tag)) = bytes.split_at_checked(bytes.len().saturating_sub(128))
-            && tag.len() == 128 && tag.starts_with(b"TAG")
+            && tag.len() == 128
+            && tag.starts_with(b"TAG")
         {
             for (name, range) in [
                 ("title", 3..33),
@@ -125,8 +129,11 @@ pub(super) fn strip_trailing_metadata<'a>(mut bytes: &'a [u8], tags: &mut Tags) 
                 ("date", 93..97),
                 ("comment", 97..127),
             ] {
-                let text: String = tag[range].iter().take_while(|&&byte| byte != 0)
-                    .map(|&byte| char::from(byte)).collect();
+                let text: String = tag[range]
+                    .iter()
+                    .take_while(|&&byte| byte != 0)
+                    .map(|&byte| char::from(byte))
+                    .collect();
                 let text = text.trim_end();
                 if !text.is_empty() {
                     tags.entry(name.into()).or_insert_with(|| text.into());
@@ -137,16 +144,23 @@ pub(super) fn strip_trailing_metadata<'a>(mut bytes: &'a [u8], tags: &mut Tags) 
         }
         // An APEv2 footer ends in eight reserved zeros. Find it even if
         // further zero padding follows, without shortening an audio frame.
-        let nonzero = bytes.iter().rposition(|&byte| byte != 0).map_or(0, |i| i + 1);
+        let nonzero = bytes
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |i| i + 1);
         // Version, size, count and flags may themselves end in zero bytes.
-        let start = bytes[..nonzero].len().saturating_sub(24);
-        let Some(footer_at) = bytes[start..nonzero].windows(8).rposition(|p| p == b"APETAGEX").map(|i| start + i) else {
+        let start = nonzero.saturating_sub(24);
+        let Some(footer_at) = bytes[start..nonzero]
+            .windows(8)
+            .rposition(|p| p == b"APETAGEX")
+            .map(|i| start + i)
+        else {
             break;
         };
         let Some(footer) = bytes.get(footer_at..footer_at + 32) else {
             break;
         };
-        if !is_padding(&bytes[footer_at + 24..]) || !is_padding(&footer[24..]) {
+        if !is_padding(&bytes[footer_at + 24..]) {
             break;
         }
         let version = u32::from_le_bytes(footer[8..12].try_into()?);
@@ -158,7 +172,9 @@ pub(super) fn strip_trailing_metadata<'a>(mut bytes: &'a [u8], tags: &mut Tags) 
         if size < 32 || flags & 0x6000_0000 != 0 {
             return Err("APEv2: invalid footer".into());
         }
-        let mut at = (footer_at + 32).checked_sub(size).ok_or("APEv2: truncated tag")?;
+        let mut at = (footer_at + 32)
+            .checked_sub(size)
+            .ok_or("APEv2: truncated tag")?;
         if flags & 0x8000_0000 != 0 {
             let header = at.checked_sub(32).ok_or("APEv2: missing header")?;
             if !bytes[header..at].starts_with(b"APETAGEX") {
