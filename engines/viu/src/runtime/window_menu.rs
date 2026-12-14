@@ -14,7 +14,9 @@ fn policy() -> &'static (Arc<dyn Compiled>, Arc<dyn Compiled>) {
         let (root, workspace) = SOURCE.split_once("\n\n").expect("window menu policy");
         (
             DEFAULT_EVALUATOR.compile(root).expect("window menu rows"),
-            DEFAULT_EVALUATOR.compile(workspace).expect("workspace menu row"),
+            DEFAULT_EVALUATOR
+                .compile(workspace)
+                .expect("workspace menu row"),
         )
     })
 }
@@ -62,7 +64,8 @@ impl Popup {
             })
         };
         let globals = [("model", model)];
-        let choices: Vec<Choice> = serde_json::from_value(root.eval(&globals, &limits).ok()?).ok()?;
+        let choices: Vec<Choice> =
+            serde_json::from_value(root.eval(&globals, &limits).ok()?).ok()?;
         let mut entries = Vec::new();
         for choice in choices {
             if choice.workspaces {
@@ -70,7 +73,9 @@ impl Popup {
                 for (index, name) in model["workspaces"].as_array()?.iter().enumerate() {
                     let index = index + 1;
                     let item = json!({"name":name,"index":index,"number":index.to_string()});
-                    let value = workspace.eval(&[globals[0], ("item", &item)], &limits).ok()?;
+                    let value = workspace
+                        .eval(&[globals[0], ("item", &item)], &limits)
+                        .ok()?;
                     children.push(row(serde_json::from_value(value).ok()?));
                 }
                 entries.push(Entry::Row(Row::submenu(choice.label, children)));
@@ -84,7 +89,10 @@ impl Popup {
             anchor: egui::pos2(anchor["x"].as_f64()? as f32, anchor["y"].as_f64()? as f32),
             requested_ms: model["requested_ms"].as_f64()?,
             target: json!({"id": model["id"].as_u64()?, "generation": model["generation"].as_u64()?}),
-            menu: Menu { title: String::new(), entries },
+            menu: Menu {
+                title: String::new(),
+                entries,
+            },
             actions,
         })
     }
@@ -101,14 +109,25 @@ impl Popup {
 
 /// The existing shell connection delivers this topic beside its normal command
 /// loop, so settings and panel replies cannot block painting a menu.
-pub(super) fn delivery(state: &Shared, comp: &str, topic: &str, command: &bus::IncomingCommand) -> bool {
+pub(super) fn delivery(
+    state: &Shared,
+    comp: &str,
+    topic: &str,
+    command: &bus::IncomingCommand,
+) -> bool {
     if command.topic() != Some(topic) {
         return false;
     }
-    if command.header("broker_service") == Some(comp) && command.header("broker_origin") == Some("local") {
-        let popup = serde_json::from_str::<Value>(&command.body).ok().and_then(|body| {
-            (body["open"] == true).then(|| Popup::from_event(&body)).flatten()
-        });
+    if command.header("broker_service") == Some(comp)
+        && command.header("broker_origin") == Some("local")
+    {
+        let popup = serde_json::from_str::<Value>(&command.body)
+            .ok()
+            .and_then(|body| {
+                (body["open"] == true)
+                    .then(|| Popup::from_event(&body))
+                    .flatten()
+            });
         let mut shared = state.lock().unwrap();
         shared.window_menu = popup.map(Arc::new);
         shared.wake_window_menu();
@@ -160,12 +179,17 @@ impl LayerProgram for Program {
         let key = output_key(info);
         let shared = self.state.lock().unwrap();
         let paint = self.paint.entry(key.clone()).or_default();
-        if paint.look_revision != shared.look_revision && let Some(look) = &shared.look {
+        if paint.look_revision != shared.look_revision
+            && let Some(look) = &shared.look
+        {
             appearance::install(ctx, &look.theme, look.text_scale, false);
             paint.look_revision = shared.look_revision;
         }
         LayerPresentation {
-            visible: shared.window_menu.as_ref().is_some_and(|popup| popup.output == key),
+            visible: shared
+                .window_menu
+                .as_ref()
+                .is_some_and(|popup| popup.output == key),
             ..Default::default()
         }
     }
@@ -174,7 +198,9 @@ impl LayerProgram for Program {
         let started = Instant::now();
         let key = output_key(info);
         let popup = self.state.lock().unwrap().window_menu.clone();
-        let Some(popup) = popup.filter(|popup| popup.output == key) else { return };
+        let Some(popup) = popup.filter(|popup| popup.output == key) else {
+            return;
+        };
         let paint = self.paint.entry(key).or_default();
         let identity = Arc::downgrade(&popup);
         let opening = !paint.popup.ptr_eq(&identity);
@@ -189,13 +215,21 @@ impl LayerProgram for Program {
         if menu::painted_levels(ui.ctx()) > 1 && before < 2 {
             paint.submenu_started = Some(started);
         }
-        if !menu::is_open(ui.ctx()) || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(false))) {
+        if !menu::is_open(ui.ctx())
+            || ui.input(|i| i.events.contains(&egui::Event::WindowFocused(false)))
+        {
             let mut shared = self.state.lock().unwrap();
-            if shared.window_menu.as_ref().is_some_and(|current| Arc::ptr_eq(current, &popup)) {
+            if shared
+                .window_menu
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &popup))
+            {
                 shared.window_menu = None;
                 shared.wake_window_menu();
                 if let Some((command, body)) = picked.as_deref().and_then(|id| popup.action(id)) {
-                    let _ = self.send.send(Outgoing::Fire(self.comp.clone(), command, body));
+                    let _ = self
+                        .send
+                        .send(Outgoing::Fire(self.comp.clone(), command, body));
                 }
             }
             ui.ctx().request_discard("dismissed window menu");
@@ -205,8 +239,20 @@ impl LayerProgram for Program {
     fn presented(&mut self, info: &SurfaceInfo) {
         let key = output_key(info);
         let shared = self.state.lock().unwrap();
-        let Some(popup) = shared.window_menu.as_ref().filter(|popup| popup.output == key) else { return };
-        let Some(paint) = self.paint.get_mut(&key).filter(|paint| paint.popup.ptr_eq(&Arc::downgrade(popup))) else { return };
+        let Some(popup) = shared
+            .window_menu
+            .as_ref()
+            .filter(|popup| popup.output == key)
+        else {
+            return;
+        };
+        let Some(paint) = self
+            .paint
+            .get_mut(&key)
+            .filter(|paint| paint.popup.ptr_eq(&Arc::downgrade(popup)))
+        else {
+            return;
+        };
         if !paint.opened {
             paint.opened = true;
             if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
@@ -224,13 +270,21 @@ impl LayerProgram for Program {
         let key = output_key(info);
         self.paint.remove(&key);
         let mut shared = self.state.lock().unwrap();
-        if shared.window_menu.as_ref().is_some_and(|popup| popup.output == key) {
+        if shared
+            .window_menu
+            .as_ref()
+            .is_some_and(|popup| popup.output == key)
+        {
             shared.window_menu = None;
         }
     }
 }
 
-pub(super) fn start(state: Shared, comp: String, send: tokio::sync::mpsc::UnboundedSender<Outgoing>) -> std::thread::JoinHandle<()> {
+pub(super) fn start(
+    state: Shared,
+    comp: String,
+    send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
+) -> std::thread::JoinHandle<()> {
     let _ = policy();
     std::thread::spawn(move || {
         let options = LayerOptions {
@@ -242,7 +296,15 @@ pub(super) fn start(state: Shared, comp: String, send: tokio::sync::mpsc::Unboun
             size: (0, 0),
             outputs: Outputs::Each,
         };
-        if let Err(error) = layer::run(options, Program { state, comp, send, paint: BTreeMap::new() }) {
+        if let Err(error) = layer::run(
+            options,
+            Program {
+                state,
+                comp,
+                send,
+                paint: BTreeMap::new(),
+            },
+        ) {
             eprintln!("viu window menu: {error}");
             std::process::exit(1);
         }
@@ -275,15 +337,24 @@ mod tests {
         };
         let ctx = egui::Context::default();
         program.setup(&ctx);
-        let info = SurfaceInfo { output: Some("test".into()), width: 1280, height: 720, scale: 1.0 };
+        let info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 1280,
+            height: 720,
+            scale: 1.0,
+        };
         let input = |time, events| egui::RawInput {
             time: Some(time),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 720.),
+            )),
             events,
             ..Default::default()
         };
         // Fonts and surface setup are complete before the compositor event.
-        ctx.run_ui(input(0., vec![]), |_| {}).drop_without_applying_deltas();
+        ctx.run_ui(input(0., vec![]), |_| {})
+            .drop_without_applying_deltas();
         let topic = topic("comp");
         let mut event = bus::IncomingCommand {
             generation: 1,
@@ -296,7 +367,8 @@ mod tests {
                 "keep_above":true,"all_workspaces":false,"maximized":true,
                 "workspaces":["", "Work"],"window_workspace":2,"current_workspace":1,
                 "anchor":{"x":45,"y":80,"output":"o_test"}
-            }).to_string(),
+            })
+            .to_string(),
             headers: BTreeMap::from([
                 ("topic".into(), topic.clone()),
                 ("broker_origin".into(), "local".into()),
@@ -310,18 +382,27 @@ mod tests {
         let first = ctx.run_ui(input(1., vec![]), |ui| program.show(ui, &info));
         let open_ms = start.elapsed().as_secs_f64() * 1000.0;
         let position = |out: &egui::FullOutput, text| {
-            out.shapes.iter().find_map(|shape| label(&shape.shape, text)).unwrap_or_else(|| panic!("{text} missing from paint"))
+            out.shapes
+                .iter()
+                .find_map(|shape| label(&shape.shape, text))
+                .unwrap_or_else(|| panic!("{text} missing from paint"))
         };
         let move_to = position(&first, "Move to workspace");
         position(&first, "Restore");
         first.drop_without_applying_deltas();
         let start = Instant::now();
-        let second = ctx.run_ui(input(1.016, vec![egui::Event::PointerMoved(move_to)]), |ui| program.show(ui, &info));
+        let second = ctx.run_ui(
+            input(1.016, vec![egui::Event::PointerMoved(move_to)]),
+            |ui| program.show(ui, &info),
+        );
         let submenu_ms = start.elapsed().as_secs_f64() * 1000.0;
         position(&second, "Workspace 1");
         position(&second, "Work");
         second.drop_without_applying_deltas();
-        assert!(outgoing.try_recv().is_err(), "opening either level sends no command");
+        assert!(
+            outgoing.try_recv().is_err(),
+            "opening either level sends no command"
+        );
         println!("WINDOW_MENU_RENDER open_ms={open_ms:.3} submenu_ms={submenu_ms:.3}");
         assert!(open_ms < 50. && submenu_ms < 50.);
 

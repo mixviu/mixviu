@@ -75,7 +75,9 @@ fn mapped(lp: &Loop, output: &str) -> bool {
             && layer_map_for_output(candidate).layers().any(|layer| {
                 layer.namespace() == comp_model::observation::WINDOW_MENU_LAYER
                     && with_states(layer.wl_surface(), |states| {
-                        states.data_map.get::<RendererSurfaceStateUserData>()
+                        states
+                            .data_map
+                            .get::<RendererSurfaceStateUserData>()
                             .is_some_and(|data| data.lock().unwrap().view().is_some())
                     })
             })
@@ -86,12 +88,20 @@ pub fn dismiss(lp: &mut Loop) -> bool {
     let Some(menu) = lp.inner.comp.window_menu.take() else {
         return false;
     };
-    lp.inner.comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
+    lp.inner
+        .comp
+        .queue_placement_menu(json!({"open":false,"id":menu.id.0}));
     true
 }
 
 pub fn dismiss_target(lp: &mut Loop, id: u64) {
-    if lp.inner.comp.window_menu.as_ref().is_some_and(|menu| menu.id.0 == id) {
+    if lp
+        .inner
+        .comp
+        .window_menu
+        .as_ref()
+        .is_some_and(|menu| menu.id.0 == id)
+    {
         dismiss(lp);
     }
 }
@@ -100,13 +110,19 @@ pub fn outside_press(lp: &mut Loop) {
     if lp.inner.comp.window_menu.is_none() {
         return;
     }
-    let Some(pointer) = lp.state.seat.seat.get_pointer() else { return };
+    let Some(pointer) = lp.state.seat.seat.get_pointer() else {
+        return;
+    };
     let hit = crate::surface::interface::hit::surface_under_filtered(
         lp,
         pointer.current_location(),
         &crate::surface::interface::hit::pass_all,
     );
-    if hit.as_ref().and_then(|hit| hit.surface()).is_none_or(|surface| !is_menu_surface(lp, surface)) {
+    if hit
+        .as_ref()
+        .and_then(|hit| hit.surface())
+        .is_none_or(|surface| !is_menu_surface(lp, surface))
+    {
         dismiss(lp);
     }
 }
@@ -120,7 +136,9 @@ pub fn escape(lp: &mut Loop, pressed: bool) -> bool {
 }
 
 pub fn service(lp: &mut Loop) {
-    let Some(menu) = lp.inner.comp.window_menu.as_ref() else { return };
+    let Some(menu) = lp.inner.comp.window_menu.as_ref() else {
+        return;
+    };
     let visible = mapped(lp, &menu.output);
     if (menu.armed && !visible)
         || super::session_lock::active(lp)
@@ -161,9 +179,14 @@ pub fn request_for(
     });
     let output = client_anchor
         .and_then(|point| {
-            space.outputs().find(|output| {
-                space.output_geometry(output).is_some_and(|g| g.to_f64().contains(point))
-            }).cloned()
+            space
+                .outputs()
+                .find(|output| {
+                    space
+                        .output_geometry(output)
+                        .is_some_and(|g| g.to_f64().contains(point))
+                })
+                .cloned()
         })
         .or_else(|| super::fullscreen::output_in_space(space, window, None))?;
     let origin = space.output_geometry(&output)?.loc;
@@ -183,8 +206,12 @@ pub fn request_for(
     let (x, y) = client_anchor.map_or((f64::from(x), f64::from(y)), |p| (p.x, p.y));
     let output_key = comp_model::snapshot::output_key(&output.name());
     let workspace = comp.workspaces.current_for(Some(&output_key));
+    if !policy::workspaces::on_workspace(&comp.registry, comp.registry.get(id)?, workspace) {
+        return None;
+    }
     let requested_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).ok()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
         .map(|time| time.as_secs_f64() * 1000.0);
     let payload = json!({"open":true,"id":id.0,"generation":state.generation,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
