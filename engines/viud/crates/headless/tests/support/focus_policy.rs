@@ -1223,7 +1223,12 @@ fn window_menu_csd_click_admission_and_dismissal() {
     let mut f = Fixture::new("window-menu", false, 0, "titlebar");
     Fixture::set(
         &f.bus,
-        json!({"window.menu_side":"left","shell.panels.left.enabled":true,"shell.panels.left.mode":"hidden"}),
+        json!({
+            "window.menu_side":"left",
+            "shell.panels.left.enabled":true,
+            "shell.panels.left.autohide":true,
+            "shell.panels.left.mode":"overlay"
+        }),
     );
     let _observer = f.bus.observe();
     let log = f.process.root.join("shell.log");
