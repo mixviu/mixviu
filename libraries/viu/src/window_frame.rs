@@ -685,6 +685,18 @@ impl WindowFrame {
                 ui.scope_id().with(("viu-resize", name)),
                 egui::Sense::drag(),
             );
+            // Same cursors as toolkit's resize zones, so an edge is findable.
+            let cursor = match direction {
+                D::NorthWest => egui::CursorIcon::ResizeNorthWest,
+                D::NorthEast => egui::CursorIcon::ResizeNorthEast,
+                D::SouthWest => egui::CursorIcon::ResizeSouthWest,
+                D::SouthEast => egui::CursorIcon::ResizeSouthEast,
+                D::North => egui::CursorIcon::ResizeNorth,
+                D::South => egui::CursorIcon::ResizeSouth,
+                D::West => egui::CursorIcon::ResizeWest,
+                D::East => egui::CursorIcon::ResizeEast,
+            };
+            let response = response.on_hover_cursor(cursor);
             if response.drag_started() {
                 ui.ctx().send_viewport_cmd(Command::BeginResize(direction));
             }
