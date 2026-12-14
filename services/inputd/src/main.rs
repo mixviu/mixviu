@@ -6,12 +6,13 @@
 //! over the shared [`Resolver`], with key and pointer injection through a
 //! uinput device of its own; neither needs a physical keyboard. `--observe`
 //! reads a keyboard without grabbing it and logs what each key would do.
-//! `--grab` and `--grab-name` are the interception path: the keyboard is
+//! `--grab-keyboards`, `--grab` and `--grab-name` enable interception: a keyboard is
 //! grabbed, the person's bindings fire, the user keys they left unbound are
 //! swallowed, and everything else is re-emitted on `inputd virtual
 //! keyboard`. `--vt` limits the grab to the listed VTs.
 
 mod devices;
+mod discovery;
 mod grab;
 mod inject;
 mod keymap_file;
@@ -27,20 +28,26 @@ use clap::Parser;
 use inputd_core::Resolver;
 use inputd_schema::{InputKeymap, KEYMAP_SCHEMA_VERSION, SERVICE};
 
+use discovery::Selection;
 use service::Shared;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "inputd",
     about = "Input broker: keys become Bus commands. Serves the inputd service; --observe \
-             reads a keyboard safely; --grab or --grab-name intercepts it, optionally \
-             only on the VTs given with --vt."
+             reads a keyboard safely; --grab-keyboards intercepts physical keyboards, \
+             including hot-plugged ones. Use --grab-keyboards --vt N for a desktop VT."
 )]
 struct Args {
     /// Read this keyboard event node without grabbing it: nothing is
     /// re-emitted and nothing fires. Needs root, and reads keystrokes.
-    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["grab", "grab_name"])]
+    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["grab", "grab_name", "grab_keyboards"])]
     observe: Option<String>,
+
+    /// Grab physical keyboards and their key interfaces as they appear.
+    /// Use --grab-name for a virtual keyboard.
+    #[arg(long, conflicts_with_all = ["grab", "grab_name"])]
+    grab_keyboards: bool,
 
     /// Grab this keyboard event node: bound strokes fire their commands,
     /// unbound user keys are swallowed, the rest is re-emitted. Killing the
@@ -48,7 +55,7 @@ struct Args {
     #[arg(long, value_name = "DEVICE")]
     grab: Option<String>,
 
-    /// Like --grab, but find the node by its name in /proc/bus/input/devices
+    /// Grab the first keyboard node with this name in /proc/bus/input/devices
     /// (for example "keyd virtual keyboard"); the eventN shifts across
     /// restarts, so a unit should use this.
     #[arg(long, value_name = "NAME", conflicts_with = "grab")]
@@ -77,9 +84,14 @@ fn main() -> anyhow::Result<()> {
     init_logging();
     let args = Args::parse();
 
-    let grabbing = args.grab.is_some() || args.grab_name.is_some();
-    if args.vt.is_some() && !grabbing {
-        anyhow::bail!("--vt applies to the grab: give --grab or --grab-name too");
+    let selection = match (args.grab_keyboards, args.grab, args.grab_name) {
+        (true, _, _) => Some(Selection::Keyboards),
+        (_, Some(path), _) => Some(Selection::Path(path)),
+        (_, _, Some(name)) => Some(Selection::Name(name)),
+        _ => None,
+    };
+    if args.vt.is_some() && selection.is_none() {
+        anyhow::bail!("--vt requires --grab-keyboards, --grab or --grab-name");
     }
     let vts = args
         .vt
@@ -95,21 +107,10 @@ fn main() -> anyhow::Result<()> {
     // sender lives as long as the process, so the receiver never closes.
     let (fire_tx, fire_rx) = tokio::sync::mpsc::unbounded_channel::<reader::FiredCommand>();
 
-    let grab_device = match (&args.grab, &args.grab_name) {
-        (Some(path), _) => Some(path.clone()),
-        (None, Some(name)) => {
-            let devices = std::fs::read_to_string("/proc/bus/input/devices")?;
-            let path = devices::device_by_name(&devices, name).ok_or_else(|| {
-                anyhow::anyhow!("no input device named {name:?} in /proc/bus/input/devices")
-            })?;
-            tracing::info!(%name, %path, "grab device found by name");
-            Some(path)
-        }
-        (None, None) => None,
-    };
-    if let Some(device) = grab_device {
+    if let Some(selection) = selection {
+        let status = Arc::clone(&store.devices);
         let options = reader::GrabOptions {
-            device,
+            selection,
             vts,
             timeout: args.grab_timeout.map(Duration::from_secs),
         };
@@ -119,7 +120,7 @@ fn main() -> anyhow::Result<()> {
             // the grab with the fd; exit so systemd starts a fresh broker
             // rather than leaving one with no keyboard. A panic exits too:
             // a broker whose reader died must not stay up looking healthy.
-            if let Err((status, error)) = reader_outcome(|| reader::run_grab(options, shared, tx)) {
+            if let Err((status, error)) = reader_outcome(|| reader::run_grab(options, shared, tx, status)) {
                 tracing::error!(%error, "grab reader stopped");
                 std::process::exit(status);
             }
@@ -468,6 +469,11 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(args.vt, Some(vec![1, 4]));
+        let all = Args::try_parse_from(["inputd", "--grab-keyboards", "--vt", "4"]).unwrap();
+        assert!(all.grab_keyboards);
+        for flag in ["--observe", "--grab", "--grab-name"] {
+            assert!(Args::try_parse_from(["inputd", "--grab-keyboards", flag, "test"]).is_err());
+        }
         assert!(
             Args::try_parse_from(["inputd", "--grab", "/dev/input/event1", "--grab-name", "x"])
                 .is_err()

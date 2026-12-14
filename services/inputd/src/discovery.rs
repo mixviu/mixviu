@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::devices::VIRTUAL_KEYBOARD;
+
+pub const PROC_DEVICES: &str = "/proc/bus/input/devices";
+
+#[derive(Debug)]
+pub enum Selection {
+    Keyboards,
+    Name(String),
+    Path(String),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Device {
+    pub name: String,
+    pub node: String,
+    pub vendor: String,
+    pub product: String,
+    pub pointer: bool,
+    #[serde(skip)]
+    sysfs: String,
+    #[serde(skip)]
+    physical: String,
+    #[serde(skip)]
+    primary: bool,
+    #[serde(skip)]
+    has_keys: bool,
+}
+
+impl Device {
+    fn virtual_device(&self) -> bool {
+        self.sysfs.starts_with("/devices/virtual/")
+    }
+
+    fn keyboard(&self, inventory: &[Self]) -> bool {
+        !self.pointer
+            && (self.primary
+                || self.has_keys
+                    && (self.name.ends_with(" Keyboard")
+                        || self.name.ends_with(" Consumer Control")
+                        || !self.physical.is_empty()
+                            && inventory.iter().any(|other| {
+                                other.physical == self.physical && (other.primary || other.pointer)
+                            })))
+    }
+}
+
+fn event_node(token: &str) -> bool {
+    token.strip_prefix("event").is_some_and(|suffix| {
+        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Kernel KEY bitmaps print the highest unsigned-long word first. The
+/// existing evdev reader targets 64-bit Linux.
+fn has_letters(bitmap: &str) -> bool {
+    const LETTER_CODES: [u8; 26] = [
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, // Q–P
+        30, 31, 32, 33, 34, 35, 36, 37, 38, // A–L
+        44, 45, 46, 47, 48, 49, 50, // Z–M
+    ];
+    let low = bitmap.split_whitespace().next_back().unwrap_or_default();
+    let bits = u64::from_str_radix(low, 16).unwrap_or(0);
+    LETTER_CODES.iter().all(|code| bits & (1 << code) != 0)
+}
+
+pub fn parse(text: &str) -> Vec<Device> {
+    text.split("\n\n").filter_map(|block| {
+        let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
+        let name = field("N: Name=")?.trim().trim_matches('"').to_owned();
+        let handlers = field("H: Handlers=")?;
+        let handler = |name| handlers.split_whitespace().any(|token| token == name);
+        let node = handlers.split_whitespace().find(|token| event_node(token))?;
+        let id = field("I: ").unwrap_or_default();
+        let id_value = |prefix| {
+            id.split_whitespace().find_map(|word| word.strip_prefix(prefix))
+                .unwrap_or("0000").to_owned()
+        };
+        let bits = |prefix| {
+            u64::from_str_radix(field(prefix).unwrap_or_default().trim(), 16).unwrap_or(0)
+        };
+        let phys = field("P: Phys=").unwrap_or_default();
+        let physical = phys.rsplit_once("/input").map_or(phys, |(parent, _)| parent);
+        let ev_key = bits("B: EV=") & (1 << crate::grab::EV_KEY) != 0;
+        let primary = (handler("kbd") && handler("leds"))
+            || ev_key && has_letters(field("B: KEY=").unwrap_or_default());
+        Some(Device {
+            name,
+            node: format!("/dev/input/{node}"),
+            vendor: id_value("Vendor="),
+            product: id_value("Product="),
+            pointer: handlers.split_whitespace().any(|token| token.starts_with("mouse"))
+                || bits("B: REL=") & 3 == 3,
+            sysfs: field("S: Sysfs=").unwrap_or_default().to_owned(),
+            physical: physical.to_owned(),
+            primary,
+            has_keys: ev_key && handler("kbd"),
+        })
+    }).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct NodeIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl NodeIdentity {
+    pub fn read(path: &str) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self { device: metadata.dev(), inode: metadata.ino() })
+    }
+}
+
+pub struct Candidate {
+    pub device: Device,
+    pub identity: Option<NodeIdentity>,
+    pub skipped: Option<String>,
+}
+
+/// Keep the order reported by the kernel for an exact name match.
+pub fn candidates(
+    inventory: &[Device],
+    selection: Option<&Selection>,
+    mut probe: impl FnMut(&str) -> io::Result<NodeIdentity>,
+) -> Vec<Candidate> {
+    let explicit = match selection {
+        Some(Selection::Path(path)) => probe(path).ok(),
+        _ => None,
+    };
+    let mut matched_name = false;
+    inventory.iter().map(|device| {
+        let identity = probe(&device.node);
+        let named = matches!(selection, Some(Selection::Name(name)) if *name == device.name);
+        let skipped = if selection.is_none() {
+            Some("grabbing disabled".to_owned())
+        } else if device.name == VIRTUAL_KEYBOARD {
+            Some("inputd re-emitter".to_owned())
+        } else if device.pointer {
+            Some("pointer node".to_owned())
+        } else if !device.keyboard(inventory) {
+            Some("no keyboard capabilities".to_owned())
+        } else {
+            match selection {
+                Some(Selection::Keyboards | Selection::Path(_)) if device.virtual_device() => {
+                    Some("virtual keyboard requires --grab-name".to_owned())
+                }
+                Some(Selection::Name(_)) if !named => Some("name does not match".to_owned()),
+                Some(Selection::Name(_)) if matched_name => {
+                    Some("an earlier keyboard node has this name".to_owned())
+                }
+                Some(Selection::Path(_)) if explicit.is_none() || identity.as_ref().ok() != explicit.as_ref() => {
+                    Some("node does not match".to_owned())
+                }
+                _ => match &identity {
+                    Ok(_) => {
+                        matched_name |= named;
+                        None
+                    }
+                    Err(error) => Some(format!("node unavailable: {error}")),
+                }
+            }
+        };
+        Candidate { device: device.clone(), identity: identity.ok(), skipped }
+    }).collect()
+}
+
+#[derive(Default, Serialize)]
+pub struct Report {
+    pub active: bool,
+    pub grabbed: Vec<Device>,
+    pub skipped: Vec<Skipped>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Skipped {
+    #[serde(flatten)]
+    pub device: Device,
+    pub reason: String,
+}
+
+/// Subscribe before the first scan. Watch /dev too, as devtmpfs may remove
+/// and recreate /dev/input when the last input node goes away.
+pub struct InputWatch {
+    file: File,
+    parent: libc::c_int,
+}
+
+impl InputWatch {
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: no pointers; a successful call returns a new owned fd.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the new fd has no other owner.
+        let file = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: a live fd and a NUL-terminated path.
+        let parent = unsafe {
+            libc::inotify_add_watch(fd, c"/dev".as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO)
+        };
+        if parent < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let watch = Self { file, parent };
+        watch.watch_input()?;
+        Ok(watch)
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    fn watch_input(&self) -> io::Result<()> {
+        // SAFETY: a live fd and a NUL-terminated path.
+        let result = unsafe {
+            libc::inotify_add_watch(
+                self.fd(),
+                c"/dev/input".as_ptr(),
+                libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_TO | libc::IN_MOVED_FROM
+                    | libc::IN_ATTRIB | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_ONLYDIR,
+            )
+        };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn changed(&mut self) -> io::Result<bool> {
+        let mut changed = false;
+        let mut buffer = [0u8; 4096];
+        let header = std::mem::size_of::<libc::inotify_event>();
+        loop {
+            match self.file.read(&mut buffer) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(n) => {
+                    let mut events = &buffer[..n];
+                    while events.len() >= header {
+                        // SAFETY: inotify returned a full header, which may be unaligned.
+                        let event = unsafe {
+                            events.as_ptr().cast::<libc::inotify_event>().read_unaligned()
+                        };
+                        let end = header + event.len as usize;
+                        let name = events[header..end].split(|&b| b == 0).next().unwrap_or_default();
+                        events = &events[end..];
+                        changed |= if event.wd == self.parent {
+                            name == b"input"
+                        } else {
+                            name.is_empty() || std::str::from_utf8(name).is_ok_and(event_node)
+                        };
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error),
+            }
+        }
+        if changed {
+            self.watch_input()?;
+        }
+        Ok(changed)
+    }
+}
+
+pub fn scan() -> io::Result<Vec<Device>> {
+    fs::read_to_string(Path::new(PROC_DEVICES)).map(|text| parse(&text))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub const FIXTURE: &str = include_str!("../tests/fixtures/proc-devices.txt");
+
+    pub fn fake_node(node: &str) -> io::Result<NodeIdentity> {
+        Ok(NodeIdentity {
+            device: 1,
+            inode: node.rsplit_once("event").unwrap().1.parse().unwrap(),
+        })
+    }
+
+    fn selected(inventory: &[Device], selection: Selection) -> Vec<String> {
+        candidates(inventory, Some(&selection), fake_node)
+            .into_iter()
+            .filter(|item| item.skipped.is_none())
+            .map(|item| item.device.node)
+            .collect()
+    }
+
+    #[test]
+    fn keyboard_selection_includes_composite_interfaces_and_excludes_pointers_and_virtuals() {
+        let mut devices = parse(FIXTURE);
+        assert_eq!(devices[0].name, "USB OPTICAL MOUSE ");
+        assert!(devices[0].pointer);
+        assert_eq!(devices[2].vendor, "05ac");
+        assert_eq!(devices[2].product, "024f");
+        assert_eq!(
+            selected(&devices, Selection::Keyboards),
+            ["/dev/input/event15", "/dev/input/event4", "/dev/input/event5", "/dev/input/event3"]
+        );
+
+        // Put the Flow84 pointer first to prove that name matching filters
+        // by capability before choosing the first eligible node.
+        devices.swap(2, 4);
+        devices.swap(3, 4);
+        let selection = Selection::Name("Compx Flow84@Lofree".into());
+        let named = candidates(&devices, Some(&selection), fake_node);
+        assert!(named[3].skipped.is_none());
+        assert_eq!(named[2].skipped.as_deref(), Some("pointer node"));
+        assert_eq!(
+            named[4].skipped.as_deref(),
+            Some("an earlier keyboard node has this name")
+        );
+        assert_eq!(
+            selected(&devices, Selection::Name("keyd virtual keyboard".into())),
+            ["/dev/input/event19"]
+        );
+        assert!(selected(&devices, Selection::Name(VIRTUAL_KEYBOARD.into())).is_empty());
+        assert!(selected(&devices, Selection::Path("/dev/input/event20".into())).is_empty());
+        assert_eq!(selected(&devices, Selection::Path("/dev/input/event3".into())), ["/dev/input/event3"]);
+    }
+}

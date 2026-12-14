@@ -7,7 +7,21 @@ Documentation: [`docs/inputd/README.md`](../../docs/inputd/README.md).
 - `src/`: the daemon (Bus service, keymap file, evdev and uinput, the VT-aware grab).
 - `../../libraries/inputd-schema`: the wire contract and user-key definition.
 - `../../libraries/inputd-core`: the pure resolver and press-latched interceptor.
-- `units/`: `inputd.service` (Bus only) and an example drop-in that turns the grab on.
+- `units/`: `inputd.service` (Bus only).
+- `examples/inputd-grab.conf.example`: a drop-in that turns the grab on.
+
+Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
+inputd discovers devices as they connect and disconnect, including
+separate keyboard and consumer-control interfaces on composite devices.
+viud still reads pointer nodes directly. Use `--grab-name NAME` to select
+the first keyboard node with an exact name, including a virtual keyboard
+such as keyd's, or `--grab DEVICE` to select one physical event node.
+
+Each reader tracks its own modifiers, so a binding chord must be played
+on one device. Unbound pass-through keys use one virtual keyboard.
+`input.devices` reports the grabs and skipped nodes with reasons. After
+10 seconds without a grab while active, inputd logs a warning and sends
+one `notify.send` for that interval.
 
 Tests: `cargo test -p inputd -p inputd-core -p inputd-schema`. None needs a device.
 

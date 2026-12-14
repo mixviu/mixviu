@@ -44,9 +44,17 @@ changed while a key is held applies from that key's next press.
 
 ## Grab and VTs
 
-With `--grab DEVICE` or `--grab-name NAME`, inputd grabs the keyboard
-(`EVIOCGRAB`) and re-emits what it passes. With `--vt N[,M...]` it holds the
-grab only while one of those VTs is the active console:
+Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
+inputd follows `/dev/input` changes and grabs keyboard interfaces, including
+the separate consumer-control or keyboard interfaces on composite devices.
+Pointer nodes stay with the compositor. `--grab DEVICE` selects one physical
+keyboard node. `--grab-name NAME` selects the first keyboard node with
+that exact name and also accepts virtual keyboards such as keyd's.
+
+Each node has its own modifier state, so a binding chord cannot span
+devices. Passed keys from all nodes use the same virtual keyboard.
+With `--vt N[,M...]` inputd holds the grabs only while one of those VTs
+is active.
 
 - **On switch-away,** it releases on the re-emitter every key it had passed
   and is still held, then drops the grab. The next VT's compositor reads the
@@ -63,11 +71,12 @@ grab only while one of those VTs is the active console:
   keys are down, releases every key it had passed on, and swallows any key
   still held until it is released.
 
-It watches `/sys/class/tty/tty0/active` with `poll(2)`, so a switch wakes it
-at once: the active VT is never polled on a timer. The only timers are the
-bounded grab retries above. The re-emitter is made once, at
-start, and kept: a compositor in a container cannot see an input device that
-appears after it started.
+VT changes wake inputd through `/sys/class/tty/tty0/active`, and device
+changes wake it through inotify. The compositor needs access to the
+virtual keyboard that inputd creates at startup. inputd logs the device
+roster at startup and on device changes, and reports it to agents through
+`input.devices`. After 10 seconds without a grab on an active grab VT,
+inputd logs a warning and sends one desktop notification through the Bus.
 
 ## Known limits
 
@@ -94,8 +103,9 @@ layer.
 |---|---|
 | (none) | the Bus service only; no keyboard |
 | `--observe DEVICE` | read a keyboard without grabbing it, and log what each key would do |
-| `--grab DEVICE` | grab this event node |
-| `--grab-name NAME` | grab the node whose name in `/proc/bus/input/devices` is NAME |
+| `--grab-keyboards` | grab physical keyboard nodes as they appear |
+| `--grab DEVICE` | grab this physical keyboard event node |
+| `--grab-name NAME` | grab the first keyboard node with this exact name, including a named virtual keyboard |
 | `--vt N[,M...]` | hold the grab only on these VTs |
 | `--grab-timeout SECONDS` | exit after this long, which releases the grab |
 | `--keymap PATH` | the keymap file (default: `keymap.json` in the configuration directory) |
@@ -127,6 +137,7 @@ body. A row with `"passthrough": true` re-emits its stroke instead.
 | command | what it does |
 |---|---|
 | `input.query` | the rows, the mode and the generation |
+| `input.devices` | whether the grab VT is active, grabbed nodes and skipped nodes with reasons |
 | `input.bind` | add or replace a row (`{"layer":"physical", ...row}`) |
 | `input.unbind` | remove the row on a stroke (`{"code":..., "modifiers":{...}}`) |
 | `input.mode` | `{"mode":"transparent"}` passes every key unchanged; `normal`; empty toggles |

@@ -16,6 +16,7 @@ use inputd_core::Resolver;
 use inputd_schema::{BindingRow, InputMode, KeyInjection, PhysicalStroke, commands};
 use serde_json::{Value, json};
 
+use crate::discovery::{Report, Skipped, scan};
 use crate::inject::{Injection, Injector};
 use crate::keymap_file;
 
@@ -24,6 +25,7 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new("input.query", &[], "Read the keymap and input mode", true),
+        CommandDescriptor::new(commands::DEVICES, &[], "List grabbed and skipped input devices", true),
         CommandDescriptor::new(
             "input.bind",
             &["body"],
@@ -72,6 +74,7 @@ pub fn command_manifest() -> Vec<bus::CommandDescriptor> {
 
 /// The resolver shared between the Bus service and the (optional) evdev reader.
 pub type Shared = Arc<Mutex<Resolver>>;
+pub type SharedReport = Arc<Mutex<Option<Report>>>;
 
 /// Where the keymap lives and whether this process may write it.
 ///
@@ -79,6 +82,7 @@ pub type Shared = Arc<Mutex<Resolver>>;
 /// can still read it (and re-enable writing once the operator has fixed it) and
 /// replies can say truthfully why a rebind was not persisted.
 pub struct Store {
+    pub devices: SharedReport,
     path: Option<PathBuf>,
     /// Where THIS process moved an unusable keymap document at startup.
     recovered_from: Option<PathBuf>,
@@ -99,6 +103,7 @@ impl Store {
         persist_disabled: Option<String>,
     ) -> Self {
         Store {
+            devices: SharedReport::default(),
             path,
             recovered_from,
             persist_disabled: Mutex::new(persist_disabled),
@@ -124,6 +129,7 @@ pub fn dispatch(
 ) -> (u8, String) {
     match cmd.command.as_str() {
         commands::QUERY => query(resolver, store),
+        commands::DEVICES => devices(store),
         commands::BIND => guard_mutation(cmd, || bind(resolver, store, &cmd.body)),
         commands::UNBIND => guard_mutation(cmd, || unbind(resolver, store, &cmd.body)),
         commands::MODE => guard_mutation(cmd, || mode(resolver, &cmd.body)),
@@ -134,6 +140,23 @@ pub fn dispatch(
         }
         other => error(&format!("unknown input command: {other}")),
     }
+}
+
+fn devices(store: &Store) -> (u8, String) {
+    if let Some(report) = store.devices.lock().expect("device report poisoned").as_ref() {
+        return (0, json!(report).to_string());
+    }
+    let mut report = Report::default();
+    match scan() {
+        Ok(devices) => {
+            report.skipped = devices.into_iter().map(|device| Skipped {
+                device,
+                reason: "grabbing disabled or starting".into(),
+            }).collect();
+        }
+        Err(error) => report.error = Some(error.to_string()),
+    }
+    (0, json!(report).to_string())
 }
 
 fn key(injector: &mut Injector, body: &str) -> (u8, String) {

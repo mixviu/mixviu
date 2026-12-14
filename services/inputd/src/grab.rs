@@ -185,9 +185,16 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         }
     }
 
-    #[cfg(test)]
-    fn is_grabbed(&self) -> bool {
+    pub fn is_grabbed(&self) -> bool {
         self.grabbed
+    }
+
+    pub fn pending_reason(&self) -> &'static str {
+        if self.waiting {
+            "waiting for keys to be released"
+        } else {
+            "waiting to acquire grab"
+        }
     }
 
     /// True when the grab follows the active console.
@@ -201,6 +208,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
     }
 
     /// Grab now if a grab is wanted (the start without a VT set).
+    #[cfg(test)]
     pub fn start(&mut self, now: Instant) -> io::Result<()> {
         self.settle(now)
     }

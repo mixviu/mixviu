@@ -37,6 +37,7 @@ const UI_DEV_CREATE: libc::c_ulong = 0x5501;
 const UI_DEV_DESTROY: libc::c_ulong = 0x5502;
 
 const BUS_USB: u16 = 0x03;
+pub const VIRTUAL_KEYBOARD: &str = "inputd virtual keyboard";
 
 fn check(ret: libc::c_int) -> io::Result<()> {
     if ret < 0 {
@@ -131,7 +132,7 @@ pub struct UinputDevice {
 impl UinputDevice {
     /// The re-emitter for the grab path: every key code.
     pub fn keyboard() -> io::Result<Self> {
-        Self::create(b"inputd virtual keyboard", 1, &[])
+        Self::create(VIRTUAL_KEYBOARD.as_bytes(), 1, &[])
     }
 
     /// The injector for `input.key` and `input.pointer.*`: keys, buttons
@@ -269,33 +270,6 @@ pub fn parse_active(text: &str) -> Option<u16> {
     number.parse().ok().filter(|&vt| vt > 0)
 }
 
-/// The first `/dev/input/eventN` whose device Name in
-/// `/proc/bus/input/devices` is `name`, so a unit can name keyd's virtual
-/// keyboard without a fixed node (which shifts across restarts).
-pub fn device_by_name(devices: &str, name: &str) -> Option<String> {
-    for block in devices.split("\n\n") {
-        let matches = block.lines().any(|line| {
-            line.strip_prefix("N: Name=")
-                .is_some_and(|rest| rest.trim().trim_matches('"') == name)
-        });
-        if !matches {
-            continue;
-        }
-        for line in block.lines() {
-            if let Some(rest) = line.strip_prefix("H: Handlers=")
-                && let Some(node) = rest.split_whitespace().find(|token| {
-                    token
-                        .strip_prefix("event")
-                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                })
-            {
-                return Some(format!("/dev/input/{node}"));
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,20 +320,4 @@ mod tests {
         assert_eq!(console.active().unwrap(), Some(4));
     }
 
-    #[test]
-    fn devices_are_found_by_name() {
-        let devices = "I: Bus=0011 Vendor=0001 Product=0001 Version=ab41\n\
-N: Name=\"AT Translated Set 2 keyboard\"\n\
-H: Handlers=sysrq kbd leds event3\n\
-\n\
-I: Bus=0019 Vendor=0fac Product=0ade Version=0001\n\
-N: Name=\"keyd virtual keyboard\"\n\
-H: Handlers=sysrq kbd leds event19\n";
-        assert_eq!(
-            device_by_name(devices, "keyd virtual keyboard").as_deref(),
-            Some("/dev/input/event19")
-        );
-        assert_eq!(device_by_name(devices, "keyd virtual").as_deref(), None);
-        assert_eq!(device_by_name(devices, "inputd virtual keyboard"), None);
-    }
 }
