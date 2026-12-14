@@ -14532,8 +14532,8 @@ fn builtin_glob(args: Vec<Value>) -> MixResult<Option<Value>> {
     // v0.2.1: multi-component glob with `**` recursive descent.
     //
     // Pattern splits on `/`. Each non-empty component is matched
-    // against directory entries with `glob_match` (supports `*` and
-    // `?`). The special token `**` matches zero or more directory
+    // against directory entries with `glob_match` (supports `*`, `?`
+    // and bracket classes). The special token `**` matches zero or more directory
     // levels — i.e. the remaining pattern is tried at the current
     // directory AND at every descendant, in breadth-first-ish order.
     //
@@ -14592,7 +14592,9 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
     if components.is_empty() {
         // A complete pattern. `/srv` on `base = /srv` lands here
         // only when the prefix matched; include it if it exists.
-        if base.exists() {
+        // POSIX glob matches names, not targets: lstat, so a dangling
+        // symlink is still listed.
+        if std::fs::symlink_metadata(base).is_ok() {
             out.push(base.to_path_buf());
         }
         return;
@@ -14619,7 +14621,7 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
         return;
     }
 
-    if first.contains('*') || first.contains('?') {
+    if first.contains(['*', '?', '[']) {
         if let Ok(entries) = std::fs::read_dir(base) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -14639,7 +14641,10 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
     glob_expand(&next, rest, out);
 }
 
-/// Simple glob matching supporting * and ?
+/// Glob matching for one path component: `*`, `?` and POSIX bracket
+/// classes (`[abc]`, `[a-z]`, `[!x]` or `[^x]`; a `]` first in the set
+/// and a `-` first or last are literal). A `[` with no closing `]` is a
+/// literal `[`.
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = text.chars().collect();
@@ -14655,8 +14660,89 @@ fn glob_match_inner(pat: &[char], txt: &[char]) -> bool {
                 || (!txt.is_empty() && glob_match_inner(pat, &txt[1..]))
         }
         (Some('?'), Some(_)) => glob_match_inner(&pat[1..], &txt[1..]),
+        (Some('['), Some(t)) => match glob_class(&pat[1..], *t) {
+            Some((true, used)) => glob_match_inner(&pat[1 + used..], &txt[1..]),
+            Some((false, _)) => false,
+            None => *t == '[' && glob_match_inner(&pat[1..], &txt[1..]),
+        },
         (Some(p), Some(t)) if p == t => glob_match_inner(&pat[1..], &txt[1..]),
         _ => false,
+    }
+}
+
+/// Matches `c` against the bracket class whose body starts at `body`
+/// (just past the `[`). Returns whether it matched and how many pattern
+/// chars the class used, including the closing `]`, or None when the
+/// class is unterminated.
+fn glob_class(body: &[char], c: char) -> Option<(bool, usize)> {
+    let mut i = 0;
+    let negate = matches!(body.first(), Some('!') | Some('^'));
+    if negate {
+        i += 1;
+    }
+    let mut matched = false;
+    let mut first = true;
+    loop {
+        let ch = *body.get(i)?;
+        if ch == ']' && !first {
+            return Some((matched != negate, i + 1));
+        }
+        first = false;
+        if body.get(i + 1) == Some(&'-') && body.get(i + 2).is_some_and(|e| *e != ']') {
+            let end = body[i + 2];
+            if ch <= c && c <= end {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if ch == c {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod glob_tests {
+    use super::{glob_expand, glob_match};
+
+    #[test]
+    fn bracket_classes_match_sets_ranges_and_negation() {
+        assert!(glob_match("*-[123].time", "a-1.time"));
+        assert!(glob_match("*-[123].time", "a-3.time"));
+        assert!(!glob_match("*-[123].time", "a-9.time"));
+        assert!(glob_match("[a-c]x", "bx"));
+        assert!(!glob_match("[a-c]x", "dx"));
+        assert!(glob_match("[!a-c]x", "dx"));
+        assert!(glob_match("[^a-c]x", "dx"));
+        assert!(!glob_match("[!a-c]x", "ax"));
+        assert!(glob_match("[]]", "]"));
+        assert!(glob_match("[!]]", "a"));
+        assert!(glob_match("[a-]", "-"));
+        assert!(glob_match("[-a]", "-"));
+        assert!(glob_match("x[", "x["));
+        assert!(glob_match("[ab", "[ab"));
+        assert!(!glob_match("[ab", "a"));
+        assert!(glob_match("?[0-9]*", "v1.2"));
+    }
+
+    #[test]
+    fn dangling_symlinks_are_listed_by_name() {
+        let dir = std::env::temp_dir().join(format!("mix-glob-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("live.service"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("live.service"), dir.join("a.service")).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing.service"), dir.join("b.service")).unwrap();
+        let mut out = Vec::new();
+        glob_expand(&dir, &["[ab].service"], &mut out);
+        out.sort();
+        assert_eq!(out, vec![dir.join("a.service"), dir.join("b.service")]);
+        let mut literal = Vec::new();
+        glob_expand(&dir, &["b.service"], &mut literal);
+        assert_eq!(literal, vec![dir.join("b.service")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
