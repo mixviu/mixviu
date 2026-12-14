@@ -1836,6 +1836,10 @@ fn render_picked(
         });
         let max_width = compact_width.map(|width| (width - margin.sum().x).max(0.0));
         let mut level = 0;
+        // The bottom edge the current level may grow to: the window's, or
+        // its opener row's top when a submenu with no room beside its parent
+        // opens above that row.
+        let mut level_bottom = bottom;
         while level < st.nav.levels() {
             let Some(entries) = st.nav.level(menus, level) else {
                 break;
@@ -1847,7 +1851,7 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let gutter = if layout.size.y + margin.sum().y > bottom - origin.y {
+            let gutter = if layout.size.y + margin.sum().y > level_bottom - origin.y {
                 ui.spacing().scroll.allocated_width()
             } else {
                 0.0
@@ -1889,7 +1893,7 @@ fn render_picked(
                     + metrics.menu_separator_height
                     + 6.0
             });
-            let max_height = (bottom - origin.y).max(metrics.menu_row_height + margin.sum().y)
+            let max_height = (level_bottom - origin.y).max(metrics.menu_row_height + margin.sum().y)
                 - margin.sum().y
                 - header_height;
             let deeper = st
@@ -1970,20 +1974,44 @@ fn render_picked(
             if let Some(width) = compact_width {
                 child.x = child.x.min(width);
             }
-            let mut x = shown.frame.right() + metrics.submenu_gap;
-            if x + child.x > screen.right() - metrics.edge_gap {
-                x = (shown.frame.left() - metrics.submenu_gap - child.x).max(screen.left());
-            }
-            let mut y = row.top() - margin.top;
-            if y + child.y > bottom {
-                let upward = row.bottom() + margin.bottom - child.y;
-                y = if upward >= bar_bottom {
-                    upward
+            let beside = shown.frame.right() + metrics.submenu_gap;
+            let flipped = shown.frame.left() - metrics.submenu_gap - child.x;
+            level_bottom = bottom;
+            if beside + child.x <= screen.right() - metrics.edge_gap || flipped >= screen.left() {
+                let x = if beside + child.x <= screen.right() - metrics.edge_gap {
+                    beside
                 } else {
-                    (bottom - child.y).max(bar_bottom)
+                    flipped
                 };
+                let mut y = row.top() - margin.top;
+                if y + child.y > bottom {
+                    let upward = row.bottom() + margin.bottom - child.y;
+                    y = if upward >= bar_bottom {
+                        upward
+                    } else {
+                        (bottom - child.y).max(bar_bottom)
+                    };
+                }
+                origin = pos2(x, y.max(bar_bottom));
+            } else {
+                // Neither side holds the submenu (craft-libs da83c80a3): a
+                // clamp would slide it over the parent and cover the row
+                // that opened it. Open below that row, or above it when
+                // that side has more room; a tall one scrolls in its room.
+                let x = row
+                    .left()
+                    .min(screen.right() - metrics.edge_gap - child.x)
+                    .max(screen.left());
+                let below = bottom - row.bottom();
+                let above = row.top() - bar_bottom;
+                let y = if below >= child.y || below >= above {
+                    row.bottom()
+                } else {
+                    level_bottom = row.top();
+                    (row.top() - child.y).max(bar_bottom)
+                };
+                origin = pos2(x, y);
             }
-            origin = pos2(x, y.max(bar_bottom));
             level += 1;
         }
     }

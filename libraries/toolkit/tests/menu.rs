@@ -536,6 +536,73 @@ fn the_keyboard_enters_a_submenu_scrolled_out_of_view() {
     assert_eq!(h.state().1, ["y"], "and takes the next keys");
 }
 
+/// A submenu wider than the room on either side of its parent opens below
+/// its opener row, leaving that row visible and every command clickable
+/// (craft-libs da83c80a3 and 9a68a7676). Before, the left flip was clamped
+/// to the window edge and slid over the parent menu, opener row included.
+#[test]
+fn a_submenu_with_no_room_beside_its_parent_opens_clear_of_its_opener() {
+    let opener = "Recent documents opened in the last week";
+    let model = vec![Menu {
+        title: "File".into(),
+        entries: vec![
+            Entry::Row(Row::command("new", "New document", None, true)),
+            Entry::Row(Row::submenu(
+                opener,
+                vec![
+                    Entry::Row(Row::command("a", "Quarterly report draft one", None, true)),
+                    Entry::Row(Row::command("b", "Quarterly report draft two", None, true)),
+                ],
+            )),
+        ],
+    }];
+    let mut h = test_harness::configure(Harness::builder())
+        .with_size(egui::vec2(360.0, 400.0))
+        .build_ui_state(
+            |ui, (menus, ran): &mut (Vec<Menu>, Vec<&'static str>)| {
+                ui.horizontal(|ui| ran.extend(menu::bar(ui, menus)));
+            },
+            (model, Vec::new()),
+        );
+    toolkit::install(&h.ctx, &fixture::theme(Scheme::Ocean, Mode::Light));
+    h.run();
+    h.get_by_label("File").click();
+    h.run();
+    for key in [Key::ArrowUp, Key::ArrowRight] {
+        h.key_press(key);
+        h.run_steps(3);
+    }
+    assert_eq!(current(&h).map(|c| c.path.len()), Some(2), "the submenu is open");
+    let row = h.get_by_label(opener).rect();
+    let first = h.get_by_label("Quarterly report draft one").rect();
+    let second = h.get_by_label("Quarterly report draft two").rect();
+    let window = h.ctx.content_rect();
+    assert!(
+        row.width() + first.width() > window.width() - 40.0,
+        "the case needs no room beside the parent: {row:?} {first:?} in {window:?}"
+    );
+    for item in [first, second] {
+        assert!(
+            item.top() >= row.bottom() - 0.5,
+            "the submenu leaves its opener clear: {item:?} under {row:?}"
+        );
+        assert!(window.contains_rect(item), "and stays in the window: {item:?}");
+    }
+    let pos = second.center();
+    h.event(Event::PointerMoved(pos));
+    h.run();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.run();
+    }
+    assert_eq!(h.state().1, ["b"], "its commands stay clickable");
+}
+
 #[test]
 fn a_submenu_closes_when_its_row_scrolls_out_of_view() {
     let mut h = short_window(Scheme::Ocean);
