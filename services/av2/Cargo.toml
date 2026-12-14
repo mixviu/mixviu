@@ -1,0 +1,46 @@
+[package]
+name = "av2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Offline media timeline executor"
+
+[package.metadata.mixviu]
+component = "av2"
+kind = "cli"
+layer = "core"
+contract = "none"
+profiles = ["base"]
+
+[[bin]]
+name = "av2"
+path = "src/main.rs"
+
+[dependencies]
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode","threads"] }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff"] }
+craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-encode"] }
+media-audio = { path = "../../libraries/media/audio" }
+media-av1 = { path = "../../libraries/media/av1", features = ["asm"] }
+media-webm = { path = "../../libraries/media/webm" }
+media-opus = { path = "../../libraries/media/opus" }
+serde_json.workspace = true
+hound = "=3.5.1"
+png = "=0.18.1"
+md-5 = "=0.10.6"
+
+media-frame = { path = "../../libraries/media/frame" }
+media-vfl = { path = "../../libraries/media/vfl" }
+serde.workspace = true
+
+libc.workspace = true
+
+[dev-dependencies]
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-decode"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
