@@ -10,6 +10,7 @@ mod image;
 mod jpeg;
 mod orientation;
 mod png_image;
+mod rgb_profiles;
 
 use image::ChannelLayout;
 pub use image::Image;
@@ -494,4 +495,3 @@ fn av1_image(
         }
     }
 }
-mod rgb_profiles;
