@@ -20,7 +20,17 @@ name = "av"
 path = "src/main.rs"
 
 [dependencies]
-craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode", "h264-decode", "threads"] }
+craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["avif-decode", "cms"] }
+craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
+craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
+craft-gif = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["frames"] }
+craft-webp = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false }
+avif-serialize = "0.8"
+rav1e = { version = "=0.8.1", default-features = false }
+image-webp = "=0.2.4"
+gif = "=0.14.2"
+tempfile.workspace = true
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["h264-encode", "h264-decode", "vp8-encode", "threads"] }
 craft-media = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["isobmff", "ogg"] }
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "1076f1a27c8b07c367d4f53dac715e18b1a8203a", default-features = false, features = ["aac-encode", "aac-decode", "mp3-encode", "mp3-decode", "flac-encode", "flac-decode", "vorbis-encode", "vorbis-decode"] }
 media-audio = { path = "../../libraries/media/audio" }
@@ -37,9 +47,6 @@ media-vfl = { path = "../../libraries/media/vfl" }
 serde.workspace = true
 
 libc.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true
