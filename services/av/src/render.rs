@@ -1056,6 +1056,7 @@ fn chunk(
 struct VideoResult {
     config: Vec<u8>,
     packets: u64,
+    composition_shift: u64,
     encoded: usize,
     scaling: ScaleStats,
     wall_s: f64,
@@ -1101,6 +1102,7 @@ fn encode_video(
     let mut result = VideoResult {
         config: Vec::new(),
         packets: 0,
+        composition_shift: 0,
         encoded: 0,
         scaling: ScaleStats::default(),
         wall_s: 0.0,
@@ -1153,6 +1155,11 @@ fn encode_video(
             result.scaling.frames += chunk.scaling.frames;
             result.scaling.wall_s += chunk.scaling.wall_s;
             for p in chunk.packets {
+                if matches!(format, Format::Mp4(_)) {
+                    result.composition_shift = result
+                        .composition_shift
+                        .max(result.packets.saturating_sub(p.pts));
+                }
                 spool.write_all(&p.pts.to_le_bytes())?;
                 spool.write_all(&(p.data.len() as u64).to_le_bytes())?;
                 spool.write_all(&[u8::from(p.key_frame)])?;
@@ -1321,7 +1328,7 @@ fn run_inner(
     }
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
-        Some("mp4") => Format::Mp4(options),
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => Format::Mp4(options),
         _ => Format::Webm,
     };
     let mut bytes = Vec::new();
@@ -1335,6 +1342,13 @@ fn run_inner(
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
     if let Format::Mp4(options) = format {
+        if !options.keyint_fits(t.video.fps) {
+            let _ = media_audio::cli::diagnostic(format_args!(
+                "--keyint-s must span at least one frame at {} fps",
+                t.video.fps
+            ));
+            return Ok(64);
+        }
         if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
             return refuse("render: MP4 requires even dimensions");
         }
@@ -1417,6 +1431,9 @@ fn run_inner(
         ));
         let mut receipt = serde_json::to_value(&mastering)?;
         if let Format::Mp4(options) = format {
+            receipt["audio"] = serde_json::to_value(&mastering)?;
+            receipt["audio"]["codec"] = serde_json::json!("aac");
+            receipt["video_codec"] = serde_json::json!("h264");
             receipt["encode"] = options.receipt(true);
         }
         receipt["stages"] = stages;
