@@ -632,7 +632,7 @@ fn a_submenu_with_no_room_beside_or_below_opens_above_its_opener() {
         entries,
     }];
     let mut h = test_harness::configure(Harness::builder())
-        .with_size(egui::vec2(360.0, 260.0))
+        .with_size(egui::vec2(360.0, 230.0))
         .build_ui_state(
             |ui, (menus, ran): &mut (Vec<Menu>, Vec<&'static str>)| {
                 ui.horizontal(|ui| ran.extend(menu::bar(ui, menus)));
