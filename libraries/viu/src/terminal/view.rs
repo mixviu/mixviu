@@ -2205,9 +2205,22 @@ impl Views {
         // A focused window with no focused widget gives the keyboard to its
         // active pane. A press on the title bar or chrome surrenders pane
         // focus, and focus-follows-pointer brings no click to restore it.
+        // Only on a frame without key input: a key that made another widget
+        // let go (Enter in the find bar) must not land in the pane.
         if focus_target
             && ui.is_enabled()
             && ui.input(|i| i.focused)
+            && !ui.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key { .. }
+                            | egui::Event::Text(_)
+                            | egui::Event::Paste(_)
+                            | egui::Event::Ime(_)
+                    )
+                })
+            })
             && ui.memory(|m| m.focused().is_none())
             && !toolkit::menu::is_open(ui.ctx())
             && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
