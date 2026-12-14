@@ -1252,7 +1252,11 @@ pub fn parse_window_command(
         "comp.window.menu" => {
             let object = args_object(args, &empty, &["id", "generation"])?;
             let (id, generation) = required_target(object)?;
-            Ok(WindowCommand::Op(WindowOp::Menu { id, generation, location: None }))
+            Ok(WindowCommand::Op(WindowOp::Menu {
+                id,
+                generation,
+                location: None,
+            }))
         }
         "comp.window.action" => {
             let object = args_object(args, &empty, &["id", "generation", "command"])?;

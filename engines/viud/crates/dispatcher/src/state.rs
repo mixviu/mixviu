@@ -369,7 +369,11 @@ impl Dispatch {
         if let Some(press) = self.last_menu_press.as_mut()
             && press.button == button
             && press.release.is_none()
-            && self.seat.seat.get_pointer().is_some_and(|p| p.has_grab(press.serial))
+            && self
+                .seat
+                .seat
+                .get_pointer()
+                .is_some_and(|p| p.has_grab(press.serial))
         {
             // Winit uses the last button serial, which can be this press's
             // release when the icon activates on click.
@@ -2383,7 +2387,10 @@ mod handler_impls {
         ) {
             let refusal = match self.last_menu_press.as_ref() {
                 _ if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
-                    != Some(&self.seat.seat) => Some("wrong seat"),
+                    != Some(&self.seat.seat) =>
+                {
+                    Some("wrong seat")
+                }
                 None => Some("no recorded button press"),
                 Some(press) if &press.surface != surface.wl_surface() => Some("wrong surface"),
                 Some(press) if press.at.elapsed() >= std::time::Duration::from_secs(5) => {
@@ -2425,7 +2432,9 @@ mod handler_impls {
                 Some(serial),
                 edges,
             ) {
-                info!("xdg resize refused without a matching pointer grab: serial={serial:?} edges={edges}");
+                info!(
+                    "xdg resize refused without a matching pointer grab: serial={serial:?} edges={edges}"
+                );
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {

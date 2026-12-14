@@ -1392,14 +1392,8 @@ pub fn anchored_picked(ui: &mut Ui, menu: &Menu, anchor: Pos2, opening: bool) ->
         state.nav.open(0);
         ui.ctx().data_mut(|data| data.insert_temp(state_key, state));
     }
-    render_picked(
-        ui,
-        std::slice::from_ref(menu),
-        None,
-        None,
-        Some(anchor),
-    )
-    .map(|(id, _)| id.into_owned())
+    render_picked(ui, std::slice::from_ref(menu), None, None, Some(anchor))
+        .map(|(id, _)| id.into_owned())
 }
 
 /// Number of menu levels painted in the last pass.
@@ -1451,7 +1445,10 @@ fn render_picked(
             }
         });
         let ppp = ctx.pixels_per_point();
-        for menu in menus.iter().filter(|_| anchor.is_none() && standalone.is_none()) {
+        for menu in menus
+            .iter()
+            .filter(|_| anchor.is_none() && standalone.is_none())
+        {
             let galley = ui.painter().layout_no_wrap(
                 menu.title.clone(),
                 Chrome::menu_font(ui.style()),
@@ -1736,7 +1733,9 @@ fn render_picked(
             i.pointer.primary_released(),
             i.pointer.delta() != Vec2::ZERO
                 || (standalone.is_some()
-                    && i.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_)))),
+                    && i.events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::PointerMoved(_)))),
             i.pointer.interact_pos(),
         )
     });
@@ -1746,7 +1745,11 @@ fn render_picked(
     let font = Chrome::menu_font(ui.style());
     let mut titles: Vec<(Rect, Arc<Galley>, bool)> = Vec::with_capacity(menus.len());
     let mut on_title = false;
-    for (index, menu) in menus.iter().enumerate().filter(|_| !vertical && standalone.is_none()) {
+    for (index, menu) in menus
+        .iter()
+        .enumerate()
+        .filter(|_| !vertical && standalone.is_none())
+    {
         let galley =
             ui.painter()
                 .layout_no_wrap(menu.title.clone(), font.clone(), Color32::PLACEHOLDER);
@@ -1784,10 +1787,17 @@ fn render_picked(
         let bounds = ctx.content_rect();
         let frame = Frame::menu(ui.style());
         let height = Layout::new(ui, &chrome, &menus[0].entries, metrics.menu_min_width)
-            .size.y + frame.total_margin().sum().y;
-        let y = point.y.min(bounds.bottom() - metrics.edge_gap - height).max(bounds.top());
+            .size
+            .y
+            + frame.total_margin().sum().y;
+        let y = point
+            .y
+            .min(bounds.bottom() - metrics.edge_gap - height)
+            .max(bounds.top());
         let rect = Rect::from_min_size(pos2(point.x, y), Vec2::ZERO);
-        let galley = ui.painter().layout_no_wrap(String::new(), font, Color32::PLACEHOLDER);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(String::new(), font, Color32::PLACEHOLDER);
         titles.push((rect, galley, false));
     } else if vertical {
         let anchor = st
@@ -1825,7 +1835,11 @@ fn render_picked(
         }
     }
     let ppp = ctx.pixels_per_point();
-    for (index, (rect, galley, hovered)) in titles.iter().enumerate().filter(|_| !vertical && standalone.is_none()) {
+    for (index, (rect, galley, hovered)) in titles
+        .iter()
+        .enumerate()
+        .filter(|_| !vertical && standalone.is_none())
+    {
         if *hovered || st.nav.open == Some(index) {
             ui.painter()
                 .rect_filled(*rect, metrics.radius_sm, palette.hover);
@@ -2028,9 +2042,9 @@ fn render_picked(
     }
 
     let inside = |pos: Pos2| frames.iter().any(|f| f.contains(pos));
-    if standalone.is_some() && ui.input(|i| {
-        i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(inside)
-    }) {
+    if standalone.is_some()
+        && ui.input(|i| i.pointer.any_pressed() && !i.pointer.interact_pos().is_some_and(inside))
+    {
         st.nav.close();
     }
     if pressed {

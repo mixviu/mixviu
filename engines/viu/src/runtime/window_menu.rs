@@ -73,7 +73,9 @@ impl Popup {
         for choice in choices {
             if choice.workspaces {
                 let mut children = Vec::new();
-                let names = model["workspaces"].as_array().ok_or("missing workspace list")?;
+                let names = model["workspaces"]
+                    .as_array()
+                    .ok_or("missing workspace list")?;
                 for (index, name) in names.iter().enumerate() {
                     let index = index + 1;
                     let item = json!({"name":name,"index":index,"number":index.to_string()});
@@ -91,12 +93,17 @@ impl Popup {
         }
         let anchor = &model["anchor"];
         Ok(Self {
-            output: anchor["output"].as_str().ok_or("missing anchor output")?.to_owned(),
+            output: anchor["output"]
+                .as_str()
+                .ok_or("missing anchor output")?
+                .to_owned(),
             anchor: egui::pos2(
                 anchor["x"].as_f64().ok_or("invalid anchor x")? as f32,
                 anchor["y"].as_f64().ok_or("invalid anchor y")? as f32,
             ),
-            requested_ms: model["requested_ms"].as_f64().ok_or("missing request time")?,
+            requested_ms: model["requested_ms"]
+                .as_f64()
+                .ok_or("missing request time")?,
             target: json!({
                 "id": model["id"].as_u64().ok_or("missing window ID")?,
                 "generation": model["generation"].as_u64().ok_or("missing window generation")?,

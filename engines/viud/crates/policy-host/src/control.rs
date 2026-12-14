@@ -228,9 +228,19 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
-        WindowOp::PlacementFlag { id, generation, keep_above, on } => {
+        WindowOp::PlacementFlag {
+            id,
+            generation,
+            keep_above,
+            on,
+        } => {
             let sid = SurfaceId(*id);
-            let record = match lp.inner.comp.registry.resolve_window_target(*id, *generation) {
+            let record = match lp
+                .inner
+                .comp
+                .registry
+                .resolve_window_target(*id, *generation)
+            {
                 Ok(record) => record,
                 Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
             };
@@ -516,15 +526,17 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         WindowOp::Raise { id, generation } => Some(raise(lp, *id, *generation)),
         WindowOp::Lower { id, generation } => Some(match motion_window(lp, *id, *generation) {
             Ok((_, window)) => {
-                let lowered = world::state::lower_window(lp, &window)
-                    == world::state::LowerOutcome::Lowered;
+                let lowered =
+                    world::state::lower_window(lp, &window) == world::state::LowerOutcome::Lowered;
                 if lowered {
                     crate::x11::sync_stacking(lp);
                     crate::input::retarget_pointer(lp);
                     lp.state.hover.clear();
                     seat::pointer::input::hover::motion(lp);
                 }
-                ControlReply::Body(serde_json::json!({"id":id,"generation":generation,"lowered":lowered}))
+                ControlReply::Body(
+                    serde_json::json!({"id":id,"generation":generation,"lowered":lowered}),
+                )
             }
             Err(reply) => reply,
         }),
@@ -541,11 +553,21 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Ok(_) => ControlReply::refused("action_unavailable", serde_json::json!({"id":id})),
             Err(reply) => reply,
         }),
-        WindowOp::Menu { id, generation, location } => Some(match motion_window(lp, *id, *generation) {
-            Ok((sid, window)) => match world::comp::placement_menu::request_for(lp, sid, &window, *location) {
-                Some(payload) => ControlReply::Body(merged(payload, serde_json::json!({"queued":true}))),
-                None => ControlReply::refused("menu_unavailable", serde_json::json!({"id": id})),
-            },
+        WindowOp::Menu {
+            id,
+            generation,
+            location,
+        } => Some(match motion_window(lp, *id, *generation) {
+            Ok((sid, window)) => {
+                match world::comp::placement_menu::request_for(lp, sid, &window, *location) {
+                    Some(payload) => {
+                        ControlReply::Body(merged(payload, serde_json::json!({"queued":true})))
+                    }
+                    None => {
+                        ControlReply::refused("menu_unavailable", serde_json::json!({"id": id}))
+                    }
+                }
+            }
             Err(reply) => reply,
         }),
         WindowOp::Close { id, generation } => Some(
@@ -2084,11 +2106,14 @@ pub fn apply_client_requests(lp: &mut Loop) {
                 let _ = minimized(lp, window_id, generation, true);
             }
             WindowRequest::Menu(location) => {
-                let reply = window(lp, &WindowOp::Menu {
-                    id: window_id,
-                    generation,
-                    location: Some((location.x, location.y)),
-                });
+                let reply = window(
+                    lp,
+                    &WindowOp::Menu {
+                        id: window_id,
+                        generation,
+                        location: Some((location.x, location.y)),
+                    },
+                );
                 if let Some(reply) = reply {
                     let (rc, body) = reply.into_wire();
                     if rc != 0 {
