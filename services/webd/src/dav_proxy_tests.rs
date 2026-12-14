@@ -21,7 +21,7 @@ async fn upstream(app: Router) -> String {
 }
 
 fn request(method: &str, path: &str) -> axum::http::request::Builder {
-    Request::builder().method(method).uri(path).header(header::HOST, "pim.example")
+    axum::http::Request::builder().method(method).uri(path).header(header::HOST, "pim.example")
 }
 
 #[tokio::test]
