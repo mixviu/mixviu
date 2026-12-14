@@ -290,12 +290,10 @@ impl NativeSession {
     }
     /// Register before checking readiness so a concurrent connect or physical
     /// input cannot leave the pane parked past the recovery event.
-    pub(crate) fn watch_broker_rebind(&self, id: u64) {
-        self.1
-            .lock()
-            .unwrap()
-            .broker_rebinds
-            .insert(id, std::thread::current());
+    pub(crate) fn watch_broker_rebind(&self, id: u64) -> bool {
+        let mut shared = self.1.lock().unwrap();
+        shared.broker_rebinds.insert(id, std::thread::current());
+        shared.connected && clock_ms().is_some_and(|now| present(&self.2, now))
     }
     pub(crate) fn unwatch_broker_rebind(&self, id: u64) {
         self.1.lock().unwrap().broker_rebinds.remove(&id);

@@ -647,15 +647,10 @@ impl Sessions {
                                     native.unwatch_broker_rebind(pane_id);
                                     return;
                                 }
-                                if broker_unavailable {
-                                    native.watch_broker_rebind(pane_id);
-                                }
-                                if broker_unavailable && native.broker_rebind_ready() {
-                                    native.unwatch_broker_rebind(pane_id);
-                                    if !terminal.request_rebind() {
-                                        return;
-                                    }
-                                } else {
+                                if !(broker_unavailable
+                                    && native.watch_broker_rebind(pane_id)
+                                    && terminal.request_rebind())
+                                {
                                     terminal.arm_rebind_wake();
                                     drop(terminal);
                                     std::thread::park();
