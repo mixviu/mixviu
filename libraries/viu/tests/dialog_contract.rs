@@ -71,11 +71,13 @@ fn selectable_items_answer_with_only_the_chosen_id_and_instance() {
         {"label":"Inbox","choices":[{"id":"inbox","label":"Inbox","enabled":true}]}
     ]);
     h.run_steps(3);
-    h.get_by_label("Inbox").click();
+    let at = h.state().widgets.geometry["dialog.choice.inbox"].center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
     h.run_steps(2);
-    let [answer] = h.state().events.as_slice() else {
-        panic!("expected one answer");
-    };
+    assert_eq!(h.state().events.len(), 1);
+    let answer = &h.state().events[0];
     assert_eq!(answer.action, "answer");
     assert_eq!(answer.value, json!({"choice":"inbox","instance":1}));
 }
