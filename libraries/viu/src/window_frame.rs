@@ -723,6 +723,76 @@ impl WindowFrame {
     }
 }
 
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    use egui::{CursorIcon, Event, PointerButton, RawInput, ResizeDirection, ScrollArea};
+
+    #[test]
+    fn scrollbar_in_east_zone_drags_and_clear_edge_resizes_at_full_content_size() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
+        for scrollable in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.style_mut(|style| {
+                style.spacing.scroll = egui::style::ScrollStyle::solid();
+                style.spacing.scroll.bar_width = 12.0;
+                style.spacing.scroll.bar_inner_margin = 0.0;
+                style.spacing.scroll.bar_outer_margin = 0.0;
+            });
+            let mut frame = WindowFrame { client: true, ..Default::default() };
+            let mut offset = 0.0;
+            let mut draw = |events| {
+                ctx.run_ui(
+                    RawInput { screen_rect: Some(rect), events, ..Default::default() },
+                    |ui| {
+                        frame.content_edges(ui);
+                        assert_eq!(ui.available_rect_before_wrap(), rect);
+                        assert_eq!(ui.clip_rect(), rect);
+                        if scrollable {
+                            let scroll = ScrollArea::vertical()
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                                .auto_shrink(false)
+                                .show(ui, |ui| ui.set_min_height(900.0));
+                            offset = scroll.state.offset.y;
+                        }
+                        frame.edges(ui);
+                    },
+                )
+            };
+            let press = pos2(rect.right() - 2.0, if scrollable { 26.0 } else { 80.0 });
+            let moved = press + vec2(0.0, 36.0);
+            let mut resized = false;
+            for (index, events) in [
+                vec![],
+                vec![Event::PointerMoved(press)],
+                vec![Event::PointerButton {
+                    pos: press, button: PointerButton::Primary, pressed: true,
+                    modifiers: Default::default(),
+                }],
+                vec![Event::PointerMoved(moved)],
+                vec![Event::PointerButton {
+                    pos: moved, button: PointerButton::Primary, pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ].into_iter().enumerate() {
+                let out = draw(events);
+                if !scrollable && index == 1 {
+                    assert_eq!(out.platform_output.cursor_icon, CursorIcon::ResizeEast);
+                }
+                resized |= out.viewport_output[&egui::ViewportId::ROOT].commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, Command::BeginResize(ResizeDirection::East)));
+                out.drop_without_applying_deltas();
+            }
+            assert!(frame.geometry["window.resize.e"].contains(press));
+            assert_eq!(resized, !scrollable);
+            if scrollable {
+                assert!(offset > 0.0, "the scrollbar must drag from inside the resize zone");
+            }
+        }
+    }
+}
+
 /// Shared native caption control. Closing is an owner intent; minimise and
 /// maximise use the existing native viewport commands.
 pub fn caption_controls(

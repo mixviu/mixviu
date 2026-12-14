@@ -71,7 +71,8 @@ if $exe==nil then raise("CAPTURE_BUILD","missing capture executable") end
 -- root. Exercise that same CI path here, including its protected socket caller.
 $proofs=[]
 for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"]))
-  if starts_with($line,"focus_policy::placement_focus_") and ends_with($line,": test") then
+  if ends_with($line,": test") and (starts_with($line,"focus_policy::placement_focus_") or
+      ($options.opts.proof!=nil and starts_with($line,"focus_policy::window_"))) then
     push($proofs,substr($line,0,length($line)-6))
   end
 end

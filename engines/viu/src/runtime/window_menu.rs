@@ -387,7 +387,7 @@ mod tests {
             body: json!({
                 "open":true,"id":7,"generation":3,"event_seq":1,"requested_ms":0.0,
                 "keep_above":true,"all_workspaces":false,"maximized":true,
-                "workspaces":["", "Work"],"window_workspace":2,"current_workspace":1,
+                "workspaces":["", "Work", "Mail"],"window_workspace":2,"current_workspace":1,
                 "anchor":{"x":45,"y":80,"output":"o_test"}
             })
             .to_string(),
@@ -401,6 +401,25 @@ mod tests {
         let start = Instant::now();
         assert!(delivery(&state, "comp", &topic, &event));
         assert!(program.presentation(&ctx, &info).visible);
+        {
+            let shared = state.lock().unwrap();
+            let popup = shared.window_menu.as_ref().unwrap();
+            let Entry::Row(workspaces) = &popup.menu.entries[2] else {
+                panic!("workspace submenu missing");
+            };
+            let rows: Vec<_> = workspaces
+                .children
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Row(row) => (row.label.as_str(), row.checked),
+                    _ => panic!("expected a workspace row"),
+                })
+                .collect();
+            assert_eq!(
+                rows,
+                [("Workspace 1", Some(false)), ("Work", Some(true)), ("Mail", Some(false))]
+            );
+        }
         let first = ctx.run_ui(input(1., vec![]), |ui| program.show(ui, &info));
         let open_ms = start.elapsed().as_secs_f64() * 1000.0;
         let position = |out: &egui::FullOutput, text| {
@@ -420,6 +439,7 @@ mod tests {
         let submenu_ms = start.elapsed().as_secs_f64() * 1000.0;
         position(&second, "Workspace 1");
         position(&second, "Work");
+        let mail = position(&second, "Mail");
         second.drop_without_applying_deltas();
         assert!(
             outgoing.try_recv().is_err(),
@@ -428,8 +448,41 @@ mod tests {
         println!("WINDOW_MENU_RENDER open_ms={open_ms:.3} submenu_ms={submenu_ms:.3}");
         assert!(open_ms < 50. && submenu_ms < 50.);
 
+        for (time, events) in [
+            (1.032, vec![egui::Event::PointerMoved(mail)]),
+            (1.048, vec![egui::Event::PointerButton {
+                pos: mail, button: egui::PointerButton::Primary, pressed: true,
+                modifiers: Default::default(),
+            }]),
+            (1.064, vec![egui::Event::PointerButton {
+                pos: mail, button: egui::PointerButton::Primary, pressed: false,
+                modifiers: Default::default(),
+            }]),
+        ] {
+            ctx.run_ui(input(time, events), |ui| program.show(ui, &info))
+                .drop_without_applying_deltas();
+        }
+        match outgoing.try_recv().expect("picking Mail must send a window action") {
+            Outgoing::Fire(service, command, args) => {
+                assert_eq!(service, "comp");
+                assert_eq!(command, "comp.window.send_to_workspace");
+                assert_eq!(args, json!({"id":7,"generation":3,"index":3}));
+            }
+            _ => panic!("expected a compositor window action"),
+        }
+        assert!(outgoing.try_recv().is_err());
+        assert!(!program.presentation(&ctx, &info).visible);
+
+        let panel_state = state.lock().unwrap().panel_snapshot("o_test");
+        let owner = event.headers.remove("broker_service").unwrap();
+        assert!(delivery(&state, "comp", &topic, &event));
+        assert!(!program.presentation(&ctx, &info).visible);
+        event.headers.insert("broker_service".into(), owner);
+        assert!(delivery(&state, "comp", &topic, &event));
+        assert!(program.presentation(&ctx, &info).visible);
         event.body = json!({"open":false,"id":7,"event_seq":2}).to_string();
         assert!(delivery(&state, "comp", &topic, &event));
         assert!(!program.presentation(&ctx, &info).visible);
+        assert_eq!(state.lock().unwrap().panel_snapshot("o_test"), panel_state);
     }
 }
