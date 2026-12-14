@@ -204,7 +204,8 @@ pub fn apply_focus_on(
 ) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
-        && protocols::layershell::osd::marked(surface)
+        && (protocols::layershell::osd::marked(surface)
+            || world::comp::placement_menu::is_menu_surface(_loop, surface))
     {
         return;
     }

@@ -1,0 +1,11 @@
+[
+  {label:"Keep above", command:"comp.window.keep_above", checked:$model.keep_above},
+  {label:"On all workspaces", command:"comp.window.all_workspaces", checked:$model.all_workspaces},
+  {label:"Move to workspace", workspaces:true},
+  {label:"Minimise", command:"comp.window.minimize"},
+  {label:($model.maximized ? "Restore" : "Maximise"), command:($model.maximized ? "comp.window.unmaximize" : "comp.window.maximize")},
+  {label:"Lower", command:"comp.window.lower"},
+  {label:"Close", command:"comp.window.close"}
+]
+
+{label:($item.name == "" ? "Workspace " .. $item.number : $item.name), command:"comp.window.send_to_workspace", index:$item.index, checked:$item.index == ($model.window_workspace ?? $model.current_workspace)}

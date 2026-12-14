@@ -276,6 +276,8 @@ pub struct CompState {
     /// `window.gaps`: pixels between adjacent tiles (none at the screen edge).
     tile_gap: u32,
     placement_events: std::cell::RefCell<Vec<comp_model::observation::ObservationRecord>>,
+    window_menu: Option<placement_menu::Target>,
+    window_menu_escape: bool,
     /// Client window-state requests (xdg / X11), for the host's policy.
     requests: Vec<(SurfaceId, WindowRequest)>,
     /// `_NET_CURRENT_DESKTOP` root requests, 0-based.

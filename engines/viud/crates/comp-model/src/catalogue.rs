@@ -248,7 +248,7 @@ pub fn actions() -> serde_json::Value {
         } else if name == "comp.window.placement_menu" {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},
-                "description":"Request the Mix placement menu for this window through window.placement_requested."})
+                "description":"Request the Mix window menu through window.menu.changed."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }

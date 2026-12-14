@@ -123,6 +123,7 @@ pub enum WindowOp {
     },
     PlacementFlag {
         id: u64,
+        generation: Option<u64>,
         keep_above: bool,
         on: Option<bool>,
     },
@@ -1222,7 +1223,7 @@ pub fn parse_window_command(
             }))
         }
         "comp.window.keep_above" | "comp.window.all_workspaces" => {
-            let object = args_object(args, &empty, &["id", "on"])?;
+            let object = args_object(args, &empty, &["id", "generation", "on"])?;
             let id = window_arg(object, "id")?
                 .filter(|id| *id > 0)
                 .ok_or_else(|| invalid_argument("id", "unsigned integer", "required"))?;
@@ -1236,6 +1237,7 @@ pub fn parse_window_command(
                 .transpose()?;
             Ok(WindowCommand::Op(WindowOp::PlacementFlag {
                 id,
+                generation: window_arg(object, "generation")?,
                 keep_above: command_name == "comp.window.keep_above",
                 on,
             }))

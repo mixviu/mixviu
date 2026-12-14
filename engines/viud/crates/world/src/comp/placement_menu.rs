@@ -1,11 +1,125 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Placement requests use the observation outbox; the scene owns the menu.
+//! Window menu lifetime is tied to the window that supplied the open event.
 use crate::state::Loop;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
+use smithay::{
+    desktop::{Window, WindowSurfaceType, layer_map_for_output},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Point, Rectangle, Size},
+};
 use surfaces::SurfaceId;
 
-pub fn request(lp: &Loop, id: SurfaceId) -> Option<Value> {
+#[derive(Debug, PartialEq)]
+struct WindowState {
+    generation: u64,
+    position: Point<i32, Logical>,
+    geometry: Rectangle<i32, Logical>,
+    size: Option<Size<i32, Logical>>,
+    placement: super::Placement,
+    workspace: Option<u32>,
+    all_workspaces: bool,
+    keep_above: bool,
+    fullscreen: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct Target {
+    id: SurfaceId,
+    window: Window,
+    state: WindowState,
+    focus: Option<WlSurface>,
+    output: String,
+    workspace: u32,
+    armed: bool,
+}
+
+fn state(lp: &Loop, id: SurfaceId, window: &Window) -> Option<WindowState> {
+    use crate::window::interface::record::window::LoopWindow;
+    let comp = &lp.inner.comp;
+    let record = comp.registry.get(id)?;
+    if !record.mapped() || record.minimized() || !comp.visually_visible(id) {
+        return None;
+    }
+    let space = &super::live_window_space(comp, lp.inner.all_world_spaces(), window)?.state;
+    Some(WindowState {
+        generation: record.generation(),
+        position: space.element_location(window)?,
+        geometry: window.geometry(),
+        size: crate::camera::transform::translate::slot::expected_size(window),
+        placement: comp.placement(id),
+        workspace: record.workspace(),
+        all_workspaces: record.all_workspaces(),
+        keep_above: record.keep_above(),
+        fullscreen: window.is_fullscreen(),
+    })
+}
+
+fn focus(lp: &Loop) -> Option<WlSurface> {
+    lp.state.seat.seat.get_keyboard()?.current_focus()
+}
+
+pub fn is_menu_surface(lp: &Loop, surface: &WlSurface) -> bool {
+    lp.inner.space_state().state.outputs().any(|output| {
+        layer_map_for_output(output)
+            .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
+            .is_some_and(|layer| layer.namespace() == comp_model::observation::WINDOW_MENU_LAYER)
+    })
+}
+
+fn mapped(lp: &Loop, output: &str) -> bool {
+    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    use smithay::wayland::compositor::with_states;
+    lp.inner.space_state().state.outputs().any(|candidate| {
+        comp_model::snapshot::output_key(&candidate.name()) == output
+            && layer_map_for_output(candidate).layers().any(|layer| {
+                layer.namespace() == comp_model::observation::WINDOW_MENU_LAYER
+                    && with_states(layer.wl_surface(), |states| {
+                        states.data_map.get::<RendererSurfaceStateUserData>()
+                            .is_some_and(|data| data.lock().unwrap().view().is_some())
+                    })
+            })
+    })
+}
+
+pub fn dismiss(lp: &mut Loop) -> bool {
+    let Some(menu) = lp.inner.comp.window_menu.take() else {
+        return false;
+    };
+    lp.inner.comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
+    true
+}
+
+pub fn dismiss_target(lp: &mut Loop, id: u64) {
+    if lp.inner.comp.window_menu.as_ref().is_some_and(|menu| menu.id.0 == id) {
+        dismiss(lp);
+    }
+}
+
+pub fn escape(lp: &mut Loop, pressed: bool) -> bool {
+    if !pressed {
+        return std::mem::take(&mut lp.inner.comp.window_menu_escape);
+    }
+    lp.inner.comp.window_menu_escape |= dismiss(lp);
+    lp.inner.comp.window_menu_escape
+}
+
+pub fn service(lp: &mut Loop) {
+    let Some(menu) = lp.inner.comp.window_menu.as_ref() else { return };
+    let visible = mapped(lp, &menu.output);
+    if (menu.armed && !visible)
+        || super::session_lock::active(lp)
+        || focus(lp) != menu.focus
+        || lp.inner.comp.workspaces.current_for(Some(&menu.output)) != menu.workspace
+        || state(lp, menu.id, &menu.window).as_ref() != Some(&menu.state)
+    {
+        dismiss(lp);
+    } else if visible {
+        lp.inner.comp.window_menu.as_mut().unwrap().armed = true;
+    }
+}
+
+pub fn request(lp: &mut Loop, id: SurfaceId) -> Option<Value> {
     let comp = &lp.inner.comp;
     let record = comp.registry.resolve_window_target(id.0, None).ok()?;
     let window = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle())?;
@@ -13,7 +127,7 @@ pub fn request(lp: &Loop, id: SurfaceId) -> Option<Value> {
 }
 
 pub fn request_for(
-    lp: &Loop,
+    lp: &mut Loop,
     id: SurfaceId,
     window: &smithay::desktop::Window,
     location: Option<(i32, i32)>,
@@ -22,7 +136,7 @@ pub fn request_for(
         return None;
     }
     let comp = &lp.inner.comp;
-    let record = comp.registry.get(id)?;
+    let state = state(lp, id, window)?;
     let space = &super::live_window_space(comp, lp.inner.all_world_spaces(), window)?.state;
     let loc = space.element_location(window)?;
     let client_anchor = location.and_then(|(x, y)| {
@@ -53,13 +167,26 @@ pub fn request_for(
     });
     let (x, y) = client_anchor.map_or((f64::from(x), f64::from(y)), |p| (p.x, p.y));
     let output_key = comp_model::snapshot::output_key(&output.name());
-    let payload = json!({"id":id.0,"generation":record.generation(),"keep_above":record.keep_above(),
-        "all_workspaces":record.all_workspaces(),
-        "maximized":comp.placement(id).maximized(),
+    let workspace = comp.workspaces.current_for(Some(&output_key));
+    let requested_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).ok()
+        .map(|time| time.as_secs_f64() * 1000.0);
+    let payload = json!({"open":true,"id":id.0,"generation":state.generation,
+        "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
+        "maximized":state.placement.maximized(),"requested_ms":requested_ms,
         "workspaces":comp.workspaces.names_list(),
-        "current_workspace":comp.workspaces.current_for(Some(&output_key)),
+        "current_workspace":workspace,"window_workspace":state.workspace,
         "anchor":{"x":x-f64::from(origin.x),"y":y-f64::from(origin.y),
             "output":output_key}});
-    comp.queue_placement_menu(payload.clone());
+    lp.inner.comp.window_menu = Some(Target {
+        id,
+        window: window.clone(),
+        state,
+        focus: focus(lp),
+        output: output_key,
+        workspace,
+        armed: false,
+    });
+    lp.inner.comp.queue_placement_menu(payload.clone());
     Some(payload)
 }

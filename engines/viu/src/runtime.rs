@@ -9,6 +9,7 @@ mod snapshot;
 #[cfg(test)]
 mod tip_placement_tests;
 mod toast;
+mod window_menu;
 use crate::{
     appearance,
     command::SceneCommand,
@@ -138,6 +139,7 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
     })
 }
 struct State {
+    window_menu: Option<Arc<window_menu::Popup>>,
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
     thumbnails: crate::thumbnails::Shared,
@@ -205,6 +207,7 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            window_menu: None,
             panel_seats: BTreeMap::new(),
             window_previews: false,
             thumbnails: Default::default(),
@@ -881,6 +884,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
     let state = Arc::new(Mutex::new(State::new()));
     let (send, receive) = tokio::sync::mpsc::unbounded_channel();
     let worker_state = state.clone();
+    let menu_comp = comp.clone();
     std::thread::Builder::new()
         .name("viu-bus".into())
         .spawn(move || {
@@ -895,6 +899,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())?;
     let mut threads = Vec::new();
+    threads.push(window_menu::start(state.clone(), menu_comp, send.clone()));
     threads.push(toast::start(state.clone(), send.clone()));
     let tip_state = state.clone();
     threads.push(std::thread::spawn(move || {
@@ -1141,8 +1146,38 @@ async fn worker(
     outgoing: tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
 ) -> Result<(), String> {
     let client = host_client(&service, &bus::noded_url()).await?;
-    let incoming = client.incoming().ok_or("Bus incoming already taken")?;
-    worker_connected(client, service, comp, state, outgoing, incoming).await
+    let mut incoming = client.incoming().ok_or("Bus incoming already taken")?;
+    let topic = window_menu::topic(&comp);
+    client.subscribe_topic(&topic).await.map_err(|e| e.to_string())?;
+    let mut connection = client.subscribe_state();
+    let menu_state = state.clone();
+    let menu_comp = comp.clone();
+    let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                delivery = incoming.recv() => {
+                    let Some(command) = delivery else { break };
+                    if !window_menu::delivery(&menu_state, &menu_comp, &topic, &command)
+                        && send.send(command).is_err()
+                    {
+                        break;
+                    }
+                }
+                changed = connection.changed() => {
+                    let _ = connection.borrow_and_update();
+                    let mut shared = menu_state.lock().unwrap();
+                    if shared.window_menu.take().is_some() {
+                        shared.wake();
+                    }
+                    if changed.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    worker_connected(client, service, comp, state, outgoing, receive).await
 }
 
 async fn host_client(service: &str, url: &str) -> Result<bus::SupervisedClient, String> {

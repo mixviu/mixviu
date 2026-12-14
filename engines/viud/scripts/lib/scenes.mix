@@ -832,7 +832,9 @@ fn reconcile_one($s, $name, $force)
   if $e.reserved == true then
     $e.enabled = $e.summoned == true
   else
-    $e.enabled = contains($s.desired.enabled, $name)
+    -- The old bundled placement scene borrowed the left panel. Leave its
+    -- installed files intact, but unload it on the first rescan after upgrade.
+    $e.enabled = contains($s.desired.enabled, $name) and ($s.desired.origins ?? {})[$name] != "placement"
   end
   $s.scenes[$name] = $e
   if $e.installed then $s = observe($s, $name, $dir) end

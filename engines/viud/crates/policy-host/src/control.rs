@@ -176,6 +176,11 @@ pub fn refresh_default_output(lp: &mut Loop) {
 /// A `comp.window.*` / `comp.workspace.*` command, or `None` when viud does not
 /// answer it yet (the caller replies `busy`).
 pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
+    if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
+        && let Some(id) = named_window(op)
+    {
+        world::comp::placement_menu::dismiss_target(lp, id);
+    }
     let reply = window_op(lp, op);
     // What a window command changed carries `comp.window` as its cause.
     if let Some(id) = named_window(op) {
@@ -223,9 +228,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
-        WindowOp::PlacementFlag { id, keep_above, on } => {
+        WindowOp::PlacementFlag { id, generation, keep_above, on } => {
             let sid = SurfaceId(*id);
-            let record = match lp.inner.comp.registry.resolve_window_target(*id, None) {
+            let record = match lp.inner.comp.registry.resolve_window_target(*id, *generation) {
                 Ok(record) => record,
                 Err(error) => return Some(ControlReply::WindowTarget { id: *id, error }),
             };
