@@ -153,7 +153,9 @@ pub(super) fn read_comments(mut body: &[u8]) -> Result<Tags> {
         body = rest;
         if let Ok(comment) = std::str::from_utf8(comment)
             && let Some((key, value)) = comment.split_once('=')
-            && let Some((field, _)) = FIELDS.iter().find(|(field, _)| field.eq_ignore_ascii_case(key))
+            && let Some((field, _)) = FIELDS
+                .iter()
+                .find(|(field, _)| field.eq_ignore_ascii_case(key))
         {
             tags.entry((*field).to_owned())
                 .or_insert_with(|| value.to_owned());

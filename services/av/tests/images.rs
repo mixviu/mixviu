@@ -413,11 +413,25 @@ fn animated_webp_probe_and_conversion() {
     use craft_video::vp8::{Vp8Params, encode_rgba};
     use craft_webp::anim::{AnimFrame, Payload, animation};
     let root = tempfile::tempdir().unwrap();
-    let frame = encode_rgba(&[81, 103, 144, 255].repeat(32 * 24), 32, 24, &Vp8Params::default()).unwrap();
+    let frame = encode_rgba(
+        &[81, 103, 144, 255].repeat(32 * 24),
+        32,
+        24,
+        &Vp8Params::default(),
+    )
+    .unwrap();
     let frame = AnimFrame {
-        x: 0, y: 0, width: 32, height: 24, duration_ms: 100,
-        blend: false, dispose_to_background: false,
-        payload: Payload::Lossy { vp8: &frame.data, alpha: None },
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 24,
+        duration_ms: 100,
+        blend: false,
+        dispose_to_background: false,
+        payload: Payload::Lossy {
+            vp8: &frame.data,
+            alpha: None,
+        },
     };
     let bytes = animation(32, 24, &[frame, frame], &Default::default()).unwrap();
     fs::write(root.path().join("animated.webp"), bytes).unwrap();

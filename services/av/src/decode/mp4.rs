@@ -23,6 +23,11 @@ impl<'a> Source<'a> {
         Ok(Self { file, movie })
     }
 
+    pub(super) fn has_hevc(&self) -> bool {
+        self.movie.tracks.iter().flat_map(|t| &t.entries).any(|entry|
+            matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe"))
+    }
+
     fn track<'b, C>(
         &'b self,
         kind: TrackKind,
@@ -219,9 +224,5 @@ pub(super) fn probe(file: &File) -> super::Result<Value> {
 }
 
 pub(super) fn hevc(file: &File) -> Result<bool> {
-    Ok(isobmff::open(file)?
-        .tracks
-        .iter()
-        .flat_map(|t| &t.entries)
-        .any(|entry| matches!(&entry.format.0, b"hvc1" | b"hev1")))
+    Ok(Source::open(file)?.has_hevc())
 }

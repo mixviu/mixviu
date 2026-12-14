@@ -104,6 +104,7 @@ fn main() -> ExitCode {
     let mut audio_options = Vec::<(String, OsString)>::new();
     let mut extension = None;
     // The first argument is a path, including literal names like --progress.
+    let original = args.clone();
     let mut args = args.into_iter();
     plain.extend(args.next());
     while let Some(arg) = args.next() {
@@ -144,18 +145,36 @@ fn main() -> ExitCode {
                 plain.push(value);
             }
         } else {
-            return usage_error(&format!("unknown option: {}", arg.to_string_lossy()));
+            let corrected: Vec<_> = original
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, value)| (i == 0 || value != arg).then_some(value))
+                .collect();
+            return finish_with_code(
+                hint::refuse(
+                    format!("unknown option: {}", arg.to_string_lossy()),
+                    legacy_command(command, &corrected),
+                ),
+                json,
+                64,
+            );
         }
     }
     let result = (|| {
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
         if !mp4 && let Some((name, _)) = options.first() {
-            return Err(format!("{name} requires MP4 output").into());
+            return hint::refuse(format!("{name} requires MP4 output"), legacy_command(command, &plain));
         }
-        let settings = Mp4Options::parse(&options)?;
+        let settings = Mp4Options::parse(&options).map_err(|error| hint::Refusal {
+            reason: error.to_string(),
+            command: legacy_command(command, &plain),
+        })?;
         let standalone = if command == "audio" {
-            audio_file::Options::parse(ext, &audio_options)?
+            audio_file::Options::parse(ext, &audio_options).map_err(|error| hint::Refusal {
+                reason: error.to_string(),
+                command: legacy_command(command, &plain),
+            })?
         } else {
             None
         };
@@ -173,7 +192,15 @@ fn main() -> ExitCode {
     finish(result, json)
 }
 
+fn legacy_command(command: &str, args: &[OsString]) -> String {
+    hint::command([OsString::from("av"), OsString::from(command)].into_iter().chain(args.iter().cloned()))
+}
+
 fn finish(result: Result<u8>, json: bool) -> ExitCode {
+    finish_with_code(result, json, 2)
+}
+
+fn finish_with_code(result: Result<u8>, json: bool, error_code: u8) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -187,7 +214,7 @@ fn finish(result: Result<u8>, json: bool) -> ExitCode {
                 );
             }
             let _ = media_audio::cli::diagnostic(format_args!("{e}"));
-            ExitCode::from(2)
+            ExitCode::from(error_code)
         }
     }
 }

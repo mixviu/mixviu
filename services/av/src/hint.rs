@@ -1,5 +1,7 @@
 use std::{ffi::OsStr, fmt, path::Path};
 
+pub const HEVC: &str = "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.";
+
 #[derive(Debug)]
 pub struct Refusal {
     pub reason: String,

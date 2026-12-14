@@ -67,15 +67,39 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             );
         }
     }
+    let input_path = Path::new(&input);
+    let decoded_command = |path: &Path, needs_video: bool| {
+        let mut argv = vec![OsString::from("av"), OsString::from(if probe { "probe" } else { "decode" }), path.as_os_str().to_owned()];
+        if !probe {
+            for (flag, value) in [("--y4m", &y4m), ("--framemd5", &framemd5), ("--wav", &wav)] {
+                if let Some(value) = value {
+                    argv.extend([OsString::from(flag), value.clone()]);
+                }
+            }
+            if needs_video && y4m.is_none() && framemd5.is_none() {
+                argv.extend([OsString::from("--y4m"), input_path.with_extension("y4m").into_os_string()]);
+            }
+        }
+        crate::hint::command(argv)
+    };
+    let transcode = |reason| crate::hint::refuse(reason, crate::hint::video(input_path, |path| decoded_command(path, true)));
     let mut file = File::open(&input)?;
     let mut bytes = Vec::new();
     (&mut file).take(12).read_to_end(&mut bytes)?;
     #[cfg(feature = "image-png")]
-    if probe {
+    {
         let mut prefix = bytes.clone();
         (&mut file).take(244).read_to_end(&mut prefix)?;
         if let Some(format) = crate::still::Format::sniff(&prefix) {
-            let picture = crate::still::decode(format, &crate::still::read(Path::new(&input))?)?;
+            if !probe {
+                return crate::hint::refuse("decode takes audio or video. Use probe to inspect an image.",
+                    crate::hint::command([std::ffi::OsStr::new("av"), std::ffi::OsStr::new("probe"), &input]));
+            }
+            if !format.enabled() {
+                return crate::hint::refuse(format!("{} support is disabled in this av build", format.name()),
+                    crate::hint::image(input_path, |path| decoded_command(path, false)));
+            }
+            let picture = crate::still::decode(format, &crate::still::read(input_path)?)?;
             return print_probe(picture.probe(format));
         }
         use std::io::{Seek, SeekFrom};
@@ -83,22 +107,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let is_mp4 = bytes.get(4..8) == Some(b"ftyp");
     if is_mp4 && mp4::hevc(&file)? {
-        return crate::hint::refuse(
-            "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.",
-            crate::hint::video(Path::new(&input), |path| {
-                let mut argv = vec![
-                    OsString::from("av"),
-                    OsString::from(if probe { "probe" } else { "decode" }),
-                    path.as_os_str().to_owned(),
-                ];
-                for (flag, value) in [("--y4m", &y4m), ("--framemd5", &framemd5), ("--wav", &wav)] {
-                    if let Some(value) = value {
-                        argv.extend([OsString::from(flag), value.clone()]);
-                    }
-                }
-                crate::hint::command(argv)
-            }),
-        );
+        return transcode(crate::hint::HEVC);
     }
     if is_mp4 && probe {
         return print_probe(mp4::probe(&file)?);
@@ -108,7 +117,11 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     if !is_mp4 && audio_file::Source::sniff(&bytes) {
         if y4m.is_some() || framemd5.is_some() {
-            return Err("audio input accepts only WAV output".into());
+            let mut argv = vec![OsString::from("av"), OsString::from("decode"), input.clone()];
+            if let Some(wav) = &wav {
+                argv.extend([OsString::from("--wav"), wav.clone()]);
+            }
+            return crate::hint::refuse("audio input accepts only WAV output", crate::hint::command(argv));
         }
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
@@ -132,16 +145,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         );
     }
     if !is_mp4 && !bytes.starts_with(b"\x1a\x45\xdf\xa3") {
-        return crate::hint::refuse(
-            "av does not recognise this input as supported audio, video or an image. Use ffmpeg first.",
-            crate::hint::video(Path::new(&input), |path| {
-                crate::hint::command([
-                    OsString::from("av"),
-                    OsString::from("probe"),
-                    path.as_os_str().to_owned(),
-                ])
-            }),
-        );
+        return transcode("av does not recognise a supported input container. Use ffmpeg first.");
     }
     let source = if is_mp4 {
         if file.metadata()?.len() > INPUT_LIMIT {
@@ -153,16 +157,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         file.take(remaining).read_to_end(&mut bytes)?;
         let demuxer = Demuxer::new(&bytes)?;
         if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
-            return crate::hint::refuse(
-                "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.",
-                crate::hint::video(Path::new(&input), |p| {
-                    crate::hint::command([
-                        OsString::from("av"),
-                        OsString::from("probe"),
-                        p.as_os_str().to_owned(),
-                    ])
-                }),
-            );
+            return transcode(crate::hint::HEVC);
         }
         Source::Webm(demuxer)
     };
@@ -207,7 +202,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
     if !wants_video && (!is_mp4 || wav.is_none()) {
-        return Err("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required".into());
+        return crate::hint::refuse("VIDEO_OUTPUT_REQUIRED: --y4m or --framemd5 is required", decoded_command(input_path, true));
     }
     let input_path = lexical_path(Path::new(&input))?;
     let paths: Vec<_> = [&y4m, &framemd5, &wav]
@@ -221,7 +216,12 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         }
     }
     let (inferred_rate, frame_duration, max_frames) = if wants_video {
-        source.video_info()?
+        match source.video_info() {
+            Err(error) if matches!(error.to_string().as_str(), "no AV1 track" | "MP4: no H.264 track") => {
+                return transcode("av decodes AV1 from WebM and H.264 from MP4. Use ffmpeg first.");
+            }
+            other => other?,
+        }
     } else {
         (None, None, 0)
     };
@@ -832,7 +832,12 @@ pub fn visit_video(
         if file.metadata()?.len() > INPUT_LIMIT {
             return Err("MP4 exceeds the 256 MiB input limit".into());
         }
-        return mp4::Source::open(&file)?.video(emit);
+        let source = mp4::Source::open(&file)?;
+        if source.has_hevc() {
+            return Err(crate::hint::HEVC.into());
+        }
+        source.video_info()?;
+        return source.video(emit);
     }
     if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
         return Err("unsupported video container".into());
@@ -840,7 +845,11 @@ pub fn visit_video(
     let mut bytes = prefix.to_vec();
     file.take(INPUT_LIMIT + 1 - prefix.len() as u64)
         .read_to_end(&mut bytes)?;
-    let source = Source::Webm(Demuxer::new(&bytes)?);
+    let demuxer = Demuxer::new(&bytes)?;
+    if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
+        return Err(crate::hint::HEVC.into());
+    }
+    let source = Source::Webm(demuxer);
     let (_, _, limit) = source.video_info()?;
     let mut count = 0;
     source.video(|frame| {
