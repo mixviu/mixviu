@@ -41,7 +41,7 @@ pub(super) struct Popup {
 }
 
 impl Popup {
-    fn from_event(model: &Value) -> Option<Self> {
+    fn from_event(model: &Value) -> Result<Self, String> {
         let (root, workspace) = policy();
         let limits = Limits {
             max_string_len: 4096,
@@ -64,19 +64,25 @@ impl Popup {
             })
         };
         let globals = [("model", model)];
-        let choices: Vec<Choice> =
-            serde_json::from_value(root.eval(&globals, &limits).ok()?).ok()?;
+        let choices: Vec<Choice> = serde_json::from_value(
+            root.eval(&globals, &limits)
+                .map_err(|error| format!("menu policy: {error:?}"))?,
+        )
+        .map_err(|error| format!("menu rows: {error}"))?;
         let mut entries = Vec::new();
         for choice in choices {
             if choice.workspaces {
                 let mut children = Vec::new();
-                for (index, name) in model["workspaces"].as_array()?.iter().enumerate() {
+                let names = model["workspaces"].as_array().ok_or("missing workspace list")?;
+                for (index, name) in names.iter().enumerate() {
                     let index = index + 1;
                     let item = json!({"name":name,"index":index,"number":index.to_string()});
                     let value = workspace
                         .eval(&[globals[0], ("item", &item)], &limits)
-                        .ok()?;
-                    children.push(row(serde_json::from_value(value).ok()?));
+                        .map_err(|error| format!("workspace policy: {error:?}"))?;
+                    let choice = serde_json::from_value(value)
+                        .map_err(|error| format!("workspace row: {error}"))?;
+                    children.push(row(choice));
                 }
                 entries.push(Entry::Row(Row::submenu(choice.label, children)));
             } else {
@@ -84,11 +90,17 @@ impl Popup {
             }
         }
         let anchor = &model["anchor"];
-        Some(Self {
-            output: anchor["output"].as_str()?.to_owned(),
-            anchor: egui::pos2(anchor["x"].as_f64()? as f32, anchor["y"].as_f64()? as f32),
-            requested_ms: model["requested_ms"].as_f64()?,
-            target: json!({"id": model["id"].as_u64()?, "generation": model["generation"].as_u64()?}),
+        Ok(Self {
+            output: anchor["output"].as_str().ok_or("missing anchor output")?.to_owned(),
+            anchor: egui::pos2(
+                anchor["x"].as_f64().ok_or("invalid anchor x")? as f32,
+                anchor["y"].as_f64().ok_or("invalid anchor y")? as f32,
+            ),
+            requested_ms: model["requested_ms"].as_f64().ok_or("missing request time")?,
+            target: json!({
+                "id": model["id"].as_u64().ok_or("missing window ID")?,
+                "generation": model["generation"].as_u64().ok_or("missing window generation")?,
+            }),
             menu: Menu {
                 title: String::new(),
                 entries,
@@ -118,19 +130,28 @@ pub(super) fn delivery(
     if command.topic() != Some(topic) {
         return false;
     }
-    if command.header("broker_service") == Some(comp)
-        && command.header("broker_origin") == Some("local")
-    {
-        let popup = serde_json::from_str::<Value>(&command.body)
-            .ok()
-            .and_then(|body| {
-                (body["open"] == true)
-                    .then(|| Popup::from_event(&body))
-                    .flatten()
-            });
-        let mut shared = state.lock().unwrap();
-        shared.window_menu = popup.map(Arc::new);
-        shared.wake_window_menu();
+    let publisher = command.header("broker_service");
+    let origin = command.header("broker_origin");
+    if publisher != Some(comp) || origin != Some("local") {
+        eprintln!(
+            "INFO window menu refused: topic={topic} publisher={publisher:?} origin={origin:?}"
+        );
+        return true;
+    }
+    let popup = serde_json::from_str::<Value>(&command.body)
+        .map_err(|error| format!("invalid event JSON: {error}"))
+        .and_then(|body| match body["open"].as_bool() {
+            Some(true) => Popup::from_event(&body).map(|popup| Some(Arc::new(popup))),
+            Some(false) => Ok(None),
+            None => Err("event has no open flag".into()),
+        });
+    match popup {
+        Ok(popup) => {
+            let mut shared = state.lock().unwrap();
+            shared.window_menu = popup;
+            shared.wake_window_menu();
+        }
+        Err(error) => eprintln!("INFO window menu refused: {error}"),
     }
     true
 }
@@ -275,6 +296,7 @@ impl LayerProgram for Program {
             .as_ref()
             .is_some_and(|popup| popup.output == key)
         {
+            eprintln!("INFO window menu dismissed: output {key} was removed");
             shared.window_menu = None;
         }
     }

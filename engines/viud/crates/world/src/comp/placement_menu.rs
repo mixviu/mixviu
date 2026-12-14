@@ -140,12 +140,21 @@ pub fn service(lp: &mut Loop) {
         return;
     };
     let visible = mapped(lp, &menu.output);
-    if (menu.armed && !visible)
-        || super::session_lock::active(lp)
-        || focus(lp) != menu.focus
-        || lp.inner.comp.workspaces.current_for(Some(&menu.output)) != menu.workspace
-        || state(lp, menu.id, &menu.window).as_ref() != Some(&menu.state)
-    {
+    let reason = if menu.armed && !visible {
+        Some("popup unmapped")
+    } else if super::session_lock::active(lp) {
+        Some("session locked")
+    } else if focus(lp) != menu.focus {
+        Some("keyboard focus changed")
+    } else if lp.inner.comp.workspaces.current_for(Some(&menu.output)) != menu.workspace {
+        Some("workspace changed")
+    } else if state(lp, menu.id, &menu.window).as_ref() != Some(&menu.state) {
+        Some("target window changed")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        logging::info!(id = menu.id.0, output = %menu.output, reason, "window menu dismissed");
         dismiss(lp);
     } else if visible {
         lp.inner.comp.window_menu.as_mut().unwrap().armed = true;
@@ -154,9 +163,19 @@ pub fn service(lp: &mut Loop) {
 
 pub fn request(lp: &mut Loop, id: SurfaceId) -> Option<Value> {
     let comp = &lp.inner.comp;
-    let record = comp.registry.resolve_window_target(id.0, None).ok()?;
-    let window = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle())?;
+    let Ok(record) = comp.registry.resolve_window_target(id.0, None) else {
+        return refused(id, "window target unavailable");
+    };
+    let Some(window) = super::window_for_handle(comp, lp.inner.all_world_spaces(), record.handle())
+    else {
+        return refused(id, "window missing from the compositor");
+    };
     request_for(lp, id, &window, None)
+}
+
+fn refused(id: SurfaceId, reason: &str) -> Option<Value> {
+    logging::info!(id = id.0, reason, "window menu refused");
+    None
 }
 
 pub fn request_for(
@@ -166,18 +185,26 @@ pub fn request_for(
     location: Option<(i32, i32)>,
 ) -> Option<Value> {
     if super::session_lock::active(lp) {
-        return None;
+        return refused(id, "session locked");
     }
     let comp = &lp.inner.comp;
-    let state = state(lp, id, window)?;
-    let space = &super::live_window_space(comp, lp.inner.all_world_spaces(), window)?.state;
-    let loc = space.element_location(window)?;
+    let Some(state) = state(lp, id, window) else {
+        return refused(id, "window has no visible geometry");
+    };
+    let Some(space) = super::live_window_space(comp, lp.inner.all_world_spaces(), window) else {
+        return refused(id, "no live window space");
+    };
+    let space = &space.state;
+    let loc = state.position;
     let client_anchor = location.and_then(|(x, y)| {
         let surface = protocols::window::ident::surface(window)?;
         let map = crate::camera::transform::translate::map::surface_map(space, &surface)?;
         Some(map.to_world((f64::from(x), f64::from(y)).into()))
     });
-    let output = client_anchor
+    if location.is_some() && client_anchor.is_none() {
+        logging::info!(id = id.0, "window menu using the window anchor: no surface map");
+    }
+    let Some(output) = client_anchor
         .and_then(|point| {
             space
                 .outputs()
@@ -188,8 +215,14 @@ pub fn request_for(
                 })
                 .cloned()
         })
-        .or_else(|| super::fullscreen::output_in_space(space, window, None))?;
-    let origin = space.output_geometry(&output)?.loc;
+        .or_else(|| super::fullscreen::output_in_space(space, window, None))
+    else {
+        return refused(id, "no output for the anchor or window");
+    };
+    let Some(geometry) = space.output_geometry(&output) else {
+        return refused(id, "output has no geometry");
+    };
+    let origin = geometry.loc;
     let ext = decor::window::extents(window).unwrap_or_default();
     let size = crate::camera::transform::translate::slot::expected_size(window)
         .unwrap_or_else(|| window.geometry().size);
@@ -206,13 +239,15 @@ pub fn request_for(
     let (x, y) = client_anchor.map_or((f64::from(x), f64::from(y)), |p| (p.x, p.y));
     let output_key = comp_model::snapshot::output_key(&output.name());
     let workspace = comp.workspaces.current_for(Some(&output_key));
-    if !policy::workspaces::on_workspace(&comp.registry, comp.registry.get(id)?, workspace) {
-        return None;
+    if !comp.registry.get(id).is_some_and(|record| {
+        policy::workspaces::on_workspace(&comp.registry, record, workspace)
+    }) {
+        return refused(id, "window is absent from the output workspace");
     }
-    let requested_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|time| time.as_secs_f64() * 1000.0);
+    let Ok(requested_at) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+        return refused(id, "system time precedes the Unix epoch");
+    };
+    let requested_ms = requested_at.as_secs_f64() * 1000.0;
     let payload = json!({"open":true,"id":id.0,"generation":state.generation,
         "keep_above":state.keep_above,"all_workspaces":state.all_workspaces,
         "maximized":state.placement.maximized(),"requested_ms":requested_ms,

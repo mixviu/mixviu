@@ -251,13 +251,11 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx)
-        && design::decorations::is_wayland()
-        && let Some(position) = position
-    {
-        let vp = ctx.viewport_id();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
+    if !client_of(ctx) {
+        eprintln!("INFO window menu refused: window uses server decorations");
+        return;
     }
+    toolkit::titlebar::request_window_menu(ctx, position);
 }
 
 #[cfg(test)]
@@ -621,23 +619,16 @@ impl WindowFrame {
             })
     }
 
-    /// Keep the full scrollbar inside the east and south resize strips.
-    pub fn content<R>(&self, ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
-        if !self.resizable(ui) {
-            return show(ui);
-        }
-        let edge = Metrics::of(ui.ctx()).resize_edge;
-        let limit = ui.ctx().content_rect().max - vec2(edge, edge);
-        let mut body = ui.available_rect_before_wrap();
-        body.max = body.max.min(limit).max(body.min);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-            ui.shrink_clip_rect(Rect::from_min_max(ui.clip_rect().min, limit));
-            show(ui)
-        })
-        .inner
+    /// Register these before the body so a scrollbar takes a direct hit over a resize zone.
+    pub fn content_edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, true);
     }
 
     pub fn edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, false);
+    }
+
+    fn edge_zones(&mut self, ui: &mut Ui, content: bool) {
         // Resize hit zones only. toolkit's native frame hook paints the whole
         // outline using design::roles::Roles::window_outline, as viud does.
         if !self.resizable(ui) {
@@ -703,6 +694,10 @@ impl WindowFrame {
                 ),
             ),
         ] {
+            let beside_content = !matches!(direction, D::NorthWest | D::North | D::West);
+            if content != beside_content {
+                continue;
+            }
             self.geometry.insert(format!("window.resize.{name}"), rect);
             let response = ui.interact(
                 rect,

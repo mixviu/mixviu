@@ -2381,14 +2381,21 @@ mod handler_impls {
             serial: Serial,
             location: Point<i32, Logical>,
         ) {
-            if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
-                != Some(&self.seat.seat)
-                || !self.last_menu_press.as_ref().is_some_and(|press| {
-                    (serial == press.serial || press.release == Some(serial))
-                        && &press.surface == surface.wl_surface()
-                        && press.at.elapsed() < std::time::Duration::from_secs(5)
-                })
-            {
+            let refusal = match self.last_menu_press.as_ref() {
+                _ if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
+                    != Some(&self.seat.seat) => Some("wrong seat"),
+                None => Some("no recorded button press"),
+                Some(press) if &press.surface != surface.wl_surface() => Some("wrong surface"),
+                Some(press) if press.at.elapsed() >= std::time::Duration::from_secs(5) => {
+                    Some("button press expired")
+                }
+                Some(press) if serial != press.serial && press.release != Some(serial) => {
+                    Some("serial matches neither the press nor its release")
+                }
+                Some(_) => None,
+            };
+            if let Some(reason) = refusal {
+                info!(?serial, reason, "xdg window menu refused");
                 return;
             }
             self.last_menu_press = None;

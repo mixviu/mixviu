@@ -1486,6 +1486,7 @@ impl<P: LayerProgram + 'static> LayerShellHandler for State<P> {
             height = asked.1;
         }
         if width == 0 || height == 0 {
+            logging::info!(output = ?s.output_name, ?asked, size = ?configure.new_size, "layer configure refused: zero size");
             return;
         }
         s.configured = true;

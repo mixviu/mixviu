@@ -187,6 +187,7 @@ fn client_captions_have_native_geometry_and_close_is_an_owner_intent() {
     let settings = json!({"window.decorations":"csd","window.caption_side":"left"});
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         frame.show(ui, "Reusable window", &settings);
+        frame.content_edges(ui);
         frame.edges(ui);
     });
     output.textures_delta.clear();
@@ -200,7 +201,7 @@ fn client_captions_have_native_geometry_and_close_is_an_owner_intent() {
             .keys()
             .filter(|key| key.starts_with("window.resize."))
             .count(),
-        8
+        9
     );
     let point = frame.geometry["window.caption.close"].center();
     let mut output = ctx.run_ui(
@@ -224,6 +225,7 @@ fn client_captions_have_native_geometry_and_close_is_an_owner_intent() {
         },
         |ui| {
             frame.show(ui, "Reusable window", &settings);
+            frame.content_edges(ui);
             frame.edges(ui);
         },
     );
@@ -238,6 +240,7 @@ fn client_captions_have_native_geometry_and_close_is_an_owner_intent() {
     );
     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
         frame.show(ui, "Reusable window", &json!({"window.decorations":"ssd"}));
+        frame.content_edges(ui);
         frame.edges(ui);
     });
     output.textures_delta.clear();

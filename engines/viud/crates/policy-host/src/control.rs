@@ -2021,6 +2021,8 @@ pub fn apply_client_requests(lp: &mut Loop) {
         else {
             if matches!(request, WindowRequest::TokenActivation { .. }) {
                 protocols::xdg::activation::request::refused("gone");
+            } else if matches!(request, WindowRequest::Menu(_)) {
+                eprintln!("INFO xdg window menu refused: window {} is gone", id.0);
             }
             continue;
         };
@@ -2081,11 +2083,19 @@ pub fn apply_client_requests(lp: &mut Loop) {
                 let _ = minimized(lp, window_id, generation, true);
             }
             WindowRequest::Menu(location) => {
-                let _ = window(lp, &WindowOp::Menu {
+                let reply = window(lp, &WindowOp::Menu {
                     id: window_id,
                     generation,
                     location: Some((location.x, location.y)),
                 });
+                if let Some(reply) = reply {
+                    let (rc, body) = reply.into_wire();
+                    if rc != 0 {
+                        eprintln!("INFO xdg window menu refused: id={window_id} rc={rc} {body}");
+                    }
+                } else {
+                    eprintln!("INFO xdg window menu received no policy reply: id={window_id}");
+                }
             }
             // The chrome's close button: the polite close (xdg `close` /
             // `WM_DELETE_WINDOW`), through the same policy as `comp.window.close`.

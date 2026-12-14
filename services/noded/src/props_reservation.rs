@@ -79,6 +79,7 @@ pub(crate) fn publisher_owner(name: &str) -> Option<&str> {
         ".corner.clicked",
         ".panel.command",
         ".chrome.action.hover",
+        ".window.menu.changed",
     ] {
         if let Some(owner) = name.strip_suffix(suffix).filter(|owner| !owner.is_empty()) {
             return Some(owner);
@@ -363,6 +364,7 @@ mod tests {
         for (topic, owner) in [
             ("agent.op.done", "agent"),
             ("build.test.op.done", "build.test"),
+            ("comp.window.menu.changed", "comp"),
         ] {
             assert_eq!(publisher_owner(topic), Some(owner));
             assert_eq!(reserved_owner(topic), None);

@@ -2057,6 +2057,7 @@ impl Host {
                 if let Err(e) = self.view.set_slots(slots) {
                     self.error = e;
                 }
+                self.window_frame.content_edges(ui);
             }
             let started = Instant::now();
             let mut input_headers = self.facilities.input_headers(ui.ctx());
@@ -2104,8 +2105,6 @@ impl Host {
                     },
                 )
                 .inner
-            } else if self.framed {
-                self.window_frame.content(ui, |ui| self.view.show(ui))
             } else {
                 self.view.show(ui)
             };
@@ -2297,6 +2296,7 @@ impl Host {
                 .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
             let settings = self.window_settings(&self.model);
             self.window_frame.show(ui, &self.title, &settings);
+            self.window_frame.content_edges(ui);
             ui.add_space(24.0);
             ui.heading("Could not open application");
             ui.label(&self.error);

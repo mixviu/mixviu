@@ -454,7 +454,11 @@ pub fn show_with<S>(
                 WidgetInfo::labeled(Role::Button, true, label("window-system-menu"))
             });
             if response.clicked_by(egui::PointerButton::Primary) {
-                request_window_menu(ui.ctx(), response.interact_pointer_pos());
+                if Chrome::of(ui.ctx()).decorations == Decorations::Client {
+                    request_window_menu(ui.ctx(), response.interact_pointer_pos());
+                } else {
+                    eprintln!("INFO window menu refused: window uses server decorations");
+                }
             }
         }
         menu.min.x += mark;
@@ -534,15 +538,19 @@ pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
     }
 }
 
-fn request_window_menu(ctx: &egui::Context, position: Option<Pos2>) {
-    if Chrome::of(ctx).decorations == Decorations::Client
-        && design::decorations::is_wayland()
-        && let Some(position) = position
-    {
-        // eframe drains this viewport-scoped one-shot after the UI pass.
-        let key = egui::Id::unique(("eframe.window-menu", ctx.viewport_id()));
-        ctx.data_mut(|data| data.insert_temp(key, position));
+/// Queue the native menu from a client-decorated title bar.
+pub fn request_window_menu(ctx: &egui::Context, position: Option<Pos2>) {
+    if !design::decorations::is_wayland() {
+        eprintln!("INFO window menu refused: this window is outside Wayland");
+        return;
     }
+    let Some(position) = position else {
+        eprintln!("INFO window menu refused: icon click has no pointer position");
+        return;
+    };
+    // eframe drains this viewport-scoped one-shot after the UI pass.
+    let key = egui::Id::unique(("eframe.window-menu", ctx.viewport_id()));
+    ctx.data_mut(|data| data.insert_temp(key, position));
 }
 
 /// The title bar for a core command table, with the same controls and layout.

@@ -496,6 +496,8 @@ impl CompState {
                     self.requests.push((id, request));
                 } else if matches!(request, WindowRequest::TokenActivation { .. }) {
                     protocols::xdg::activation::request::refused("unmapped");
+                } else if matches!(request, WindowRequest::Menu(_)) {
+                    logging::info!("xdg window menu refused: surface is unregistered");
                 }
             }
             SurfaceEvent::CurrentDesktop(desktop) => self.desktop_requests.push(desktop),

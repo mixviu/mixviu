@@ -2037,7 +2037,11 @@ impl Views {
             updated_metrics,
             toolkit::style::scroll_style(&tokens),
         );
-        if surface.scroll.is_none() {
+        if let Some(scroll) = &surface.scroll {
+            // The terminal processes its drag events in order. Register the
+            // same full-width track with egui so window resize yields to it.
+            ui.interact(scroll.track(true), id.with("scroll-bar"), Sense::drag());
+        } else {
             surface.scroll_grab = None;
         }
         let serial = crate::widgets::whole(&p["focus_serial"]).unwrap_or(0);
