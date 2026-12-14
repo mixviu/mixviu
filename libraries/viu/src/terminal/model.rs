@@ -86,9 +86,11 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
         assert!(Instant::now() < deadline, "{snapshot}");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // input_written counts timestamped keys; paste has no key timestamp.
-    // bytes_written is the actual MeteredPty write count for both lanes.
-    assert_eq!(terminal.stats.lock().unwrap().bytes_written, 10);
+    let stats = terminal.stats.lock().unwrap();
+    assert_eq!(stats.bytes_written, 10);
+    assert_eq!(stats.input_written, 10);
+    assert_eq!(stats.reply_written, 0);
+    drop(stats);
     let writes = terminal.listener.writes.lock().unwrap();
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     assert_eq!(
@@ -144,9 +146,22 @@ fn dirty_rows(term: &mut Crosswords<Listener>, previous_offset: usize) -> Vec<bo
     dirty
 }
 
+#[derive(Clone, Copy)]
+enum WriteSource {
+    TimedInput(Instant),
+    Paste,
+    Reply,
+}
+
+impl WriteSource {
+    fn is_input(self) -> bool {
+        !matches!(self, Self::Reply)
+    }
+}
+
 struct Pending {
     remaining: usize,
-    key: Option<Instant>,
+    source: WriteSource,
     permit: Option<Arc<crate::terminal::control::Permit>>,
     control: bool,
 }
@@ -154,7 +169,7 @@ struct Pending {
 struct Writes {
     bell_until: Option<Instant>,
     launching: bool,
-    launch_bytes: VecDeque<(Vec<u8>, Option<Instant>)>,
+    launch_bytes: VecDeque<(Vec<u8>, WriteSource)>,
     launch_size: usize,
     #[cfg(test)]
     block_control: bool,
@@ -296,18 +311,18 @@ impl Listener {
         let _ = self.damage.try_send(());
         self.wake();
     }
-    fn write(&self, bytes: Vec<u8>, key: Option<Instant>) -> Result<(), String> {
+    fn write_reply(&self, bytes: Vec<u8>) -> Result<(), String> {
         if bytes.is_empty() {
             return Ok(());
         }
         let mut writes = self.writes.lock().unwrap();
-        self.enqueue(&mut writes, bytes, key, None, false)
+        self.enqueue(&mut writes, bytes, WriteSource::Reply, None, false)
     }
     fn enqueue(
         &self,
         writes: &mut Writes,
         bytes: Vec<u8>,
-        key: Option<Instant>,
+        source: WriteSource,
         permit: Option<Arc<crate::terminal::control::Permit>>,
         control: bool,
     ) -> Result<(), String> {
@@ -319,6 +334,10 @@ impl Listener {
         }
         let control = control || permit.is_some();
         if writes.launching {
+            if !source.is_input() {
+                // Replies belong to the PTY that issued the query.
+                return Ok(());
+            }
             if control {
                 return Err("pending: Bus session launch unresolved".into());
             }
@@ -330,7 +349,7 @@ impl Listener {
                 return Err("pending input queue full (64 KiB)".into());
             }
             writes.launch_size += bytes.len();
-            writes.launch_bytes.push_back((bytes, key));
+            writes.launch_bytes.push_back((bytes, source));
             return Ok(());
         }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
@@ -347,7 +366,7 @@ impl Listener {
         }
         writes.pending.push_back(Pending {
             remaining: len,
-            key,
+            source,
             permit,
             control,
         });
@@ -375,7 +394,13 @@ impl Listener {
         }
         let mut writes = self.writes.lock().unwrap();
         Self::revoke_writer(&mut writes);
-        self.enqueue(&mut writes, bytes, Some(Instant::now()), None, control)?;
+        self.enqueue(
+            &mut writes,
+            bytes,
+            WriteSource::TimedInput(Instant::now()),
+            None,
+            control,
+        )?;
         drop(writes);
         self.follow_input();
         Ok(())
@@ -388,7 +413,7 @@ impl Listener {
         Self::revoke_writer(&mut writes);
         let bytes: Vec<u8> = keys.iter().flat_map(|key| encode(*key)).collect();
         let sends_bytes = !bytes.is_empty();
-        self.enqueue(&mut writes, bytes, Some(at), None, false)?;
+        self.enqueue(&mut writes, bytes, WriteSource::TimedInput(at), None, false)?;
         drop(writes);
         if sends_bytes {
             self.follow_input();
@@ -451,7 +476,7 @@ impl Listener {
         self.enqueue(
             &mut writes,
             bytes,
-            Some(Instant::now()),
+            WriteSource::TimedInput(Instant::now()),
             Some(permit.clone()),
             true,
         )
@@ -482,7 +507,7 @@ impl EventListener for Listener {
             RioEvent::Title(title) | RioEvent::TitleWithSubtitle(title, _) => self.set_title(title),
             RioEvent::ResetTitle => self.set_title(String::new()),
             RioEvent::PtyWrite(_, text) => {
-                if let Err(e) = self.write(text.into_bytes(), None) {
+                if let Err(e) = self.write_reply(text.into_bytes()) {
                     eprintln!("PTY reply failed: {e}");
                 }
             }
@@ -670,11 +695,15 @@ impl Write for MeteredPty {
             if !discarded && let Some(permit) = &pending.permit {
                 permit.written.fetch_add(consumed as u64, Ordering::Release);
             }
-            if !discarded && let Some(at) = pending.key {
-                stats.input_written += consumed as u64;
-                stats.key_write.add(at.elapsed());
-            } else if !discarded {
-                stats.reply_written += consumed as u64;
+            if !discarded {
+                match pending.source {
+                    WriteSource::TimedInput(at) => {
+                        stats.input_written += consumed as u64;
+                        stats.key_write.add(at.elapsed());
+                    }
+                    WriteSource::Paste => stats.input_written += consumed as u64,
+                    WriteSource::Reply => stats.reply_written += consumed as u64,
+                }
             }
             pending.remaining -= consumed;
             left -= consumed;
@@ -1057,13 +1086,27 @@ impl Terminal {
         self.listener.writes.lock().unwrap().launching = true;
     }
 
-    /// Called only before physical input is dispatched. The writer lock also
-    /// excludes an agent write racing this eligibility check.
+    /// Called before physical input is dispatched, so the first event can
+    /// reach the replacement shell when the broker is already available.
     pub(crate) fn physical_launch_input(&mut self) {
+        match self.launch_notice.as_deref() {
+            Some("no user presence at launch") => {}
+            Some(super::session_actor::BROKER_UNAVAILABLE)
+                if self
+                    .pending_owner
+                    .as_ref()
+                    .is_some_and(|(native, _)| native.broker_rebind_ready()) => {}
+            _ => return,
+        }
+        self.request_rebind();
+    }
+
+    /// Callers check the launch notice and broker readiness before requesting
+    /// a rebind. The writer lock excludes input racing the eligibility check.
+    pub(crate) fn request_rebind(&mut self) -> bool {
         if self.rebind_attempted
             || self.launching()
             || !self.default_shell
-            || self.launch_notice.as_deref() != Some("no user presence at launch")
             || !self
                 .pending_owner
                 .as_ref()
@@ -1071,19 +1114,22 @@ impl Terminal {
             || self.session.is_some()
             || self.pid <= 0
         {
-            return;
+            return false;
         }
         let mut writes = self.listener.writes.lock().unwrap();
-        if !writes.pending.is_empty()
-            || self.stats.lock().unwrap().bytes_written != 0
+        if writes
+            .pending
+            .iter()
+            .any(|pending| pending.source.is_input())
+            || self.stats.lock().unwrap().input_written != 0
             || !writes
                 .pty
                 .as_ref()
                 .is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid)
         {
-            return;
+            return false;
         }
-        // Hold before dispatching the triggering event, so it is queued first.
+        // Hold subsequent input until the replacement shell is ready.
         writes.launching = true;
         self.rebind_attempted = true;
         self.rebind_requested = true;
@@ -1091,6 +1137,7 @@ impl Terminal {
             worker.unpark();
         }
         self.listener.wake();
+        true
     }
 
     pub(crate) fn arm_rebind_wake(&mut self) {
@@ -1397,8 +1444,8 @@ impl Terminal {
             writes.sender = Some(machine.channel());
             writes.launching = false;
             // Under the writer lock, before any later input can be admitted.
-            while let Some((bytes, key)) = writes.launch_bytes.pop_front() {
-                listener.enqueue(&mut writes, bytes, key, None, false)?;
+            while let Some((bytes, source)) = writes.launch_bytes.pop_front() {
+                listener.enqueue(&mut writes, bytes, source, None, false)?;
             }
             writes.launch_size = 0;
         }
@@ -1546,7 +1593,7 @@ impl Terminal {
         reply: &(dyn Fn(&str) -> String + Send + Sync),
         text: &str,
     ) -> Result<(), String> {
-        self.listener.write(reply(text).into_bytes(), None)
+        self.listener.write_reply(reply(text).into_bytes())
     }
 
     pub fn alternate_screen(&self) -> bool {
@@ -1982,6 +2029,8 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        self.listener.quit.store(true, Ordering::Release);
+        // Let the launch worker see quit even if it is parked for recovery.
         if let Some(worker) = &self.rebind_wake {
             worker.unpark();
         }
@@ -1998,7 +2047,6 @@ impl Terminal {
             writes.launch_size = 0;
         }
         self.listener.revoke_control();
-        self.listener.quit.store(true, Ordering::Release);
         if let Some(session) = &self.session {
             session.revoke();
         }
@@ -2179,7 +2227,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         // Isolate the foreground guard from the independently tested counter.
-        terminal.stats.lock().unwrap().bytes_written = 0;
+        terminal.stats.lock().unwrap().input_written = 0;
         let pid = terminal.pid;
         terminal.physical_launch_input();
         assert_eq!(terminal.pid, pid);

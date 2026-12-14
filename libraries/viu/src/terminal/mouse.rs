@@ -22,7 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use super::{Listener, Terminal};
+use super::{Listener, Terminal, WriteSource};
 use rio_vt::crosswords::{Mode, grid::Scroll};
 use std::time::Instant;
 
@@ -66,7 +66,13 @@ impl Terminal {
         Listener::revoke_writer(&mut writes);
         match self
             .listener
-            .enqueue(&mut writes, bytes, Some(Instant::now()), None, false)
+            .enqueue(
+                &mut writes,
+                bytes,
+                WriteSource::TimedInput(Instant::now()),
+                None,
+                false,
+            )
         {
             Ok(()) => {
                 drop(writes);
@@ -461,7 +467,7 @@ mod tests {
         term.key(Key::Char('\u{85}'), Instant::now()).unwrap();
         assert_eq!(term.grid.lock().display_offset(), 57);
         assert!(rx.try_recv().is_err());
-        term.listener.write(b"reply".to_vec(), None).unwrap();
+        term.listener.write_reply(b"reply".to_vec()).unwrap();
         assert_eq!(input(&rx), b"reply");
         assert_eq!(term.grid.lock().display_offset(), 57);
     }
