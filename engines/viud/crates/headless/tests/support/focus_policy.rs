@@ -1220,7 +1220,10 @@ fn window_menu_csd_click_admission_and_dismissal() {
         return;
     }
     let mut f = Fixture::new("window-menu", false, 0, "titlebar");
-    Fixture::set(&f.bus, json!({"window.menu_side":"left"}));
+    Fixture::set(
+        &f.bus,
+        json!({"window.menu_side":"left","shell.panels.left.enabled":true,"shell.panels.left.mode":"hidden"}),
+    );
     let _observer = f.bus.observe();
     let log = f.process.root.join("shell.log");
     let stderr = std::fs::File::create(&log).unwrap();
@@ -1340,8 +1343,8 @@ fn window_menu_csd_click_admission_and_dismissal() {
                 call(&f, "comp.input.key", json!({"seat":"human","key":"Escape","action":"tap"}));
             }
             "outside" => {
-                // Press the same window's body so dismissal does not rely on focus loss.
-                call(&f, "comp.input.pointer.move", json!({"seat":"human","window":window,"x":50,"y":200}));
+                // Use output coordinates because the overlay owns pointer input.
+                call(&f, "comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":1100,"y":450}));
                 f.click("human");
                 assert_eq!(f.human_pointer()["keyboard_focus"]["id"], row["id"]);
             }
