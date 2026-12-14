@@ -659,7 +659,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   -- its rule and tests, run sha256sum libraries/viu/tests/app_mix.rs, and
   -- replace the digest below. A whitespace-only change needs the same check.
   $app_hash = split(run_argv_must(["sha256sum", "libraries/viu/tests/app_mix.rs"]), " ")[0]
-  if $app_hash != "23eac924c7ed14204a7ff3aab732e6260475bcf70967e2f31328571b40a18633" then
+  if $app_hash != "e24c19711d687dfa18ee165f1b6643b1944fc84592fbfa4aff9f2350fcbaeeac" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
   $root_scan = root_scan($sources, rust_metadata($sources["tools/ci.mix"]), $files, ".")
