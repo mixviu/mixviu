@@ -14,7 +14,7 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-pub fn refuse<T>(reason: impl Into<String>, command: String) -> crate::still::Result<T> {
+pub fn refuse<T>(reason: impl Into<String>, command: String) -> crate::Result<T> {
     Err(Box::new(Refusal { reason: reason.into(), command }))
 }
 
@@ -42,6 +42,7 @@ pub fn video(input: &Path, next: impl FnOnce(&Path) -> String) -> String {
     format!("{first} && {}", next(output))
 }
 
+#[cfg(feature = "image-png")]
 pub fn image(input: &Path, next: impl FnOnce(&Path) -> String) -> String {
     let mut name = input.as_os_str().to_owned();
     name.push(".png");

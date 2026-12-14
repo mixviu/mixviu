@@ -8,8 +8,12 @@ use std::{
 mod audio_file;
 mod decode;
 mod hint;
+#[cfg(feature = "image-png")]
 mod pictures;
+#[cfg(feature = "image-png")]
 mod still;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
@@ -69,7 +73,10 @@ fn main() -> ExitCode {
     }
     let json = args.iter().skip(1).any(|arg| arg == "--json");
     if matches!(command, "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow") {
+        #[cfg(feature = "image-png")]
         return finish(pictures::run(command, &args), json);
+        #[cfg(not(feature = "image-png"))]
+        return finish(hint::refuse("image commands require an av build with image-png enabled", "cargo build --release -p av".into()), json);
     }
     let flags: &[&str] = match command {
         "--help" | "help" if args.len() == 0 => {
@@ -157,12 +164,12 @@ fn main() -> ExitCode {
     finish(result, json)
 }
 
-fn finish(result: still::Result<u8>, json: bool) -> ExitCode {
+fn finish(result: Result<u8>, json: bool) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             if json && let Some(hint) = e.downcast_ref::<hint::Refusal>() {
-                let _ = pictures::receipt(serde_json::json!({"published": false, "hint": {
+                let _ = writeln!(io::stdout().lock(), "{}", serde_json::json!({"published": false, "hint": {
                     "command": hint.command, "reason": hint.reason
                 }}));
             }

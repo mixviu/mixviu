@@ -1,3 +1,6 @@
+#[cfg(feature = "image-avif")]
+mod avif_metadata;
+
 use craft_image_codecs::{ChannelLayout, DecodeOptions, EncodeOptions, Image, Limits};
 use serde_json::{Value, json};
 use std::{fs::File, io::{Cursor, Read, Write}, path::Path};
@@ -37,6 +40,16 @@ impl Format {
             Codec::WebP => Some(Self::Webp),
             Codec::Gif => Some(Self::Gif),
             _ => None,
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        match self {
+            Self::Png => true,
+            Self::Jpeg => cfg!(feature = "image-jpeg"),
+            Self::Avif => cfg!(feature = "image-avif"),
+            Self::Webp => cfg!(feature = "image-webp"),
+            Self::Gif => cfg!(feature = "image-gif"),
         }
     }
 
@@ -103,15 +116,19 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
             let frames = info.animation_control.map_or(1, |animation| animation.num_frames);
             (craft_image_codecs::decode_as_with(Codec::Png, bytes, &opts)?, info.bit_depth as u8, frames)
         }
+        #[cfg(feature = "image-jpeg")]
         Format::Jpeg => {
             let depth = craft_jpeg::frame(bytes).ok_or("JPEG has no frame header")?.precision;
             (craft_image_codecs::decode_as_with(Codec::Jpeg, bytes, &opts)?, depth, 1)
         }
+        #[cfg(feature = "image-avif")]
         Format::Avif => {
             let (image, depth) = craft_image_codecs::decode_avif_with_depth(bytes, &opts)?;
             (image, depth, 1)
         }
+        #[cfg(feature = "image-webp")]
         Format::Webp => return webp(bytes),
+        #[cfg(feature = "image-gif")]
         Format::Gif => {
             let info = craft_gif::scan(bytes, 100_001).ok_or("invalid GIF header")?;
             if !info.complete {
@@ -121,16 +138,22 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
             check_size(width, height)?;
             let first = craft_gif::frames::read_frames(bytes, &gif_limits(1))?
                 .frames.into_iter().next().ok_or("GIF has no complete frame")?;
-            let mut image = from_web_pixels(width, height, first.rgba, true)?;
+            let alpha = info.frames.iter().any(|frame| frame.transparent.is_some());
+            let mut image = if alpha { rgba(width, height, first.rgba)? } else {
+                from_web_pixels(width, height, first.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(), false)?
+            };
             image.icc = craft_gif::frames::icc_profile(bytes);
             let depth = if bytes[10] & 0x80 != 0 { (bytes[10] & 7) + 1 }
                 else { (bytes[info.frames[0].offset + 9] & 7) + 1 };
             (image, depth, info.frames.len().try_into()?)
         }
+        #[allow(unreachable_patterns)]
+        _ => return Err("image family disabled in this av build".into()),
     };
     Ok(Picture { image, depth, frames })
 }
 
+#[cfg(feature = "image-gif")]
 pub fn gif_limits(max_frames: usize) -> craft_gif::frames::FrameLimits {
     let mut limits = craft_gif::frames::FrameLimits::default();
     limits.max_frames = max_frames;
@@ -140,11 +163,13 @@ pub fn gif_limits(max_frames: usize) -> craft_gif::frames::FrameLimits {
     limits
 }
 
+#[cfg(any(feature = "image-webp", feature = "image-gif"))]
 fn from_web_pixels(width: u32, height: u32, pixels: Vec<u8>, alpha: bool) -> Result<Image> {
     let layout = if alpha { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
     Ok(Image::from_u8(width, height, layout, pixels)?)
 }
 
+#[cfg(feature = "image-webp")]
 fn webp(bytes: &[u8]) -> Result<Picture> {
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))?;
     decoder.set_memory_limit(MAX_BYTES);
@@ -205,14 +230,18 @@ pub fn srgb(image: &mut Image) -> Result<()> {
 
 pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, lossless: bool) -> Result<()> {
     let (width, height) = (image.width(), image.height());
+    let _ = (width, height, quality, lossless);
     if format == Format::Png {
         return Ok(craft_image_codecs::encode_to(out, image, craft_image_codecs::Format::Png,
             &EncodeOptions { embed_icc: true, embed_metadata: true, ..Default::default() })?);
     }
+    #[cfg(any(feature = "image-jpeg", feature = "image-avif", feature = "image-webp", feature = "image-gif"))]
     let pixels = image.to_rgba8();
+    #[cfg(any(feature = "image-avif", feature = "image-webp"))]
     let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 255);
     match format {
         Format::Png => unreachable!(),
+        #[cfg(feature = "image-jpeg")]
         Format::Jpeg => {
             use craft_image_codecs::raw_metadata::{JpegMetadata, jpeg_segments};
             let segments = jpeg_segments(JpegMetadata {
@@ -227,7 +256,9 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
             out.write_all(&craft_jpeg::encode_baseline_low_memory(&rgb, width as usize, height as usize,
                 3, quality.max(1), craft_jpeg::ChromaSubsampling::S420, &segments)?)?;
         }
+        #[cfg(feature = "image-avif")]
         Format::Avif => out.write_all(&avif(image, &pixels, has_alpha, quality)?)?,
+        #[cfg(feature = "image-webp")]
         Format::Webp if lossless => {
             let mut enc = image_webp::WebPEncoder::new(out);
             enc.set_icc_profile(image.icc.clone().unwrap_or_default());
@@ -235,6 +266,7 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
             enc.set_xmp_metadata(image.meta.xmp.clone().unwrap_or_default().into_bytes());
             enc.encode(&pixels, width, height, image_webp::ColorType::Rgba8)?;
         }
+        #[cfg(feature = "image-webp")]
         Format::Webp => {
             use craft_video::vp8::{Vp8Params, encode_rgba};
             let vp8 = encode_rgba(&pixels, width, height, &Vp8Params { quality, loop_filter: None })?;
@@ -245,15 +277,33 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
             })?;
             out.write_all(&bytes)?;
         }
+        #[cfg(feature = "image-gif")]
         Format::Gif => {
-            let mut writer = craft_gif::write::AnimationWriter::new(out, width, height, Default::default())?;
-            writer.write_frame(craft_gif::write::RgbaFrame { pixels: &pixels, delay_cs: 0 })?;
-            writer.finish()?;
+            let bytes = craft_gif::write::animation(width, height,
+                &[craft_gif::write::RgbaFrame { pixels: &pixels, delay_cs: 0 }], &Default::default())?;
+            if let Some(icc) = &image.icc {
+                // The application extension follows the logical screen and global colour table.
+                let end = 13 + if bytes[10] & 0x80 != 0 { 3 * (2 << (bytes[10] & 7)) } else { 0 };
+                out.write_all(&bytes[..end])?;
+                out.write_all(b"\x21\xff\x0bICCRGBG1012")?;
+                for block in icc.chunks(255) {
+                    out.write_all(&[block.len() as u8])?;
+                    out.write_all(block)?;
+                }
+                out.write_all(&[0])?;
+                out.write_all(&bytes[end..])?;
+            } else {
+                out.write_all(&bytes)?;
+            }
         }
+        #[allow(unreachable_patterns)]
+        _ => return Err("image family disabled in this av build".into()),
     }
+    #[allow(unreachable_code)]
     Ok(())
 }
 
+#[cfg(feature = "image-avif")]
 fn avif(image: &Image, pixels: &[u8], has_alpha: bool, quality: u8) -> Result<Vec<u8>> {
     use avif_serialize::{Aviffy, constants as c};
     let (width, height) = (image.width(), image.height());
@@ -274,9 +324,11 @@ fn avif(image: &Image, pixels: &[u8], has_alpha: bool, quality: u8) -> Result<Ve
     if let Some(exif) = &image.meta.exif {
         container.set_exif(exif.clone());
     }
-    Ok(container.to_vec(&color, alpha.as_deref(), width, height, 8))
+    avif_metadata::attach(container.to_vec(&color, alpha.as_deref(), width, height, 8),
+        image.icc.as_deref(), image.meta.xmp.as_deref())
 }
 
+#[cfg(feature = "image-avif")]
 fn av1_image(width: u32, height: u32, mono: bool, quality: u8, sample: impl Fn(usize, usize) -> u8) -> Result<Vec<u8>> {
     use rav1e::prelude::*;
     let mut settings = EncoderConfig::with_speed_preset(8);

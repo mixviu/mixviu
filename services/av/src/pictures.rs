@@ -188,6 +188,7 @@ fn convert(args: &Args) -> Result<u8> {
                 return video::extract("gif", &Args { files: vec![input.to_path_buf(), output.clone()],
                     options: Default::default(), switches: args.switches.clone() });
             }
+            #[cfg(feature = "image-gif")]
             if is_video(output) && Format::from_path(input) == Some(Format::Gif) {
                 return video::gif_to_video(input, output, args.has("--dry-run"));
             }
@@ -196,6 +197,10 @@ fn convert(args: &Args) -> Result<u8> {
             return hint::refuse("av convert writes PNG, JPEG, AVIF, WebP and GIF, or video from animated GIF",
                 args.convert_command(input, &output.with_extension("png"), &["--quality", "--lossless"], None));
         };
+        if !format.enabled() {
+            return hint::refuse(format!("{} support is disabled in this build", format.name()),
+                args.convert_command(input, &output.with_extension("png"), &["--quality", "--lossless"], None));
+        }
         if let Some(reason) = match (format, quality, lossless) {
             (Format::Png | Format::Gif, Some(_), _) => Some("PNG is always lossless and GIF uses an indexed palette; neither accepts --quality"),
             (Format::Jpeg, _, true) => Some("av writes baseline JPEG, which is lossy"),
@@ -246,11 +251,9 @@ fn convert(args: &Args) -> Result<u8> {
         if let Some(target) = target {
             still::resize(&mut image, target)?;
         }
-        if (matches!(format, Format::Avif | Format::Gif) && image.icc.is_some())
-            || (format == Format::Avif && image.meta.xmp.is_some())
-        {
-            return hint::refuse("this output encoder cannot carry all of the image's colour profile or metadata",
-                args.convert_command(input, &output.with_extension("webp"), &["--quality", "--lossless"], Some("--lossless")));
+        if format == Format::Gif && (image.meta.exif.is_some() || image.meta.xmp.is_some()) {
+            return hint::refuse("GIF output cannot carry this EXIF or XMP metadata",
+                args.convert_command(input, output, &[], Some("--strip")));
         }
         let mut file = Pending::new(output)?;
         still::encode(&mut file.file, &image, format, quality.unwrap_or(80) as u8, lossless)?;

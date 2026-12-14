@@ -1189,7 +1189,7 @@ fn mux_webm(
     spool: &mut impl Read,
     t: &Timeline,
     video: VideoResult,
-    head: &media_opus::OpusHead,
+    head: Option<&media_opus::OpusHead>,
     audio_packets: &[media_opus::Packet],
     audio_samples: usize,
 ) -> Result<usize> {
@@ -1200,7 +1200,7 @@ fn mux_webm(
             height: t.video.height as u32,
             codec_private: video.config,
         },
-        Some(media_webm::Opus {
+        head.map(|head| media_webm::Opus {
             channels: head.channels,
             pre_skip: head.pre_skip,
             input_sample_rate: head.input_sample_rate,
@@ -1236,7 +1236,9 @@ fn mux_webm(
     for (i, a) in packets {
         writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
     }
-    writer.set_duration_samples(audio_samples as u64);
+    if head.is_some() {
+        writer.set_duration_samples(audio_samples as u64);
+    }
     writer.finish()?.flush()?;
     Ok(keyframes)
 }
@@ -1335,14 +1337,7 @@ fn run_inner(
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
     if let Format::Mp4(options) = format {
-        if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
-            return refuse("render: MP4 requires even dimensions");
-        }
-        let end = frame(t.duration_s);
-        starts = (0..end)
-            .step_by(options.gop_frames(t.video.fps) as usize)
-            .collect();
-        starts.push(end);
+        starts = mp4_starts(&t, options)?;
     }
     let audio_peak_estimate_bytes =
         media_audio::timeline::peak_memory_bytes(t.duration_s, &t.audio.sources, &base)?;
@@ -1438,14 +1433,14 @@ fn run_inner(
     let keyframes = match audio_packets {
         AudioPackets::Aac(aac) => {
             audio_receipt["mastering_codec"] = serde_json::json!("aac");
-            mp4::mux(file, &mut spool_reader, &t, video, aac)?
+            mp4::mux(file, &mut spool_reader, &t, video, Some(aac))?
         }
         AudioPackets::Opus(head, packets) => mux_webm(
             file,
             &mut spool_reader,
             &t,
             video,
-            &head,
+            Some(&head),
             &packets,
             mastering.sample_count,
         )?,
@@ -1471,6 +1466,46 @@ fn run_inner(
     pending.publish()?;
     pending.commit();
     deliver_receipt(&receipt, 0)
+}
+
+
+/// Render an image timeline with no audio track. The same validation,
+/// compositing, packet spool and container writers serve both entry points.
+pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
+    use std::io::{Seek, SeekFrom};
+    let format = if mp4 { Format::Mp4(Mp4Options::default()) } else { Format::Webm };
+    let (file, base) = opened_timeline(path)?;
+    let mut t: Timeline = serde_json::from_reader(io::BufReader::new(file.take(16 * 1024 * 1024)))?;
+    let (mut starts, directories) = t.validate(&base)?;
+    if let Format::Mp4(options) = format {
+        starts = mp4_starts(&t, options)?;
+    }
+    let progress = media_audio::progress::Progress::new(false);
+    let mut pending = media_audio::pending::Pending::new(out)?;
+    let mut spool = media_audio::pending::Pending::new(out)?;
+    let video = encode_video(&t, &directories, &starts, &progress, &mut spool.file, format)?;
+    spool.file.seek(SeekFrom::Start(0))?;
+    let mut reader = io::BufReader::new(&mut spool.file);
+    let file = pending.file.try_clone()?;
+    let keyframes = match format {
+        Format::Mp4(_) => mp4::mux(file, &mut reader, &t, video, None)?,
+        Format::Webm => mux_webm(file, &mut reader, &t, video, None, &[], 0)?,
+    };
+    let receipt = serde_json::json!({"published":true, "frames_out":frame(t.duration_s),
+        "keyframes":keyframes, "bytes":pending.file.metadata()?.len()});
+    pending.publish()?;
+    pending.commit();
+    deliver_receipt(&serde_json::to_string(&receipt)?, 0)
+}
+
+fn mp4_starts(t: &Timeline, options: Mp4Options) -> Result<Vec<u64>> {
+    if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
+        return refuse("render: MP4 requires even dimensions");
+    }
+    let end = frame(t.duration_s);
+    let mut starts: Vec<_> = (0..end).step_by(options.gop_frames(t.video.fps) as usize).collect();
+    starts.push(end);
+    Ok(starts)
 }
 
 fn deliver_receipt(receipt: &str, outcome: u8) -> Result<u8> {

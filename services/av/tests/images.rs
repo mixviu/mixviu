@@ -1,3 +1,5 @@
+#![cfg(all(feature = "image-jpeg", feature = "image-avif", feature = "image-webp", feature = "image-gif"))]
+
 use serde_json::Value;
 use std::{fs, path::Path, process::{Command, Output}};
 use tempfile::TempDir;
@@ -65,6 +67,11 @@ fn options_and_batch() {
     let info = ok(&root, &["probe", "first.png"]);
     assert_eq!(info["exif"], true);
     assert_eq!(info["xmp"], true);
+    ok(&root, &["convert", "first.png", "tagged.avif"]);
+    let info = ok(&root, &["probe", "tagged.avif"]);
+    assert_eq!(info["colour_profile"], "icc");
+    assert_eq!(info["xmp"], true);
+    assert_eq!(info["exif"], true);
     ok(&root, &["convert", "first.png", "small.webp", "--lossless", "--max-size", "16", "--strip"]);
     let info = ok(&root, &["probe", "small.webp"]);
     assert_eq!(info["width"], 16);
@@ -144,4 +151,63 @@ fn hevc_refusal() {
     let json: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(json["hint"]["command"], "ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm' && av probe 'phone clip.mp4.av1.webm'");
     assert!(json["hint"]["reason"].as_str().unwrap().contains("patent-encumbered"));
+}
+
+// Run explicitly on CBC with --ignored --nocapture to reproduce the PR table.
+#[test]
+#[ignore = "codec size comparison"]
+fn web_size_at_matched_psnr() {
+    let root = tempfile::tempdir().unwrap();
+    let (width, height) = (128u32, 96u32);
+    for (name, target) in [("gradient", 40.0f64), ("texture", 33.0)] {
+        let mut rgb = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let grain = if name == "texture" {
+                    ((x.wrapping_mul(7139) ^ y.wrapping_mul(4211)).wrapping_mul(2939) >> 5) as i32 % 41 - 20
+                } else { 0 };
+                let edge = if x / 24 % 2 == y / 24 % 2 { 14 } else { -14 };
+                rgb.extend([(x + y) as i32 + 20, (2 * y) as i32 + edge,
+                    (2 * x) as i32 - edge].map(|v| (v + grain).clamp(0, 255) as u8));
+            }
+        }
+        let file = fs::File::create(root.path().join("source.png")).unwrap();
+        let mut enc = png::Encoder::new(file, width, height);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+        for format in ["jpg", "avif", "webp"] {
+            let measure = |quality: u32| {
+                let quality = quality.to_string();
+                let encoded = format!("trial.{format}");
+                let file = root.path().join(&encoded);
+                ok(&root, &["convert", "source.png", &encoded, "--quality", &quality]);
+                ok(&root, &["convert", &encoded, "decoded.png"]);
+                let path = root.path().join("decoded.png");
+                let bytes = fs::read(&path).unwrap();
+                let image = craft_image_codecs::decode(&bytes).unwrap();
+                let mse = image.to_rgba8().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]])
+                    .zip(&rgb).map(|(got, want)| (f64::from(got) - f64::from(*want)).powi(2))
+                    .sum::<f64>() / rgb.len() as f64;
+                let psnr = 10.0 * (65025.0 / mse).log10();
+                let size = file.metadata().unwrap().len();
+                fs::remove_file(file).unwrap();
+                fs::remove_file(path).unwrap();
+                (psnr, size)
+            };
+            let distance = |score: f64| (score - target).abs();
+            let mut best = (0, 0.0, 0);
+            let try_quality = |q, best: &mut (u32, f64, u64)| {
+                let (psnr, bytes) = measure(q);
+                if distance(psnr) < distance(best.1) { *best = (q, psnr, bytes); }
+            };
+            for q in (0..=100).step_by(10) {
+                try_quality(q, &mut best);
+            }
+            for q in best.0.saturating_sub(9)..=(best.0 + 9).min(100) {
+                if q % 10 != 0 { try_quality(q, &mut best); }
+            }
+            println!("{name} {format} target={target:.1} PSNR={:.2} bytes={} quality={}", best.1, best.2, best.0);
+        }
+        fs::remove_file(root.path().join("source.png")).unwrap();
+    }
 }

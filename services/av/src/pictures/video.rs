@@ -85,11 +85,14 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             return hint::refuse("unsupported image extension for this command", hint::command(argv));
         }
     };
+    if !format.enabled() {
+        return hint::refuse(format!("{} support is disabled in this build", format.name()), "cargo build --release -p av".into());
+    }
     let start = if grab {
         time(args.value("--at")?.ok_or("frame requires --at TIME")?)?
     } else { ns(args, "--from", 0)? };
     let end = ns(args, "--to", u64::MAX)?;
-    let (step, fps) = if thumbs {
+    let (step, _fps) = if thumbs {
         (ns(args, "--every", 10 * SECOND)?, None)
     } else {
         let fps = args.number("--fps", 1, 60)?.or(gif.then_some(12));
@@ -100,7 +103,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
     }
     let width = args.number("--width", 1, still::MAX_SIDE)?.unwrap_or(480);
     let cap = args.number("--max-size", 1, still::MAX_SIDE)?;
-    let repeats = args.number("--loop", 0, u16::MAX.into())?.unwrap_or(0) as u16;
+    let _repeats = args.number("--loop", 0, u16::MAX.into())?.unwrap_or(0) as u16;
     if args.has("--dry-run") {
         return receipt(json!({"published":false, "command":command, "input":input, "output":output}));
     }
@@ -195,15 +198,17 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
     if count == 0 {
         return Err("no video frame in the requested time range".into());
     }
+    #[cfg(feature = "image-gif")]
     if gif {
         let mut file = Pending::new(output)?;
-        write_clip(&mut file.file, &animation, fps.unwrap_or(12), repeats)?;
+        write_clip(&mut file.file, &animation, _fps.unwrap_or(12), _repeats)?;
         files.push(file);
     }
     publish(&mut files)?;
     receipt(json!({"published":true, "frames":count, "output":output}))
 }
 
+#[cfg(feature = "image-gif")]
 fn write_clip(out: &mut impl io::Write, frames: &[(u32, u32, Vec<u8>)], fps: u32, repeats: u16) -> Result<()> {
     let (w, h, _) = &frames[0];
     let mut bins = vec![[0u64; 4]; 32 * 32 * 32];
@@ -293,6 +298,7 @@ pub fn slideshow(args: &Args) -> Result<u8> {
     render(output, size, slides)
 }
 
+#[cfg(feature = "image-gif")]
 pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     if dry {
         return receipt(json!({"published":false, "input":input, "output":output}));
@@ -350,11 +356,5 @@ fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = 
         "encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":2,"chunks":1,"keyint_s":2}});
     let path = root.path().join("timeline.json");
     fs::write(&path, serde_json::to_vec(&timeline)?)?;
-    let argv = [path.into_os_string(), "--out".into(), output.as_os_str().to_owned()];
-    let options = av::render::Mp4Options::default();
-    if mp4 {
-        av::render::run_with_mp4(argv.into_iter(), options)
-    } else {
-        av::render::run(argv.into_iter())
-    }
+    av::render::run_video_only(&path, output, mp4)
 }

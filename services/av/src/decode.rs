@@ -70,6 +70,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     let mut file = File::open(&input)?;
     let mut bytes = Vec::new();
     (&mut file).take(12).read_to_end(&mut bytes)?;
+    #[cfg(feature = "image-png")]
     if probe {
         let mut prefix = bytes.clone();
         (&mut file).take(244).read_to_end(&mut prefix)?;
@@ -1311,6 +1312,7 @@ mod tests {
     }
 }
 
+#[cfg(feature = "image-png")]
 pub fn visit_video(path: &Path, mut emit: impl FnMut(media_av1::DecodedFrame) -> Result<()>) -> Result<()> {
     let mut file = File::open(path)?;
     let mut prefix = [0; 12];
