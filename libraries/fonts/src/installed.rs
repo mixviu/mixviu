@@ -74,7 +74,7 @@ impl Discovery {
         self.request(false, false);
     }
 
-    /// Prefs requests the same cached catalogue used by the resolver.
+    /// prefs requests the same cached catalogue used by the resolver.
     pub fn request_families(&mut self) {
         if self.worker.is_none() {
             self.request(true, false);
