@@ -79,7 +79,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             OsString::from(if probe { "probe" } else { "decode" }),
             path.as_os_str().to_owned(),
         ];
-        argv.extend(flags.iter().cloned());
+        if !probe {
+            argv.extend(flags.iter().cloned());
+        }
         if !probe && needs_video && y4m.is_none() && framemd5.is_none() {
             argv.extend([
                 OsString::from("--y4m"),
