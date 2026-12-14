@@ -124,8 +124,15 @@ fn read_text(info: &png::Info<'_>, meta: &mut Metadata) -> Result<()> {
     Ok(())
 }
 
-fn store_text(meta: &mut Metadata, remaining: &mut usize, keyword: &str, text: String) -> Result<()> {
-    *remaining = remaining.checked_sub(keyword.len() + text.len()).ok_or("PNG text exceeds av's metadata limit")?;
+fn store_text(
+    meta: &mut Metadata,
+    remaining: &mut usize,
+    keyword: &str,
+    text: String,
+) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(keyword.len() + text.len())
+        .ok_or("PNG text exceeds av's metadata limit")?;
     if keyword == XMP {
         meta.xmp = Some(text);
     } else {
