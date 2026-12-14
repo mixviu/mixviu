@@ -1668,13 +1668,28 @@ pub fn raise_window(lp: &mut Loop, window: &Window, activate: bool) {
     lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
 }
 
+/// What [`lower_window`] did. A title-band right-click swallows the press on
+/// `Lowered` and `AlreadyBottom` and delivers it to the client only on
+/// `Refused`; a bool cannot tell "already at the bottom" from "refused", and
+/// treating the first as a refusal let the press raise the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowerOutcome {
+    /// The window moved down in the draw stack or the Space.
+    Lowered,
+    /// The window may be lowered but is already at the bottom of both stacks.
+    AlreadyBottom,
+    /// Lowering is not allowed (session lock, fullscreen, keep-above) or the
+    /// window is not tracked.
+    Refused,
+}
+
 /// Lower a normal window in the Space and draw stack that own it.
-pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
+pub fn lower_window(lp: &mut Loop, window: &Window) -> LowerOutcome {
     use crate::order::track::base::{ComponentId, DRAW_ORDER_MUT};
     use crate::window::interface::record::window::LoopWindow;
 
     let (Some(owner), Some(uuid)) = (lp.inner.world_of_window(window), window.uuid()) else {
-        return false;
+        return LowerOutcome::Refused;
     };
     if crate::comp::session_lock::active(lp)
         || window.is_fullscreen()
@@ -1685,7 +1700,7 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
             .resolve_uuid_target(uuid, None)
             .map_or(true, |record| record.keep_above())
     {
-        return false;
+        return LowerOutcome::Refused;
     }
     let order = lp
         .inner
@@ -1695,7 +1710,7 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
         .get_mut(&DRAW_ORDER_MUT);
     let before = order.ordered();
     let Some(root) = order.lower(ComponentId(uuid)) else {
-        return false;
+        return LowerOutcome::Refused;
     };
     let draw_changed = before
         .iter()
@@ -1719,6 +1734,8 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
         lp.inner.comp.settings_changed("stack", "comp.window");
         lp.inner.comp.mark_input_geometry_dirty();
         lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+        LowerOutcome::Lowered
+    } else {
+        LowerOutcome::AlreadyBottom
     }
-    changed
 }

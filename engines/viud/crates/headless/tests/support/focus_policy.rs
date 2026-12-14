@@ -1520,6 +1520,33 @@ fn window_lower_refused_title_click_reaches_client() {
     assert_eq!(f.stack_orders(), before);
 }
 
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_lower_title_press_on_bottom_window_is_swallowed() {
+    if as_session_user("window_lower_title_press_on_bottom_window_is_swallowed") {
+        return;
+    }
+    let mut f = Fixture::new("window-lower-bottom", false, 0, "titlebar");
+    let _titlebar = f.declare_titlebar();
+    f.place("a", 100, 100);
+    f.place("b", 500, 100);
+    f.focus("b", true);
+    f.pump_for(20);
+    let a = f.row("a");
+    f.motion("human", "a", 140, 12);
+    assert_eq!(f.human_pointer()["pointer_focus"]["id"], a["id"]);
+    let before = f.stack_orders();
+    let buttons = f.a.state.pointer_buttons;
+    // `a` is already at the back: the lower gesture is a no-op, but it must
+    // still be swallowed, not delivered and not turned into a raise.
+    right_button(&f, "press");
+    f.pump_for(20);
+    right_button(&f, "release");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons);
+    assert_eq!(f.stack_orders(), before);
+}
+
 fn right_button(f: &Fixture, action: &str) {
     f.bus.call(
         COMP,

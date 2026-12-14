@@ -108,7 +108,10 @@ pub fn input_received<I: InputBackend>(
             } if chrome.part == decor::layout::ChromePart::TitlebarDrag => Some(window),
             _ => None,
         }
-        && world::state::lower_window(_loop, window)
+        // Refused (fullscreen, keep-above, locked) falls through so the
+        // client gets its right-click; AlreadyBottom is still the lower
+        // gesture and must not reach apply_focus_on, which would raise.
+        && world::state::lower_window(_loop, window) != world::state::LowerOutcome::Refused
     {
         _loop.state.title_lower_pressed = true;
         crate::pointer::input::retarget_stationary(_loop);

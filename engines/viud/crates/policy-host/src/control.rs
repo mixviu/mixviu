@@ -516,7 +516,8 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         WindowOp::Raise { id, generation } => Some(raise(lp, *id, *generation)),
         WindowOp::Lower { id, generation } => Some(match motion_window(lp, *id, *generation) {
             Ok((_, window)) => {
-                let lowered = world::state::lower_window(lp, &window);
+                let lowered = world::state::lower_window(lp, &window)
+                    == world::state::LowerOutcome::Lowered;
                 if lowered {
                     crate::x11::sync_stacking(lp);
                     crate::input::retarget_pointer(lp);
