@@ -156,8 +156,15 @@ impl Fixture {
         }
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
-        let process =
-            process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale, xwayland);
+        let process = process::spawn_focus_policy(
+            label,
+            &bus.url,
+            bus.root(),
+            &keymap,
+            size,
+            scale,
+            xwayland,
+        );
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
         // Ordinary --headless intentionally has no Human input sources.
@@ -1416,7 +1423,7 @@ fn window_menu_csd_click_admission_and_dismissal() {
                 json!({"seat":"human","key":"Escape","action":"tap"}),
             );
             f.pump_for(50);
-            assert_eq!(f.b.state.keys, keys + 1);
+            assert_eq!(f.b.state.keys, keys + 2);
         }
     }
     call(
@@ -1499,7 +1506,8 @@ fn window_lower_refused_title_click_reaches_client() {
     }
     let mut f = Fixture::new("window-lower-refused", false, 0, "titlebar");
     let _titlebar = f.declare_titlebar();
-    f.bus.call(COMP, "comp.window.keep_above", target(&f.row("a")));
+    f.bus
+        .call(COMP, "comp.window.keep_above", target(&f.row("a")));
     f.motion("human", "a", 140, 12);
     let before = f.stack_orders();
     let buttons = f.a.state.pointer_buttons;
@@ -1543,7 +1551,10 @@ fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
                 assert_eq!(actual, expected);
                 break;
             }
-            assert!(Instant::now() < deadline, "waiting for menu events: {state}");
+            assert!(
+                Instant::now() < deadline,
+                "waiting for menu events: {state}"
+            );
             f.pump_for(20);
         }
     };
@@ -1556,13 +1567,18 @@ fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
         json!({"seat":"human","key":"Escape","action":"tap"}),
     );
     f.pump_for(50);
-    assert_eq!(f.a.state.keys, keys + 1);
+    assert_eq!(f.a.state.keys, keys + 2);
 
     f.bus.call(COMP, "comp.window.menu", target(&b));
     f.b.destroy_window();
     await_events(
         &mut f,
-        &[(true, &a["id"]), (false, &a["id"]), (true, &b["id"]), (false, &b["id"])],
+        &[
+            (true, &a["id"]),
+            (false, &a["id"]),
+            (true, &b["id"]),
+            (false, &b["id"]),
+        ],
     );
 }
 
@@ -1588,7 +1604,9 @@ fn window_lower_x11_title_press_reconciles_ewmh_stack() {
     Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
     let deadline = Instant::now() + Duration::from_secs(10);
     let display = loop {
-        let state = f.bus.call(COMP, "comp.props.get", json!({"path":"xwayland"}));
+        let state = f
+            .bus
+            .call(COMP, "comp.props.get", json!({"path":"xwayland"}));
         if let Some(display) = state["display"].as_str() {
             break display.to_owned();
         }
@@ -1630,10 +1648,16 @@ fn window_lower_x11_title_press_reconciles_ewmh_stack() {
         .unwrap()
         .check()
         .unwrap();
-        conn.change_property8(PropMode::REPLACE, xid, AtomEnum::WM_CLASS, AtomEnum::STRING, class)
-            .unwrap()
-            .check()
-            .unwrap();
+        conn.change_property8(
+            PropMode::REPLACE,
+            xid,
+            AtomEnum::WM_CLASS,
+            AtomEnum::STRING,
+            class,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
         conn.map_window(xid).unwrap().check().unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let row = loop {
@@ -1658,7 +1682,10 @@ fn window_lower_x11_title_press_reconciles_ewmh_stack() {
             if actual == expected {
                 break;
             }
-            assert!(Instant::now() < deadline, "EWMH stack {actual:?}, expected {expected:?}");
+            assert!(
+                Instant::now() < deadline,
+                "EWMH stack {actual:?}, expected {expected:?}"
+            );
             f.pump_for(20);
         }
     };

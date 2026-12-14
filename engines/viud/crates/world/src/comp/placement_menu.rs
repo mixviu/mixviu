@@ -90,21 +90,15 @@ fn mapped(lp: &Loop, output: &str) -> bool {
     })
 }
 
-fn dismiss(comp: &mut CompState) -> bool {
+fn dismiss(comp: &mut CompState) {
     comp.window_menu_escape = false;
-    let Some(menu) = comp.window_menu.take() else {
-        return false;
-    };
-    comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
-    true
+    if let Some(menu) = comp.window_menu.take() {
+        comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
+    }
 }
 
 pub fn dismiss_target(comp: &mut CompState, id: SurfaceId) {
-    if comp
-        .window_menu
-        .as_ref()
-        .is_some_and(|menu| menu.id == id)
-    {
+    if comp.window_menu.as_ref().is_some_and(|menu| menu.id == id) {
         dismiss(comp);
     }
 }

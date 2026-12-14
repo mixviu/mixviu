@@ -95,16 +95,17 @@ pub fn input_received<I: InputBackend>(
         && button == super::super::touch::backend::BTN_RIGHT
         && !crate::pointer::input::constraint::constraint_active(_loop)
         && let Some(window) = match &hit {
-            SurfaceHit::Window { window, surface, position }
-                if in_title_band(window, surface, pointer.current_location() - *position) =>
-            {
+            SurfaceHit::Window {
+                window,
+                surface,
+                position,
+            } if in_title_band(window, surface, pointer.current_location() - *position) => {
                 Some(window)
             }
-            SurfaceHit::WindowChrome { window, chrome: Some(chrome) }
-                if chrome.part == decor::layout::ChromePart::TitlebarDrag =>
-            {
-                Some(window)
-            }
+            SurfaceHit::WindowChrome {
+                window,
+                chrome: Some(chrome),
+            } if chrome.part == decor::layout::ChromePart::TitlebarDrag => Some(window),
             _ => None,
         }
         && world::state::lower_window(_loop, window)
