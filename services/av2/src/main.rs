@@ -7,7 +7,7 @@ use std::{
 };
 mod decode;
 
-const USAGE: &str = "+usage: av2 render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
+const USAGE: &str = "usage: av2 render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av2 audio TIMELINE.json --out FILE.webm|FILE.m4a|FILE.mp4 [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av2 decode FILE.webm|FILE.mp4|FILE.m4a [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
        av2 probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav

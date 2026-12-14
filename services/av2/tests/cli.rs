@@ -57,6 +57,7 @@ fn help_and_unknown_flags() {
             .unwrap();
         assert!(output.status.success());
         let usage = String::from_utf8(output.stdout).unwrap();
+        assert!(usage.starts_with("usage: av2 render"), "{usage}");
         for name in [
             "render",
             "audio",
