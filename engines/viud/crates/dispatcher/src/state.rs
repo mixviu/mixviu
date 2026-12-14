@@ -2395,7 +2395,7 @@ mod handler_impls {
                 Some(_) => None,
             };
             if let Some(reason) = refusal {
-                info!(?serial, reason, "xdg window menu refused");
+                info!("xdg window menu refused: serial={serial:?} {reason}");
                 return;
             }
             self.last_menu_press = None;
