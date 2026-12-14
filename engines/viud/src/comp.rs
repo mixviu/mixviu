@@ -493,7 +493,7 @@ impl Bus {
                     .all_world_spaces()
                     .iter()
                     .flat_map(|space| space.state.elements())
-                    .filter_map(decor::window::action_service)
+                    .filter_map(decor::window::chrome_service)
                     .collect(),
             );
         }
