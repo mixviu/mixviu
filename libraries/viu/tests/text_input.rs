@@ -44,7 +44,7 @@ fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
         "room_ratio": 0.25, "rooms": [], "rows": [], "settings": {},
         "title": "Chat", "topic": "", "empty": "", "encryption_note": "", "note": "",
         "encrypted": false, "earlier": false, "reply_note": "",
-        "can_send": true, "draft_sendable": true, "draft": "first"
+        "can_send": true, "draft_sendable": true, "values": {"compose_text": "first"}
     });
     let mut view = SceneView::with_model(source, model.clone()).unwrap();
     let ctx = Context::default();
@@ -53,7 +53,19 @@ fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
         draw(&ctx, &mut view, vec![]);
     }
     let one_line = view.geometry["compose"].height();
-    assert!(view.geometry["compose_send"].left() >= view.geometry["compose_text"].right());
+    view.request_widget_rectangles();
+    draw(&ctx, &mut view, vec![]);
+    let controls = view
+        .widget_rectangles(&json!({"ids":["compose_text","compose_send"],"visible_only":true}))
+        .unwrap();
+    assert_eq!(controls[0]["id"], "compose_text");
+    assert_eq!(controls[1]["id"], "compose_send");
+    assert_eq!(controls[1]["enabled"], true);
+    let text = &controls[0]["rect"];
+    assert!(
+        controls[1]["rect"]["x"].as_f64().unwrap() + 1.0
+            >= text["x"].as_f64().unwrap() + text["w"].as_f64().unwrap()
+    );
     view.request_focus("compose_text").unwrap();
     draw(&ctx, &mut view, vec![]);
 
@@ -91,19 +103,29 @@ fn multiline_submit_on_enter_preserves_shift_enter_default_and_ime() {
     assert_eq!(events[0].body["action"], "submit");
     assert_eq!(events[0].body["value"], "first\n日本");
 
-    model["draft"] = json!("line\n".repeat(5) + "line");
+    model["values"]["compose_text"] = json!("line\n".repeat(5) + "line");
     view.apply_model(model.clone()).unwrap();
     for _ in 0..3 {
         draw(&ctx, &mut view, vec![]);
     }
     let six_lines = view.geometry["compose"].height();
     assert!(six_lines > one_line);
-    model["draft"] = json!("line\n".repeat(30));
-    view.apply_model(model).unwrap();
+    model["values"]["compose_text"] = json!("line\n".repeat(30));
+    view.apply_model(model.clone()).unwrap();
     for _ in 0..3 {
         draw(&ctx, &mut view, vec![]);
     }
     assert!((view.geometry["compose"].height() - six_lines).abs() < 1.0);
+
+    model["values"]["compose_text"] = json!("");
+    model["draft_sendable"] = json!(false);
+    view.apply_model(model).unwrap();
+    view.request_widget_rectangles();
+    draw(&ctx, &mut view, vec![]);
+    let send = view
+        .widget_rectangles(&json!({"ids":["compose_send"]}))
+        .unwrap();
+    assert_eq!(send[0]["enabled"], false);
 
     let source = "---\nscene: 1\nname: input\ncitizen: input\n---\n```mix\n\
         root: {widget:\"control\",on_intent:\"input\",definition:{id:\"root\",kind:\"multiline\",label:\"\",initial:\"first\"}}\n```\n";

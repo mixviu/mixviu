@@ -43,7 +43,7 @@ fn apply($model, $s)
   $model.local_mode=$s.mode
   $model.keyboard_events=true
   $model.native_focus=if $s.search!=nil then {id:"search",serial:$s.search_serial} else nil end
-  $model.values={search:$s.search ?? ""}
+  $model.values={search:$s.search ?? "",compose_text:$model.draft}
   return $frame.apply($model, {icon: "message-square", title: "Chat", native_title: "Chat",
     menus: $options.menus($s), toolbar: toolbar($mode,$s), status: nil,
     appearance:{scheme:"studio",mode:$mode}})
