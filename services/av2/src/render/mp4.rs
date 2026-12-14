@@ -10,18 +10,92 @@ use craft_media::isobmff::{
 use craft_video::h264::{
     Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
 };
-use media_audio::{Audio, progress::Progress, timeline::CodecOutput};
+use media_audio::{Audio, WavFormat, pending::Pending, progress::Progress, timeline::CodecOutput};
+use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     fs::File,
     io::{Read, Write},
 };
 
 const AUDIO_RATE: u32 = 48_000;
 const AUDIO_CHANNELS: usize = 2;
-const AUDIO_BITRATE: u32 = 384_000;
 
-pub(super) fn gop_frames(fps: u32) -> u32 {
-    2 * fps
+#[derive(Clone, Copy)]
+pub struct Mp4Options {
+    crf: u8,
+    profile: Profile,
+    keyint_s: f64,
+    bframes: u8,
+    pub(super) aac_kbps: u32,
+}
+
+impl Default for Mp4Options {
+    fn default() -> Self {
+        Self { crf: 18, profile: Profile::High, keyint_s: 2.0, bframes: 2, aac_kbps: 384 }
+    }
+}
+
+impl Mp4Options {
+    pub const FLAGS: &[&str] = &["--h264-crf", "--h264-profile", "--keyint-s", "--bframes", "--aac-kbps"];
+
+    pub fn parse(args: &[(String, OsString)]) -> Result<Self> {
+        let mut options = Self::default();
+        let mut explicit_bframes = false;
+        for (flag, value) in args {
+            let value = value.to_str().unwrap_or_default();
+            let number = || value.parse::<u32>().ok();
+            match flag.as_str() {
+                "--h264-crf" => options.crf = number().filter(|n| *n <= 51)
+                    .ok_or("--h264-crf: expected an integer from 0 to 51")? as u8,
+                "--h264-profile" => options.profile = match value {
+                    "baseline" => Profile::Baseline,
+                    "main" => Profile::Main,
+                    "high" => Profile::High,
+                    _ => return Err("--h264-profile: expected baseline, main or high".into()),
+                },
+                "--keyint-s" => options.keyint_s = value.parse::<f64>().ok()
+                    .filter(|s| (1.0 / 30.0..=10800.0).contains(s))
+                    .ok_or("--keyint-s: expected seconds from 1/30 to 10800")?,
+                "--bframes" => {
+                    options.bframes = number().filter(|n| *n <= 4)
+                        .ok_or("--bframes: expected an integer from 0 to 4")? as u8;
+                    explicit_bframes = true;
+                }
+                "--aac-kbps" => options.aac_kbps = number().filter(|n| (64..=512).contains(n))
+                    .ok_or("--aac-kbps: expected an integer from 64 to 512")?,
+                _ => return Err(format!("unknown MP4 option: {flag}").into()),
+            }
+        }
+        if options.profile == Profile::Baseline {
+            if explicit_bframes && options.bframes != 0 {
+                return Err("--bframes: baseline requires zero B-frames".into());
+            }
+            options.bframes = 0;
+        }
+        if options.bframes == 4 {
+            return Err("--bframes: the pinned H.264 encoder supports at most 3".into());
+        }
+        Ok(options)
+    }
+
+    pub(super) fn gop_frames(self, fps: u32) -> u32 {
+        (self.keyint_s * f64::from(fps)).round() as u32
+    }
+
+    pub(super) fn receipt(self, video: bool) -> Value {
+        if !video {
+            return json!({"aac_kbps": self.aac_kbps});
+        }
+        let profile = match self.profile {
+            Profile::Baseline => "baseline",
+            Profile::Main => "main",
+            Profile::High => "high",
+            Profile::High10 => unreachable!("CLI offers 8-bit profiles"),
+        };
+        json!({"h264_crf":self.crf,"h264_profile":profile,
+            "keyint_s":self.keyint_s,"bframes":self.bframes,"aac_kbps":self.aac_kbps})
+    }
 }
 
 pub(super) fn chunk(
@@ -30,14 +104,15 @@ pub(super) fn chunk(
     start: u64,
     end: u64,
     progress: &Progress,
+    options: Mp4Options,
 ) -> Result<Chunk> {
     let v = &t.video;
     let mut cfg = EncoderConfig::new(v.width as u32, v.height as u32, v.fps, 1);
-    cfg.profile = Profile::High;
+    cfg.profile = options.profile;
     cfg.preset = Preset::Speed;
-    cfg.rate = RateControl::Crf(18.0);
-    cfg.keyint = gop_frames(v.fps);
-    cfg.bframes = 2;
+    cfg.rate = RateControl::Crf(f64::from(options.crf));
+    cfg.keyint = options.gop_frames(v.fps);
+    cfg.bframes = options.bframes;
     cfg.scenecut = false;
     cfg.format = PacketFormat::LengthPrefixed;
     cfg.threads = t.encode.threads;
@@ -109,11 +184,11 @@ pub(super) struct Aac {
 }
 
 impl Aac {
-    pub(super) fn encode_checked(audio: &Audio) -> Result<CodecOutput<Self>> {
+    pub(super) fn encode_checked(audio: &Audio, kbps: u32) -> Result<CodecOutput<Self>> {
         let mut encoder = aac::Encoder::new(aac::EncoderConfig::cbr(
             AUDIO_RATE,
             AUDIO_CHANNELS,
-            AUDIO_BITRATE,
+            kbps * 1000,
         ))?;
         let mut left = [0.0; aac::FRAME_LEN];
         let mut right = [0.0; aac::FRAME_LEN];
@@ -167,6 +242,59 @@ impl Aac {
         }
         Ok(Audio::new(AUDIO_RATE, AUDIO_CHANNELS as u16, pcm)?)
     }
+
+    fn track(&self) -> TrackConfig {
+        let mut track = TrackConfig::new(
+            SampleEntry::aac(self.config.clone(), AUDIO_CHANNELS as u32, AUDIO_RATE),
+            AUDIO_RATE,
+        );
+        track.edits.push(Edit {
+            segment_duration: self.samples as u64,
+            media_time: i64::from(self.priming),
+            media_rate: 0x0001_0000,
+        });
+        track.roll_distance = Some(-1);
+        track
+    }
+}
+
+fn aac_sample(data: &[u8]) -> WriteSample<'_> {
+    WriteSample { data, duration: aac::FRAME_LEN as u32, composition_offset: 0, is_sync: true }
+}
+
+pub fn audio_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -> Result<u8> {
+    media_audio::cli::run_with(args, |t, base, out, wav, progress| {
+        let (pcm, aac, mut receipt) = media_audio::timeline::prepare_with_codec(t, base, |audio| {
+            Aac::encode_checked(audio, options.aac_kbps)
+        })?;
+        progress.event("audio", "end", json!({"audio_pass":receipt.codec_passes}));
+        progress.event("mux", "start", json!({}));
+        if !receipt.refused {
+            let mut output = Pending::new(out)?;
+            let mut wav_output = wav.map(Pending::new).transpose()?;
+            if let Some(wav) = &mut wav_output {
+                let mut buffer = std::io::BufWriter::new(&mut wav.file);
+                pcm.write_wav(&mut buffer, WavFormat::Float32)?;
+                buffer.flush()?;
+            }
+            let mut opts = WriterOptions::new(Brand::Mp4);
+            opts.movie_timescale = AUDIO_RATE;
+            let mut writer = Mp4Writer::new(&mut output.file, opts)?;
+            let track = writer.add_track(aac.track())?;
+            for packet in &aac.packets {
+                writer.write_sample(track, aac_sample(packet))?;
+            }
+            writer.finish_faststart()?.flush()?;
+            receipt.bytes = output.file.metadata()?.len();
+            output.publish()?;
+            if let Some(wav) = &mut wav_output {
+                wav.publish()?;
+                wav.commit();
+            }
+            output.commit();
+        }
+        Ok((receipt, Some(json!({"codec":"aac","encode":options.receipt(false)}))))
+    })
 }
 
 pub(super) fn mux(
@@ -194,24 +322,7 @@ pub(super) fn mux(
         SampleEntry::avc(avc, v.width as u16, v.height as u16),
         v.fps,
     ))?;
-    let mut track = TrackConfig::new(
-        SampleEntry::aac(audio.config, AUDIO_CHANNELS as u32, AUDIO_RATE),
-        AUDIO_RATE,
-    );
-    track.edits.push(Edit {
-        segment_duration: audio.samples as u64,
-        media_time: i64::from(audio.priming),
-        media_rate: 0x0001_0000,
-    });
-    track.roll_distance = Some(-1);
-    let aid = writer.add_track(track)?;
-
-    let aac_sample = |data| WriteSample {
-        data,
-        duration: aac::FRAME_LEN as u32,
-        composition_offset: 0,
-        is_sync: true,
-    };
+    let aid = writer.add_track(audio.track())?;
     let mut audio_packets = audio.packets.iter().enumerate().peekable();
     let mut keyframes = 0;
     for dts in 0..video.packets {

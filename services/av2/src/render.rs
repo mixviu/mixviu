@@ -3,11 +3,12 @@ use media_frame::Bgra;
 use media_vfl::reader::{Directory, Reader};
 use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 mod mp4;
+pub use mp4::{Mp4Options, audio_mp4};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Format {
     Webm,
-    Mp4,
+    Mp4(Mp4Options),
 }
 
 enum AudioPackets {
@@ -19,7 +20,7 @@ impl Format {
     fn codecs(self) -> (&'static str, &'static str) {
         match self {
             Self::Webm => ("av1", "opus"),
-            Self::Mp4 => ("h264", "aac"),
+            Self::Mp4(_) => ("h264", "aac"),
         }
     }
 }
@@ -1131,7 +1132,7 @@ fn encode_video(
                         );
                         let result = match format {
                             Format::Webm => chunk(t, directories, r[0], r[1], progress),
-                            Format::Mp4 => mp4::chunk(t, directories, r[0], r[1], progress),
+                            Format::Mp4(options) => mp4::chunk(t, directories, r[0], r[1], progress, options),
                         }
                         .map_err(|e| e.to_string());
                         progress.event(
@@ -1291,12 +1292,16 @@ fn peak_rss_kib() -> Option<u64> {
         })
 }
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
+    run_with_mp4(args, Mp4Options::default())
+}
+
+pub fn run_with_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -> Result<u8> {
     let (args, progress) = media_audio::progress::arguments(args);
-    let result = run_inner(args, &progress);
+    let result = run_inner(args, &progress, options);
     progress.done(&result);
     result
 }
-fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) -> Result<u8> {
+fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress, options: Mp4Options) -> Result<u8> {
     let overall = Instant::now();
     let total_cpu = cpu();
     progress.event("input", "start", serde_json::json!({}));
@@ -1318,7 +1323,7 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     }
     let out = out.ok_or("render: missing --out")?;
     let format = match out.extension().and_then(|ext| ext.to_str()) {
-        Some("mp4") => Format::Mp4,
+        Some("mp4") => Format::Mp4(options),
         Some("webm") => Format::Webm,
         _ => return refuse("render: output extension must be .mp4 or .webm"),
     };
@@ -1332,13 +1337,13 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     t.limits = limits;
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
-    if format == Format::Mp4 {
+    if let Format::Mp4(options) = format {
         if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
             return refuse("render: MP4 requires even dimensions");
         }
         let end = frame(t.duration_s);
         starts = (0..end)
-            .step_by(mp4::gop_frames(t.video.fps) as usize)
+            .step_by(options.gop_frames(t.video.fps) as usize)
             .collect();
         starts.push(end);
     }
@@ -1370,8 +1375,8 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
                 let a = prepare(&audio, &base).map_err(|e| e.to_string())?;
                 (AudioPackets::Opus(a.head, a.packets), a.receipt)
             }
-            Format::Mp4 => {
-                let (_, aac, receipt) = prepare_with_codec(&audio, &base, mp4::Aac::encode_checked)
+            Format::Mp4(options) => {
+                let (_, aac, receipt) = prepare_with_codec(&audio, &base, |audio| mp4::Aac::encode_checked(audio, options.aac_kbps))
                     .map_err(|e| e.to_string())?;
                 (AudioPackets::Aac(aac), receipt)
             }
@@ -1412,6 +1417,9 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
             audio.master.true_peak_dbtp
         ));
         let mut receipt = serde_json::to_value(&mastering)?;
+        if let Format::Mp4(options) = format {
+            receipt["encode"] = options.receipt(true);
+        }
         receipt["stages"] = stages;
         receipt["wall_s"] = serde_json::json!(overall.elapsed().as_secs_f64());
         return deliver_receipt(&serde_json::to_string(&receipt)?, 3);
@@ -1457,6 +1465,9 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     receipt["stages"]["mux"] = serde_json::json!({"wall_s":mux_wall,"cpu_s":mux_cpu});
     receipt["encode_requested"] = requested;
     receipt["encode_effective"] = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
+    if let Format::Mp4(options) = format {
+        receipt["encode"] = options.receipt(true);
+    }
     let receipt = serde_json::to_string(&receipt)?;
     pending.publish()?;
     pending.commit();

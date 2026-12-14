@@ -2,7 +2,7 @@ use crate::timeline::{self, Timeline};
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 const MAX_JSON: u64 = 16 * 1024 * 1024;
 /// Shared byte ceiling syntax; audio validates it but has no memory admission.
@@ -44,12 +44,41 @@ pub fn diagnostic(message: std::fmt::Arguments<'_>) -> io::Result<()> {
     }
 }
 pub fn run(args: impl IntoIterator<Item = OsString>) -> timeline::Result<u8> {
+    run_with(args, |t, base, out, wav, progress| {
+        let prepared = timeline::prepare(t, base)?;
+        progress.event(
+            "audio",
+            "end",
+            serde_json::json!({"audio_pass":prepared.receipt.codec_passes}),
+        );
+        progress.event("mux", "start", serde_json::json!({}));
+        Ok((timeline::render_prepared(prepared, out, wav)?, None))
+    })
+}
+
+/// Execute an audio timeline with a caller-supplied encoder and receipt fields.
+pub fn run_with<F>(
+    args: impl IntoIterator<Item = OsString>,
+    render: F,
+) -> timeline::Result<u8>
+where
+    F: FnOnce(&Timeline, &Path, &Path, Option<&Path>, &crate::progress::Progress)
+        -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
+{
     let (a, progress) = crate::progress::arguments(args);
-    let result = run_inner(a, &progress);
+    let result = run_inner(a, &progress, render);
     progress.done(&result);
     result
 }
-fn run_inner(a: Vec<OsString>, progress: &crate::progress::Progress) -> timeline::Result<u8> {
+fn run_inner<F>(
+    a: Vec<OsString>,
+    progress: &crate::progress::Progress,
+    render: F,
+) -> timeline::Result<u8>
+where
+    F: FnOnce(&Timeline, &Path, &Path, Option<&Path>, &crate::progress::Progress)
+        -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
+{
     progress.event("input", "start", serde_json::json!({}));
     if a.len() < 3 {
         return Err("usage: av audio TIMELINE.json --out FILE.webm [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress]".into());
@@ -100,14 +129,7 @@ fn run_inner(a: Vec<OsString>, progress: &crate::progress::Progress) -> timeline
     let t: Timeline = serde_json::from_slice(&bytes)?;
     progress.event("input", "end", serde_json::json!({}));
     progress.event("audio", "start", serde_json::json!({"audio_pass":0}));
-    let prepared = timeline::prepare(&t, base)?;
-    progress.event(
-        "audio",
-        "end",
-        serde_json::json!({"audio_pass":prepared.receipt.codec_passes}),
-    );
-    progress.event("mux", "start", serde_json::json!({}));
-    let receipt = timeline::render_prepared(prepared, &out, wav.as_deref())?;
+    let (receipt, fields) = render(&t, base, &out, wav.as_deref(), progress)?;
     let outcome = if receipt.refused { 3 } else { 0 };
     progress.event(
         "mux",
@@ -115,8 +137,14 @@ fn run_inner(a: Vec<OsString>, progress: &crate::progress::Progress) -> timeline
         serde_json::json!({"bytes":if outcome == 0 { std::fs::metadata(&out).map_or(0, |m| m.len()) } else { 0 }}),
     );
     let mut stdout = io::stdout().lock();
-    if let Err(e) =
-        writeln!(stdout, "{}", serde_json::to_string(&receipt)?).and_then(|()| stdout.flush())
+    let line = if let Some(serde_json::Value::Object(fields)) = fields {
+        let mut value = serde_json::to_value(&receipt)?;
+        value.as_object_mut().unwrap().extend(fields);
+        serde_json::to_string(&value)?
+    } else {
+        serde_json::to_string(&receipt)?
+    };
+    if let Err(e) = writeln!(stdout, "{line}").and_then(|()| stdout.flush())
         && outcome == 0
         && e.kind() != io::ErrorKind::BrokenPipe
     {
