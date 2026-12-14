@@ -31,6 +31,7 @@ end
 fn call($service,$command,$body={})
   $previous=if $service=="chat" and $command!="chat.state" then raw_call("chat","chat.state").value.last_result.serial ?? 0 else 0 end
   $out=raw_call($service,$command,$body)
+  if $service=="chat" and $command=="chat.edit" and $body.id=="compose_text" and $body.action=="submit" then $command="chat.send" end
   if $service=="chat" and contains(["chat.refresh","chat.pick","chat.earlier","chat.send","chat.dm"],$command) then
     for $i=0 to 300
       $m=raw_call("chat","chat.state").value
@@ -373,11 +374,20 @@ end
   sleep(0.01)
   check("event IDs deduplicate without a timeline re-fetch", len(chat_model().rows) == 4 and len(filter(requests(), fn($v) = contains($v.path, "/messages?"))) == $timeline_count)
   $scene = read_file($here .. "/../scene.mix")
-  check("composer on_submit uses send handler", contains($scene, '"on_submit":"chat.send"'))
-  check("send via on_submit succeeds and clears draft", call("chat", "chat.send", {value: "from composer"}).rc == 0 and chat_model().draft == "" and chat_model().rows[4].cells[2] == "from composer")
-  check("send reaches real citizen transport", any(requests(), fn($v) = contains($v.path, "/send/m.room.message/") and $v.body.body == "from composer"))
+  check("multiline composer enables plain Enter submit", contains($scene, 'kind:"multiline"') and contains($scene, "submit_on_enter:true"))
+  check("send button is disabled with an empty draft", contains($scene, 'enabled:"= $model.draft_sendable",on_intent:"chat.send"') and not chat_model().draft_sendable)
+  $_=call("chat","chat.edit",{id:"compose_text",action:"set",value:" \n\t"})
+  check("send button stays disabled with a whitespace draft", not chat_model().draft_sendable)
+  $message="from composer\nsecond line"
+  -- Feed the native set and submit intents exercised by the viu key test.
+  $_=call("chat","chat.edit",{id:"compose_text",action:"set",value:"from composer\n"})
+  check("Shift+Enter keeps a newline in the draft", chat_model().draft=="from composer\n" and chat_model().draft_sendable and len(chat_model().rows)==4)
+  $_=call("chat","chat.edit",{id:"compose_text",action:"set",value:$message})
+  check("Enter sends multiline text and clears the draft", call("chat","chat.edit",{id:"compose_text",action:"submit",value:$message}).rc==0 and chat_model().draft=="" and not chat_model().draft_sendable and chat_model().rows[4].cells[2]==$message)
+  check("send reaches real citizen transport with line breaks", any(requests(), fn($v)=contains($v.path,"/send/m.room.message/") and $v.body.body==$message))
   check("reply action quotes selected text",call("chat","chat.execute",{id:"message.reply",params:{event:"$sent"}}).rc==0 and starts_with(chat_model().draft,"> from composer") and chat_model().reply_to=="$sent")
-  check("reply send uses Matrix relation",call("chat","chat.send",{value:"reply body"}).rc==0 and any(requests(),fn($v)=(($v.body["m.relates_to"] ?? {})["m.in_reply_to"] ?? {}).event_id=="$sent"))
+  $_=call("chat","chat.edit",{value:"reply body"})
+  check("send button uses the draft and keeps the Matrix reply relation",call("chat","chat.send",{id:"compose_send",action:"activate"}).rc==0 and any(requests(),fn($v)=$v.body.body=="reply body" and (($v.body["m.relates_to"] ?? {})["m.in_reply_to"] ?? {}).event_id=="$sent"))
   $_=call("chat","chat.execute",{id:"account.name"})
   $_=call("chat","chat.dialog",{action:"edit",value:"Edited display name"})
   check("gold dialog edits carry a scalar string",chat_model().dialog.value=="Edited display name")
@@ -396,7 +406,7 @@ end
   $badges=map(chat_model().rooms,fn($v)=$v.badge)
   $_=call("matrix","fixture.batch",{next_batch:"membership-event",rooms:{join:{"!room:example.org":{timeline:{events:[{type:"m.room.member",sender:"@new:example.org",state_key:"@new:example.org",event_id:"$membership",origin_server_ts:1050,content:{membership:"join"}}]}}}}})
   check("hidden membership events neither badge nor enter the displayed messages",await_publication($published) and len(chat_model().rows)==5 and deep_eq(map(chat_model().rooms,fn($v)=$v.badge),$badges))
-  $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: "from composer"})
+  $_ = call("matrix", "fixture.message", {room: "!room:example.org", event_id: "$sent", sender: "@agent:example.org", ts: 950, text: $message})
   check("server echo replaces provisional timestamp without duplication", await_model(fn($v) = len($v.rows) == 5 and $v.rows[2].id == "$sent"))
   check("read jobs settle before hiding",await_model(fn($v)=$v.jobs==0))
   $_ = call("chat-fixture", "fixture.open", {open: false})

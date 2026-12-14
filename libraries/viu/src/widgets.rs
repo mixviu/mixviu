@@ -1741,6 +1741,8 @@ impl Widgets {
                     range[1] = range[1].min(len);
                 }
                 let rows = whole(&widget.properties["rows"]).unwrap_or(24) as usize;
+                let multiline = widget.kind == "multiline";
+                let submit_on_enter = multiline && widget.properties["submit_on_enter"] == true;
                 let r = if widget.kind == "field" && widget.properties["search"] == true {
                     let width = widget.properties["width"]
                         .as_f64()
@@ -1770,17 +1772,46 @@ impl Widgets {
                     } else {
                         egui::TextEdit::multiline(&mut text).desired_rows(1)
                     };
-                    ui.add(
-                        edit.desired_width(
-                            widget.properties["width"]
-                                .as_f64()
-                                .map_or(ui.available_width(), |w| w as f32),
+                    let edit = if submit_on_enter {
+                        edit.return_key(egui::KeyboardShortcut::new(
+                            egui::Modifiers::SHIFT,
+                            egui::Key::Enter,
+                        ))
+                    } else {
+                        edit
+                    };
+                    let frameless = multiline && widget.properties["frameless"] == true;
+                    let edit = if frameless {
+                        edit.frame(egui::Frame::NONE)
+                    } else {
+                        edit
+                    };
+                    let width = widget.properties["width"].as_f64().map(|w| w as f32);
+                    let show = |ui: &mut egui::Ui| {
+                        ui.add(
+                            edit.desired_width(width.unwrap_or_else(|| ui.available_width()))
+                                .hint_text(widget.text("placeholder"))
+                                .interactive(widget.properties["interactive"] != false)
+                                .password(widget.properties["password"] == true)
+                                .id_salt(id),
                         )
-                        .hint_text(widget.text("placeholder"))
-                        .interactive(widget.properties["interactive"] != false)
-                        .password(widget.properties["password"] == true)
-                        .id_salt(id),
-                    )
+                    };
+                    if let Some(max_rows) =
+                        whole(&widget.properties["max_rows"]).filter(|n| multiline && *n > 0)
+                    {
+                        let height =
+                            max_rows as f32 * ui.text_style_height(&egui::TextStyle::Body);
+                        let output = egui::ScrollArea::vertical()
+                            .id_salt((id, "multiline-scroll"))
+                            .max_height(height)
+                            .min_scrolled_height(0.0)
+                            .show(ui, show);
+                        let mut response = output.inner;
+                        response.rect = response.rect.intersect(output.inner_rect);
+                        response
+                    } else {
+                        show(ui)
+                    }
                 };
                 // The key which ends editing belongs to the field this frame.
                 let r = if let Some(name) = widget.properties["accessible_name"].as_str() {
@@ -1816,7 +1847,10 @@ impl Widgets {
                         action: "cancel".into(),
                         value: Value::Null,
                     });
-                } else if (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                } else if (submit_on_enter && plain_enter_submits(ui, &r))
+                    || (!submit_on_enter
+                        && r.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     || (r.has_focus()
                         && widget.properties["submit_chord"] == "Ctrl+Enter"
                         && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command))
@@ -2429,6 +2463,42 @@ impl Widgets {
             events.push(Intent::set(id, value));
         }
     }
+}
+
+fn plain_enter_submits(ui: &egui::Ui, response: &egui::Response) -> bool {
+    let key = response.id.with("ime-composing");
+    if !response.has_focus() || !response.enabled() {
+        ui.data_mut(|data| data.remove::<bool>(key));
+        return false;
+    }
+    let mut composing = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    let mut ime_frame = composing;
+    let mut enter = false;
+    ui.input(|input| {
+        for event in &input.events {
+            match event {
+                egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => {
+                    composing = !text.is_empty();
+                    ime_frame |= composing;
+                }
+                egui::Event::Ime(egui::ImeEvent::Commit(_)) => {
+                    composing = false;
+                    ime_frame = true;
+                }
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                    ..
+                } => enter = true,
+                _ => {}
+            }
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(key, composing));
+    // A commit and its Enter can reach egui in either order in one pass.
+    enter && !ime_frame
 }
 
 fn icon_button(ui: &mut egui::Ui, name: &str, text: &str, selected: bool) -> egui::Response {
