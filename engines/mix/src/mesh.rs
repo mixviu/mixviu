@@ -20,8 +20,9 @@
 //! - `verify` — check an inventory.signed against the genesis key.
 //!
 //! Testbed custody (§6.4, loosened 2026-06-03): the genesis signing key
-//! lives **online** in `~/.ns/_etc/secrets/secrets.db`. Offline-medium /
-//! m-of-n custody is the production tightening.
+//! lives **online** in the secrets database the operator names with
+//! `--secrets-db PATH`. Offline-medium / m-of-n custody is the production
+//! tightening.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
@@ -61,7 +62,6 @@ const SECRETS_VNODE: &str = "mesh";
 const D2_SERVICE: &str = "mesh-d2";
 /// The `username` (credential role) for the current d2 admission key.
 const D2_KEY_ID: &str = "d2";
-const DEFAULT_SECRETS_DB: &str = "~/.ns/_etc/secrets/secrets.db";
 // Frozen wire constant (AGENTS.md §3.7): kept byte-for-byte from the predecessor signer.
 const VERIFY_JSON_FORMAT: &str = "cosmix-mesh-sign.verify.v1";
 const ED25519_PUBLIC_KEY_LEN: usize = 32;
@@ -77,8 +77,8 @@ const MAX_EXACT_MIX_INTEGER: u64 = 9_007_199_254_740_991;
 )]
 struct Cli {
     /// Path to the operator secrets DB (SQLite).
-    #[arg(long, default_value = DEFAULT_SECRETS_DB, global = true)]
-    secrets_db: String,
+    #[arg(long, value_name = "PATH", global = true)]
+    secrets_db: Option<String>,
     /// Mesh fqdn — the `domain` column the genesis key is filed under.
     #[arg(long, default_value = "bus", global = true)]
     mesh: String,
@@ -140,7 +140,7 @@ enum Cmd {
         )]
         recovery_generation: Option<u64>,
     },
-    /// Verify an `inventory.signed` against the genesis verify key.
+    /// Verify an `inventory.signed` using a public key or --secrets-db PATH.
     Verify {
         signed: PathBuf,
         /// Read the trusted genesis PUBLIC key from this file instead of the
@@ -207,7 +207,11 @@ enum Cmd {
 pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     buildinfo::exit_on_version!();
     let cli = Cli::parse_from(std::iter::once(std::ffi::OsString::from("mix mesh")).chain(args));
-    let db = expand_tilde(&cli.secrets_db);
+    let db = cli.secrets_db.as_deref().map(expand_tilde);
+    let require_db = |cmd: &str| {
+        db.as_deref()
+            .with_context(|| format!("--secrets-db PATH is required for {cmd}"))
+    };
     match cli.cmd {
         Cmd::BusTlsGen { path, rotate } => {
             let path =
@@ -219,7 +223,7 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Genesis { force } => cmd_genesis(&db, &cli.mesh, force),
+        Cmd::Genesis { force } => cmd_genesis(require_db("genesis")?, &cli.mesh, force),
         Cmd::Sign {
             inventory,
             out,
@@ -227,7 +231,7 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
             recovery,
             recovery_generation,
         } => cmd_sign(
-            &db,
+            require_db("sign")?,
             &cli.mesh,
             &inventory,
             &out,
@@ -244,7 +248,7 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
             include_payload,
             against_authored,
         } => emit_verify(
-            &db,
+            db.as_deref(),
             &cli.mesh,
             &signed,
             json,
@@ -257,14 +261,14 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
             },
         ),
         Cmd::Pubkey => {
-            let sk = load_signing_key(&db, &cli.mesh)?;
+            let sk = load_signing_key(require_db("pubkey")?, &cli.mesh)?;
             // The bare base64 key, no trailing text — suitable to redirect
             // straight into genesis.pub.
             println!("{}", B64.encode(sk.verifying_key().to_bytes()));
             Ok(())
         }
-        Cmd::D2Gen { node, force } => cmd_d2gen(&db, &cli.mesh, &node, force),
-        Cmd::D2Pubkey { node } => cmd_d2pubkey(&db, &cli.mesh, &node),
+        Cmd::D2Gen { node, force } => cmd_d2gen(require_db("d2-gen")?, &cli.mesh, &node, force),
+        Cmd::D2Pubkey { node } => cmd_d2pubkey(require_db("d2-pubkey")?, &cli.mesh, &node),
         Cmd::WgGen { private_file } => {
             println!("{}", wg_key::generate(&private_file)?);
             Ok(())
@@ -276,7 +280,7 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     }
 }
 
-/// Expand a leading `~/` against `$HOME` (the secrets DB default path).
+/// Expand a leading `~/` against `$HOME` in an operator-supplied path.
 fn expand_tilde(p: &str) -> PathBuf {
     if let Some(rest) = p.strip_prefix("~/")
         && let Some(home) = std::env::var_os("HOME")
@@ -421,7 +425,7 @@ fn load_signing_key(db: &Path, mesh: &str) -> Result<SigningKey> {
     let conn = Connection::open(db).with_context(|| format!("open {}", db.display()))?;
     let seed_b64 = fetch_seed(&conn, mesh)?.ok_or_else(|| {
         anyhow!(
-            "no genesis key for mesh {mesh:?} in {} — run `mix mesh genesis` first",
+            "no genesis key for mesh {mesh:?} in {} — run `mix mesh genesis --secrets-db PATH` first",
             db.display()
         )
     })?;
@@ -552,7 +556,7 @@ fn cmd_d2pubkey(db: &Path, mesh: &str, node: &str) -> Result<()> {
     let conn = Connection::open(db).with_context(|| format!("open {}", db.display()))?;
     let seed_b64 = fetch_seed_row(&conn, node, mesh, D2_SERVICE, D2_KEY_ID)?.ok_or_else(|| {
         anyhow!(
-            "no d2 key for node {node:?} (mesh {mesh:?}) in {} — run `mix mesh d2-gen {node}` first",
+            "no d2 key for node {node:?} (mesh {mesh:?}) in {} — run `mix mesh d2-gen {node} --secrets-db PATH` first",
             db.display()
         )
     })?;
@@ -708,7 +712,7 @@ struct VerifyOptions<'a> {
 }
 
 fn emit_verify(
-    db: &Path,
+    db: Option<&Path>,
     mesh: &str,
     signed_path: &Path,
     json_output: bool,
@@ -789,7 +793,7 @@ impl std::fmt::Display for VerifyCommandError {
 impl std::error::Error for VerifyCommandError {}
 
 fn cmd_verify(
-    db: &Path,
+    db: Option<&Path>,
     mesh: &str,
     signed_path: &Path,
     options: VerifyOptions<'_>,
@@ -934,7 +938,7 @@ fn cmd_verify(
 }
 
 fn load_verification_key(
-    db: &Path,
+    db: Option<&Path>,
     mesh: &str,
     genesis_pub: Option<&Path>,
     genesis_pub_base64: Option<&str>,
@@ -949,6 +953,9 @@ fn load_verification_key(
     } else if let Some(encoded) = genesis_pub_base64 {
         encoded.to_owned()
     } else {
+        let db = db.ok_or_else(|| {
+            VerifyCommandError::new("missing_secrets_db", "--secrets-db PATH is required for verify")
+        })?;
         let signing_key = load_signing_key(db, mesh).map_err(|e| {
             VerifyCommandError::new(
                 "load_signing_key",
@@ -1208,6 +1215,39 @@ fn num_to_json(n: f64) -> Result<Json> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn database_commands_require_an_explicit_path() {
+        for args in [
+            &["genesis"][..],
+            &["sign", "inventory.mix", "--out", "inventory.signed"],
+            &["pubkey"],
+            &["d2-gen", "example-node"],
+            &["d2-pubkey", "example-node"],
+            &["verify", "inventory.signed"],
+        ] {
+            let error = run(args.iter().copied().map(std::ffi::OsString::from).collect())
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("--secrets-db PATH is required for {}", args[0])
+            );
+        }
+    }
+
+    #[test]
+    fn verify_parses_without_a_secrets_database_path() {
+        let cli = Cli::try_parse_from([
+            "mix mesh",
+            "verify",
+            "inventory.signed",
+            "--genesis-pub",
+            "genesis.pub",
+        ])
+        .unwrap();
+        assert!(cli.secrets_db.is_none());
+        assert!(matches!(cli.cmd, Cmd::Verify { genesis_pub: Some(_), .. }));
+    }
 
     // ---- write_atomic (the trust root's write path) -----------------
 
