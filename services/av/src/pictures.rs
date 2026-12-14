@@ -315,7 +315,9 @@ fn convert(args: &Args) -> Result<u8> {
             );
         }
         if let Some(reason) = match (format, quality, lossless) {
-            (Format::Png, Some(_), _) => Some("PNG is always lossless and does not accept --quality"),
+            (Format::Png, Some(_), _) => {
+                Some("PNG is always lossless and does not accept --quality")
+            }
             (Format::Jpeg, _, true) => Some("av writes baseline JPEG, which is lossy"),
             (Format::Avif, _, true) => Some("the rav1e encoder cannot write bit-exact AVIF"),
             (Format::Png, _, true) => Some("PNG is already lossless"),
