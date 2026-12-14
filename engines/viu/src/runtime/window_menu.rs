@@ -417,7 +417,11 @@ mod tests {
                 .collect();
             assert_eq!(
                 rows,
-                [("Workspace 1", Some(false)), ("Work", Some(true)), ("Mail", Some(false))]
+                [
+                    ("Workspace 1", Some(false)),
+                    ("Work", Some(true)),
+                    ("Mail", Some(false))
+                ]
             );
         }
         let first = ctx.run_ui(input(1., vec![]), |ui| program.show(ui, &info));
@@ -450,19 +454,32 @@ mod tests {
 
         for (time, events) in [
             (1.032, vec![egui::Event::PointerMoved(mail)]),
-            (1.048, vec![egui::Event::PointerButton {
-                pos: mail, button: egui::PointerButton::Primary, pressed: true,
-                modifiers: Default::default(),
-            }]),
-            (1.064, vec![egui::Event::PointerButton {
-                pos: mail, button: egui::PointerButton::Primary, pressed: false,
-                modifiers: Default::default(),
-            }]),
+            (
+                1.048,
+                vec![egui::Event::PointerButton {
+                    pos: mail,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+            ),
+            (
+                1.064,
+                vec![egui::Event::PointerButton {
+                    pos: mail,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ),
         ] {
             ctx.run_ui(input(time, events), |ui| program.show(ui, &info))
                 .drop_without_applying_deltas();
         }
-        match outgoing.try_recv().expect("picking Mail must send a window action") {
+        match outgoing
+            .try_recv()
+            .expect("picking Mail must send a window action")
+        {
             Outgoing::Fire(service, command, args) => {
                 assert_eq!(service, "comp");
                 assert_eq!(command, "comp.window.send_to_workspace");

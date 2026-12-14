@@ -733,27 +733,36 @@ mod resize_tests {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
         for scrollable in [true, false] {
             let ctx = egui::Context::default();
-            ctx.style_mut(|style| {
+            ctx.global_style_mut(|style| {
                 style.spacing.scroll = egui::style::ScrollStyle::solid();
                 style.spacing.scroll.bar_width = 12.0;
                 style.spacing.scroll.bar_inner_margin = 0.0;
                 style.spacing.scroll.bar_outer_margin = 0.0;
             });
-            let mut frame = WindowFrame { client: true, ..Default::default() };
+            let mut frame = WindowFrame {
+                client: true,
+                ..Default::default()
+            };
             let mut offset = 0.0;
             let mut draw = |events| {
                 ctx.run_ui(
-                    RawInput { screen_rect: Some(rect), events, ..Default::default() },
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
                     |ui| {
                         frame.content_edges(ui);
                         assert_eq!(ui.available_rect_before_wrap(), rect);
                         assert_eq!(ui.clip_rect(), rect);
                         if scrollable {
                             let scroll = ScrollArea::vertical()
-                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
                                 .auto_shrink(false)
                                 .show(ui, |ui| ui.set_min_height(900.0));
-                            offset = scroll.state.offset.y;
+                            offset = scroll.state.clamped_offset().y;
                         }
                         frame.edges(ui);
                     },
@@ -766,20 +775,28 @@ mod resize_tests {
                 vec![],
                 vec![Event::PointerMoved(press)],
                 vec![Event::PointerButton {
-                    pos: press, button: PointerButton::Primary, pressed: true,
+                    pos: press,
+                    button: PointerButton::Primary,
+                    pressed: true,
                     modifiers: Default::default(),
                 }],
                 vec![Event::PointerMoved(moved)],
                 vec![Event::PointerButton {
-                    pos: moved, button: PointerButton::Primary, pressed: false,
+                    pos: moved,
+                    button: PointerButton::Primary,
+                    pressed: false,
                     modifiers: Default::default(),
                 }],
-            ].into_iter().enumerate() {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let out = draw(events);
                 if !scrollable && index == 1 {
                     assert_eq!(out.platform_output.cursor_icon, CursorIcon::ResizeEast);
                 }
-                resized |= out.viewport_output[&egui::ViewportId::ROOT].commands
+                resized |= out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
                     .iter()
                     .any(|cmd| matches!(cmd, Command::BeginResize(ResizeDirection::East)));
                 out.drop_without_applying_deltas();
@@ -787,7 +804,10 @@ mod resize_tests {
             assert!(frame.geometry["window.resize.e"].contains(press));
             assert_eq!(resized, !scrollable);
             if scrollable {
-                assert!(offset > 0.0, "the scrollbar must drag from inside the resize zone");
+                assert!(
+                    offset > 0.0,
+                    "the scrollbar must drag from inside the resize zone"
+                );
             }
         }
     }

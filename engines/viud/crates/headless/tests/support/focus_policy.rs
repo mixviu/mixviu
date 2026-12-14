@@ -1244,6 +1244,29 @@ fn window_menu_csd_click_admission_and_dismissal() {
             .unwrap(),
     );
     f.bus.ready("shell");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let reply = f.bus.request("shell", "shell.props.get", json!({"output":"headless-0"}));
+        if reply["rc"] == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "shell output unavailable: {reply}");
+        f.pump_for(20);
+    }
+    f.bus.call(
+        "shell",
+        "shell.scene.load",
+        json!({"source":include_str!("../../../../../../share/scenes/launcher/scene.mix"),"output":"headless-0"}),
+    );
+    let assert_launcher_hidden = |f: &Fixture| {
+        let left = f.bus.call("shell", "shell.props.get", json!({"output":"headless-0","path":"panels.left"}));
+        assert!(
+            left["pages"].as_array().unwrap().iter().any(|page| page == "scene-launcher"),
+            "launcher is missing from the fixture: {left}"
+        );
+        assert_eq!(left["visible"], false, "{left}");
+    };
+    assert_launcher_hidden(&f);
     let (_calc, row) = f.calculator();
     let window = target(&row);
     let call = |f: &Fixture, command, args| f.bus.call(COMP, command, args);
@@ -1290,6 +1313,7 @@ fn window_menu_csd_click_admission_and_dismissal() {
         assert_eq!(event["service"], COMP);
         assert_eq!(event["origin"], "local");
         assert_eq!(event["body"]["open"], true);
+        assert_launcher_hidden(f);
         assert_eq!(event["body"]["id"], window["id"]);
         assert_eq!(event["body"]["generation"], window["generation"]);
         assert_eq!(event["body"]["workspaces"].as_array().unwrap().len(), 3);
@@ -1333,10 +1357,12 @@ fn window_menu_csd_click_admission_and_dismissal() {
         let event = await_events(&mut f, 2 * index + 2);
         assert_eq!(event["body"]["open"], false, "{reason}: {event}");
         assert_eq!(event["body"]["id"], window["id"], "{reason}: {event}");
+        assert_launcher_hidden(&f);
     }
     call(&f, "comp.window.send_to_workspace", json!({"id":window["id"],"generation":window["generation"],"index":3}));
     let workspace = call(&f, "comp.props.get", json!({"path":format!("windows.s{}.workspace", window["id"])}));
     assert_eq!(workspace, 3);
+    assert_launcher_hidden(&f);
     assert_eq!(menu(&f)["panel_commands"], 0, "window actions must leave panels alone");
 }
 
@@ -1348,25 +1374,36 @@ fn window_lower_title_press_and_command_agree_in_both_stacks() {
     }
     let mut f = Fixture::new("window-lower", false, 0, "titlebar");
     let _titlebar = f.declare_titlebar();
+    let mut c = Pattern::sized(
+        UnixStream::connect(f.process.root.join("wayland-headless-test")).unwrap(),
+        "dev.mix.focusc",
+        (300, 220),
+        false,
+    );
+    c.pump();
+    f.pump_for(100);
+    f.place("c", 800, 100);
+    f.focus("a", true);
     let row = f.row("a");
-    let peer = f.row("b");
-    let assert_order = |f: &Fixture, ids: [&Value; 2]| {
+    let b = f.row("b");
+    let c = f.row("c");
+    let assert_order = |f: &Fixture, ids: [&Value; 3]| {
         for order in f.stack_orders() {
             let normal: Vec<_> = order.as_array().unwrap().iter()
-                .filter(|id| **id == row["id"] || **id == peer["id"])
+                .filter(|id| **id == row["id"] || **id == b["id"] || **id == c["id"])
                 .collect();
             assert_eq!(normal, ids, "full stack: {order}");
         }
     };
-    assert_order(&f, [&row["id"], &peer["id"]]);
+    assert_order(&f, [&row["id"], &c["id"], &b["id"]]);
     f.motion("human", "a", 140, 12);
     assert_eq!(f.human_pointer()["pointer_focus"]["id"], row["id"]);
     f.bus.call(COMP, "comp.input.pointer.button", json!({"seat":"human","button":"right","action":"press"}));
-    assert_order(&f, [&peer["id"], &row["id"]]);
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
     f.bus.call(COMP, "comp.input.pointer.button", json!({"seat":"human","button":"right","action":"release"}));
-    assert_order(&f, [&peer["id"], &row["id"]]);
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
     f.focus("a", true);
-    assert_order(&f, [&row["id"], &peer["id"]]);
+    assert_order(&f, [&row["id"], &c["id"], &b["id"]]);
     f.bus.call(COMP, "comp.window.lower", target(&row));
-    assert_order(&f, [&peer["id"], &row["id"]]);
+    assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
 }
