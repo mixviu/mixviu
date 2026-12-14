@@ -379,7 +379,9 @@ pub fn emit() {
     let release_input = paths::env::RELEASE_VERSION;
     println!("cargo:rerun-if-env-changed={release_input}");
     let release = std::env::var_os(release_input);
-    let release = release.as_ref().and_then(|raw| validate_release(raw.as_encoded_bytes()));
+    let release = release
+        .as_ref()
+        .and_then(|raw| validate_release(raw.as_encoded_bytes()));
     if let Some(version) = release {
         println!("cargo:rustc-env={}={version}", paths::env::RELEASE);
     }
@@ -442,7 +444,9 @@ fn validate_release(raw: &[u8]) -> Option<&str> {
     let version = std::str::from_utf8(raw).expect(message).trim();
     assert!(
         version.len() <= 64
-            && version.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\'' | b'"')),
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'\'' | b'"')),
         "{message}"
     );
     (!version.is_empty()).then_some(version)
@@ -595,7 +599,14 @@ mod tests {
 
     #[test]
     fn release_validation_rejects_invalid_values() {
-        for invalid in [b"a b".as_slice(), b"a\"b", b"a'b", b"a\nb", &[0xff], &[b'x'; 65]] {
+        for invalid in [
+            b"a b".as_slice(),
+            b"a\"b",
+            b"a'b",
+            b"a\nb",
+            &[0xff],
+            &[b'x'; 65],
+        ] {
             assert!(std::panic::catch_unwind(|| validate_release(invalid)).is_err());
         }
     }
