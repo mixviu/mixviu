@@ -2,9 +2,9 @@
 -- Scan tracked public text. Report locations without echoing matched content.
 
 fn hygiene_rules()
-  $octet = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  $octet = '0*(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
   $blocks = '(?:10\.0\.0\.0/8|172\.16\.0\.0/12|192\.168\.0\.0/16)'
-  $private = '(?:10\.' .. $octet .. '|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.' .. $octet .. '\.' .. $octet
+  $private = '0*(?:10\.' .. $octet .. '|172\.0*(?:1[6-9]|2[0-9]|3[01])|192\.0*168)\.' .. $octet .. '\.' .. $octet
   return [
     {name: "hub-path", pattern: '(?<![[:alnum:]_.-])\.(?:viu|ns)/'},
     {name: "home-path", pattern: '(?<![[:alnum:]_./~-])/home/(?!user(?![[:alnum:]_-]|\.[[:alnum:]_.-]))[[:alnum:]_][[:alnum:]_.-]*'},
@@ -15,7 +15,7 @@ end
 fn hygiene_matches($root, $rule)
   -- Vendored upstream sources are maintained outside this repository.
   $r = run_argv(["git", "grep", "--no-color", "--full-name", "-n", "-z", "-I", "-P", "-e", $rule.pattern,
-    "--", ".", ":(exclude)vendor"], {cwd: $root, timeout: 10})
+    "--", ".", ":(exclude,top)vendor/"], {cwd: $root, timeout: 10})
   if $r.exit_code == 1 and $r.stdout == "" and $r.stderr == "" then return [] end
   if not $r.ok or $r.stderr != "" or $r.stdout_truncated or $r.utf8_lossy then
     raise("HYGIENE_GREP", $rule.name .. " git grep failed or returned incomplete output")

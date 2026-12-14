@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Both sections hash the exact line content from git grep, excluding its LF separator.
 -- Repeated fixture hashes record the number of occurrences allowed per path and rule.
+-- Escaped, encoded and backslash path forms are outside this check. For a version-shaped
+-- match, reword the text or add a fixture line entry.
 {
   fixtures: [
     {path: "engines/viu/src/dev_loop.rs", rule: "home-path",

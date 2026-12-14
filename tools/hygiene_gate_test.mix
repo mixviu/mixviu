@@ -3,27 +3,33 @@ $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
 $tmp = trim(run_argv_must(["mktemp", "-d"]))
 $gate = $tmp .. "/hygiene_gate.mix"
 $conf = $tmp .. "/hygiene.conf.mix"
+$test_env = {PATH: env("PATH", "/usr/bin:/bin")}
 
 fn verify($ok, $label)
   if not $ok then raise("HYGIENE_TEST", $label) end
 end
 
 fn invoke_hygiene()
-  return run_argv([$mix, $gate], {cwd: $tmp, timeout: 2})
+  return run_argv([$mix, $gate], {cwd: $tmp, timeout: 2, clear_env: true, env: $test_env})
+end
+
+fn fixture_git($argv)
+  run_argv_must(concat(["git"], $argv), {cwd: $tmp, clear_env: true, env: $test_env})
 end
 
 try
   write_file($gate, read_file(path_join(dirname(script_path()), "hygiene_gate.mix")))
   write_file($conf, "{fixtures: [], debt: []}")
-  run_argv_must(["git", "init", "-q", $tmp])
+  fixture_git(["init", "-q"])
   $public_text = join([
     "/home/user /home/user/docs /home/user.",
     "foo.ns/log foo.viu/log nested/home/docs",
     "192.0.2.1 198.51.100.2 203.0.113.3",
+    "192.168.000.256 010.1.2.0256 172.015.001.001 172.032.001.001",
     "10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16."
   ], "\n") .. "\n"
   write_file($tmp .. "/public.txt", $public_text)
-  run_argv_must(["git", "-C", $tmp, "add", "public.txt"])
+  fixture_git(["add", "public.txt"])
   verify(invoke_hygiene().ok, "public home, host ranges, block CIDRs and longer identifiers pass")
 
   -- Build the synthetic paths and addresses when writing the temporary repo.
@@ -34,25 +40,33 @@ try
     "/home/" .. "example-account/docs",
     "192.168.0.0/16 " .. "192." .. "168.1.5",
     "172." .. "31.255.255:80",
-    "10." .. "0.0.0/80"
+    "10." .. "0.0.0/80",
+    "192." .. "168.001.005",
+    "10." .. "1.2.003",
+    "172." .. "016.001.001",
+    "010." .. "1.2.3",
+    "010." .. "0.0.0/8",
+    "172." .. "16.00.0/12",
+    "192." .. "168.0.0/016"
   ]
   $bad_path = "candidate:\ntext"
   $diagnostic_path = "candidate:\\ntext"
   write_file($tmp .. "/" .. $bad_path, join($bad_lines, "\n") .. "\n")
   write_file($tmp .. "/fixture.txt", $fixture_text)
   write_file($tmp .. "/debt.txt", $debt_text)
-  run_argv_must(["git", "-C", $tmp, "add", "--", $bad_path, "fixture.txt", "debt.txt"])
+  fixture_git(["add", "--", $bad_path, "fixture.txt", "debt.txt"])
   $r = invoke_hygiene()
   verify($r.exit_code == 1, "tracked private shapes give exit 1")
-  $rules = ["hub-path", "home-path", "rfc1918", "rfc1918", "rfc1918"]
-  for $i in range(0, len($rules) - 1)
-    verify(contains($r.stdout, "hygiene " .. $rules[$i] .. " " .. $diagnostic_path .. ":" .. ($i + 1)), "rule and line " .. ($i + 1))
+  $diagnostics = lines($r.stdout)
+  for $i in range(0, len($bad_lines) - 1)
+    $rule = ["hub-path", "home-path"][$i] ?? "rfc1918"
+    verify(contains($diagnostics, "hygiene " .. $rule .. " " .. $diagnostic_path .. ":" .. ($i + 1)), "rule and line " .. ($i + 1))
   end
   verify(contains($r.stdout, "hygiene rfc1918 fixture.txt:1"), "noncanonical network prefix hits")
   verify(contains($r.stdout, "hygiene hub-path debt.txt:1"), "tilde hub path hits")
   verify(not contains($r.stdout, $bad_lines[1]), "diagnostics omit matched text")
 
-  run_argv_must(["git", "-C", $tmp, "rm", "--cached", "-q", "--", $bad_path])
+  fixture_git(["rm", "--cached", "-q", "--", $bad_path])
   $fixture = {path: "fixture.txt", rule: "rfc1918", lines: [hash_sha256(split($fixture_text, "\n")[0])], reason: "Synthetic private prefix"}
   $debt = {path: "debt.txt", sha256: hash_sha256(split($debt_text, "\n")[0]), reason: "Synthetic default", exit: "Remove the test default"}
   write_file($conf, json_encode({fixtures: [$fixture], debt: [$debt]}))
@@ -72,14 +86,32 @@ try
   $r = invoke_hygiene()
   verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 fixture.txt:1"), "edited fixture line hits again")
   write_file($tmp .. "/fixture.txt", $fixture_text)
+  write_file($tmp .. "/vendor", $fixture_text)
+  fixture_git(["add", "vendor"])
+  $r = invoke_hygiene()
+  verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 vendor:1"), "matching content in a second file hits even when named vendor")
+  verify(not contains($r.stdout, "hygiene rfc1918 fixture.txt:1"), "fixture stays allowed at its pinned path")
+  fixture_git(["rm", "--cached", "-q", "--", "vendor"])
+  remove($tmp .. "/vendor")
+  mkdir($tmp .. "/vendor")
+  write_file($tmp .. "/vendor/source.txt", $fixture_text)
+  fixture_git(["add", "vendor/"])
+  verify(invoke_hygiene().ok, "vendor directory contents are excluded")
+  write_file($tmp .. "/debt.txt", $debt_text .. $debt_text)
+  $r = invoke_hygiene()
+  verify($r.exit_code == 1 and contains($r.stdout, "hygiene hub-path debt.txt:2"), "second debt occurrence hits")
+  verify(not contains($r.stdout, "hygiene hub-path debt.txt:1"), "first debt occurrence stays allowed")
   write_file($tmp .. "/debt.txt", replace($debt_text, "old-default", "new-default"))
   $r = invoke_hygiene()
   verify($r.exit_code == 1 and contains($r.stdout, "hygiene hub-path debt.txt:1"), "edited debt line hits again")
   write_file($conf, json_encode({fixtures: [$fixture], debt: [$debt, $debt, $debt, $debt]}))
   $r = invoke_hygiene()
   verify($r.exit_code == 2 and contains($r.stderr, "pinned limit"), "debt cap refuses growth")
-  $r = run_argv([$mix, $gate], {cwd: "/tmp", timeout: 2})
-  verify($r.exit_code == 2, "tool error gives exit 2")
+  write_file($conf, "{fixtures: [], debt: []}")
+  mkdir($tmp .. "/broken-repo")
+  write_file($tmp .. "/broken-repo/.git", "gitdir: missing\n")
+  $r = run_argv([$mix, $gate], {cwd: $tmp .. "/broken-repo", timeout: 2, clear_env: true, env: $test_env})
+  verify($r.exit_code == 2 and contains($r.stderr, "git failed"), "Git setup error gives exit 2")
   print("hygiene gate tests: PASS")
 finally
   remove_dir($tmp)
