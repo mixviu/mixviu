@@ -1,7 +1,16 @@
 # REUSE-format licence annotations (https://reuse.software/spec/), so every
 # file is covered without a per-file header. A file that carries its own SPDX
 # header keeps it ("closest" precedence).
+#
+# When several tables match a file, the LAST one wins (REUSE spec 3.3), so the
+# catch-all comes first and every third-party table follows it.
 version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixviu.ai>"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
 
 [[annotations]]
 path = ["share/fonts/LiberationSans-*.ttf", "share/fonts/OFL-Liberation.txt"]
@@ -15,14 +24,54 @@ precedence = "override"
 SPDX-FileCopyrightText = "The Noto Project Authors"
 SPDX-License-Identifier = "OFL-1.1"
 
+# Toolkit fonts (Inter 4.1, JetBrains Mono): unmodified faces and their OFL texts.
 [[annotations]]
-path = ["**"]
-precedence = "closest"
-SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixviu.ai>"
-SPDX-License-Identifier = "MIT OR Apache-2.0"
+path = ["libraries/toolkit/assets/fonts/Inter-*.ttf", "libraries/toolkit/assets/fonts/OFL-Inter.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2016 The Inter Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
 
 [[annotations]]
-path = ["libraries/icons/assets/**", "share/icons/lucide/**"]
+path = ["libraries/toolkit/assets/fonts/JetBrainsMono-*.ttf", "libraries/toolkit/assets/fonts/OFL-JetBrainsMono.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
+
+# epaint_default_fonts 0.37.0 fallback licence texts, copied byte for byte
+# (holders as in libraries/toolkit/assets/fonts/fallbacks/README.md, which stays ours).
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-Hack.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2018 Source Foundry Authors", "2003 Bitstream Inc."]
+SPDX-License-Identifier = "MIT AND Bitstream-Vera"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-NotoEmoji.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2013 Google Inc."
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-Ubuntu.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2011 Canonical Ltd."
+SPDX-License-Identifier = "Ubuntu-font-1.0"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-EmojiIcon.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2014 John Slegers"
+SPDX-License-Identifier = "MIT"
+
+# IANA tz database licence text; zones.mx carries its own header.
+[[annotations]]
+path = ["share/daylight/LICENSE-tzdb.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "The IANA Time Zone Database contributors"
+SPDX-License-Identifier = "LicenseRef-Public-Domain"
+
+[[annotations]]
+path = ["libraries/icons/assets/**", "share/icons/lucide/**", "share/icons/LICENSE-lucide.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Lucide Icons and Contributors", "2013-present Cole Bemis"]
 SPDX-License-Identifier = "ISC AND MIT"
