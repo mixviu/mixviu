@@ -1667,3 +1667,32 @@ pub fn raise_window(lp: &mut Loop, window: &Window, activate: bool) {
     lp.inner.comp.mark_input_geometry_dirty();
     lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
 }
+
+/// Lower a normal window in the Space and draw stack that own it.
+pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
+    use crate::order::track::base::{ComponentId, DRAW_ORDER_MUT};
+    use crate::window::interface::record::window::LoopWindow;
+
+    let (Some(owner), Some(uuid)) = (lp.inner.world_of_window(window), window.uuid()) else {
+        return false;
+    };
+    if window.is_fullscreen() {
+        return false;
+    }
+    let order = lp.inner.worlds.get_mut(owner).storage_mut().get_mut(&DRAW_ORDER_MUT);
+    let before = order.ordered();
+    let Some(root) = order.lower(ComponentId(uuid)) else {
+        return false;
+    };
+    let changed = before.iter().map(|(id, _)| id).ne(order.ordered().iter().map(|(id, _)| id));
+    let space = &mut lp.inner.space_of_mut(owner).state;
+    let root_window = space.elements().find(|peer| peer.uuid() == Some(root.0)).cloned();
+    space.lower_element(window);
+    if let Some(root) = root_window {
+        space.lower_element(&root);
+    }
+    lp.inner.comp.settings_changed("stack", "comp.window");
+    lp.inner.comp.mark_input_geometry_dirty();
+    lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+    changed
+}

@@ -313,6 +313,7 @@ impl<P: LayerProgram + 'static> State<P> {
             if let Some(layer) = desired.layer {
                 next.layer = layer;
             }
+            next.anchor = desired.anchor.unwrap_or(self.options.anchor);
             if !desired.visible {
                 hidden.push(surface.id);
                 if surface.visible {

@@ -711,6 +711,7 @@
     {name:"comp.window.keep_above", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.all_workspaces", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.raise", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.lower", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.close", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.action", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},

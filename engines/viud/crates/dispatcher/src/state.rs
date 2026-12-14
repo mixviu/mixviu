@@ -69,8 +69,18 @@ pub trait DispatchWire:
 // `Seat<Dispatch>`, so `impl SeatHandler for Dispatch` MUST live here (it is
 // required at the struct definition). ALL the other smithay handler impls also
 // live in this crate (orphan rule — see the `handler_impls` module below).
+pub struct WindowMenuPress {
+    serial: smithay::utils::Serial,
+    release: Option<smithay::utils::Serial>,
+    button: u32,
+    surface: WlSurface,
+    at: std::time::Instant,
+}
+
 pub struct Dispatch {
     pub hover: crate::hover::Hover,
+    pub last_menu_press: Option<WindowMenuPress>,
+    pub title_lower_pressed: bool,
     pub dmabuf: protocols::dmabuf::state::DMABufState,
     pub clipboard: protocols::clipboard::state::Clipboard,
     pub seat: protocols::seat::state::Seat<Dispatch>,
@@ -335,6 +345,36 @@ impl Dispatch {
     pub fn push_surface_event(&mut self, event: crate::wire::trait_::surface_event::SurfaceEvent) {
         self.surface_events.push(event);
         self.arm_drain();
+    }
+
+    pub fn note_window_menu_press(
+        &mut self,
+        mut surface: WlSurface,
+        serial: smithay::utils::Serial,
+        button: u32,
+    ) {
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&surface) {
+            surface = parent;
+        }
+        self.last_menu_press = Some(WindowMenuPress {
+            serial,
+            release: None,
+            button,
+            surface,
+            at: std::time::Instant::now(),
+        });
+    }
+
+    pub fn note_window_menu_release(&mut self, serial: smithay::utils::Serial, button: u32) {
+        if let Some(press) = self.last_menu_press.as_mut()
+            && press.button == button
+            && press.release.is_none()
+            && self.seat.seat.get_pointer().is_some_and(|p| p.has_grab(press.serial))
+        {
+            // Winit uses the last button serial, which can be this press's
+            // release when the icon activates on click.
+            press.release = Some(serial);
+        }
     }
     /// Mark every pipe stale WITHOUT a wake, for callers that invoke the executor
     /// themselves (session resume, the off-thread publish wake).
@@ -2334,6 +2374,29 @@ mod handler_impls {
                 trace!("xdg move request without a matching pointer grab");
             }
         }
+        fn show_window_menu(
+            &mut self,
+            surface: ToplevelSurface,
+            seat: WlSeat,
+            serial: Serial,
+            location: Point<i32, Logical>,
+        ) {
+            if smithay::input::Seat::<Dispatch>::from_resource(&seat).as_ref()
+                != Some(&self.seat.seat)
+                || !self.last_menu_press.as_ref().is_some_and(|press| {
+                    (serial == press.serial || press.release == Some(serial))
+                        && &press.surface == surface.wl_surface()
+                        && press.at.elapsed() < std::time::Duration::from_secs(5)
+                })
+            {
+                return;
+            }
+            self.last_menu_press = None;
+            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Request {
+                handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(surface.wl_surface()),
+                request: crate::wire::trait_::surface_event::WindowRequest::Menu(location),
+            });
+        }
         fn resize_request(
             &mut self,
             surface: ToplevelSurface,
@@ -2343,6 +2406,7 @@ mod handler_impls {
         ) {
             let edges = u32::from(edges);
             if edges == 0 || !self.interactive_allowed(&surface, &seat, edges) {
+                tracing::info!(?serial, edges, "xdg resize refused by interactive policy");
                 return;
             }
             let handle =
@@ -2354,7 +2418,7 @@ mod handler_impls {
                 Some(serial),
                 edges,
             ) {
-                trace!("xdg resize request without a matching pointer grab");
+                tracing::info!(?serial, edges, "xdg resize refused without a matching pointer grab");
             }
         }
         fn grab(&mut self, surface: PopupSurface, seat: WlSeat, serial: Serial) {

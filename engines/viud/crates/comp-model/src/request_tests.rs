@@ -740,7 +740,8 @@ fn step_eight_window_commands_parse_and_refuse_by_field() {
         parse_window_command("comp.window.menu", &json!({"id": 7, "generation": 3})),
         Ok(WindowCommand::Op(WindowOp::Menu {
             id: 7,
-            generation: 3
+            generation: 3,
+            location: None,
         }))
     );
     for args in [

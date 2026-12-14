@@ -117,6 +117,10 @@ pub enum WindowOp {
         id: u64,
         generation: u64,
     },
+    Lower {
+        id: u64,
+        generation: u64,
+    },
     PlacementFlag {
         id: u64,
         keep_above: bool,
@@ -128,6 +132,7 @@ pub enum WindowOp {
     Menu {
         id: u64,
         generation: u64,
+        location: Option<(i32, i32)>,
     },
     Action {
         id: u64,
@@ -1206,11 +1211,15 @@ pub fn parse_window_command(
                 raise: bool_arg(object, "raise", true)?,
             }))
         }
-        "comp.window.raise" => {
+        "comp.window.raise" | "comp.window.lower" => {
             const ALLOWED: &[&str] = &["id", "generation"];
             let object = args_object(args, &empty, ALLOWED)?;
             let (id, generation) = required_target(object)?;
-            Ok(WindowCommand::Op(WindowOp::Raise { id, generation }))
+            Ok(WindowCommand::Op(if command_name == "comp.window.lower" {
+                WindowOp::Lower { id, generation }
+            } else {
+                WindowOp::Raise { id, generation }
+            }))
         }
         "comp.window.keep_above" | "comp.window.all_workspaces" => {
             let object = args_object(args, &empty, &["id", "on"])?;
@@ -1241,7 +1250,7 @@ pub fn parse_window_command(
         "comp.window.menu" => {
             let object = args_object(args, &empty, &["id", "generation"])?;
             let (id, generation) = required_target(object)?;
-            Ok(WindowCommand::Op(WindowOp::Menu { id, generation }))
+            Ok(WindowCommand::Op(WindowOp::Menu { id, generation, location: None }))
         }
         "comp.window.action" => {
             let object = args_object(args, &empty, &["id", "generation", "command"])?;

@@ -54,6 +54,11 @@ pub fn button_on<I: InputBackend>(
     }
     if event.state() == ButtonState::Pressed {
         _loop.state.hover.cancel();
+        _loop.state.last_menu_press = None;
+    } else if event.button_code() == super::touch::backend::BTN_RIGHT
+        && std::mem::take(&mut _loop.state.title_lower_pressed)
+    {
+        return;
     }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.

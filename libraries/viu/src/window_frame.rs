@@ -568,11 +568,9 @@ impl WindowFrame {
             egui::Sense::click_and_drag(),
         );
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        if response.secondary_clicked() {
-            request_menu(ui.ctx(), response.interact_pointer_pos());
-        } else if response.double_clicked() {
+        if response.double_clicked_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::Maximized(!maximized));
-        } else if response.drag_started() {
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::StartDrag);
         }
         let font = crate::fonts::emphasis(

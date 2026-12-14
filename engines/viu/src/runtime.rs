@@ -166,11 +166,21 @@ struct State {
     tips: BTreeMap<String, (String, view::tip::TipAt)>,
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
-    holds: BTreeMap<Key, (String, Option<String>)>,
+    holds: BTreeMap<Key, PanelHold>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
+struct PanelHold {
+    owner: String,
+    page: Option<String>,
+    anchor: Option<(f64, f64)>,
+}
+
 impl State {
+    fn panel_anchor(&self, output: &str, edge: &str) -> Option<(f64, f64)> {
+        self.holds.get(&(output.into(), edge.into()))?.anchor
+    }
+
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
         let row = self
             .outputs
@@ -301,7 +311,7 @@ impl State {
         let gone: Vec<_> = self
             .holds
             .iter()
-            .filter(|(_, (owner, _))| !names.contains(&json!(owner)))
+            .filter(|(_, hold)| !names.contains(&json!(hold.owner)))
             .map(|(key, _)| key.clone())
             .collect();
         for (output, edge) in gone {
@@ -436,7 +446,7 @@ impl LayerProgram for Program {
         }
         let content = state.content(output, &self.edge);
         let has_content = content.is_some();
-        let minimum = content
+        let config = content
             .as_ref()
             .and_then(|(_, c)| mount::mount_config(&c.tree))
             .and_then(|mut config| {
@@ -450,7 +460,19 @@ impl LayerProgram for Program {
                     .window(&mut config)
                     .ok()?;
                 Some(config)
-            })
+            });
+        let popup = state
+            .panel_anchor(output, &self.edge)
+            .zip(state.output_geometry(output))
+            .and_then(|((x, y), output)| {
+                let config = config.as_ref()?;
+                let w = config["w"].as_f64()?.clamp(1.0, f64::from(output.width()).max(1.0)) as u32;
+                let h = config["h"].as_f64()?.clamp(1.0, f64::from(output.height()).max(1.0)) as u32;
+                let x = x.round().clamp(0.0, (f64::from(output.width()) - f64::from(w)).max(0.0));
+                let y = y.round().clamp(0.0, (f64::from(output.height()) - f64::from(h)).max(0.0));
+                Some(((w, h), (y as i32, 0, 0, x as i32)))
+            });
+        let minimum = config
             .and_then(|c| {
                 c[if self.edge == "left" || self.edge == "right" {
                     "w"
@@ -489,6 +511,17 @@ impl LayerProgram for Program {
             state.tips.remove(output);
             state.wake();
         }
+        if let Some((size, margin)) = popup {
+            return LayerPresentation {
+                visible: has_content && snap.mapped,
+                exclusive_zone: Some(-1),
+                size: Some(size),
+                layer: Some(Layer::Overlay),
+                anchor: Some(Anchor::TOP | Anchor::LEFT),
+                margin: Some(margin),
+                ..Default::default()
+            };
+        }
         LayerPresentation {
             input_passthrough: false,
             input_regions: None,
@@ -501,12 +534,13 @@ impl LayerProgram for Program {
             }),
             // Panel modes change geometry/reserve, never trusted overlay priority.
             layer: Some(Layer::Top),
+            anchor: None,
             margin: Some(layout.margin),
         }
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision, fully_visible) = {
+        let (content, look, look_revision, fully_visible, anchored) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
@@ -519,6 +553,7 @@ impl LayerProgram for Program {
                         let snap = panel.snapshot();
                         snap.mapped && snap.visible_fraction == 1.0
                     }),
+                state.panel_anchor(&output, &self.edge).is_some(),
             )
         };
         let Some((name, content)) = content else {
@@ -581,11 +616,16 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let _ = self.send.send(Outgoing::Mode(
-                    output.clone(),
-                    self.edge.clone(),
-                    "hidden".into(),
-                ));
+                let action = if anchored {
+                    Outgoing::Fire(
+                        crate::dev_loop::scenes_service(),
+                        "scenes.close".into(),
+                        json!({"name":name}),
+                    )
+                } else {
+                    Outgoing::Mode(output.clone(), self.edge.clone(), "hidden".into())
+                };
+                let _ = self.send.send(action);
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -1860,10 +1900,10 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
             let key = (output.clone(), edge.to_owned());
-            if let Some((holder, _)) = shared.holds.get(&key)
-                && holder != owner
+            if let Some(hold) = shared.holds.get(&key)
+                && hold.owner != owner
             {
-                return (10, json!({"error_code":"PANEL_HELD","hold_owner":holder}));
+                return (10, json!({"error_code":"PANEL_HELD","hold_owner":hold.owner}));
             }
             let page = args.get("page").filter(|p| !p.is_null());
             if page.is_some_and(|p| p.as_str().is_none()) {
@@ -1875,13 +1915,17 @@ fn dispatch_inner(
                 {
                     return (10, json!({"error_code":"UNKNOWN_PAGE"}));
                 }
-                shared.holds.insert(
-                    key,
-                    (
-                        owner.into(),
-                        page.and_then(Value::as_str).map(str::to_owned),
-                    ),
-                );
+                let anchor = args.get("anchor").and_then(|anchor| {
+                    Some((anchor["x"].as_f64()?, anchor["y"].as_f64()?))
+                });
+                if args.get("anchor").is_some() && (anchor.is_none() || page.is_none()) {
+                    return (10, json!({"error_code":"BAD_ARGUMENT"}));
+                }
+                shared.holds.insert(key, PanelHold {
+                    owner: owner.into(),
+                    page: page.and_then(Value::as_str).map(str::to_owned),
+                    anchor,
+                });
             } else {
                 shared.holds.remove(&key);
             }

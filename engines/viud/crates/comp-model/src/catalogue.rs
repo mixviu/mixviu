@@ -109,6 +109,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.restore"
         | "comp.window.focus"
         | "comp.window.raise"
+        | "comp.window.lower"
         | "comp.window.placement_menu"
         | "comp.window.keep_above"
         | "comp.window.all_workspaces"
@@ -197,6 +198,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.restore",
     "comp.window.focus",
     "comp.window.raise",
+    "comp.window.lower",
     "comp.window.placement_menu",
     "comp.window.keep_above",
     "comp.window.all_workspaces",

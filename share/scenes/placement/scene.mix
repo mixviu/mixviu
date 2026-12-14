@@ -2,13 +2,30 @@
 scene: 1
 name: placement
 citizen: scene-placement
-window: {"chrome":false,"edge":"left","kind":"edge","title":"Window placement"}
-model: {"above":"☐ Keep above","all":"☐ On all workspaces"}
+window: {"chrome":false,"edge":"left","kind":"edge","title":"Window menu","w":224,"h":228}
+model: {"above":"☐ Keep above","all":"☐ On all workspaces","maximize":"Maximise","workspaces":[]}
 ---
 ```mix
-root: {widget:"column",background:"panel.background",enter:"menu",exit:"menu",fill:true,padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["above","all"]}
-above: {widget:"row",hover:"panel.hover",on_click:"placement.above",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["above_label"]}
+root: {widget:"column",background:"panel.background",enter:"menu",exit:"menu",fill:true,padding:6,gap:0,children:["actions","destinations"]}
+actions: {widget:"column",hidden:"= $model.submenu == true",gap:0,children:["above","all","move","minimize","maximize","lower","close"]}
+above: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.above",padding_left:8,children:["above_label"]}
 above_label: {widget:"text",color:"panel.foreground",text:"= $model.above"}
-all: {widget:"row",hover:"panel.hover",on_click:"placement.all",padding_left:"design.bar_inset",padding_right:"design.bar_inset",padding_top:"design.bar_padding_y",padding_bottom:"design.bar_padding_y",children:["all_label"]}
+all: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.all",padding_left:8,children:["all_label"]}
 all_label: {widget:"text",color:"panel.foreground",text:"= $model.all"}
+move: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.workspaces",padding_left:8,children:["move_label"]}
+move_label: {widget:"text",color:"panel.foreground",text:"Move to workspace ▸"}
+minimize: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.minimize",padding_left:8,children:["minimize_label"]}
+minimize_label: {widget:"text",color:"panel.foreground",text:"Minimise"}
+maximize: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.maximize",padding_left:8,children:["maximize_label"]}
+maximize_label: {widget:"text",color:"panel.foreground",text:"= $model.maximize ?? 'Maximise'"}
+lower: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.lower",padding_left:8,children:["lower_label"]}
+lower_label: {widget:"text",color:"panel.foreground",text:"Lower"}
+close: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.close_window",padding_left:8,children:["close_label"]}
+close_label: {widget:"text",color:"panel.foreground",text:"Close"}
+destinations: {widget:"column",fill:true,hidden:"= $model.submenu != true",children:["back","workspaces"]}
+back: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.back",padding_left:8,children:["back_label"]}
+back_label: {widget:"text",color:"panel.foreground",text:"◂ Move to workspace"}
+workspaces: {widget:"list",fill:true,row_height:30,on_click:"placement.move",row:"destination",rows:"= $model.workspaces ?? []"}
+destination: {widget:"row",hover:"panel.hover",padding_left:8,children:["destination_label"]}
+destination_label: {widget:"text",color:"panel.foreground",text:"= $item.label"}
 ```

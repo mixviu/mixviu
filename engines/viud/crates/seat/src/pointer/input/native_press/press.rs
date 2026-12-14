@@ -91,6 +91,20 @@ pub fn input_received<I: InputBackend>(
 ) {
     let serial = SERIAL_COUNTER.next_serial();
     let button = event.button_code();
+    if !grabbed
+        && button == super::super::touch::backend::BTN_RIGHT
+        && !crate::pointer::input::constraint::constraint_active(_loop)
+        && let SurfaceHit::Window { window, surface, position, .. } = &hit
+        && in_title_band(window, surface, pointer.current_location() - *position)
+    {
+        _loop.state.title_lower_pressed = true;
+        if world::state::lower_window(_loop, window) {
+            crate::pointer::input::retarget_stationary(_loop);
+            _loop.state.hover.clear();
+            super::super::hover::motion(_loop);
+        }
+        return;
+    }
 
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
@@ -105,6 +119,9 @@ pub fn input_received<I: InputBackend>(
         );
     }
 
+    if !grabbed && let Some(surface) = pointer.current_focus() {
+        _loop.state.note_window_menu_press(surface, serial, button);
+    }
     pointer.button(
         &mut _loop.state,
         &ButtonEvent {

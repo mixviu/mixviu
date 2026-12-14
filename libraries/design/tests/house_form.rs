@@ -2,8 +2,8 @@
 use design::{Contrast, DesignCompileResult, DesignContext, Mode, Scheme, SourceIdentity, Style};
 
 /// Dump every resolved colour and metric, including style tokens, pairs,
-/// scales and terminal colours. The retained source includes main's scroll
-/// tokens, so moving its bundles behind compatibility changes no values.
+/// scales and terminal colours. Apply the intentional scrollbar width change
+/// to the retained reference before comparing.
 #[test]
 fn house_form_dump_is_byte_equal_to_main_tokens() {
     let after = design::parse_design_source(
@@ -50,6 +50,9 @@ fn house_form_dump_is_byte_equal_to_main_tokens() {
                 let (mut old, old_tables) = resolve(&before, Style::Adwaita);
                 let (new, new_tables) = resolve(&after, design::form::Form::Mixviu.style());
                 let (old_style, new_style) = (old.style.as_mut().unwrap(), new.style.unwrap());
+                old_style.scroll_width *= 2.0;
+                old_style.scroll_width_hot *= 2.0;
+                old_style.scroll_allocated *= 2.0;
                 let changes: Vec<_> = old_style
                     .values()
                     .into_iter()

@@ -508,9 +508,7 @@ pub fn show_with<S>(
             );
         }
         for drag in drag {
-            if drag.secondary_clicked() {
-                request_window_menu(ui.ctx(), drag.interact_pointer_pos());
-            } else if drag.double_clicked() {
+            if drag.double_clicked_by(egui::PointerButton::Primary) {
                 ui.ctx()
                     .send_viewport_cmd(ViewportCommand::Maximized(!maximized(ui)));
             } else if drag.drag_started_by(egui::PointerButton::Primary) {

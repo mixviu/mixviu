@@ -5,12 +5,16 @@ $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") ..
 $r = require($LIB .. "/runtime.mix")
 $ctx = $r.scene_context("placement")
 $COMP = env("COMP_SERVICE", "comp")
-$state = {ready:false, id:nil}
+$state = {ready:false, id:nil, request:{}}
 
 -- Pure menu policy and injected RPC keep the behaviour test below five seconds.
 fn placement_model($a)
-  return {above:($a.keep_above == true ? "☑ " : "☐ ") .. "Keep above",
+  $model = {above:($a.keep_above == true ? "☑ " : "☐ ") .. "Keep above",
     all:($a.all_workspaces == true ? "☑ " : "☐ ") .. "On all workspaces"}
+  if $a.generation != nil then
+    $model.maximize = $a.maximized == true ? "Restore" : "Maximise"
+  end
+  return $model
 end
 
 fn placement_choose($call, $comp, $loader, $name, $id, $above)
@@ -26,13 +30,23 @@ fn placement_open($a)
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
   $state.id = $a.id
+  $state.request = $a
   $model = $r.publish_model($ctx, placement_model($a))
   if not $model.ok then return $model end
-  -- The loader currently places edge popups only. Pin to the requested output;
-  -- this left-edge popup starts at its top-left, rather than pretending to use x/y.
   $args = {name:$ctx.name}
   if type($a.anchor) == "map" and type($a.anchor.output) == "string" then $args.output = $a.anchor.output end
+  if type($a.anchor.x) == "number" and type($a.anchor.y) == "number" then
+    $args.anchor = {x:$a.anchor.x,y:$a.anchor.y}
+  end
   return $r.call($ctx.loader, "scenes.open", $args)
+end
+
+fn window_action($command, $extra = {})
+  $a = $state.request
+  if $a.generation == nil then return $r.failure("not_open", "No window menu is open") end
+  $out = $r.call($COMP, $command, merge({id:$a.id,generation:$a.generation}, $extra))
+  if not $out.ok then return $out end
+  return $r.popup($ctx, "close")
 end
 
 on window.placement_requested
@@ -51,6 +65,42 @@ on placement.above
 end
 on placement.all
   $r.respond(placement_choose(fn($t,$c,$a)=$r.call($t,$c,$a), $COMP, $ctx.loader, $ctx.name, $state.id, false))
+end
+on placement.workspaces
+  $model = placement_model($state.request)
+  $model.submenu = true
+  $model.workspaces = []
+  $index = 1
+  for each $name in $state.request.workspaces ?? []
+    $label = $name == "" ? "Workspace " .. to_string($index) : $name
+    $model.workspaces = push($model.workspaces, {id:to_string($index),index:$index,label:$label})
+    $index = $index + 1
+  end
+  $r.respond($r.publish_model($ctx, $model))
+end
+on placement.back
+  $r.respond($r.publish_model($ctx, placement_model($state.request)))
+end
+on placement.move
+  $index = $r.event_args($event).item.index
+  if type($index) != "number" or $index < 1 or $index > len($state.request.workspaces ?? []) or floor($index) != $index then
+    $r.respond($r.failure("invalid_args", "Choose a workspace"))
+    return
+  end
+  $r.respond(window_action("comp.window.send_to_workspace", {index:$index}))
+end
+on placement.minimize
+  $r.respond(window_action("comp.window.minimize"))
+end
+on placement.maximize
+  $command = $state.request.maximized == true ? "comp.window.unmaximize" : "comp.window.maximize"
+  $r.respond(window_action($command))
+end
+on placement.lower
+  $r.respond(window_action("comp.window.lower"))
+end
+on placement.close_window
+  $r.respond(window_action("comp.window.close"))
 end
 on placement.close
   $r.respond($r.popup($ctx,"close"))

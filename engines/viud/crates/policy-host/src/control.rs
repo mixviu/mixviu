@@ -192,6 +192,7 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Minimize { id, .. }
         | WindowOp::Focus { id, .. }
         | WindowOp::Raise { id, .. }
+        | WindowOp::Lower { id, .. }
         | WindowOp::PlacementMenu { id }
         | WindowOp::PlacementFlag { id, .. }
         | WindowOp::Menu { id, .. }
@@ -508,6 +509,19 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             raise,
         } => Some(focus(lp, *id, *generation, *raise)),
         WindowOp::Raise { id, generation } => Some(raise(lp, *id, *generation)),
+        WindowOp::Lower { id, generation } => Some(match motion_window(lp, *id, *generation) {
+            Ok((_, window)) => {
+                let lowered = world::state::lower_window(lp, &window);
+                if lowered {
+                    crate::x11::sync_stacking(lp);
+                    crate::input::retarget_pointer(lp);
+                    lp.state.hover.clear();
+                    seat::pointer::input::hover::motion(lp);
+                }
+                ControlReply::Body(serde_json::json!({"id":id,"generation":generation,"lowered":lowered}))
+            }
+            Err(reply) => reply,
+        }),
         WindowOp::Action {
             id,
             generation,
@@ -521,16 +535,11 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             Ok(_) => ControlReply::refused("action_unavailable", serde_json::json!({"id":id})),
             Err(reply) => reply,
         }),
-        WindowOp::Menu { id, generation } => Some(match motion_window(lp, *id, *generation) {
-            Ok((_, window)) => {
-                if decor::window::open_menu(&window) {
-                    ControlReply::Body(
-                        serde_json::json!({"id": id, "generation": generation, "queued": true}),
-                    )
-                } else {
-                    ControlReply::refused("menu_unavailable", serde_json::json!({"id": id}))
-                }
-            }
+        WindowOp::Menu { id, generation, location } => Some(match motion_window(lp, *id, *generation) {
+            Ok((sid, window)) => match world::comp::placement_menu::request_for(lp, sid, &window, *location) {
+                Some(payload) => ControlReply::Body(merged(payload, serde_json::json!({"queued":true}))),
+                None => ControlReply::refused("menu_unavailable", serde_json::json!({"id": id})),
+            },
             Err(reply) => reply,
         }),
         WindowOp::Close { id, generation } => Some(
@@ -2065,6 +2074,13 @@ pub fn apply_client_requests(lp: &mut Loop) {
             }
             WindowRequest::Minimize => {
                 let _ = minimized(lp, window_id, generation, true);
+            }
+            WindowRequest::Menu(location) => {
+                let _ = window(lp, &WindowOp::Menu {
+                    id: window_id,
+                    generation,
+                    location: Some((location.x, location.y)),
+                });
             }
             // The chrome's close button: the polite close (xdg `close` /
             // `WM_DELETE_WINDOW`), through the same policy as `comp.window.close`.
