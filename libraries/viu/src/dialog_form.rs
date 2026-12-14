@@ -515,7 +515,8 @@ pub(crate) fn draw(
                                 if item.activated(ui, &response) && !(item.destructive && enter) {
                                     picked = Some((
                                         row["id"].clone(),
-                                        AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
+                                        AnswerFields::Draft
+                                            .unless_cancelled(item.role == Role::Cancel),
                                     ));
                                 }
                             }
@@ -590,14 +591,20 @@ pub(crate) fn draw(
                         }
                         ui.label(label);
                     }
-                    if let Some(items) = value["items"].as_array().filter(|items| !items.is_empty()) {
+                    if let Some(items) = value["items"].as_array().filter(|items| !items.is_empty())
+                    {
                         let selectable = value["row_layout"] == "selectable";
                         let mut row_choices = |ui: &mut Ui, row: &Value| {
                             for c in row["choices"].as_array().into_iter().flatten() {
                                 let item = choice(c);
-                                let enter = selectable && item.destructive && ui.input(|i| i.key_pressed(Key::Enter));
+                                let enter = selectable
+                                    && item.destructive
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
                                 let response = if selectable {
-                                    ui.add_enabled_ui(item.enabled, |ui| toolkit::selectable(ui, false, &item.label)).inner
+                                    ui.add_enabled_ui(item.enabled, |ui| {
+                                        toolkit::selectable(ui, false, &item.label)
+                                    })
+                                    .inner
                                 } else {
                                     item.show(ui, ui.spacing().interact_size.x)
                                 };
@@ -607,8 +614,15 @@ pub(crate) fn draw(
                                     response.rect,
                                 );
                                 if item.activated(ui, &response) && !enter {
-                                    let fields = if selectable { AnswerFields::None } else { AnswerFields::Field };
-                                    picked = Some((c["id"].clone(), fields.unless_cancelled(item.role == Role::Cancel)));
+                                    let fields = if selectable {
+                                        AnswerFields::None
+                                    } else {
+                                        AnswerFields::Field
+                                    };
+                                    picked = Some((
+                                        c["id"].clone(),
+                                        fields.unless_cancelled(item.role == Role::Cancel),
+                                    ));
                                 }
                             }
                         };
@@ -641,11 +655,18 @@ pub(crate) fn draw(
                                             .show(ui, |ui| {
                                                 for row in items {
                                                     ui.label(text(row, "label"));
-                                                    if let Some(shortcut) = row["shortcut"].as_str() {
-                                                        ui.monospace(toolkit::keymap::parse_chord(shortcut).map_or_else(
-                                                            || shortcut.to_owned(),
-                                                            |chord| ui.ctx().format_shortcut(&chord),
-                                                        ));
+                                                    if let Some(shortcut) = row["shortcut"].as_str()
+                                                    {
+                                                        ui.monospace(
+                                                            toolkit::keymap::parse_chord(shortcut)
+                                                                .map_or_else(
+                                                                    || shortcut.to_owned(),
+                                                                    |chord| {
+                                                                        ui.ctx()
+                                                                            .format_shortcut(&chord)
+                                                                    },
+                                                                ),
+                                                        );
                                                     }
                                                     row_choices(ui, row);
                                                     ui.end_row();
@@ -683,7 +704,8 @@ pub(crate) fn draw(
                                     if item.activated(ui, &response) {
                                         picked = Some((
                                             value["choices"][index]["id"].clone(),
-                                            AnswerFields::Draft.unless_cancelled(item.role == Role::Cancel),
+                                            AnswerFields::Draft
+                                                .unless_cancelled(item.role == Role::Cancel),
                                         ));
                                     }
                                 }

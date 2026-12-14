@@ -98,7 +98,10 @@ fn inline_and_grid_items_answer_with_the_local_field() {
             panic!("expected one answer");
         };
         assert_eq!(answer.action, "answer");
-        assert_eq!(answer.value, json!({"choice":"open","field":"typed","instance":1}));
+        assert_eq!(
+            answer.value,
+            json!({"choice":"open","field":"typed","instance":1})
+        );
     }
 }
 
@@ -110,9 +113,9 @@ fn default_item_grid_formats_shortcuts_and_keeps_unknown_text() {
         {"label":"Unknown","shortcut":"custom chord","choices":[]}
     ]);
     h.run_steps(3);
-    let formatted = h.ctx.format_shortcut(
-        &toolkit::keymap::parse_chord("ctrl+s").unwrap(),
-    );
+    let formatted = h
+        .ctx
+        .format_shortcut(&toolkit::keymap::parse_chord("ctrl+s").unwrap());
     assert_ne!(formatted, "ctrl+s");
     h.get_by_label(&formatted);
     h.get_by_label("custom chord");
@@ -127,12 +130,28 @@ fn warning_errors_use_the_warning_colour() {
         h.state_mut().widget.initial["error_warning"] = json!(warning);
         h.run_steps(3);
         let visuals = h.ctx.style().visuals.clone();
-        let expected = if warning { visuals.warn_fg_color } else { visuals.error_fg_color };
-        let shape = h.output().shapes.iter().find_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(shape) if shape.galley.job.text == message => Some(shape),
-            _ => None,
-        }).expect("dialog error label should be painted");
-        assert!(shape.galley.job.sections.iter().all(|s| s.format.color == expected));
+        let expected = if warning {
+            visuals.warn_fg_color
+        } else {
+            visuals.error_fg_color
+        };
+        let shape = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == message => Some(shape),
+                _ => None,
+            })
+            .expect("dialog error label should be painted");
+        assert!(
+            shape
+                .galley
+                .job
+                .sections
+                .iter()
+                .all(|s| s.format.color == expected)
+        );
     }
 }
 
