@@ -1999,7 +1999,7 @@ mod tests {
             .collect();
         let path = root.path().join("small.webm");
         let file = std::fs::File::create(&path).unwrap();
-        mux_webm(file, &mut spool, &t, video, &head, &audio, 4800).unwrap();
+        mux_webm(file, &mut spool, &t, video, Some(&head), &audio, 4800).unwrap();
         assert_eq!(
             format!("{:x}", Md5::digest(std::fs::read(path).unwrap())),
             "bece7c9c4d522cb73b7d94734e5c3e3a"
