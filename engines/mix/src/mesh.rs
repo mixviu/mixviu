@@ -207,7 +207,11 @@ enum Cmd {
 pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     buildinfo::exit_on_version!();
     let cli = Cli::parse_from(std::iter::once(std::ffi::OsString::from("mix mesh")).chain(args));
-    let db = cli.secrets_db.as_deref().map(expand_tilde);
+    let db = cli
+        .secrets_db
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+        .map(expand_tilde);
     let require_db = |cmd: &str| {
         db.as_deref()
             .with_context(|| format!("--secrets-db PATH is required for {cmd}"))
@@ -1229,12 +1233,20 @@ mod tests {
             &["d2-pubkey", "example-node"],
             &["verify", "inventory.signed"],
         ] {
-            let error =
-                run(args.iter().copied().map(std::ffi::OsString::from).collect()).unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!("--secrets-db PATH is required for {}", args[0])
-            );
+            for db_args in [&[][..], &["--secrets-db", ""], &["--secrets-db", " \t"]] {
+                let error = run(args
+                    .iter()
+                    .chain(db_args)
+                    .copied()
+                    .map(std::ffi::OsString::from)
+                    .collect())
+                .unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("--secrets-db PATH is required for {}", args[0]),
+                    "{db_args:?}"
+                );
+            }
         }
     }
 
