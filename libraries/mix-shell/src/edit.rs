@@ -634,8 +634,8 @@ mod tests {
     /// silent loss.
     #[test]
     fn a_file_that_changed_since_the_read_is_refused() {
-        let dir = std::env::temp_dir().join(format!("mix-edit-stale-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let p = dir.join("s.txt");
         fs::write(&p, "one\n").unwrap();
         let before = fs::metadata(&p).unwrap();
@@ -653,26 +653,24 @@ mod tests {
         );
 
         // No temp file left behind by the refusal.
-        let leftovers: Vec<String> = fs::read_dir(&dir)
+        let leftovers: Vec<String> = fs::read_dir(dir)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains("mix-edit"))
             .collect();
         assert!(leftovers.is_empty(), "temp left: {leftovers:?}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_unchanged_file_passes_the_recheck() {
-        let dir = std::env::temp_dir().join(format!("mix-edit-fresh-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let p = dir.join("s.txt");
         fs::write(&p, "one\n").unwrap();
         let before = fs::metadata(&p).unwrap();
         write_atomic(&p, "two\n", Some(&before)).expect("unchanged file must be writable");
         assert_eq!(fs::read_to_string(&p).unwrap(), "two\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A pre-placed file at the temp path must not be followed or
@@ -682,8 +680,8 @@ mod tests {
     /// directly: the same OpenOptions must refuse an existing file.
     #[test]
     fn the_temp_open_refuses_an_existing_path() {
-        let dir = std::env::temp_dir().join(format!("mix-edit-excl-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let squatter = dir.join("squatter");
         fs::write(&squatter, "PRECIOUS").unwrap();
 
@@ -697,13 +695,12 @@ mod tests {
         let err = opts.open(&squatter).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read_to_string(&squatter).unwrap(), "PRECIOUS");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn atomic_write_preserves_mode() {
-        let dir = std::env::temp_dir().join(format!("mix-edit-mode-{}", std::process::id()));
-        let _ = fs::create_dir_all(&dir);
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let p = dir.join("s.mix");
         fs::write(&p, "old\n").unwrap();
         #[cfg(unix)]
@@ -715,6 +712,5 @@ mod tests {
             assert_eq!(mode, 0o755, "executable bit must survive the edit");
         }
         assert_eq!(fs::read_to_string(&p).unwrap(), "new\n");
-        let _ = fs::remove_dir_all(&dir);
     }
 }
