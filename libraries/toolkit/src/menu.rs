@@ -1734,7 +1734,9 @@ fn render_picked(
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
-            i.pointer.delta() != Vec2::ZERO,
+            i.pointer.delta() != Vec2::ZERO
+                || (standalone.is_some()
+                    && i.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_)))),
             i.pointer.interact_pos(),
         )
     });
