@@ -129,11 +129,11 @@ fn warning_errors_use_the_warning_colour() {
     for warning in [false, true] {
         h.state_mut().widget.initial["error_warning"] = json!(warning);
         h.run_steps(3);
-        let visuals = h.ctx.style().visuals.clone();
+        let style = h.ctx.global_style();
         let expected = if warning {
-            visuals.warn_fg_color
+            style.visuals.warn_fg_color
         } else {
-            visuals.error_fg_color
+            style.visuals.error_fg_color
         };
         let shape = h
             .output()
