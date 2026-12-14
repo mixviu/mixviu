@@ -4,7 +4,8 @@ use super::{
 };
 use craft_audio::aac;
 use craft_media::isobmff::{
-    AvcConfig, Brand, Chapter, Edit, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions,
+    AvcConfig, Brand, Chapter, Edit, Mp4Writer, SampleEntry, TrackConfig, WriteSample,
+    WriterOptions,
 };
 use craft_video::h264::{
     Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,

@@ -1,5 +1,5 @@
 use craft_media::isobmff::{self, CodecConfig, parse_asc};
-use craft_video::h264::Decoder;
+use craft_video::h264::decode::Decoder;
 use serde_json::{Value, json};
 use std::{fs, process::Command};
 
