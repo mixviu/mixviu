@@ -6,8 +6,9 @@ citizen: chat
 ```mix
 root: {widget:"split",children:["left","right"],ratio:"= $model.room_ratio",minimum:0.15,maximum:0.5,on_change:"chat.split"}
 left: {widget:"dock",children:["rooms_title","rooms"],placements:{rooms_title:{edge:"top",size:"content"},rooms:{edge:"fill"}}}
-rooms_title: {widget:"column",children:["rooms_label"],padding:"design.tool_margin"}
+rooms_title: {widget:"column",children:["rooms_label","search"],padding:"design.tool_margin"}
 rooms_label: {widget:"text",text:"Rooms",bold:true,color:"design.text"}
+search: {widget:"control",hidden:"= $model.search == nil",on_intent:"chat.search",definition:{id:"search",kind:"field",label:"",initial:"",properties:{search:true,placeholder:"Filter rooms and messages",accessible_name:"Filter rooms and messages",cancel_on_escape:true}}}
 rooms: {widget:"list",fill:true,viewport:true,rows:"= $model.rooms",row:"room_row",row_height:"design.tool_bar",on_click:"chat.pick"}
 room_row: {"widget":"row","fill":true,"children":["room_col","unread"],"on_click":"chat.pick","background":"= $item.background","hover":"= if $item.selected then $item.background else 'design.hover' end","padding":"design.tool_margin","radius":"design.tool_margin","gap":"design.tool_margin"}
 room_col: {"widget":"column","grow":1,"children":["room_name","room_subtitle","room_flags"],"gap":"design.tool_margin"}

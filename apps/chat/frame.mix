@@ -20,11 +20,31 @@ fn target($args)
   end
   return $out
 end
+fn registry($s)
+  return map($actions,fn($a)=if $a.id=="help.macros" then merge($a,{enabled:$options.macros_enabled($s)}) else $a end)
+end
+fn toolbar($mode,$s)
+  $available=registry($s)
+  $out=[]
+  for $pair in [["help.macros","scroll-text"],["view.search","search"],["help.keys","keyboard"],["view.mode",if $mode=="light" then "moon" else "sun" end]]
+    $a=filter($available,fn($a)=$a.id==$pair[0])[0]
+    $a.icon=$pair[1];$a.icon_only=true
+    push($out,$a)
+  end
+  return $out
+end
 fn apply($model, $s)
+  $mode=$model.mode ?? "dark"
   $model.window_close = $s.closed
   $model.room_ratio = $s.ratio ?? 0.28
   $model.scroll_to = {id: $s.scroll_target, serial: $s.scroll_serial}
   $model.native_overlays=$options.dialog($s)
+  $model.macros_open=$s.macros_open==true
+  $model.local_mode=$s.mode
+  $model.keyboard_events=true
+  $model.native_focus=if $s.search!=nil then {id:"search",serial:$s.search_serial} else nil end
+  $model.values={search:$s.search ?? ""}
   return $frame.apply($model, {icon: "message-square", title: "Chat", native_title: "Chat",
-    menus: $options.menus($s), toolbar: [], status: nil})
+    menus: $options.menus($s), toolbar: toolbar($mode,$s), status: nil,
+    appearance:{scheme:"studio",mode:$mode}})
 end

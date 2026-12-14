@@ -374,6 +374,53 @@
   {
     "class": "intent",
     "enabled": true,
+    "id": "help.macros",
+    "label": "Macros",
+    "menu": "Help",
+    "schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "view.search",
+    "label": "Filter rooms and messages",
+    "schema": {
+      "properties": {
+        "value": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "shortcut": "Ctrl+F"
+  },
+  {
+    "class": "intent",
+    "enabled": true,
+    "id": "help.keys",
+    "label": "Keyboard shortcuts",
+    "schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "checked": false,
+    "class": "intent",
+    "enabled": true,
+    "id": "view.mode",
+    "label": "Light or dark interface",
+    "schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
     "id": "account.name",
     "label": "Set display name…",
     "menu": "Account",
