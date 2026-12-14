@@ -15,7 +15,12 @@ mod still;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const USAGE: &str = "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
+const USAGE: &str = concat!(
+    "av is a standalone command-line tool for everyday audio, video and image conversion.\n",
+    "Licence: ",
+    env!("CARGO_PKG_LICENSE"),
+    "\n\n",
+    "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
        av decode FILE.webm|FILE.mp4|FILE.m4a|FILE.mp3|FILE.flac|FILE.ogg [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
        av probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav|FILE.mp3|FILE.flac|FILE.ogg
@@ -28,6 +33,7 @@ const USAGE: &str = "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--
        av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
        av probe IMAGE [--json]
        av help | av --help
+       av --version
 
 Image commands accept --dry-run and --json. Image quality is 0–100 (default 80).
 WebP supports lossy and lossless writes. GIF and video conversions use the image track.
@@ -53,7 +59,8 @@ Tags for MP3, FLAC and Ogg:
 
 H.264 options on audio-only MP4 are validated and have no effect on AAC.
 WebM decode requires a video output. MP4 decode accepts WAV-only output.
-MP3, FLAC and Ogg Vorbis decode optionally write WAV.";
+MP3, FLAC and Ogg Vorbis decode optionally write WAV."
+);
 
 fn usage_error(message: &str) -> ExitCode {
     let _ = media_audio::cli::diagnostic(format_args!("{message}\n{USAGE}"));
@@ -90,6 +97,15 @@ fn main() -> ExitCode {
     let flags: &[&str] = match command {
         "--help" | "help" if args.is_empty() => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        "--version" if args.is_empty() => {
+            let _ = writeln!(
+                io::stdout().lock(),
+                "av {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                env!("CARGO_PKG_LICENSE")
+            );
             return ExitCode::SUCCESS;
         }
         "render" => &["--out", "--cpu", "--mem"],
