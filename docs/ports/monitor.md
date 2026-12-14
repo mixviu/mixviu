@@ -10,7 +10,7 @@ at the tested source below; `last.md` carries the handoff receipt.
 | Gold capability | Implementation and checks |
 | --- | --- |
 | Shared window frame, menus, icon actions, options and status | Mix frame with native design metrics, menu renderer, captions, title, options and status widgets; identity-preserving content mount |
-| Live Prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
+| Live prefs | Gold session resolver and fonts; live mode, scheme, style, accent, density, roundness, fonts, scale, icon stroke, app overrides, daylight, tunables, framing/alignment and key bindings; authority loss/recovery |
 | Processes | Native striped, resizable virtual table; Name, PID, User, CPU, Memory, Disk and Command line; gold widths, alignment and selected-row text colours |
 | Query and selection | Six sort columns, reverse, name/command-line filter, tree ordering, selection and command-line copy; queries use monitord's unlimited-list contract rather than the former 2,000-row port cap |
 | Sampling | Mix per-kind asynchronous jobs, node/ticket fences, one-second clock, refresh while paused, gold paused navigation and independent history/connection requests |
@@ -35,7 +35,7 @@ title painting); their implementations are unchanged.
 Run `viu run apps/monitor [--node NAME] [--service NAME] [--comp NAME]
 [--noded-url URL] [--debug[=LEVEL]]`. Common native flags are consumed by the
 generic host; Monitor receives its node argument. Registration overrides keep
-the canonical Monitor command, Prefs, macro and diagnostic identity. The host
+the canonical Monitor command, prefs, macro and diagnostic identity. The host
 also supplies help/version and environment/manifest defaults. No Monitor Rust
 host is used. Gold's app ID is `dev.mixos.monitor`, service `monitor`, native window
 title `Monitor`; the client header includes the watched host. A second launch
@@ -200,7 +200,7 @@ all 45 action availability records match gold in every state. Both waiting
 screens are exact. The compositor-hosted client and 1120×788 furniture pair
 are exact too, including the static native title.
 
-#### Live Prefs and remaining differences
+#### Live prefs and remaining differences
 
 Nineteen cumulative settingsd changes were captured on one unchanged PID per
 app: baseline, light, accent, compact/square, fonts/scale/stroke, dark Pro,
@@ -233,7 +233,7 @@ The complete 51-command catalogue (50 gold plus P1 signal) and 45 actions
 pass, together with native tree/input/menu/capture/window/debug commands,
 macro mutation/run/stop/output, action event order and exactly one macro
 completion. Separate witnesses pass native caption close, registration and
-broker/compositor overrides, canonical Prefs/macros identity, second-launch
+broker/compositor overrides, canonical prefs/macros identity, second-launch
 activation, node argument handling and quit. Per-kind asynchronous fetch,
 paused navigation, TCP ordering, history gaps/seeding and stale-node/ticket
 fences remain covered by the owning tests.
@@ -254,7 +254,7 @@ does not claim embedded Viu event latency.
 
 ### Integration revalidation
 
-The [desk4 integration receipt](desk4-integration.md) records the full 55-figure, 46/46 Bus and 19-state live Prefs revalidation at 9643f92, and the release-byte quick recheck after merging accepted Ced at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`. The latter retains zero whole/region distortion for Processes and all seven Performance pages and matches 46/46 structured replies. Exact release hashes, CI results and private evidence identifiers are in that receipt. P1 and the previously accepted raster edges are unchanged; no new Monitor deviation is proposed.
+The [desk4 integration receipt](desk4-integration.md) records the full 55-figure, 46/46 Bus and 19-state live prefs revalidation at 9643f92, and the release-byte quick recheck after merging accepted Ced at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`. The latter retains zero whole/region distortion for Processes and all seven Performance pages and matches 46/46 structured replies. Exact release hashes, CI results and private evidence identifiers are in that receipt. P1 and the previously accepted raster edges are unchanged; no new Monitor deviation is proposed.
 
 ## Four-app release integration at 1804bb9
 

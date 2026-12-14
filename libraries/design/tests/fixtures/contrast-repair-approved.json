@@ -1,0 +1,8 @@
+{
+  "ocean/dark": {"/flat/text_dim": ["#B3C4C9FF", "#C9DADFFF"]},
+  "crimson/dark": {"/flat/text_dim": ["#CDBCBAFF", "#E0CFCDFF"]},
+  "stone/dark": {"/flat/text_dim": ["#C6BFBAFF", "#DAD4CFFF"]},
+  "forest/dark": {"/flat/text_dim": ["#B8C4BAFF", "#CFDBD0FF"]},
+  "sunset/dark": {"/flat/text_dim": ["#CFBCB3FF", "#E3D0C7FF"]},
+  "mono/dark": {"/flat/text_dim": ["#C0C0C0FF", "#D6D6D6FF"]}
+}

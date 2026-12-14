@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Cross-key constraints (key space v2 §2.0), checked on every write. C1, C2
-//! and C4 refuse nothing: they record when a key takes effect, so Prefs can
+//! and C4 refuse nothing: they record when a key takes effect, so prefs can
 //! disable rows coherently, and their keys carry `used_when`. C7 is the
 //! kind of `shell.panels.<panel>.output`. The rest are checked here over the
 //! whole map, with defaults filled.
