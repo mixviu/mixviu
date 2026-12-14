@@ -1,12 +1,10 @@
 use super::{
-    CHUNK_BYTES_LIMIT, Chunk, Directories, Result, ScaleStats, SpoolPacket, Timeline, VideoResult,
+    CHUNK_BYTES_LIMIT, Chunk, Input, Result, ScaleStats, SpoolPacket, Timeline, VideoResult,
     compose, fade_end, frame, programme_gain, programme_picture, read_packet, refuse,
 };
 use craft_audio::aac;
 use craft_media::isobmff::{
-    Chapter, Edit,
-    codec::{AvcConfig, SampleEntry},
-    mux::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions},
+    AvcConfig, Brand, Chapter, Edit, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions,
 };
 use craft_video::h264::{
     Encoder, EncoderConfig, PacketFormat, Preset, Profile, RateControl, YuvFrame,
@@ -27,7 +25,7 @@ pub(super) fn gop_frames(fps: u32) -> u32 {
 
 pub(super) fn chunk(
     t: &Timeline,
-    directories: &Directories,
+    directories: &[Input],
     start: u64,
     end: u64,
     progress: &Progress,
@@ -67,7 +65,14 @@ pub(super) fn chunk(
     };
     let total = frame(t.duration_s);
     for k in start..end {
-        let (bgra, repeat) = compose(v, directories, &mut sources, &mut fade_index, k, &mut scaling)?;
+        let (bgra, repeat) = compose(
+            v,
+            directories,
+            &mut sources,
+            &mut fade_index,
+            k,
+            &mut scaling,
+        )?;
         if picture.is_none() || !repeat || programme_gain(v, k, total).is_some() {
             picture = Some(programme_picture(v, &bgra, k, total));
         }
@@ -87,7 +92,12 @@ pub(super) fn chunk(
     if encoded as u64 != end - start {
         return refuse("encoder_packet_count");
     }
-    Ok(Chunk { packets, config, encoded, scaling })
+    Ok(Chunk {
+        packets,
+        config,
+        encoded,
+        scaling,
+    })
 }
 
 pub(super) struct Aac {
@@ -134,10 +144,14 @@ pub(super) fn mux(
 ) -> Result<usize> {
     let mut opts = WriterOptions::new(Brand::Mp4);
     opts.movie_timescale = AUDIO_RATE;
-    opts.chapters = t.chapters.iter().map(|chapter| Chapter {
-        start: (chapter.t * f64::from(AUDIO_RATE)).round() as u64,
-        title: chapter.title.clone(),
-    }).collect();
+    opts.chapters = t
+        .chapters
+        .iter()
+        .map(|chapter| Chapter {
+            start: (chapter.t * f64::from(AUDIO_RATE)).round() as u64,
+            title: chapter.title.clone(),
+        })
+        .collect();
     let mut writer = Mp4Writer::new(file, opts)?;
     let v = &t.video;
     let avc = AvcConfig::parse(&video.config)?;
@@ -166,20 +180,29 @@ pub(super) fn mux(
     let mut audio_packets = audio.packets.iter().enumerate().peekable();
     let mut keyframes = 0;
     for dts in 0..video.packets {
-        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps) + u64::from(audio.priming);
-        while audio_packets.peek().is_some_and(|(i, _)| (*i as u64) * aac::FRAME_LEN as u64 <= max_audio_dts) {
+        let max_audio_dts =
+            dts * u64::from(AUDIO_RATE) / u64::from(v.fps) + u64::from(audio.priming);
+        while audio_packets
+            .peek()
+            .is_some_and(|(i, _)| (*i as u64) * aac::FRAME_LEN as u64 <= max_audio_dts)
+        {
             let (_, data) = audio_packets.next().unwrap();
             writer.write_sample(aid, aac_sample(data.as_slice()))?;
         }
         let packet = read_packet(spool)?;
         // Each GOP arrives in decode order. Rebase DTS to the sample index
         // and retain display order with a signed composition offset.
-        writer.write_sample(vid, WriteSample {
-            data: &packet.data,
-            duration: 1,
-            composition_offset: i32::try_from(i64::try_from(packet.pts)? - i64::try_from(dts)?)?,
-            is_sync: packet.key_frame,
-        })?;
+        writer.write_sample(
+            vid,
+            WriteSample {
+                data: &packet.data,
+                duration: 1,
+                composition_offset: i32::try_from(
+                    i64::try_from(packet.pts)? - i64::try_from(dts)?,
+                )?,
+                is_sync: packet.key_frame,
+            },
+        )?;
         keyframes += usize::from(packet.key_frame);
     }
     for (_, data) in audio_packets {

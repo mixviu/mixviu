@@ -1225,7 +1225,13 @@ fn mux_webm(
             writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
         }
         keyframes += usize::from(packet.key_frame);
-        writer.packet(1, ms, (packet.pts + 1) * 1000 / 30 - ms, packet.key_frame, &packet.data)?;
+        writer.packet(
+            1,
+            ms,
+            (packet.pts + 1) * 1000 / 30 - ms,
+            packet.key_frame,
+            &packet.data,
+        )?;
     }
     for (i, a) in packets {
         writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
@@ -1322,11 +1328,13 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
     let (mut starts, directories) = t.validate(&base)?;
     if format == Format::Mp4 {
-        if t.video.width % 2 != 0 || t.video.height % 2 != 0 {
+        if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
             return refuse("render: MP4 requires even dimensions");
         }
         let end = frame(t.duration_s);
-        starts = (0..end).step_by(mp4::gop_frames(t.video.fps) as usize).collect();
+        starts = (0..end)
+            .step_by(mp4::gop_frames(t.video.fps) as usize)
+            .collect();
         starts.push(end);
     }
     let audio_peak_estimate_bytes =
@@ -1415,7 +1423,15 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
         mp4::mux(file, &mut spool_reader, &t, video, aac)?
     } else {
         drop(a.audio);
-        mux_webm(file, &mut spool_reader, &t, video, &a.head, &a.packets, a.receipt.sample_count)?
+        mux_webm(
+            file,
+            &mut spool_reader,
+            &t,
+            video,
+            &a.head,
+            &a.packets,
+            a.receipt.sample_count,
+        )?
     };
     let size = pending.file.metadata()?.len();
     let mux_wall = wall.elapsed().as_secs_f64();

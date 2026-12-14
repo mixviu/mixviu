@@ -1,4 +1,4 @@
-use craft_media::isobmff::{self, codec::CodecConfig};
+use craft_media::isobmff::{self, CodecConfig, parse_asc};
 use craft_video::h264::Decoder;
 use serde_json::{Value, json};
 use std::{fs, process::Command};
@@ -12,7 +12,10 @@ fn mp4_render_round_trips() {
         .collect();
     media_audio::Audio::new(48_000, 1, samples)
         .unwrap()
-        .write_wav(fs::File::create(path("tone.wav")).unwrap(), media_audio::WavFormat::Float32)
+        .write_wav(
+            fs::File::create(path("tone.wav")).unwrap(),
+            media_audio::WavFormat::Float32,
+        )
         .unwrap();
     let timeline = json!({
         "version": 1, "duration_s": 2,
@@ -23,15 +26,30 @@ fn mp4_render_round_trips() {
         "encode": {"speed": 10, "qp": 100, "tile_cols": 1, "tile_rows": 1,
             "threads": 1, "chunks": 1, "keyint_s": 60}
     });
-    fs::write(path("timeline.json"), serde_json::to_vec(&timeline).unwrap()).unwrap();
+    fs::write(
+        path("timeline.json"),
+        serde_json::to_vec(&timeline).unwrap(),
+    )
+    .unwrap();
     let render = Command::new(env!("CARGO_BIN_EXE_av2"))
         .current_dir(root.path())
-        .args(["render", "timeline.json", "--out", "output.mp4", "--progress"])
+        .args([
+            "render",
+            "timeline.json",
+            "--out",
+            "output.mp4",
+            "--progress",
+        ])
         .output()
         .unwrap();
     let progress = String::from_utf8(render.stderr).unwrap();
     assert!(render.status.success(), "{progress}");
-    let done = progress.lines().last().unwrap().strip_prefix("AVP ").unwrap();
+    let done = progress
+        .lines()
+        .last()
+        .unwrap()
+        .strip_prefix("AVP ")
+        .unwrap();
     let done: Value = serde_json::from_str(done).unwrap();
     assert_eq!(done["stage"], "done");
     assert_eq!(done["ok"], true);
@@ -45,8 +63,12 @@ fn mp4_render_round_trips() {
     assert_eq!(movie.duration, 2 * u64::from(movie.timescale));
     let video = &movie.tracks[0];
     let audio = &movie.tracks[1];
-    assert_eq!(video.entries[0].format, *b"avc1");
-    assert_eq!(audio.entries[0].format, *b"mp4a");
+    assert_eq!(video.entries[0].format, b"avc1");
+    assert_eq!(audio.entries[0].format, b"mp4a");
+    let CodecConfig::Aac(config) = &audio.entries[0].codec else {
+        panic!("expected AAC config");
+    };
+    assert_eq!(parse_asc(&config.asc), Some((2, 48_000, 2)));
     assert_eq!(video.tkhd_duration, movie.duration);
     assert_eq!(audio.tkhd_duration, movie.duration);
     assert_eq!(audio.timescale, 48_000);
