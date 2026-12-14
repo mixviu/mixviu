@@ -1034,10 +1034,15 @@ impl Actor {
                 *pane == id && now.max(Instant::now()) >= *deadline
             });
             if expired {
+                let reason = if self.connection.is_none() {
+                    BROKER_UNAVAILABLE
+                } else {
+                    "3 s launch deadline elapsed"
+                };
                 NativeSession::advance(&mut shared, id);
                 shared
                     .status
-                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                    .insert(id, format!("no Bus session: {reason}"));
             }
             expired
         };
