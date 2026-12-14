@@ -86,7 +86,11 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return crate::hint::refuse(
             "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.",
             crate::hint::video(Path::new(&input), |path| {
-                let mut argv = vec![OsString::from("av"), OsString::from(if probe { "probe" } else { "decode" }), path.as_os_str().to_owned()];
+                let mut argv = vec![
+                    OsString::from("av"),
+                    OsString::from(if probe { "probe" } else { "decode" }),
+                    path.as_os_str().to_owned(),
+                ];
                 for (flag, value) in [("--y4m", &y4m), ("--framemd5", &framemd5), ("--wav", &wav)] {
                     if let Some(value) = value {
                         argv.extend([OsString::from(flag), value.clone()]);
@@ -130,7 +134,13 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     if !is_mp4 && !bytes.starts_with(b"\x1a\x45\xdf\xa3") {
         return crate::hint::refuse(
             "av does not recognise this input as supported audio, video or an image. Use ffmpeg first.",
-            crate::hint::video(Path::new(&input), |path| crate::hint::command([OsString::from("av"), OsString::from("probe"), path.as_os_str().to_owned()])),
+            crate::hint::video(Path::new(&input), |path| {
+                crate::hint::command([
+                    OsString::from("av"),
+                    OsString::from("probe"),
+                    path.as_os_str().to_owned(),
+                ])
+            }),
         );
     }
     let source = if is_mp4 {
@@ -143,7 +153,16 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         file.take(remaining).read_to_end(&mut bytes)?;
         let demuxer = Demuxer::new(&bytes)?;
         if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
-            return crate::hint::refuse("HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.", crate::hint::video(Path::new(&input), |p| crate::hint::command([OsString::from("av"), OsString::from("probe"), p.as_os_str().to_owned()])));
+            return crate::hint::refuse(
+                "HEVC (H.265) is patent-encumbered and av does not decode it. Use ffmpeg first.",
+                crate::hint::video(Path::new(&input), |p| {
+                    crate::hint::command([
+                        OsString::from("av"),
+                        OsString::from("probe"),
+                        p.as_os_str().to_owned(),
+                    ])
+                }),
+            );
         }
         Source::Webm(demuxer)
     };
@@ -801,6 +820,38 @@ fn charge_wav_header(spec: hound::WavSpec, budget: &mut OutputBudget) -> Result<
     budget.charge(header.get_ref().len() as u64)
 }
 
+#[cfg(feature = "image-png")]
+pub fn visit_video(
+    path: &Path,
+    mut emit: impl FnMut(media_av1::DecodedFrame) -> Result<()>,
+) -> Result<()> {
+    let mut file = File::open(path)?;
+    let mut prefix = [0; 12];
+    file.read_exact(&mut prefix)?;
+    if &prefix[4..8] == b"ftyp" {
+        if file.metadata()?.len() > INPUT_LIMIT {
+            return Err("MP4 exceeds the 256 MiB input limit".into());
+        }
+        return mp4::Source::open(&file)?.video(emit);
+    }
+    if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
+        return Err("unsupported video container".into());
+    }
+    let mut bytes = prefix.to_vec();
+    file.take(INPUT_LIMIT + 1 - prefix.len() as u64)
+        .read_to_end(&mut bytes)?;
+    let source = Source::Webm(Demuxer::new(&bytes)?);
+    let (_, _, limit) = source.video_info()?;
+    let mut count = 0;
+    source.video(|frame| {
+        count += 1;
+        if count > limit {
+            return Err("video frame limit exceeded".into());
+        }
+        emit(frame)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1310,26 +1361,4 @@ mod tests {
             }
         }
     }
-}
-
-#[cfg(feature = "image-png")]
-pub fn visit_video(path: &Path, mut emit: impl FnMut(media_av1::DecodedFrame) -> Result<()>) -> Result<()> {
-    let mut file = File::open(path)?;
-    let mut prefix = [0; 12];
-    file.read_exact(&mut prefix)?;
-    if &prefix[4..8] == b"ftyp" {
-        if file.metadata()?.len() > INPUT_LIMIT { return Err("MP4 exceeds the 256 MiB input limit".into()); }
-        return mp4::Source::open(&file)?.video(emit);
-    }
-    if !prefix.starts_with(b"\x1a\x45\xdf\xa3") { return Err("unsupported video container".into()); }
-    let mut bytes = prefix.to_vec();
-    file.take(INPUT_LIMIT + 1 - prefix.len() as u64).read_to_end(&mut bytes)?;
-    let source = Source::Webm(Demuxer::new(&bytes)?);
-    let (_, _, limit) = source.video_info()?;
-    let mut count = 0;
-    source.video(|frame| {
-        count += 1;
-        if count > limit { return Err("video frame limit exceeded".into()); }
-        emit(frame)
-    })
 }

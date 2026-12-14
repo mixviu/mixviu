@@ -27,7 +27,9 @@ fn pack(kind: &[u8; 4], payload: &[u8]) -> Result<Vec<u8>> {
 fn add_properties(data: &[u8], icc: &[u8]) -> Result<Vec<u8>> {
     let ipco = child(data, b"ipco")?;
     let mut properties = ipco.payload.to_vec();
-    let count = BoxIter::new(&properties).collect::<std::result::Result<Vec<_>, _>>()?.len();
+    let count = BoxIter::new(&properties)
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .len();
     let index = u8::try_from(count + 1)?;
     if index >= 128 {
         return Err("too many encoded AVIF properties".into());
@@ -59,7 +61,9 @@ pub fn attach(file: Vec<u8>, icc: Option<&[u8]>, xmp: Option<&str>) -> Result<Ve
     for item in BoxIter::new(&meta.payload[4..]) {
         let item = item?;
         let mut payload = item.payload.to_vec();
-        if &item.kind.0 == b"iprp" && let Some(icc) = icc {
+        if &item.kind.0 == b"iprp"
+            && let Some(icc) = icc
+        {
             metadata.extend(add_properties(item.payload, icc)?);
             continue;
         }
@@ -99,17 +103,22 @@ pub fn attach(file: Vec<u8>, icc: Option<&[u8]>, xmp: Option<&str>) -> Result<Ve
     let mut at = location.ok_or("encoded AVIF has no item offsets")?;
     let shift = u32::try_from(metadata.len() - meta.payload.len())?;
     // avif-serialize uses version 0 with 32-bit absolute offsets and lengths.
-    if metadata[at..at+6] != [0, 0, 0, 0, 0x44, 0] {
+    if metadata[at..at + 6] != [0, 0, 0, 0, 0x44, 0] {
         return Err("unexpected encoded AVIF item locations".into());
     }
-    let count = u16::from_be_bytes(metadata[at+6..at+8].try_into()?);
+    let count = u16::from_be_bytes(metadata[at + 6..at + 8].try_into()?);
     at += 8;
     for _ in 0..count {
-        let extents = u16::from_be_bytes(metadata[at+4..at+6].try_into()?);
+        let extents = u16::from_be_bytes(metadata[at + 4..at + 6].try_into()?);
         at += 6;
         for _ in 0..extents {
-            let offset = u32::from_be_bytes(metadata[at..at+4].try_into()?);
-            metadata[at..at+4].copy_from_slice(&offset.checked_add(shift).ok_or("AVIF offset overflow")?.to_be_bytes());
+            let offset = u32::from_be_bytes(metadata[at..at + 4].try_into()?);
+            metadata[at..at + 4].copy_from_slice(
+                &offset
+                    .checked_add(shift)
+                    .ok_or("AVIF offset overflow")?
+                    .to_be_bytes(),
+            );
             at += 8;
         }
     }

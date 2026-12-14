@@ -72,14 +72,23 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let json = args.iter().skip(1).any(|arg| arg == "--json");
-    if matches!(command, "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow") {
+    if matches!(
+        command,
+        "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow"
+    ) {
         #[cfg(feature = "image-png")]
         return finish(pictures::run(command, &args), json);
         #[cfg(not(feature = "image-png"))]
-        return finish(hint::refuse("image commands require an av build with image-png enabled", "cargo build --release -p av".into()), json);
+        return finish(
+            hint::refuse(
+                "image commands require an av build with image-png enabled",
+                "cargo build --release -p av".into(),
+            ),
+            json,
+        );
     }
     let flags: &[&str] = match command {
-        "--help" | "help" if args.len() == 0 => {
+        "--help" | "help" if args.is_empty() => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
             return ExitCode::SUCCESS;
         }
@@ -169,9 +178,13 @@ fn finish(result: Result<u8>, json: bool) -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             if json && let Some(hint) = e.downcast_ref::<hint::Refusal>() {
-                let _ = writeln!(io::stdout().lock(), "{}", serde_json::json!({"published": false, "hint": {
-                    "command": hint.command, "reason": hint.reason
-                }}));
+                let _ = writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    serde_json::json!({"published": false, "hint": {
+                        "command": hint.command, "reason": hint.reason
+                    }})
+                );
             }
             let _ = media_audio::cli::diagnostic(format_args!("{e}"));
             ExitCode::from(2)

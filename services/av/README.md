@@ -355,7 +355,7 @@ av convert excerpt.webm excerpt-again.gif
   EXIF or XMP.
 - `probe` reports width, height, bit depth, alpha, ICC or CICP information
   and frame count. An animated input needs an animation output path.
-  Use `convert` on GIF to produce MP4 or WebM.
+  Use `convert` on animated GIF or WebP to produce MP4 or WebM.
 - `frame` grabs the picture at the given presentation timestamp. `thumbs`
   defaults to one frame every 10 seconds. `frames` defaults to all video
   frames. Both write numbered PNG files to the given directory.

@@ -358,12 +358,19 @@ pub(super) fn mux(
         SampleEntry::avc(avc, v.width as u16, v.height as u16),
         v.fps,
     ))?;
-    let aid = audio.as_ref().map(|audio| writer.add_track(audio.track())).transpose()?;
-    let mut audio_packets = audio.iter().flat_map(|audio| &audio.packets).enumerate().peekable();
+    let aid = audio
+        .as_ref()
+        .map(|audio| writer.add_track(audio.track()))
+        .transpose()?;
+    let mut audio_packets = audio
+        .iter()
+        .flat_map(|audio| &audio.packets)
+        .enumerate()
+        .peekable();
     let mut keyframes = 0;
     for dts in 0..video.packets {
-        let max_audio_dts =
-            dts * u64::from(AUDIO_RATE) / u64::from(v.fps) + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
+        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps)
+            + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
         while audio_packets
             .peek()
             .is_some_and(|(i, _)| (*i as u64) * aac::FRAME_LEN as u64 <= max_audio_dts)

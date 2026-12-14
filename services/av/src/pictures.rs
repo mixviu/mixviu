@@ -1,7 +1,16 @@
-use crate::{hint, still::{self, Format, Result}};
-use std::{collections::{BTreeMap, HashSet}, ffi::{OsStr, OsString}, fs, io::{self, Write}, path::{Path, PathBuf}};
-use serde_json::{Value, json};
+use crate::{
+    hint,
+    still::{self, Format, Result},
+};
 use media_audio::pending::Pending;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
 
 mod video;
 
@@ -28,7 +37,11 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
         "slideshow" => &["--each", "--size"],
         _ => unreachable!(),
     };
-    let mut parsed = Args { files: Vec::new(), options: BTreeMap::new(), switches: HashSet::new() };
+    let mut parsed = Args {
+        files: Vec::new(),
+        options: BTreeMap::new(),
+        switches: HashSet::new(),
+    };
     let mut args = args.iter().enumerate();
     let mut literal = false;
     while let Some((index, arg)) = args.next() {
@@ -38,30 +51,67 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
         } else if name == "--" {
             literal = true;
         } else if allowed.contains(&name) {
-            let value = args.next().filter(|(_, v)| !v.to_string_lossy().starts_with("--"))
+            let value = args
+                .next()
+                .filter(|(_, v)| !v.to_string_lossy().starts_with("--"))
                 .ok_or_else(|| format!("missing value for {name}"))?;
-            if parsed.options.insert(name.to_owned(), value.1.clone()).is_some() {
+            if parsed
+                .options
+                .insert(name.to_owned(), value.1.clone())
+                .is_some()
+            {
                 return Err(format!("duplicate option {name}").into());
             }
-        } else if matches!(name, "--json" | "--dry-run") || command == "convert"
-            && matches!(name, "--lossless" | "--strip" | "--srgb")
+        } else if matches!(name, "--json" | "--dry-run")
+            || command == "convert" && matches!(name, "--lossless" | "--strip" | "--srgb")
         {
             if !parsed.switches.insert(name.to_owned()) {
                 return Err(format!("duplicate option {name}").into());
             }
         } else {
             let mut retry = vec![OsString::from("av"), OsString::from(command)];
-            retry.extend(args_without_option(parsed, arg, args.map(|(_, a)| a.clone()), index));
-            return hint::refuse(format!("{name} is not an option for av {command}"), hint::command(retry));
+            retry.extend(args_without_option(
+                parsed,
+                arg,
+                args.map(|(_, a)| a.clone()),
+                index,
+            ));
+            return hint::refuse(
+                format!("{name} is not an option for av {command}"),
+                hint::command(retry),
+            );
         }
     }
     Ok(parsed)
 }
 
-fn args_without_option(args: Args, flag: &OsStr, tail: impl Iterator<Item = OsString>, index: usize) -> Vec<OsString> {
-    let mut retry: Vec<_> = args.files.iter().map(|p| p.as_os_str().to_owned()).collect();
-    let takes_value = ["--quality", "--max-size", "--size", "--to", "--out", "--at", "--fps",
-        "--every", "--from", "--width", "--loop", "--each"].iter().any(|name| flag == *name);
+fn args_without_option(
+    args: Args,
+    flag: &OsStr,
+    tail: impl Iterator<Item = OsString>,
+    index: usize,
+) -> Vec<OsString> {
+    let mut retry: Vec<_> = args
+        .files
+        .iter()
+        .map(|p| p.as_os_str().to_owned())
+        .collect();
+    let takes_value = [
+        "--quality",
+        "--max-size",
+        "--size",
+        "--to",
+        "--out",
+        "--at",
+        "--fps",
+        "--every",
+        "--from",
+        "--width",
+        "--loop",
+        "--each",
+    ]
+    .iter()
+    .any(|name| flag == *name);
     retry.extend(tail.skip(usize::from(takes_value)));
     for (key, value) in args.options {
         retry.extend([key.into(), value]);
@@ -79,21 +129,38 @@ impl Args {
     }
 
     fn value(&self, name: &str) -> Result<Option<&str>> {
-        self.get(name).map(|value| value.to_str().ok_or_else(|| format!("{name} expects UTF-8").into())).transpose()
+        self.get(name)
+            .map(|value| {
+                value
+                    .to_str()
+                    .ok_or_else(|| format!("{name} expects UTF-8").into())
+            })
+            .transpose()
     }
 
     fn number(&self, name: &str, min: u32, max: u32) -> Result<Option<u32>> {
-        self.value(name)?.map(|value| value.parse::<u32>().ok().filter(|n| (min..=max).contains(n))
-            .ok_or_else(|| format!("{name} expects an integer in {min}..={max}").into())).transpose()
+        self.value(name)?
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (min..=max).contains(n))
+                    .ok_or_else(|| format!("{name} expects an integer in {min}..={max}").into())
+            })
+            .transpose()
     }
 
     fn size(&self) -> Result<Option<(u32, u32)>> {
-        self.value("--size")?.map(|value| {
-            let (w, h) = value.split_once(['x', 'X']).ok_or("--size expects WIDTHxHEIGHT")?;
-            let (w, h) = (w.parse()?, h.parse()?);
-            still::check_size(w, h)?;
-            Ok((w, h))
-        }).transpose()
+        self.value("--size")?
+            .map(|value| {
+                let (w, h) = value
+                    .split_once(['x', 'X'])
+                    .ok_or("--size expects WIDTHxHEIGHT")?;
+                let (w, h) = (w.parse()?, h.parse()?);
+                still::check_size(w, h)?;
+                Ok((w, h))
+            })
+            .transpose()
     }
 
     fn has(&self, name: &str) -> bool {
@@ -107,8 +174,19 @@ impl Args {
         }
     }
 
-    fn convert_command(&self, input: &Path, output: &Path, omit: &[&str], add: Option<&str>) -> String {
-        let mut argv = vec!["av".into(), "convert".into(), input.as_os_str().to_owned(), output.as_os_str().to_owned()];
+    fn convert_command(
+        &self,
+        input: &Path,
+        output: &Path,
+        omit: &[&str],
+        add: Option<&str>,
+    ) -> String {
+        let mut argv = vec![
+            "av".into(),
+            "convert".into(),
+            input.as_os_str().to_owned(),
+            output.as_os_str().to_owned(),
+        ];
         for (name, value) in &self.options {
             if !omit.contains(&name.as_str()) && !matches!(name.as_str(), "--to" | "--out") {
                 argv.extend([name.into(), value.clone()]);
@@ -144,8 +222,11 @@ fn convert(args: &Args) -> Result<u8> {
     let lossless = args.has("--lossless");
     let batch = match (args.value("--to")?, args.get("--out")) {
         (None, None) => None,
-        (Some(ext), Some(dir)) if !args.files.is_empty() && ext.bytes().all(|c| c.is_ascii_alphanumeric()) =>
-            Some((ext, Path::new(dir))),
+        (Some(ext), Some(dir))
+            if !args.files.is_empty() && ext.bytes().all(|c| c.is_ascii_alphanumeric()) =>
+        {
+            Some((ext, Path::new(dir)))
+        }
         _ => return Err("batch conversion requires input files, --to FORMAT and --out DIR".into()),
     };
     let jobs = if let Some((ext, dir)) = batch {
@@ -168,51 +249,103 @@ fn convert(args: &Args) -> Result<u8> {
 
     for (input, output) in &jobs {
         if max.is_some() && size.is_some() {
-            return hint::refuse("choose either --size or --max-size",
-                args.convert_command(input, output, &["--max-size"], None));
+            return hint::refuse(
+                "choose either --size or --max-size",
+                args.convert_command(input, output, &["--max-size"], None),
+            );
         }
         if quality.is_some() && lossless {
-            return hint::refuse("--quality controls lossy encoding and cannot be used with --lossless",
-                args.convert_command(input, output, &["--quality"], None));
+            return hint::refuse(
+                "--quality controls lossy encoding and cannot be used with --lossless",
+                args.convert_command(input, output, &["--quality"], None),
+            );
         }
         let format = Format::from_path(output);
-        if !lossless && !args.has("--strip") && !args.has("--srgb") && quality.is_none() && max.is_none() && size.is_none() {
+        if !lossless
+            && !args.has("--strip")
+            && !args.has("--srgb")
+            && quality.is_none()
+            && max.is_none()
+            && size.is_none()
+        {
             if format == Some(Format::Gif) && Format::from_path(input).is_none() {
                 if args.has("--dry-run") {
-                    return receipt(json!({"published":false, "command":"gif", "input":input, "output":output}));
+                    return receipt(
+                        json!({"published":false, "command":"gif", "input":input, "output":output}),
+                    );
                 }
-                return video::extract("gif", &Args { files: vec![input.to_path_buf(), output.clone()],
-                    options: Default::default(), switches: args.switches.clone() });
+                return video::extract(
+                    "gif",
+                    &Args {
+                        files: vec![input.to_path_buf(), output.clone()],
+                        options: Default::default(),
+                        switches: args.switches.clone(),
+                    },
+                );
             }
             #[cfg(feature = "image-gif")]
             if video::is_video(output) && Format::from_path(input) == Some(Format::Gif) {
                 return video::gif_to_video(input, output, args.has("--dry-run"));
             }
+            #[cfg(feature = "image-webp")]
+            if video::is_video(output) && Format::from_path(input) == Some(Format::Webp) {
+                return video::webp_to_video(input, output, args.has("--dry-run"));
+            }
         }
         let Some(format) = format else {
-            return hint::refuse("av convert writes PNG, JPEG, AVIF, WebP and GIF, or video from animated GIF",
-                args.convert_command(input, &output.with_extension("png"), &["--quality", "--lossless"], None));
+            return hint::refuse(
+                "av convert writes PNG, JPEG, AVIF, WebP and GIF, or video from animated GIF and WebP",
+                args.convert_command(
+                    input,
+                    &output.with_extension("png"),
+                    &["--quality", "--lossless"],
+                    None,
+                ),
+            );
         };
         if !format.enabled() {
-            return hint::refuse(format!("{} support is disabled in this build", format.name()),
-                args.convert_command(input, &output.with_extension("png"), &["--quality", "--lossless"], None));
+            return hint::refuse(
+                format!("{} support is disabled in this build", format.name()),
+                args.convert_command(
+                    input,
+                    &output.with_extension("png"),
+                    &["--quality", "--lossless"],
+                    None,
+                ),
+            );
         }
         if let Some(reason) = match (format, quality, lossless) {
-            (Format::Png | Format::Gif, Some(_), _) => Some("PNG is always lossless and GIF uses an indexed palette; neither accepts --quality"),
+            (Format::Png | Format::Gif, Some(_), _) => Some(
+                "PNG is always lossless and GIF uses an indexed palette; neither accepts --quality",
+            ),
             (Format::Jpeg, _, true) => Some("av writes baseline JPEG, which is lossy"),
             (Format::Avif, _, true) => Some("the rav1e encoder cannot write bit-exact AVIF"),
             (Format::Png, _, true) => Some("PNG is already lossless"),
-            (Format::Gif, _, true) => Some("GIF quantises colours to a palette and cannot promise lossless output"),
+            (Format::Gif, _, true) => {
+                Some("GIF quantises colours to a palette and cannot promise lossless output")
+            }
             _ => None,
         } {
-            let alternative = if lossless && format != Format::Png { output.with_extension("webp") } else { output.clone() };
-            return hint::refuse(reason,
-                args.convert_command(input, &alternative, &["--quality", "--lossless"],
-                    (lossless && format != Format::Png).then_some("--lossless")));
+            let alternative = if lossless && format != Format::Png {
+                output.with_extension("webp")
+            } else {
+                output.clone()
+            };
+            return hint::refuse(
+                reason,
+                args.convert_command(
+                    input,
+                    &alternative,
+                    &["--quality", "--lossless"],
+                    (lossless && format != Format::Png).then_some("--lossless"),
+                ),
+            );
         }
         if Format::from_path(input).is_none() {
-            return hint::refuse("av does not support this image input extension. Use ffmpeg first.",
-                hint::image(input, |png| args.convert_command(png, output, &[], None)));
+            return hint::refuse(
+                "av does not support this image input extension. Use ffmpeg first.",
+                hint::image(input, |png| args.convert_command(png, output, &[], None)),
+            );
         }
     }
     if args.has("--dry-run") {
@@ -228,10 +361,20 @@ fn convert(args: &Args) -> Result<u8> {
         let picture = still::decode(source, &still::read(input)?)?;
         if picture.frames > 1 {
             let path = output.with_extension("webm");
-            let command = if source == Format::Gif {
-                args.convert_command(input, &path, &["--quality", "--lossless", "--max-size", "--size"], None)
+            let command = if matches!(source, Format::Gif | Format::Webp) {
+                args.convert_command(
+                    input,
+                    &path,
+                    &["--quality", "--lossless", "--max-size", "--size"],
+                    None,
+                )
             } else {
-                hint::command([OsStr::new("ffmpeg"), OsStr::new("-i"), input.as_os_str(), path.as_os_str()])
+                hint::command([
+                    OsStr::new("ffmpeg"),
+                    OsStr::new("-i"),
+                    input.as_os_str(),
+                    path.as_os_str(),
+                ])
             };
             return hint::refuse("still conversion would discard animation frames", command);
         }
@@ -248,15 +391,25 @@ fn convert(args: &Args) -> Result<u8> {
             still::resize(&mut image, target)?;
         }
         if format == Format::Gif && (image.meta.exif.is_some() || image.meta.xmp.is_some()) {
-            return hint::refuse("GIF output cannot carry this EXIF or XMP metadata",
-                args.convert_command(input, output, &[], Some("--strip")));
+            return hint::refuse(
+                "GIF output cannot carry this EXIF or XMP metadata",
+                args.convert_command(input, output, &[], Some("--strip")),
+            );
         }
         let mut file = Pending::new(output)?;
-        still::encode(&mut file.file, &image, format, quality.unwrap_or(80) as u8, lossless)?;
+        still::encode(
+            &mut file.file,
+            &image,
+            format,
+            quality.unwrap_or(80) as u8,
+            lossless,
+        )?;
         pending.push(file);
     }
     publish(&mut pending)?;
-    receipt(json!({"published":true, "outputs":jobs.iter().map(|(_, out)| out).collect::<Vec<_>>()}))
+    receipt(
+        json!({"published":true, "outputs":jobs.iter().map(|(_, out)| out).collect::<Vec<_>>()}),
+    )
 }
 
 fn publish(files: &mut [Pending]) -> Result<()> {

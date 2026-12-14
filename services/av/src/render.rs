@@ -1468,12 +1468,15 @@ fn run_inner(
     deliver_receipt(&receipt, 0)
 }
 
-
 /// Render an image timeline with no audio track. The same validation,
 /// compositing, packet spool and container writers serve both entry points.
 pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
     use std::io::{Seek, SeekFrom};
-    let format = if mp4 { Format::Mp4(Mp4Options::default()) } else { Format::Webm };
+    let format = if mp4 {
+        Format::Mp4(Mp4Options::default())
+    } else {
+        Format::Webm
+    };
     let (file, base) = opened_timeline(path)?;
     let mut t: Timeline = serde_json::from_reader(io::BufReader::new(file.take(16 * 1024 * 1024)))?;
     let (mut starts, directories) = t.validate(&base)?;
@@ -1483,7 +1486,14 @@ pub fn run_video_only(path: &Path, out: &Path, mp4: bool) -> Result<u8> {
     let progress = media_audio::progress::Progress::new(false);
     let mut pending = media_audio::pending::Pending::new(out)?;
     let mut spool = media_audio::pending::Pending::new(out)?;
-    let video = encode_video(&t, &directories, &starts, &progress, &mut spool.file, format)?;
+    let video = encode_video(
+        &t,
+        &directories,
+        &starts,
+        &progress,
+        &mut spool.file,
+        format,
+    )?;
     spool.file.seek(SeekFrom::Start(0))?;
     let mut reader = io::BufReader::new(&mut spool.file);
     let file = pending.file.try_clone()?;
@@ -1503,7 +1513,9 @@ fn mp4_starts(t: &Timeline, options: Mp4Options) -> Result<Vec<u64>> {
         return refuse("render: MP4 requires even dimensions");
     }
     let end = frame(t.duration_s);
-    let mut starts: Vec<_> = (0..end).step_by(options.gop_frames(t.video.fps) as usize).collect();
+    let mut starts: Vec<_> = (0..end)
+        .step_by(options.gop_frames(t.video.fps) as usize)
+        .collect();
     starts.push(end);
     Ok(starts)
 }

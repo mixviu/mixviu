@@ -3,7 +3,11 @@ mod avif_metadata;
 
 use craft_image_codecs::{ChannelLayout, DecodeOptions, EncodeOptions, Image, Limits};
 use serde_json::{Value, json};
-use std::{fs::File, io::{Cursor, Read, Write}, path::Path};
+use std::{
+    fs::File,
+    io::{Cursor, Write},
+    path::Path,
+};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub const MAX_PIXELS: u64 = 7680 * 4320;
@@ -65,11 +69,17 @@ impl Format {
 }
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {
-    Ok(craft_image_codecs::read_bounded(File::open(path)?, 64 * 1024 * 1024)?)
+    Ok(craft_image_codecs::read_bounded(
+        File::open(path)?,
+        64 * 1024 * 1024,
+    )?)
 }
 
 pub fn check_size(width: u32, height: u32) -> Result<()> {
-    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
         || u64::from(width) * u64::from(height) > MAX_PIXELS
     {
         return Err("image dimensions exceed av's 7680-side or 33-megapixel limit".into());
@@ -107,19 +117,34 @@ impl Picture {
 }
 
 pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
-    let opts = DecodeOptions { limits: limits(), ..Default::default() };
+    let opts = DecodeOptions {
+        limits: limits(),
+        ..Default::default()
+    };
     use craft_image_codecs::Format as Codec;
     let (image, depth, frames) = match format {
         Format::Png => {
             let header = png::Decoder::new(Cursor::new(bytes)).read_info()?;
             let info = header.info();
-            let frames = info.animation_control.map_or(1, |animation| animation.num_frames);
-            (craft_image_codecs::decode_as_with(Codec::Png, bytes, &opts)?, info.bit_depth as u8, frames)
+            let frames = info
+                .animation_control
+                .map_or(1, |animation| animation.num_frames);
+            (
+                craft_image_codecs::decode_as_with(Codec::Png, bytes, &opts)?,
+                info.bit_depth as u8,
+                frames,
+            )
         }
         #[cfg(feature = "image-jpeg")]
         Format::Jpeg => {
-            let depth = craft_jpeg::frame(bytes).ok_or("JPEG has no frame header")?.precision;
-            (craft_image_codecs::decode_as_with(Codec::Jpeg, bytes, &opts)?, depth, 1)
+            let depth = craft_jpeg::frame(bytes)
+                .ok_or("JPEG has no frame header")?
+                .precision;
+            (
+                craft_image_codecs::decode_as_with(Codec::Jpeg, bytes, &opts)?,
+                depth,
+                1,
+            )
         }
         #[cfg(feature = "image-avif")]
         Format::Avif => {
@@ -137,20 +162,41 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
             let (width, height) = (u32::from(info.width), u32::from(info.height));
             check_size(width, height)?;
             let first = craft_gif::frames::read_frames(bytes, &gif_limits(1))?
-                .frames.into_iter().next().ok_or("GIF has no complete frame")?;
+                .frames
+                .into_iter()
+                .next()
+                .ok_or("GIF has no complete frame")?;
             let alpha = info.frames.iter().any(|frame| frame.transparent.is_some());
-            let mut image = if alpha { rgba(width, height, first.rgba)? } else {
-                from_web_pixels(width, height, first.rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(), false)?
+            let mut image = if alpha {
+                rgba(width, height, first.rgba)?
+            } else {
+                from_web_pixels(
+                    width,
+                    height,
+                    first
+                        .rgba
+                        .chunks_exact(4)
+                        .flat_map(|p| [p[0], p[1], p[2]])
+                        .collect(),
+                    false,
+                )?
             };
             image.icc = craft_gif::frames::icc_profile(bytes);
-            let depth = if bytes[10] & 0x80 != 0 { (bytes[10] & 7) + 1 }
-                else { (bytes[info.frames[0].offset + 9] & 7) + 1 };
+            let depth = if bytes[10] & 0x80 != 0 {
+                (bytes[10] & 7) + 1
+            } else {
+                (bytes[info.frames[0].offset + 9] & 7) + 1
+            };
             (image, depth, info.frames.len().try_into()?)
         }
         #[allow(unreachable_patterns)]
         _ => return Err("image family disabled in this av build".into()),
     };
-    Ok(Picture { image, depth, frames })
+    Ok(Picture {
+        image,
+        depth,
+        frames,
+    })
 }
 
 #[cfg(feature = "image-gif")]
@@ -164,8 +210,12 @@ pub fn gif_limits(max_frames: usize) -> craft_gif::frames::FrameLimits {
 }
 
 #[cfg(any(feature = "image-webp", feature = "image-gif"))]
-fn from_web_pixels(width: u32, height: u32, pixels: Vec<u8>, alpha: bool) -> Result<Image> {
-    let layout = if alpha { ChannelLayout::Rgba } else { ChannelLayout::Rgb };
+pub fn from_web_pixels(width: u32, height: u32, pixels: Vec<u8>, alpha: bool) -> Result<Image> {
+    let layout = if alpha {
+        ChannelLayout::Rgba
+    } else {
+        ChannelLayout::Rgb
+    };
     Ok(Image::from_u8(width, height, layout, pixels)?)
 }
 
@@ -179,13 +229,18 @@ fn webp(bytes: &[u8]) -> Result<Picture> {
     decoder.read_image(&mut pixels)?;
     let mut image = from_web_pixels(width, height, pixels, decoder.has_alpha())?;
     image.icc = decoder.icc_profile()?;
-    image.meta.exif = decoder.exif_metadata()?.map(|bytes|
-        match bytes.strip_prefix(b"Exif\0\0") {
+    image.meta.exif = decoder
+        .exif_metadata()?
+        .map(|bytes| match bytes.strip_prefix(b"Exif\0\0") {
             Some(payload) => payload.to_vec(),
             None => bytes,
         });
     image.meta.xmp = decoder.xmp_metadata()?.map(String::from_utf8).transpose()?;
-    Ok(Picture { image, depth: 8, frames: decoder.num_frames().max(1) })
+    Ok(Picture {
+        image,
+        depth: 8,
+        frames: decoder.num_frames().max(1),
+    })
 }
 
 pub fn fit(width: u32, height: u32, cap: u32) -> (u32, u32) {
@@ -193,8 +248,9 @@ pub fn fit(width: u32, height: u32, cap: u32) -> (u32, u32) {
     if long <= cap {
         return (width, height);
     }
-    let scale = |side| ((u64::from(side) * u64::from(cap) + u64::from(long) / 2)
-        / u64::from(long)).max(1) as u32;
+    let scale = |side| {
+        ((u64::from(side) * u64::from(cap) + u64::from(long) / 2) / u64::from(long)).max(1) as u32
+    };
     (scale(width), scale(height))
 }
 
@@ -210,8 +266,12 @@ fn replace_pixels(image: &mut Image, width: u32, height: u32, pixels: Vec<u8>) -
 pub fn resize(image: &mut Image, (width, height): (u32, u32)) -> Result<()> {
     check_size(width, height)?;
     if (width, height) != (image.width(), image.height()) {
-        let pixels = media_frame::Bgra::new(image.width() as usize, image.height() as usize,
-            image.to_rgba8())?.resample(width as usize, height as usize)?;
+        let pixels = media_frame::Bgra::new(
+            image.width() as usize,
+            image.height() as usize,
+            image.to_rgba8(),
+        )?
+        .resample(width as usize, height as usize)?;
         replace_pixels(image, width, height, pixels.pixels().to_vec())?;
     }
     Ok(())
@@ -219,8 +279,11 @@ pub fn resize(image: &mut Image, (width, height): (u32, u32)) -> Result<()> {
 
 pub fn srgb(image: &mut Image) -> Result<()> {
     if image.icc.is_some() || image.cicp.is_some() {
-        let pixels = image.to_display_rgba8(craft_cms::builtin::srgb(),
-            craft_cms::TransformOptions::default(), &limits())?;
+        let pixels = image.to_display_rgba8(
+            craft_cms::builtin::srgb(),
+            craft_cms::TransformOptions::default(),
+            &limits(),
+        )?;
         replace_pixels(image, image.width(), image.height(), pixels)?;
     }
     image.icc = None;
@@ -228,14 +291,33 @@ pub fn srgb(image: &mut Image) -> Result<()> {
     Ok(())
 }
 
-pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, lossless: bool) -> Result<()> {
+pub fn encode(
+    out: &mut impl Write,
+    image: &Image,
+    format: Format,
+    quality: u8,
+    lossless: bool,
+) -> Result<()> {
     let (width, height) = (image.width(), image.height());
     let _ = (width, height, quality, lossless);
     if format == Format::Png {
-        return Ok(craft_image_codecs::encode_to(out, image, craft_image_codecs::Format::Png,
-            &EncodeOptions { embed_icc: true, embed_metadata: true, ..Default::default() })?);
+        return Ok(craft_image_codecs::encode_to(
+            out,
+            image,
+            craft_image_codecs::Format::Png,
+            &EncodeOptions {
+                embed_icc: true,
+                embed_metadata: true,
+                ..Default::default()
+            },
+        )?);
     }
-    #[cfg(any(feature = "image-jpeg", feature = "image-avif", feature = "image-webp", feature = "image-gif"))]
+    #[cfg(any(
+        feature = "image-jpeg",
+        feature = "image-avif",
+        feature = "image-webp",
+        feature = "image-gif"
+    ))]
     let pixels = image.to_rgba8();
     #[cfg(any(feature = "image-avif", feature = "image-webp"))]
     let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 255);
@@ -245,16 +327,29 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
         Format::Jpeg => {
             use craft_image_codecs::raw_metadata::{JpegMetadata, jpeg_segments};
             let segments = jpeg_segments(JpegMetadata {
-                icc: image.icc.as_deref(), exif: image.meta.exif.as_deref(),
-                xmp: image.meta.xmp.as_deref(), ppi: None,
+                icc: image.icc.as_deref(),
+                exif: image.meta.exif.as_deref(),
+                xmp: image.meta.xmp.as_deref(),
+                ppi: None,
             })?;
             // Composite transparency on white for JPEG.
-            let rgb: Vec<_> = pixels.chunks_exact(4).flat_map(|p| {
-                let a = u16::from(p[3]);
-                [p[0], p[1], p[2]].map(|c| ((u16::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
-            }).collect();
-            out.write_all(&craft_jpeg::encode_baseline_low_memory(&rgb, width as usize, height as usize,
-                3, quality.max(1), craft_jpeg::ChromaSubsampling::S420, &segments)?)?;
+            let rgb: Vec<_> = pixels
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    let a = u16::from(p[3]);
+                    [p[0], p[1], p[2]]
+                        .map(|c| ((u16::from(c) * a + 255 * (255 - a) + 127) / 255) as u8)
+                })
+                .collect();
+            out.write_all(&craft_jpeg::encode_baseline_low_memory(
+                &rgb,
+                width as usize,
+                height as usize,
+                3,
+                quality.max(1),
+                craft_jpeg::ChromaSubsampling::S420,
+                &segments,
+            )?)?;
         }
         #[cfg(feature = "image-avif")]
         Format::Avif => out.write_all(&avif(image, &pixels, has_alpha, quality)?)?,
@@ -269,21 +364,49 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
         #[cfg(feature = "image-webp")]
         Format::Webp => {
             use craft_video::vp8::{Vp8Params, encode_rgba};
-            let vp8 = encode_rgba(&pixels, width, height, &Vp8Params { quality, loop_filter: None })?;
-            let alpha: Option<Vec<_>> = has_alpha.then(|| pixels.chunks_exact(4).map(|p| p[3]).collect());
-            let bytes = craft_webp::still(width, height, &vp8.data, &craft_webp::Extras {
-                alpha: alpha.as_deref(), icc: image.icc.as_deref(),
-                exif: image.meta.exif.as_deref(), xmp: image.meta.xmp.as_deref().map(str::as_bytes),
-            })?;
+            let vp8 = encode_rgba(
+                &pixels,
+                width,
+                height,
+                &Vp8Params {
+                    quality,
+                    loop_filter: None,
+                },
+            )?;
+            let alpha: Option<Vec<_>> =
+                has_alpha.then(|| pixels.chunks_exact(4).map(|p| p[3]).collect());
+            let bytes = craft_webp::still(
+                width,
+                height,
+                &vp8.data,
+                &craft_webp::Extras {
+                    alpha: alpha.as_deref(),
+                    icc: image.icc.as_deref(),
+                    exif: image.meta.exif.as_deref(),
+                    xmp: image.meta.xmp.as_deref().map(str::as_bytes),
+                },
+            )?;
             out.write_all(&bytes)?;
         }
         #[cfg(feature = "image-gif")]
         Format::Gif => {
-            let bytes = craft_gif::write::animation(width, height,
-                &[craft_gif::write::RgbaFrame { pixels: &pixels, delay_cs: 0 }], Default::default())?;
+            let bytes = craft_gif::write::animation(
+                width,
+                height,
+                &[craft_gif::write::RgbaFrame {
+                    pixels: &pixels,
+                    delay_cs: 0,
+                }],
+                Default::default(),
+            )?;
             if let Some(icc) = &image.icc {
                 // The application extension follows the logical screen and global colour table.
-                let end = 13 + if bytes[10] & 0x80 != 0 { 3 * (2 << (bytes[10] & 7)) } else { 0 };
+                let end = 13
+                    + if bytes[10] & 0x80 != 0 {
+                        3 * (2 << (bytes[10] & 7))
+                    } else {
+                        0
+                    };
                 out.write_all(&bytes[..end])?;
                 out.write_all(b"\x21\xff\x0bICCRGBG1012")?;
                 for block in icc.chunks(255) {
@@ -307,16 +430,23 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
 fn avif(image: &Image, pixels: &[u8], has_alpha: bool, quality: u8) -> Result<Vec<u8>> {
     use avif_serialize::{Aviffy, constants as c};
     let (width, height) = (image.width(), image.height());
-    let yuv: Vec<_> = pixels.chunks_exact(4).map(|p| {
-        let (r, g, b) = (f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
-        let y = 0.299 * r + 0.587 * g + 0.114 * b;
-        [y, (b - y) / 1.772 + 128.0, (r - y) / 1.402 + 128.0]
-            .map(|v| v.round().clamp(0.0, 255.0) as u8)
-    }).collect();
+    let yuv: Vec<_> = pixels
+        .chunks_exact(4)
+        .map(|p| {
+            let (r, g, b) = (f32::from(p[0]), f32::from(p[1]), f32::from(p[2]));
+            let y = 0.299 * r + 0.587 * g + 0.114 * b;
+            [y, (b - y) / 1.772 + 128.0, (r - y) / 1.402 + 128.0]
+                .map(|v| v.round().clamp(0.0, 255.0) as u8)
+        })
+        .collect();
     let color = av1_image(width, height, false, quality, |i, p| yuv[i][p])?;
-    let alpha = has_alpha.then(|| av1_image(width, height, true, 100, |i, _| pixels[i * 4 + 3])).transpose()?;
+    let alpha = has_alpha
+        .then(|| av1_image(width, height, true, 100, |i, _| pixels[i * 4 + 3]))
+        .transpose()?;
     let mut container = Aviffy::new();
-    container.set_chroma_subsampling((false, false)).set_seq_profile(1)
+    container
+        .set_chroma_subsampling((false, false))
+        .set_seq_profile(1)
         .set_matrix_coefficients(c::MatrixCoefficients::Bt601)
         .set_transfer_characteristics(c::TransferCharacteristics::Srgb)
         .set_color_primaries(c::ColorPrimaries::Bt709)
@@ -324,19 +454,32 @@ fn avif(image: &Image, pixels: &[u8], has_alpha: bool, quality: u8) -> Result<Ve
     if let Some(exif) = &image.meta.exif {
         container.set_exif(exif.clone());
     }
-    avif_metadata::attach(container.to_vec(&color, alpha.as_deref(), width, height, 8),
-        image.icc.as_deref(), image.meta.xmp.as_deref())
+    avif_metadata::attach(
+        container.to_vec(&color, alpha.as_deref(), width, height, 8),
+        image.icc.as_deref(),
+        image.meta.xmp.as_deref(),
+    )
 }
 
 #[cfg(feature = "image-avif")]
-fn av1_image(width: u32, height: u32, mono: bool, quality: u8, sample: impl Fn(usize, usize) -> u8) -> Result<Vec<u8>> {
+fn av1_image(
+    width: u32,
+    height: u32,
+    mono: bool,
+    quality: u8,
+    sample: impl Fn(usize, usize) -> u8,
+) -> Result<Vec<u8>> {
     use rav1e::prelude::*;
     let mut settings = EncoderConfig::with_speed_preset(8);
     settings.width = width as usize;
     settings.height = height as usize;
     settings.still_picture = true;
     settings.time_base = Rational::new(1, 1);
-    settings.chroma_sampling = if mono { ChromaSampling::Cs400 } else { ChromaSampling::Cs444 };
+    settings.chroma_sampling = if mono {
+        ChromaSampling::Cs400
+    } else {
+        ChromaSampling::Cs444
+    };
     settings.pixel_range = PixelRange::Full;
     if !mono {
         settings.color_description = Some(ColorDescription {
@@ -346,10 +489,23 @@ fn av1_image(width: u32, height: u32, mono: bool, quality: u8, sample: impl Fn(u
         });
     }
     settings.quantizer = 1 + usize::from(100 - quality) * 254 / 100;
-    let mut ctx: Context<u8> = Config::new().with_encoder_config(settings).with_threads(1).new_context()?;
+    let mut ctx: Context<u8> = Config::new()
+        .with_encoder_config(settings)
+        .with_threads(1)
+        .new_context()?;
     let mut frame = ctx.new_frame();
-    for (plane_index, plane) in frame.planes.iter_mut().enumerate().take(if mono { 1 } else { 3 }) {
-        for (y, row) in plane.mut_slice(Default::default()).rows_iter_mut().take(height as usize).enumerate() {
+    for (plane_index, plane) in frame
+        .planes
+        .iter_mut()
+        .enumerate()
+        .take(if mono { 1 } else { 3 })
+    {
+        for (y, row) in plane
+            .mut_slice(Default::default())
+            .rows_iter_mut()
+            .take(height as usize)
+            .enumerate()
+        {
             for (x, value) in row.iter_mut().take(width as usize).enumerate() {
                 *value = sample(y * width as usize + x, plane_index);
             }

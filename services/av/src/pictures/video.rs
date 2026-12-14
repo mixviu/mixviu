@@ -1,16 +1,25 @@
 use super::{Args, extension, publish, receipt};
-use crate::{decode, hint, still::{self, Format, Result}};
+use crate::{
+    decode, hint,
+    still::{self, Format, Result},
+};
 use craft_image_codecs::Image;
 use media_audio::pending::Pending;
 use serde_json::{Value, json};
-use std::{ffi::{OsStr, OsString}, fs, io, path::{Path, PathBuf}};
+use std::{
+    ffi::{OsStr, OsString},
+    fs, io,
+    path::Path,
+};
 
 const SECOND: u64 = 1_000_000_000;
 const MAX_OUTPUT_FRAMES: usize = 10_000;
 const MAX_SLIDES: usize = 256;
 
 pub fn is_video(path: &Path) -> bool {
-    ["mp4", "webm"].iter().any(|ext| extension(path).eq_ignore_ascii_case(ext))
+    ["mp4", "webm"]
+        .iter()
+        .any(|ext| extension(path).eq_ignore_ascii_case(ext))
 }
 
 fn time(value: &str) -> Result<u64> {
@@ -20,7 +29,11 @@ fn time(value: &str) -> Result<u64> {
     }
     let mut seconds = 0.0;
     for (i, part) in parts.iter().enumerate() {
-        let part: f64 = if i + 1 == parts.len() { part.parse()? } else { f64::from(part.parse::<u32>()?) };
+        let part: f64 = if i + 1 == parts.len() {
+            part.parse()?
+        } else {
+            f64::from(part.parse::<u32>()?)
+        };
         if !part.is_finite() || part < 0.0 || (i > 0 && part >= 60.0) {
             return Err("invalid timestamp component".into());
         }
@@ -52,15 +65,27 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
         let y = (f32::from(*luma) - 16.0) * (255.0 / 219.0);
         let cb = (f32::from(u[j]) - 128.0) * (255.0 / 224.0);
         let cr = (f32::from(v[j]) - 128.0) * (255.0 / 224.0);
-        pixels.extend([y + 1.5748 * cr, y - 0.1873 * cb - 0.4681 * cr, y + 1.8556 * cb, 255.0]
-            .map(|c| c.round().clamp(0.0, 255.0) as u8));
+        pixels.extend(
+            [
+                y + 1.5748 * cr,
+                y - 0.1873 * cb - 0.4681 * cr,
+                y + 1.8556 * cb,
+                255.0,
+            ]
+            .map(|c| c.round().clamp(0.0, 255.0) as u8),
+        );
     }
     still::rgba(width, height, pixels)
 }
 
 fn video_hint(command: &str, args: &Args, input: &Path, output: &Path) -> String {
     hint::video(input, |video| {
-        let mut argv = vec![OsString::from("av"), command.into(), video.into(), output.into()];
+        let mut argv = vec![
+            OsString::from("av"),
+            command.into(),
+            video.into(),
+            output.into(),
+        ];
         for (key, value) in &args.options {
             argv.extend([key.into(), value.clone()]);
         }
@@ -79,22 +104,35 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         (false, false, _) => Format::Png,
         _ => {
             let good = output.with_extension(if gif { "gif" } else { "png" });
-            let mut argv = vec![OsString::from("av"), command.into(), input.into(), good.into()];
+            let mut argv = vec![
+                OsString::from("av"),
+                command.into(),
+                input.into(),
+                good.into(),
+            ];
             for (name, value) in &args.options {
                 argv.extend([name.into(), value.clone()]);
             }
             if grab && args.get("--at").is_none() {
                 argv.extend(["--at".into(), "0".into()]);
             }
-            return hint::refuse("unsupported image extension for this command", hint::command(argv));
+            return hint::refuse(
+                "unsupported image extension for this command",
+                hint::command(argv),
+            );
         }
     };
     if !format.enabled() {
-        return hint::refuse(format!("{} support is disabled in this build", format.name()), "cargo build --release -p av".into());
+        return hint::refuse(
+            format!("{} support is disabled in this build", format.name()),
+            "cargo build --release -p av".into(),
+        );
     }
     let start = if grab {
         time(args.value("--at")?.ok_or("frame requires --at TIME")?)?
-    } else { ns(args, "--from", 0)? };
+    } else {
+        ns(args, "--from", 0)?
+    };
     let end = ns(args, "--to", u64::MAX)?;
     let (step, _fps) = if thumbs {
         (ns(args, "--every", 10 * SECOND)?, None)
@@ -109,7 +147,9 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
     let cap = args.number("--max-size", 1, still::MAX_SIDE)?;
     let _repeats = args.number("--loop", 0, u16::MAX.into())?.unwrap_or(0) as u16;
     if args.has("--dry-run") {
-        return receipt(json!({"published":false, "command":command, "input":input, "output":output}));
+        return receipt(
+            json!({"published":false, "command":command, "input":input, "output":output}),
+        );
     }
 
     let mut files = Vec::new();
@@ -142,7 +182,9 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
             if let Some(cap) = cap {
                 still::resize(&mut image, still::fit(dims.0, dims.1, cap))?;
             }
-            let path = if grab { output.to_owned() } else {
+            let path = if grab {
+                output.to_owned()
+            } else {
                 fs::create_dir_all(output)?;
                 output.join(format!("{:06}.png", count + 1))
             };
@@ -182,18 +224,26 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         previous = Some(frame);
         Ok(())
     });
-    match result {
-        Err(error) if error.to_string() == DONE => {}
-        Err(error) if !found && (error.to_string().contains("no H.264 track")
-            || error.to_string().contains("no AV1 track") || error.to_string() == "unsupported video container"
-            || error.to_string().starts_with("HEVC")) =>
+    let complete = match result {
+        Err(error) if error.to_string() == DONE => true,
+        Err(error)
+            if !found
+                && (error.to_string().contains("no H.264 track")
+                    || error.to_string().contains("no AV1 track")
+                    || error.to_string() == "unsupported video container"
+                    || error.to_string().starts_with("HEVC")) =>
         {
-            return hint::refuse(format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first."),
-                video_hint(command, args, input, output));
+            return hint::refuse(
+                format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first."),
+                video_hint(command, args, input, output),
+            );
         }
-        other => other?,
-    }
-    if let Some(frame) = previous {
+        other => {
+            other?;
+            false
+        }
+    };
+    if let Some(frame) = previous && !complete {
         let last = last.unwrap_or(0);
         if grab && last >= start || !grab && next <= last && next < end {
             output_frame(&frame)?;
@@ -213,10 +263,17 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
 }
 
 #[cfg(feature = "image-gif")]
-fn write_clip(out: &mut impl io::Write, frames: &[(u32, u32, Vec<u8>)], fps: u32, repeats: u16) -> Result<()> {
+fn write_clip(
+    out: &mut impl io::Write,
+    frames: &[(u32, u32, Vec<u8>)],
+    fps: u32,
+    repeats: u16,
+) -> Result<()> {
     let (w, h, _) = &frames[0];
     let mut bins = vec![[0u64; 4]; 32 * 32 * 32];
-    let bin = |r: u8, g: u8, b: u8| ((r as usize >> 3) << 10) | ((g as usize >> 3) << 5) | (b as usize >> 3);
+    let bin = |r: u8, g: u8, b: u8| {
+        ((r as usize >> 3) << 10) | ((g as usize >> 3) << 5) | (b as usize >> 3)
+    };
     for (width, height, pixels) in frames {
         if (width, height) != (w, h) {
             return Err("video dimensions change within the GIF clip".into());
@@ -231,35 +288,61 @@ fn write_clip(out: &mut impl io::Write, frames: &[(u32, u32, Vec<u8>)], fps: u32
     }
     bins.retain(|row| row[0] != 0);
     bins.sort_unstable_by_key(|row| std::cmp::Reverse(row[0]));
-    let palette: Vec<[u8; 3]> = bins.iter().take(256)
+    let palette: Vec<[u8; 3]> = bins
+        .iter()
+        .take(256)
         .map(|row| [row[1], row[2], row[3]].map(|sum| (sum / row[0]) as u8))
         .collect();
-    let indexed: Vec<_> = (0..32768).map(|i| {
-        let colour = [(i >> 10) & 31, (i >> 5) & 31, i & 31].map(|c| (c * 8 + 4) as i32);
-        palette.iter().enumerate().min_by_key(|(_, p)|
-            (0..3).map(|c| (colour[c] - i32::from(p[c])).pow(2)).sum::<i32>())
-            .map_or(0, |(i, _)| i as u8)
-    }).collect();
+    let indexed: Vec<_> = (0..32768)
+        .map(|i| {
+            let colour = [(i >> 10) & 31, (i >> 5) & 31, i & 31].map(|c| c * 8 + 4);
+            palette
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, p)| {
+                    (0..3)
+                        .map(|c| (colour[c] - i32::from(p[c])).pow(2))
+                        .sum::<i32>()
+                })
+                .map_or(0, |(i, _)| i as u8)
+        })
+        .collect();
     let colours: Vec<_> = palette.into_iter().flatten().collect();
     let mut writer = gif::Encoder::new(out, (*w).try_into()?, (*h).try_into()?, &colours)?;
-    writer.set_repeat(if repeats == 0 { gif::Repeat::Infinite } else { gif::Repeat::Finite(repeats) })?;
+    writer.set_repeat(if repeats == 0 {
+        gif::Repeat::Infinite
+    } else {
+        gif::Repeat::Finite(repeats)
+    })?;
     const DITHER: [[i16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     for (i, (_, _, pixels)) in frames.iter().enumerate() {
-        let data: Vec<_> = pixels.chunks_exact(4).enumerate().map(|(j, p)| {
-            let d = DITHER[(j / *w as usize) % 4][j % *w as usize % 4] - 8;
-            let [r, g, b] = [p[0], p[1], p[2]].map(|c| (i16::from(c) + d).clamp(0, 255) as u8);
-            indexed[bin(r, g, b)]
-        }).collect();
+        let data: Vec<_> = pixels
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(j, p)| {
+                let d = DITHER[(j / *w as usize) % 4][j % *w as usize % 4] - 8;
+                let [r, g, b] = [p[0], p[1], p[2]].map(|c| (i16::from(c) + d).clamp(0, 255) as u8);
+                indexed[bin(r, g, b)]
+            })
+            .collect();
         let tick = |i| (i * 100 + fps as usize / 2) / fps as usize;
-        writer.write_frame(&gif::Frame { width: *w as u16, height: *h as u16,
-            delay: (tick(i + 1) - tick(i)) as u16, buffer: data.into(), ..Default::default() })?;
+        writer.write_frame(&gif::Frame {
+            width: *w as u16,
+            height: *h as u16,
+            delay: (tick(i + 1) - tick(i)) as u16,
+            buffer: data.into(),
+            ..Default::default()
+        })?;
     }
     writer.into_inner()?;
     Ok(())
 }
 
 pub fn slideshow(args: &Args) -> Result<u8> {
-    let (output, inputs) = args.files.split_last().ok_or("expected images and an output video")?;
+    let (output, inputs) = args
+        .files
+        .split_last()
+        .ok_or("expected images and an output video")?;
     if !is_video(output) {
         let alt = output.with_extension("webm");
         let mut argv = vec![OsString::from("av"), "slideshow".into()];
@@ -268,14 +351,20 @@ pub fn slideshow(args: &Args) -> Result<u8> {
         for (name, value) in &args.options {
             argv.extend([name.into(), value.clone()]);
         }
-        return hint::refuse("slideshow writes AV1 WebM or H.264 MP4", hint::command(argv));
+        return hint::refuse(
+            "slideshow writes AV1 WebM or H.264 MP4",
+            hint::command(argv),
+        );
     }
     let each = ns(args, "--each", 3 * SECOND)?;
     if each == 0 {
         return Err("--each must be greater than zero".into());
     }
-    let paths = if let [dir] = inputs && dir.is_dir() {
-        let mut paths = fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.path()))
+    let paths = if let [dir] = inputs
+        && dir.is_dir()
+    {
+        let mut paths = fs::read_dir(dir)?
+            .map(|entry| entry.map(|entry| entry.path()))
             .collect::<io::Result<Vec<_>>>()?;
         paths.retain(|path| path.is_file() && Format::from_path(path).is_some());
         paths.sort();
@@ -288,14 +377,24 @@ pub fn slideshow(args: &Args) -> Result<u8> {
     }
     let size = args.size()?;
     if args.has("--dry-run") {
-        return receipt(json!({"published":false, "inputs":paths, "output":output, "each_ns":each}));
+        return receipt(
+            json!({"published":false, "inputs":paths, "output":output, "each_ns":each}),
+        );
     }
     let slides = paths.iter().map(|path| {
-        let format = Format::from_path(path).ok_or_else(|| format!("unsupported image: {}", path.display()))?;
+        let format = Format::from_path(path)
+            .ok_or_else(|| format!("unsupported image: {}", path.display()))?;
         let image = still::decode(format, &still::read(path)?)?;
         if image.frames > 1 {
-            return hint::refuse("slideshow expects stills; use convert for animated GIF",
-                hint::command([OsStr::new("av"), OsStr::new("convert"), path.as_os_str(), output.as_os_str()]));
+            return hint::refuse(
+                "slideshow expects stills; use convert for animated GIF",
+                hint::command([
+                    OsStr::new("av"),
+                    OsStr::new("convert"),
+                    path.as_os_str(),
+                    output.as_os_str(),
+                ]),
+            );
         }
         Ok((image.image, each))
     });
@@ -307,16 +406,29 @@ pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     if dry {
         return receipt(json!({"published":false, "input":input, "output":output}));
     }
-    let decoded = craft_gif::frames::read_frames(&still::read(input)?, &still::gif_limits(MAX_SLIDES))?;
+    let decoded =
+        craft_gif::frames::read_frames(&still::read(input)?, &still::gif_limits(MAX_SLIDES))?;
     if decoded.stop != craft_gif::frames::Stop::End {
-        return Err(format!("GIF animation could not be decoded completely: {:?}", decoded.stop).into());
+        return Err(format!(
+            "GIF animation could not be decoded completely: {:?}",
+            decoded.stop
+        )
+        .into());
     }
-    let slides = decoded.frames.into_iter()
-        .map(|frame| Ok((still::rgba(decoded.width, decoded.height, frame.rgba)?, u64::from(frame.delay_ms.max(20)) * 1_000_000)));
+    let slides = decoded.frames.into_iter().map(|frame| {
+        Ok((
+            still::rgba(decoded.width, decoded.height, frame.rgba)?,
+            u64::from(frame.delay_ms.max(20)) * 1_000_000,
+        ))
+    });
     render(output, None, slides)
 }
 
-fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = Result<(Image, u64)>>) -> Result<u8> {
+fn render(
+    output: &Path,
+    size: Option<(u32, u32)>,
+    slides: impl Iterator<Item = Result<(Image, u64)>>,
+) -> Result<u8> {
     let root = tempfile::tempdir()?;
     let mut segments: Vec<Value> = Vec::new();
     let mut ns = 0u64;
@@ -328,10 +440,10 @@ fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = 
         let (mut image, delay) = slide?;
         let dims = *canvas.get_or_insert_with(|| {
             let (w, h) = (image.width(), image.height());
-            ((w + 1) & !1, (h + 1) & !1)
+            (((w + 1) & !1).max(16), ((h + 1) & !1).clamp(16, 4320))
         });
         still::check_size(dims.0, dims.1)?;
-        if dims.0 % 2 != 0 || dims.1 % 2 != 0 {
+        if !dims.0.is_multiple_of(2) || !dims.1.is_multiple_of(2) {
             return Err("video size must be even on both axes".into());
         }
         still::srgb(&mut image)?;
@@ -361,4 +473,30 @@ fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = 
     let path = root.path().join("timeline.json");
     fs::write(&path, serde_json::to_vec(&timeline)?)?;
     av::render::run_video_only(&path, output, mp4)
+}
+
+#[cfg(feature = "image-webp")]
+pub fn webp_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
+    if dry {
+        return receipt(json!({"published":false, "input":input, "output":output}));
+    }
+    let bytes = still::read(input)?;
+    let mut decoder = image_webp::WebPDecoder::new(io::Cursor::new(&bytes))?;
+    decoder.set_memory_limit(still::MAX_BYTES);
+    let (w, h) = decoder.dimensions();
+    still::check_size(w, h)?;
+    let count = decoder.num_frames();
+    if count == 0 || count as usize > MAX_SLIDES {
+        return Err("WebP input needs 1–256 animation frames".into());
+    }
+    let icc = decoder.icc_profile()?;
+    let len = decoder.output_buffer_size().ok_or("WebP size overflow")?;
+    let slides = (0..count).map(|_| {
+        let mut pixels = vec![0; len];
+        let delay = decoder.read_frame(&mut pixels)?;
+        let mut image = still::from_web_pixels(w, h, pixels, decoder.has_alpha())?;
+        image.icc = icc.clone();
+        Ok((image, u64::from(delay.max(20)) * 1_000_000))
+    });
+    render(output, None, slides)
 }
