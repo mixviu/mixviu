@@ -23,7 +23,7 @@ fn lists($graph)
   for $o in $graph
     if type($o)!="map" or $o.type!="PipeWire:Interface:Node" or type($o.info)!="map" then continue end
     $p=$o.info.props ?? {}; $class=$p["media.class"] ?? ""
-    $key=if $class=="Audio/Sink" then "sinks" elif contains(["Audio/Source","Audio/Source/Virtual"],$class) then "sources" elif $class=="Stream/Output/Audio" then "sink_inputs" else nil end
+    $key=if contains(["Audio/Sink","Audio/Sink/Virtual"],$class) then "sinks" elif contains(["Audio/Source","Audio/Source/Virtual"],$class) then "sources" elif $class=="Stream/Output/Audio" then "sink_inputs" else nil end
     if $key==nil then continue end
     $control={}
     for $props in ($o.info.params ?? {}).Props ?? []
