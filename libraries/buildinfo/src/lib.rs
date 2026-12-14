@@ -14,6 +14,11 @@
 //! consumer through environment variables that [`build_info!`] reads at the
 //! consumer's compile, never this crate's.
 //!
+//! Set `MIX_RELEASE_VERSION` in Cargo's environment to stamp a release version.
+//! A missing or blank value leaves the ordinary version output unchanged.
+//! After trimming, the value must be at most 64 bytes of printable ASCII
+//! without spaces or quotes. Invalid values fail the build.
+//!
 //! # Usage
 //!
 //! In the consumer's `Cargo.toml`:
@@ -53,6 +58,8 @@ pub struct BuildInfo {
     pub pkg: &'static str,
     /// `CARGO_PKG_VERSION` (semver).
     pub version: &'static str,
+    /// Release version supplied to the build, when present.
+    pub release: Option<&'static str>,
     /// Short (12 hex) git sha of the consumer repository's HEAD, or
     /// `"unknown"` when the consumer has no `build.rs` calling [`emit`], or
     /// no git.
@@ -69,16 +76,21 @@ pub struct BuildInfo {
 }
 
 impl BuildInfo {
-    /// Human one-line form: `"<pkg> <version> (<sha>[-dirty], built <time>)"`.
+    /// Human one-line form: `<pkg> <version> (<sha>[-dirty], built <time>)`.
+    /// With a release: `<pkg> <release> (<version>, <sha>[-dirty], built <time>)`.
     pub fn line(&self) -> String {
-        format!(
-            "{} {} ({}{}, built {})",
-            self.pkg,
-            self.version,
-            self.git_sha,
-            if self.git_dirty { "-dirty" } else { "" },
-            self.build_time,
-        )
+        self.line_for(self.pkg, self.version)
+    }
+
+    /// Render [`Self::line`] with a binary's own component name and semver.
+    pub fn line_for(&self, pkg: &str, version: &str) -> String {
+        let sha = self.git_sha;
+        let dirty = if self.git_dirty { "-dirty" } else { "" };
+        let built = self.build_time;
+        match self.release {
+            Some(release) => format!("{pkg} {release} ({version}, {sha}{dirty}, built {built})"),
+            None => format!("{pkg} {version} ({sha}{dirty}, built {built})"),
+        }
     }
 
     /// Machine form of [`line`](Self::line): one JSON object carrying the
@@ -87,6 +99,7 @@ impl BuildInfo {
         provenance_json(
             self.pkg,
             self.version,
+            self.release,
             self.git_sha,
             self.git_sha_full,
             self.git_dirty,
@@ -100,20 +113,27 @@ impl BuildInfo {
 fn provenance_json(
     pkg: &str,
     version: &str,
+    release: Option<&str>,
     git_sha: &str,
     git_sha_full: &str,
     git_dirty: bool,
     build_time: &str,
 ) -> String {
-    format!(
-        "{{\"component\":{},\"version\":{},\"git_sha\":{},\"git_sha_full\":{},\"git_dirty\":{},\"build_time\":{}}}",
+    let mut json = format!(
+        "{{\"component\":{},\"version\":{},\"git_sha\":{},\"git_sha_full\":{},\"git_dirty\":{},\"build_time\":{}",
         json_str(pkg),
         json_str(version),
         json_str(git_sha),
         json_str(git_sha_full),
         git_dirty,
         json_str(build_time),
-    )
+    );
+    if let Some(release) = release {
+        json.push_str(",\"release\":");
+        json.push_str(&json_str(release));
+    }
+    json.push('}');
+    json
 }
 
 // ── The embedded provenance marker ──
@@ -130,8 +150,8 @@ fn provenance_json(
 // that string into the binary through a `#[used]` static it also references,
 // so neither dead-code elimination, LTO nor `strip` (which drops symbols, not
 // data) removes it. A reader finds the prefix and takes the flat JSON object
-// up to its first `}` (no value can contain one). A library that itself calls
-// `emit` and expands `build_info!` contributes its own marker too, so a
+// up to its first `}` (the encoder escapes braces inside strings). A library
+// that calls `emit` and expands `build_info!` contributes its own marker too, so a
 // binary may carry several: pick the one whose `component` names the
 // binary's crate.
 
@@ -181,6 +201,8 @@ fn json_str(s: &str) -> String {
         match c {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '{' => out.push_str("\\u007b"),
+            '}' => out.push_str("\\u007d"),
             c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
@@ -216,6 +238,7 @@ macro_rules! build_info {
         let info = $crate::BuildInfo {
             pkg: env!("CARGO_PKG_NAME"),
             version: env!("CARGO_PKG_VERSION"),
+            release: $crate::paths::stamp!(RELEASE),
             git_sha: $crate::paths::stamp!(GIT_SHA).unwrap_or("unknown"),
             git_sha_full: $crate::paths::stamp!(GIT_SHA_FULL).unwrap_or("unknown"),
             git_dirty: matches!($crate::paths::stamp!(GIT_DIRTY), Some("1") | Some("true")),
@@ -247,9 +270,8 @@ pub enum VersionScope {
 /// Answer a version query, or `None` when `args` (the whole argv, program
 /// name first) is not one. Scans with [`VersionScope::Anywhere`].
 ///
-/// The answer is one line, `<pkg> <semver> (<sha12>[-dirty], built
-/// <rfc3339>)` ([`BuildInfo::line`]). With `--json` also present, it is one
-/// JSON object carrying the full sha instead.
+/// The answer is one line ([`BuildInfo::line`]). With `--json` also present,
+/// it is one JSON object carrying the full sha and the release when stamped.
 ///
 /// `info` must come from [`build_info!`] expanded in the **binary's** crate,
 /// or the sha describes this library rather than the program.
@@ -349,10 +371,19 @@ macro_rules! exit_on_version {
 ///   a clean checkout, where it is reliably `false`.
 /// - `build_time`: RFC3339 UTC. Honours `SOURCE_DATE_EPOCH` (so a
 ///   reproducible build can pin it); falls back to the wall clock.
+/// - `release`: emits `MIX_RELEASE` when `MIX_RELEASE_VERSION` is non-blank.
 ///
 /// Re-run triggers are emitted so the sha tracks new commits and the
 /// timestamp follows the epoch override.
 pub fn emit() {
+    let release_input = paths::env::RELEASE_VERSION;
+    println!("cargo:rerun-if-env-changed={release_input}");
+    let release = std::env::var_os(release_input);
+    let release = release.as_ref().and_then(|raw| validate_release(raw.as_encoded_bytes()));
+    if let Some(version) = release {
+        println!("cargo:rustc-env={}={version}", paths::env::RELEASE);
+    }
+
     let sha = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let sha_full = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let dirty = git(&["status", "--porcelain"])
@@ -376,7 +407,7 @@ pub fn emit() {
         "cargo:rustc-env={}={}{}",
         paths::env::BUILDINFO_MARKER,
         marker_prefix(),
-        provenance_json(&pkg, &version, &sha, &sha_full, dirty, &built)
+        provenance_json(&pkg, &version, release, &sha, &sha_full, dirty, &built)
     );
 
     // Emitting any `rerun-if-changed` disables Cargo's default "rerun on any
@@ -404,6 +435,17 @@ pub fn emit() {
         }
     }
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+}
+
+fn validate_release(raw: &[u8]) -> Option<&str> {
+    let message = "MIX_RELEASE_VERSION must be at most 64 bytes of printable ASCII without spaces or quotes after trimming";
+    let version = std::str::from_utf8(raw).expect(message).trim();
+    assert!(
+        version.len() <= 64
+            && version.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\'' | b'"')),
+        "{message}"
+    );
+    (!version.is_empty()).then_some(version)
 }
 
 fn git(args: &[&str]) -> Option<String> {
@@ -496,6 +538,7 @@ mod tests {
         BuildInfo {
             pkg: "demo",
             version: "1.2.3",
+            release: None,
             git_sha: "abc123def456",
             git_sha_full: "abc123def456abc123def456abc123def456abc1",
             git_dirty: false,
@@ -520,6 +563,41 @@ mod tests {
             info.line(),
             "demo 1.2.3 (abc123def456-dirty, built 2026-06-01T00:00:00Z)"
         );
+    }
+
+    #[test]
+    fn version_request_includes_release_in_line_and_json() {
+        let info = BuildInfo {
+            release: Some("0.0.0-test"),
+            git_dirty: true,
+            ..demo()
+        };
+        assert_eq!(
+            version_request(&argv(&["--version"]), info).as_deref(),
+            Some("demo 0.0.0-test (1.2.3, abc123def456-dirty, built 2026-06-01T00:00:00Z)")
+        );
+        assert_eq!(
+            version_request(&argv(&["--version", "--json"]), info).as_deref(),
+            Some(concat!(
+                r#"{"component":"demo","version":"1.2.3","git_sha":"abc123def456","#,
+                r#""git_sha_full":"abc123def456abc123def456abc123def456abc1","git_dirty":true,"#,
+                r#""build_time":"2026-06-01T00:00:00Z","release":"0.0.0-test"}"#,
+            ))
+        );
+    }
+
+    #[test]
+    fn release_validation_trims_and_ignores_blank_values() {
+        assert_eq!(validate_release(b" \t\n"), None);
+        assert_eq!(validate_release(b" 0.0.0-test\n"), Some("0.0.0-test"));
+        assert_eq!(validate_release(&[b'x'; 64]).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn release_validation_rejects_invalid_values() {
+        for invalid in [b"a b".as_slice(), b"a\"b", b"a'b", b"a\nb", &[0xff], &[b'x'; 65]] {
+            assert!(std::panic::catch_unwind(|| validate_release(invalid)).is_err());
+        }
     }
 
     #[test]
@@ -575,16 +653,20 @@ mod tests {
         assert_eq!(info.pkg, "buildinfo");
         assert!(!info.version.is_empty());
         assert_eq!(info.git_sha, "unknown");
+        assert_eq!(info.release, None);
     }
 
     #[test]
     fn marker_json_is_the_version_json() {
-        let info = demo();
-        let marker = format!("{}{}", marker_prefix(), info.json());
-        let mut bytes = b"\x00\x7fELF junk".to_vec();
-        bytes.extend_from_slice(marker.as_bytes());
-        bytes.extend_from_slice(b"\x00more rodata");
-        assert_eq!(find_markers(&bytes), vec![info.json()]);
+        for release in [None, Some("test{release}\\")] {
+            let info = BuildInfo { release, ..demo() };
+            let json = info.json();
+            let marker = format!("{}{}", marker_prefix(), json);
+            let mut bytes = b"\x00\x7fELF junk".to_vec();
+            bytes.extend_from_slice(marker.as_bytes());
+            bytes.extend_from_slice(b"\x00more rodata");
+            assert_eq!(find_markers(&bytes), vec![json]);
+        }
     }
 
     #[test]
