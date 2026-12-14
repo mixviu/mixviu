@@ -138,10 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn custom_source_selection_floor_fallback_is_named_in_every_context() {
+    fn custom_source_selection_repairs_every_context() {
         let mut document = embedded_document();
         document.v1.families.style = None;
-        let mut diagnostics = Vec::new();
         for scheme in design::Scheme::ALL {
             for mode in design::Mode::ALL {
                 for contrast in [design::Contrast::Normal, design::Contrast::High] {
@@ -157,50 +156,42 @@ mod tests {
                     .unwrap();
                     let roles = crate::style::roles(&theme);
                     let selected = roles.selection;
-                    assert!(selected.fallback, "{scheme:?}/{mode:?}/{contrast:?}");
-                    let diagnostic = selected.diagnostic.expect("custom-source floor diagnostic");
-                    assert_eq!(diagnostic.code, "custom-selection-floor-fallback");
-                    assert_eq!((diagnostic.mode, diagnostic.contrast), (mode, contrast));
-                    assert!(diagnostic.surface_fill_ratio < 1.2);
-                    assert!(diagnostic.hover_step_ratio < 1.1);
                     assert!(
-                        diagnostic.ink_ratio
-                            >= if contrast == design::Contrast::High {
-                                7.0
-                            } else {
-                                4.5
-                            }
+                        selected.diagnostic.is_none(),
+                        "{scheme:?}/{mode:?}/{contrast:?}"
                     );
-                    assert_eq!(
-                        selected.ink.colour,
-                        if mode == design::Mode::Dark {
-                            design::LinearRgba::WHITE
-                        } else {
-                            design::LinearRgba::BLACK
-                        }
-                    );
-                    assert_eq!(roles.colour("selected.ink"), Some(selected.ink.colour));
-                    let best = (0..=2)
-                        .map(|i| {
-                            design::roles::ratio(roles.scale.neutral[0], roles.scale.accent[i])
-                        })
-                        .fold(0.0, f64::max);
-                    assert_eq!(diagnostic.surface_fill_ratio, best);
-                    // The strict search must still reject these same ramps.
+                    let strict = design::roles::selection(
+                        &roles.scale,
+                        mode,
+                        contrast,
+                        roles.colour("hover").unwrap(),
+                    )
+                    .unwrap();
+                    assert!(strict.diagnostic.is_none());
+                    let floor = if contrast == design::Contrast::High {
+                        7.0
+                    } else {
+                        4.5
+                    };
+                    for fill in [selected.fill, selected.hover] {
+                        assert!(design::roles::ratio(selected.ink.colour, fill.colour) >= floor);
+                    }
                     assert!(
-                        design::roles::selection(
-                            &roles.scale,
-                            mode,
-                            contrast,
-                            roles.colour("hover").unwrap()
-                        )
-                        .is_err()
+                        design::roles::ratio(roles.scale.neutral[0], selected.fill.colour) >= 1.2
                     );
-                    diagnostics.push(format!("{scheme:?}/{mode:?}/{contrast:?}: {diagnostic:?}"));
+                    for pair in design::roles::PAIRS {
+                        assert!(
+                            pair.measure(
+                                roles.colour(pair.foreground).unwrap(),
+                                roles.colour(pair.background).unwrap()
+                            ) >= pair.floor_at(contrast),
+                            "{scheme:?}/{mode:?}/{contrast:?} {}/{}",
+                            pair.foreground,
+                            pair.background
+                        );
+                    }
                 }
             }
         }
-        assert_eq!(diagnostics.len(), 24);
-        println!("CUSTOM_SELECTION_DIAGNOSTICS\n{}", diagnostics.join("\n"));
     }
 }

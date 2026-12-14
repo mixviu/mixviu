@@ -7,7 +7,8 @@ use std::process::Command;
 
 #[test]
 fn project_info_reports_members_excludes_and_toolchain() {
-    let root = std::env::temp_dir().join(format!("mix-project-info-{}", std::process::id()));
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let root = temp.path();
     let src = root.join("src");
     for c in ["crates/alpha", "crates/beta", "crates/foreman"] {
         std::fs::create_dir_all(src.join(c)).expect("crate dir");
@@ -31,7 +32,7 @@ fn project_info_reports_members_excludes_and_toolchain() {
 
     let out = Command::new(env!("CARGO_BIN_EXE_mix"))
         .args(["-c", "print(json_encode(project_info()))"])
-        .env("MIX_ROOT", &root)
+        .env("MIX_ROOT", root)
         .env("MIX_STATS", "off")
         .output()
         .expect("run mix");
@@ -52,6 +53,4 @@ fn project_info_reports_members_excludes_and_toolchain() {
         "crates/foreman"
     );
     assert!(!json["desktop"].as_bool().unwrap());
-
-    std::fs::remove_dir_all(&root).ok();
 }

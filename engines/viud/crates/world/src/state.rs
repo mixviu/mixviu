@@ -1309,6 +1309,30 @@ impl Orchestrator {
             .insert_top(crate::order::track::base::ComponentId(uuid), layer);
     }
 
+    /// Keep a fullscreen peer above the target of a focus-only press as well.
+    pub fn keep_fullscreen_above(&mut self, window: &smithay::desktop::Window) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        let fullscreen = self
+            .space_state()
+            .state
+            .elements()
+            .find(|peer| peer.is_fullscreen() && *peer != window)
+            .cloned();
+        if let Some(fullscreen) = fullscreen {
+            self.raise_window_in_stacks(&fullscreen, false);
+        }
+    }
+
+    fn raise_window_in_stacks(&mut self, window: &smithay::desktop::Window, activate: bool) {
+        use crate::window::interface::record::window::LoopWindow;
+
+        self.space_state_mut().state.raise_element(window, activate);
+        if let Some(uuid) = window.uuid() {
+            self.raise_drawable(uuid);
+        }
+    }
+
     /// Raise a drawable to the top of the spatial world's draw-order authority
     /// (windows mirror `space.raise_element`; UI raises on interaction). Lazily
     /// registers if absent.
@@ -1632,3 +1656,14 @@ impl CoordinateTrait for Loop {
 
 /// The compositor loop: protocol state (`Dispatch`) + the orchestrator.
 pub type Loop = Wire<Orchestrator>;
+
+/// Raise in both the hosted Space and draw order, keeping a fullscreen peer
+/// above the target. A raise needs its own redraw when hover already focused
+/// the window and the press changes only stacking.
+pub fn raise_window(lp: &mut Loop, window: &Window, activate: bool) {
+    lp.inner.raise_window_in_stacks(window, activate);
+    lp.inner.keep_fullscreen_above(window);
+    lp.inner.comp.settings_changed("stack", "comp.window");
+    lp.inner.comp.mark_input_geometry_dirty();
+    lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+}

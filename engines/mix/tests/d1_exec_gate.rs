@@ -18,7 +18,8 @@ fn mix_bin() -> Command {
 fn hard_safe_diagnostic_refuses_with_exit_2_before_running() {
     // E1201: remove() with 2 args — provable, refused, and the marker
     // file is NOT created (nothing ran).
-    let marker = std::env::temp_dir().join(format!("d1-marker-{}", std::process::id()));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let marker = dir.path().join("marker");
     let src = format!(
         "remove({}, \"k\")\nprint(\"ran\")\n",
         serde_json::to_string(&marker).unwrap()
