@@ -7,9 +7,9 @@ peak. MP4 puts its index before the media data for fast start. Mix owns scene pl
 
 ```text
 av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
-av audio TIMELINE.json --out FILE.webm|FILE.m4a|FILE.mp4 [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
-av decode FILE.webm|FILE.mp4|FILE.m4a [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
-av probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav
+av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
+av decode FILE.webm|FILE.mp4|FILE.m4a|FILE.mp3|FILE.flac|FILE.ogg [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
+av probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav|FILE.mp3|FILE.flac|FILE.ogg
 av help
 av --help
 ```
@@ -30,12 +30,35 @@ with `--wav`. The CPU and memory options are validated for audio and apply
 resource admission to render. `--mem` accepts bytes or binary `K`, `M` or
 `G` suffixes. `--progress` writes AVP records to stderr.
 
+The output extension selects MP3, FLAC or Ogg Vorbis. Each uses the same
+timeline mastering as Opus and AAC. The receipt's `encoded` meter measures
+decoded output. FLAC also records `bit_exact: true` for samples quantised to
+the selected depth. `--wav` on encode still writes the float PCM master.
+
+| Output | Option | Accepted values | Default |
+| --- | --- | --- | --- |
+| MP3 | `--mp3-kbps N` | MPEG-1 CBR kbit/s: 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 | 320 |
+| MP3 | `--mp3-vbr Q` | Integer 0–9, with 0 highest. Mutually exclusive with `--mp3-kbps`. | CBR |
+| FLAC | `--flac-level N` | Integer 0–8 | 5 |
+| FLAC | `--bits N` | 16 or 24 | 24 |
+| Ogg Vorbis | `--vorbis-quality Q` | Number from -1 to 10 | 6 |
+
+MP3 writes an Info header for CBR and a Xing header for VBR, with gapless
+delay and padding in both. Each codec flag requires its listed output.
+`--title`, `--artist`, `--album`, `--date` and `--comment` take UTF-8 text up
+to 64 KiB per tag. MP3 writes ID3v2.4. FLAC and Ogg write Vorbis comments.
+The pinned MP4 muxer lacks an `ilst` writer, so `.m4a` refuses tag flags.
+
 Decode writes 8-bit 4:2:0 Y4M, [frame hashes](FRAMEMD5.md) and optional float
 WAV, using the same formats for both containers. WebM requires `--y4m` or
 `--framemd5`. MP4 also supports `--wav` alone, including AAC-only files,
 and uses the AAC edit list to trim priming and padding. Decode caps input at
 256 MiB and charges all selected outputs against `--max-output-bytes` (64
 GiB by default). Probe and decode detect MP4 by the file header.
+For MP3, FLAC and Ogg Vorbis, `av decode INPUT` validates and decodes the
+audio. Add `--wav OUT.wav` to save it. MP3 and Vorbis write float WAV.
+FLAC writes integer WAV, preserving the coded samples at their full precision.
+These audio inputs refuse video output flags.
 
 Help prints usage and exits 0. Unknown subcommands and flags print usage
 and exit 64.
@@ -49,7 +72,8 @@ and exit 64.
 
 Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
 
-Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
+Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
+Vorbis implementations.
 
 ## Render timeline
 
@@ -128,7 +152,11 @@ include `segment_kind`, `segment_kind_fields`, `solid_colour`,
 decoder output after palette expansion and 16-bit stripping.
 `still_cache_poisoned` refuses a still cache whose lock was poisoned by a panic.
 
-`av probe FILE` detects RIFF WAV, WebM and MP4. WAV uses the audio reader's
+`av probe FILE` detects RIFF WAV, WebM, MP4, MP3, FLAC and Ogg Vorbis.
+MP3, FLAC and Ogg Vorbis report duration in seconds, a single audio track
+with rate and channel count, `bitrate` in bits per second for MP3 and Vorbis
+or `bits_per_sample` for FLAC, and a `tags` object.
+WAV uses the audio reader's
 validation and reports format, PCM sample format, rate, channels, sample-frame
 count and duration. PCM16/24/32 and float32 mono/stereo are supported, including
 ancillary RIFF chunks. Streaming WAVs with unbounded chunk lengths are refused

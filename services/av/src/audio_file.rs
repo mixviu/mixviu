@@ -68,7 +68,7 @@ impl Options {
 
     fn receipt(&self) -> Value {
         match self {
-            Self::Mp3 { kbps, vbr: Some(q) } => json!({"codec":"mp3", "encode":{"mp3_vbr":q}}),
+            Self::Mp3 { vbr: Some(q), .. } => json!({"codec":"mp3", "encode":{"mp3_vbr":q}}),
             Self::Mp3 { kbps, vbr: None } => json!({"codec":"mp3", "encode":{"mp3_kbps":kbps}}),
             Self::Flac { level, bits } => json!({"codec":"flac", "bit_exact":true, "encode":{"flac_level":level,"bits":bits}}),
             Self::Vorbis { quality } => json!({"codec":"vorbis", "encode":{"vorbis_quality":quality}}),
@@ -298,7 +298,8 @@ impl<'a> Source<'a> {
     pub(super) fn decode(&self, mut emit: impl FnMut(Samples<'_>) -> Result<()>) -> Result<usize> {
         match &self.format {
             Format::Mp3(stream) => stream.decode(emit),
-            Format::Flac { mut bytes, stream } => {
+            Format::Flac { bytes, stream } => {
+                let mut bytes = *bytes;
                 let decoder = flac::Decoder::new(*stream);
                 let mut count = 0;
                 let mut frames = 0;
@@ -327,7 +328,7 @@ impl<'a> Source<'a> {
                 let mut packet = Vec::new();
                 let mut frames = 0;
                 for i in 0..stream.packets.len() {
-                    file.read_packet_into(bytes, *index, i, &mut packet)?;
+                    file.read_packet_into(*bytes, *index, i, &mut packet)?;
                     let mut pcm = decoder.decode_packet(&packet)?;
                     let pos = timing.starts[i].saturating_sub(timing.first);
                     let len = pcm[0].len();
