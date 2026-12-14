@@ -1057,13 +1057,26 @@ impl Terminal {
         self.listener.writes.lock().unwrap().launching = true;
     }
 
-    /// Called only before physical input is dispatched. The writer lock also
-    /// excludes an agent write racing this eligibility check.
+    /// Called before physical input is dispatched, so the first event can
+    /// reach the replacement shell when the broker is already available.
     pub(crate) fn physical_launch_input(&mut self) {
+        match self.launch_notice.as_deref() {
+            Some("no user presence at launch") => {}
+            Some(super::session_actor::BROKER_UNAVAILABLE)
+                if self
+                    .pending_owner
+                    .as_ref()
+                    .is_some_and(|(native, _)| native.broker_rebind_ready()) => {}
+            _ => return,
+        }
+        self.request_rebind();
+    }
+
+    /// The writer lock excludes an agent write racing this eligibility check.
+    pub(crate) fn request_rebind(&mut self) -> bool {
         if self.rebind_attempted
             || self.launching()
             || !self.default_shell
-            || self.launch_notice.as_deref() != Some("no user presence at launch")
             || !self
                 .pending_owner
                 .as_ref()
@@ -1071,7 +1084,7 @@ impl Terminal {
             || self.session.is_some()
             || self.pid <= 0
         {
-            return;
+            return false;
         }
         let mut writes = self.listener.writes.lock().unwrap();
         if !writes.pending.is_empty()
@@ -1081,9 +1094,9 @@ impl Terminal {
                 .as_ref()
                 .is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid)
         {
-            return;
+            return false;
         }
-        // Hold before dispatching the triggering event, so it is queued first.
+        // Hold subsequent input until the replacement shell is ready.
         writes.launching = true;
         self.rebind_attempted = true;
         self.rebind_requested = true;
@@ -1091,6 +1104,7 @@ impl Terminal {
             worker.unpark();
         }
         self.listener.wake();
+        true
     }
 
     pub(crate) fn arm_rebind_wake(&mut self) {
