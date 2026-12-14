@@ -34,6 +34,8 @@ impl OutputBudget {
 
 pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let input = args.next().ok_or("expected input file")?;
+    let flags: Vec<_> = args.collect();
+    let mut args = flags.iter().cloned();
     let mut y4m = None;
     let mut framemd5 = None;
     let mut wav = None;
@@ -129,29 +131,38 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     let input_path = lexical_path(Path::new(&input))?;
     let edit_result = |result: Result<()>| -> Result<()> {
         if let Err(error) = &result
-            && error.is::<mp4::UnsupportedEdit>()
+            && (error.is::<mp4::UnsupportedEdit>() || error.is::<mp4::NegativeVideoTimestamp>())
         {
             let quote =
                 |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
-            let mut rewritten = input_path.as_os_str().to_os_string();
+            let mut rewritten = Path::new(&input).file_name().unwrap_or(&input).to_os_string();
             rewritten.push(".rewritten.mp4");
             let rewritten = quote(&rewritten);
             let mut decode = format!("av decode {rewritten}");
-            for (flag, path) in [("--y4m", &y4m), ("--framemd5", &framemd5), ("--wav", &wav)] {
-                if let Some(path) = path {
-                    decode.push_str(&format!(" {flag} {}", quote(path)));
+            for flag in &flags {
+                decode.push(' ');
+                if let Some(name) = flag.to_str().filter(|name| {
+                    name.starts_with("--") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                }) {
+                    decode.push_str(name);
+                } else {
+                    decode.push_str(&quote(flag));
                 }
             }
-            if let Some(limit) = max_output_bytes {
-                decode.push_str(&format!(" --max-output-bytes {limit}"));
-            }
-            let command = format!(
-                "ffmpeg -ignore_editlist 1 -i {} -c copy -use_editlist 0 {rewritten} && {decode}",
-                quote(input_path.as_os_str())
-            );
-            let reason = format!(
-                "{error}. av handles one normal-speed segment with an optional leading gap. Rewriting with external ffmpeg drops the edit timing."
-            );
+            let source = quote(input_path.as_os_str());
+            let (rewrite, explanation) = if error.is::<mp4::UnsupportedEdit>() {
+                (
+                    format!("ffmpeg -ignore_editlist 1 -i {source} -c copy -use_editlist 0"),
+                    "Ignoring the edit list with external ffmpeg drops its timing, including any AAC priming trim.",
+                )
+            } else {
+                (
+                    format!("ffmpeg -i {source} -vf setpts=PTS-STARTPTS -c:v libx264 -pix_fmt yuv420p -c:a copy"),
+                    "External ffmpeg re-encodes AVC with presentation starting at zero.",
+                )
+            };
+            let command = format!("{rewrite} {rewritten} && {decode}");
+            let reason = format!("{error}. {explanation}");
             let _ = receipt_line(
                 &json!({
                     "published": false, "hint": {"command": command, "reason": reason}
