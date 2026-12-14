@@ -295,12 +295,11 @@ mod tests {
                 command_class(command).unwrap_or_else(|| panic!("missing class: {command}"));
             *counts.entry(class.as_str()).or_insert(0) += 1;
         }
-        // Original 47 plus the read-only audit command itself.
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
                 ("read", 19),
-                ("window", 32),
+                ("window", 33),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -310,12 +309,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_63_commands_and_14_base_topics() {
+    fn the_surface_is_64_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
-        assert_eq!(WINDOW_COMMANDS.len(), 30);
+        assert_eq!(WINDOW_COMMANDS.len(), 31);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 63, "no command is in two families");
+        assert_eq!(commands.len(), 64, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
