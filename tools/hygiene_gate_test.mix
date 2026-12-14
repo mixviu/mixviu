@@ -53,14 +53,24 @@ try
   verify(not contains($r.stdout, $bad_lines[1]), "diagnostics omit matched text")
 
   run_argv_must(["git", "-C", $tmp, "rm", "--cached", "-q", "--", $bad_path])
-  $fixture = {path: "fixture.txt", sha256: hash_sha256($fixture_text), reason: "Synthetic private prefix"}
-  $debt = {path: "debt.txt", sha256: hash_sha256(trim($debt_text)), reason: "Synthetic default", exit: "Remove the test default"}
+  $fixture = {path: "fixture.txt", rule: "rfc1918", lines: [hash_sha256(split($fixture_text, "\n")[0])], reason: "Synthetic private prefix"}
+  $debt = {path: "debt.txt", sha256: hash_sha256(split($debt_text, "\n")[0]), reason: "Synthetic default", exit: "Remove the test default"}
   write_file($conf, json_encode({fixtures: [$fixture], debt: [$debt]}))
   $r = invoke_hygiene()
   verify($r.ok and contains($r.stdout, "hygiene debt entries: 1"), "fingerprinted fixture and debt pass")
-  write_file($tmp .. "/fixture.txt", $fixture_text .. "192." .. "168.2.5\n")
+  $shifted_fixture = "Unrelated line\n" .. $fixture_text
+  write_file($tmp .. "/fixture.txt", $shifted_fixture)
+  verify(invoke_hygiene().ok, "unrelated line moves the allowed fixture line without invalidating it")
+  write_file($tmp .. "/fixture.txt", $shifted_fixture .. "192." .. "168.2.5\n")
   $r = invoke_hygiene()
-  verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 fixture.txt:2"), "new fixture line invalidates the fingerprint")
+  verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 fixture.txt:3"), "new matching fixture line hits")
+  verify(not contains($r.stdout, "hygiene rfc1918 fixture.txt:2"), "original line stays allowed")
+  write_file($tmp .. "/fixture.txt", $shifted_fixture .. $fixture_text)
+  $r = invoke_hygiene()
+  verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 fixture.txt:3"), "duplicate fixture line exceeds its allowed count")
+  write_file($tmp .. "/fixture.txt", " " .. $fixture_text)
+  $r = invoke_hygiene()
+  verify($r.exit_code == 1 and contains($r.stdout, "hygiene rfc1918 fixture.txt:1"), "edited fixture line hits again")
   write_file($tmp .. "/fixture.txt", $fixture_text)
   write_file($tmp .. "/debt.txt", replace($debt_text, "old-default", "new-default"))
   $r = invoke_hygiene()

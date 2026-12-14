@@ -12,41 +12,45 @@ fn hygiene_rules()
   ]
 end
 
+fn hygiene_matches($root, $rule)
+  -- Vendored upstream sources are maintained outside this repository.
+  $r = run_argv(["git", "grep", "--no-color", "--full-name", "-n", "-z", "-I", "-P", "-e", $rule.pattern,
+    "--", ".", ":(exclude)vendor"], {cwd: $root, timeout: 10})
+  if $r.exit_code == 1 and $r.stdout == "" and $r.stderr == "" then return [] end
+  if not $r.ok or $r.stderr != "" or $r.stdout_truncated or $r.utf8_lossy then
+    raise("HYGIENE_GREP", $rule.name .. " git grep failed or returned incomplete output")
+  end
+  -- NUL separates path, line number and text. Only text ends at a newline,
+  -- so colons and newlines inside filenames cannot shift the fields.
+  return re_find($r.stdout, '(?:^|\n)([^\x00]+)\x00([0-9]+)\x00([^\n]*)')
+end
+
 fn scan_public_text($root, $policy)
-  $fixtures = {}
+  $fixture_counts = {}
   for $entry in $policy.fixtures
-    $fixtures[$entry.path] = $entry.sha256
+    for $sha in $entry.lines
+      $key = json_encode([$entry.path, $entry.rule, $sha])
+      $fixture_counts[$key] = ($fixture_counts[$key] ?? 0) + 1
+    end
   end
   $debt = {}
   for $entry in $policy.debt
     if not has_key($debt, $entry.path) then $debt[$entry.path] = {} end
     $debt[$entry.path][$entry.sha256] = true
   end
-  $fixture_valid = {}
   $accepted_debt = {}
   $failed = false
   for $rule in hygiene_rules()
-    -- Vendored upstream sources are maintained outside this repository.
-    $r = run_argv(["git", "grep", "--no-color", "--full-name", "-n", "-z", "-I", "-P", "-e", $rule.pattern,
-      "--", ".", ":(exclude)vendor"], {cwd: $root, timeout: 10})
-    if $r.exit_code == 1 and $r.stdout == "" and $r.stderr == "" then continue end
-    if not $r.ok or $r.stderr != "" or $r.stdout_truncated or $r.utf8_lossy then
-      raise("HYGIENE_GREP", $rule.name .. " git grep failed or returned incomplete output")
-    end
-    -- NUL separates path, line number and text. Only text ends at a newline,
-    -- so colons and newlines inside filenames cannot shift the fields.
-    for $record in re_find($r.stdout, '(?:^|\n)([^\x00]+)\x00([0-9]+)\x00([^\n]*)')
+    for $record in hygiene_matches($root, $rule)
       $path = $record.groups[0]
       $line = $record.groups[1]
-      $content = $record.groups[2]
-      if has_key($fixtures, $path) then
-        if not has_key($fixture_valid, $path) then
-          $fixture_valid[$path] = hash_sha256(read_file(path_join($root, $path))) == $fixtures[$path]
-        end
-        if $fixture_valid[$path] then continue end
+      $sha = hash_sha256($record.groups[2])
+      $key = json_encode([$path, $rule.name, $sha])
+      if ($fixture_counts[$key] ?? 0) > 0 then
+        $fixture_counts[$key] = $fixture_counts[$key] - 1
+        continue
       end
       if has_key($debt, $path) then
-        $sha = hash_sha256($content)
         if ($debt[$path][$sha] ?? false) then
           -- A debt entry pardons one occurrence, including across rules.
           $key = json_encode([$path, $sha])
