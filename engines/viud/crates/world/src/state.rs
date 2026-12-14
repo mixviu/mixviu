@@ -1676,7 +1676,15 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
     let (Some(owner), Some(uuid)) = (lp.inner.world_of_window(window), window.uuid()) else {
         return false;
     };
-    if window.is_fullscreen() {
+    if crate::comp::session_lock::active(lp)
+        || window.is_fullscreen()
+        || lp
+            .inner
+            .comp
+            .registry
+            .resolve_uuid_target(uuid, None)
+            .map_or(true, |record| record.keep_above())
+    {
         return false;
     }
     let order = lp
@@ -1705,6 +1713,9 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
     }
     let changed = draw_changed || before.iter().ne(space.elements());
     if changed {
+        if window.x11_surface().is_some() {
+            lp.inner.comp.x11_restack_pending = true;
+        }
         lp.inner.comp.settings_changed("stack", "comp.window");
         lp.inner.comp.mark_input_geometry_dirty();
         lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);

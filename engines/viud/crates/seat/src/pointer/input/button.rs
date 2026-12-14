@@ -53,6 +53,9 @@ pub fn button_on<I: InputBackend>(
         return;
     }
     if event.state() == ButtonState::Pressed {
+        if event.button_code() == super::touch::backend::BTN_RIGHT {
+            _loop.state.title_lower_pressed = false;
+        }
         world::comp::placement_menu::outside_press(_loop);
         _loop.state.hover.cancel();
         _loop.state.last_menu_press = None;

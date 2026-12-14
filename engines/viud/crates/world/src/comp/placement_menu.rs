@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Window menu lifetime is tied to the window that supplied the open event.
+use super::CompState;
 use crate::state::Loop;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
 use serde_json::{Value, json};
 use smithay::{
     desktop::{Window, WindowSurfaceType, layer_map_for_output},
+    reexports::calloop::timer::{TimeoutAction, Timer},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::{Logical, Point, Rectangle, Size},
 };
+use std::time::{Duration, Instant};
 use surfaces::SurfaceId;
+
+const MAP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, PartialEq)]
 struct WindowState {
@@ -32,6 +37,7 @@ pub(super) struct Target {
     output: String,
     workspace: u32,
     armed: bool,
+    map_deadline: Instant,
 }
 
 fn state(lp: &Loop, id: SurfaceId, window: &Window) -> Option<WindowState> {
@@ -84,25 +90,22 @@ fn mapped(lp: &Loop, output: &str) -> bool {
     })
 }
 
-pub fn dismiss(lp: &mut Loop) -> bool {
-    let Some(menu) = lp.inner.comp.window_menu.take() else {
+fn dismiss(comp: &mut CompState) -> bool {
+    comp.window_menu_escape = false;
+    let Some(menu) = comp.window_menu.take() else {
         return false;
     };
-    lp.inner
-        .comp
-        .queue_placement_menu(json!({"open":false,"id":menu.id.0}));
+    comp.queue_placement_menu(json!({"open":false,"id":menu.id.0}));
     true
 }
 
-pub fn dismiss_target(lp: &mut Loop, id: u64) {
-    if lp
-        .inner
-        .comp
+pub fn dismiss_target(comp: &mut CompState, id: SurfaceId) {
+    if comp
         .window_menu
         .as_ref()
-        .is_some_and(|menu| menu.id.0 == id)
+        .is_some_and(|menu| menu.id == id)
     {
-        dismiss(lp);
+        dismiss(comp);
     }
 }
 
@@ -123,7 +126,7 @@ pub fn outside_press(lp: &mut Loop) {
         .and_then(|hit| hit.surface())
         .is_none_or(|surface| !is_menu_surface(lp, surface))
     {
-        dismiss(lp);
+        dismiss(&mut lp.inner.comp);
     }
 }
 
@@ -131,8 +134,13 @@ pub fn escape(lp: &mut Loop, pressed: bool) -> bool {
     if !pressed {
         return std::mem::take(&mut lp.inner.comp.window_menu_escape);
     }
-    lp.inner.comp.window_menu_escape |= dismiss(lp);
-    lp.inner.comp.window_menu_escape
+    service(lp);
+    let comp = &mut lp.inner.comp;
+    // A new press must never inherit the consumed release of an older press.
+    let visible = comp.window_menu.as_ref().is_some_and(|menu| menu.armed);
+    dismiss(comp);
+    comp.window_menu_escape = visible;
+    visible
 }
 
 pub fn service(lp: &mut Loop) {
@@ -142,6 +150,8 @@ pub fn service(lp: &mut Loop) {
     let visible = mapped(lp, &menu.output);
     let reason = if menu.armed && !visible {
         Some("popup unmapped")
+    } else if !menu.armed && !visible && Instant::now() >= menu.map_deadline {
+        Some("popup did not map")
     } else if super::session_lock::active(lp) {
         Some("session locked")
     } else if super::latch::active(lp) {
@@ -157,7 +167,7 @@ pub fn service(lp: &mut Loop) {
     };
     if let Some(reason) = reason {
         logging::info!(id = menu.id.0, output = %menu.output, reason, "window menu dismissed");
-        dismiss(lp);
+        dismiss(&mut lp.inner.comp);
     } else if visible {
         lp.inner.comp.window_menu.as_mut().unwrap().armed = true;
     }
@@ -262,6 +272,19 @@ pub fn request_for(
         "current_workspace":workspace,"window_workspace":state.workspace,
         "anchor":{"x":x-f64::from(origin.x),"y":y-f64::from(origin.y),
             "output":output_key}});
+    let map_deadline = Instant::now() + MAP_TIMEOUT;
+    // Wake even if neither the shell nor the user sends another event.
+    if lp
+        .loop_handle
+        .insert_source(Timer::from_deadline(map_deadline), |_, _, lp| {
+            service(lp);
+            TimeoutAction::Drop
+        })
+        .is_err()
+    {
+        return refused(id, "could not schedule popup map deadline");
+    }
+    lp.inner.comp.window_menu_escape = false;
     lp.inner.comp.window_menu = Some(Target {
         id,
         window: window.clone(),
@@ -270,6 +293,7 @@ pub fn request_for(
         output: output_key,
         workspace,
         armed: false,
+        map_deadline,
     });
     lp.inner.comp.queue_placement_menu(payload.clone());
     Some(payload)

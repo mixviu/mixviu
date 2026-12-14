@@ -179,7 +179,7 @@ pub fn window(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     if !matches!(op, WindowOp::PlacementMenu { .. } | WindowOp::Menu { .. })
         && let Some(id) = named_window(op)
     {
-        world::comp::placement_menu::dismiss_target(lp, id);
+        world::comp::placement_menu::dismiss_target(&mut lp.inner.comp, SurfaceId(id));
     }
     let reply = window_op(lp, op);
     // What a window command changed carries `comp.window` as its cause.

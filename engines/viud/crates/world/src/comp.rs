@@ -278,6 +278,8 @@ pub struct CompState {
     placement_events: std::cell::RefCell<Vec<comp_model::observation::ObservationRecord>>,
     window_menu: Option<placement_menu::Target>,
     window_menu_escape: bool,
+    /// An explicit X11 lower must reconcile pointer-induced raises too.
+    pub x11_restack_pending: bool,
     /// Client window-state requests (xdg / X11), for the host's policy.
     requests: Vec<(SurfaceId, WindowRequest)>,
     /// `_NET_CURRENT_DESKTOP` root requests, 0-based.
@@ -579,6 +581,7 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        placement_menu::dismiss_target(self, id);
         self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
@@ -615,6 +618,9 @@ impl CompState {
     /// The mapped flag, stamping the workspace on the false→true edge.
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
+        if !mapped {
+            placement_menu::dismiss_target(self, id);
+        }
         let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {

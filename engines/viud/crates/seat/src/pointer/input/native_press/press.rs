@@ -107,13 +107,12 @@ pub fn input_received<I: InputBackend>(
             }
             _ => None,
         }
+        && world::state::lower_window(_loop, window)
     {
         _loop.state.title_lower_pressed = true;
-        if world::state::lower_window(_loop, window) {
-            crate::pointer::input::retarget_stationary(_loop);
-            _loop.state.hover.clear();
-            super::super::hover::motion(_loop);
-        }
+        crate::pointer::input::retarget_stationary(_loop);
+        _loop.state.hover.clear();
+        super::super::hover::motion(_loop);
         return;
     }
 

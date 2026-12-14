@@ -92,6 +92,16 @@ impl Fixture {
     }
 
     fn with_policy(label: &str, policy: Option<(bool, u32, &str)>, size: &str, scale: f64) -> Self {
+        Self::start(label, policy, size, scale, false)
+    }
+
+    fn start(
+        label: &str,
+        policy: Option<(bool, u32, &str)>,
+        size: &str,
+        scale: f64,
+        xwayland: bool,
+    ) -> Self {
         // Z1 admits the session user, never root or a mesh-origin caller.
         assert_ne!(
             unsafe { libc::geteuid() },
@@ -147,7 +157,7 @@ impl Fixture {
         let keymap = bus.root().join("focus-keymap.v1");
         std::fs::write(&keymap, json!({"version":1,"physical":[]}).to_string()).unwrap();
         let process =
-            process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale);
+            process::spawn_focus_policy(label, &bus.url, bus.root(), &keymap, size, scale, xwayland);
         bus.ready(COMP);
         // The existing offscreen native-seat fixture supplies the Human devices.
         // Ordinary --headless intentionally has no Human input sources.
@@ -1369,7 +1379,7 @@ fn window_menu_csd_click_admission_and_dismissal() {
                 call(
                     &f,
                     "comp.input.key",
-                    json!({"seat":"human","key":"Escape","action":"tap"}),
+                    json!({"seat":"human","key":"Escape","action":"press"}),
                 );
             }
             "outside" => {
@@ -1395,6 +1405,19 @@ fn window_menu_csd_click_admission_and_dismissal() {
         assert_eq!(event["body"]["open"], false, "{reason}: {event}");
         assert_eq!(event["body"]["id"], window["id"], "{reason}: {event}");
         assert_launcher_hidden(&f);
+        if reason == "escape" {
+            // Leave the first Escape release undelivered. A fresh press with
+            // the menu closed must still reach this client.
+            f.focus("b", false);
+            let keys = f.b.state.keys;
+            call(
+                &f,
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","action":"tap"}),
+            );
+            f.pump_for(50);
+            assert_eq!(f.b.state.keys, keys + 1);
+        }
     }
     call(
         &f,
@@ -1466,4 +1489,213 @@ fn window_lower_title_press_and_command_agree_in_both_stacks() {
     assert_order(&f, [&row["id"], &c["id"], &b["id"]]);
     f.bus.call(COMP, "comp.window.lower", target(&row));
     assert_order(&f, [&c["id"], &b["id"], &row["id"]]);
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_lower_refused_title_click_reaches_client() {
+    if as_session_user("window_lower_refused_title_click_reaches_client") {
+        return;
+    }
+    let mut f = Fixture::new("window-lower-refused", false, 0, "titlebar");
+    let _titlebar = f.declare_titlebar();
+    f.bus.call(COMP, "comp.window.keep_above", target(&f.row("a")));
+    f.motion("human", "a", 140, 12);
+    let before = f.stack_orders();
+    let buttons = f.a.state.pointer_buttons;
+    right_button(&f, "press");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons + 1);
+    right_button(&f, "release");
+    f.pump_for(20);
+    assert_eq!(f.a.state.pointer_buttons, buttons + 2);
+    assert_eq!(f.stack_orders(), before);
+}
+
+fn right_button(f: &Fixture, action: &str) {
+    f.bus.call(
+        COMP,
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"right","action":action}),
+    );
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires built viud, mix and mixd"]
+fn window_menu_unmapped_popup_times_out_and_target_destruction_closes() {
+    if as_session_user("window_menu_unmapped_popup_times_out_and_target_destruction_closes") {
+        return;
+    }
+    let mut f = Fixture::new("window-menu-unmapped", false, 0, "titlebar");
+    let _observer = f.bus.observe();
+    let a = f.row("a");
+    let b = f.row("b");
+    let await_events = |f: &mut Fixture, expected: &[(bool, &Value)]| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = f.bus.call("headless-observer", "observer.menu", json!({}));
+            let events = state["events"].as_array().unwrap();
+            if events.len() >= expected.len() {
+                let actual: Vec<_> = events
+                    .iter()
+                    .map(|e| (e["body"]["open"].as_bool().unwrap(), &e["body"]["id"]))
+                    .collect();
+                assert_eq!(actual, expected);
+                break;
+            }
+            assert!(Instant::now() < deadline, "waiting for menu events: {state}");
+            f.pump_for(20);
+        }
+    };
+    f.bus.call(COMP, "comp.window.menu", target(&a));
+    await_events(&mut f, &[(true, &a["id"]), (false, &a["id"])]);
+    let keys = f.a.state.keys;
+    f.bus.call(
+        COMP,
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","action":"tap"}),
+    );
+    f.pump_for(50);
+    assert_eq!(f.a.state.keys, keys + 1);
+
+    f.bus.call(COMP, "comp.window.menu", target(&b));
+    f.b.destroy_window();
+    await_events(
+        &mut f,
+        &[(true, &a["id"]), (false, &a["id"]), (true, &b["id"]), (false, &b["id"])],
+    );
+}
+
+#[test]
+#[ignore = "CBC render-node proof; requires Xwayland and built viud, mix and mixd"]
+fn window_lower_x11_title_press_reconciles_ewmh_stack() {
+    use smithay::reexports::x11rb::{
+        self,
+        connection::Connection,
+        protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, PropMode, WindowClass},
+        wrapper::ConnectionExt as _,
+    };
+    if as_session_user("window_lower_x11_title_press_reconciles_ewmh_stack") {
+        return;
+    }
+    let mut f = Fixture::start(
+        "window-lower-x11",
+        Some((false, 0, "titlebar")),
+        "1280x720",
+        1.0,
+        true,
+    );
+    Fixture::set(&f.bus, json!({"window.decorations":"auto"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let display = loop {
+        let state = f.bus.call(COMP, "comp.props.get", json!({"path":"xwayland"}));
+        if let Some(display) = state["display"].as_str() {
+            break display.to_owned();
+        }
+        assert!(Instant::now() < deadline, "Xwayland did not start: {state}");
+        f.pump_for(20);
+    };
+    let (conn, screen) = x11rb::connect(Some(&display)).unwrap();
+    let root = conn.setup().roots[screen].root;
+    let stacking = conn
+        .intern_atom(false, b"_NET_CLIENT_LIST_STACKING")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let x_stack = || {
+        conn.get_property(false, root, stacking, AtomEnum::WINDOW, 0, 32)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .collect::<Vec<_>>()
+    };
+    let mut map = |name: &str, class: &[u8], x: i32| {
+        let xid = conn.generate_id().unwrap();
+        conn.create_window(
+            x11rb::COPY_DEPTH_FROM_PARENT,
+            xid,
+            root,
+            0,
+            0,
+            260,
+            180,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new().background_pixel(0x336699),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        conn.change_property8(PropMode::REPLACE, xid, AtomEnum::WM_CLASS, AtomEnum::STRING, class)
+            .unwrap()
+            .check()
+            .unwrap();
+        conn.map_window(xid).unwrap().check().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let row = loop {
+            if let Some(row) = f.app_row(name) {
+                break row;
+            }
+            assert!(Instant::now() < deadline, "X11 window did not map: {name}");
+            f.pump_for(20);
+        };
+        let mut args = target(&row);
+        args["x"] = json!(x);
+        args["y"] = json!(380);
+        f.bus.call(COMP, "comp.window.place", args);
+        (xid, row)
+    };
+    let (a, row) = map("FocusLowerA", b"a\0FocusLowerA\0", 120);
+    let (b, peer) = map("FocusLowerB", b"b\0FocusLowerB\0", 720);
+    let wait_stack = |f: &mut Fixture, expected: [u32; 2]| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let actual = x_stack();
+            if actual == expected {
+                break;
+            }
+            assert!(Instant::now() < deadline, "EWMH stack {actual:?}, expected {expected:?}");
+            f.pump_for(20);
+        }
+    };
+    let move_pointer = |f: &Fixture, x, y| {
+        f.bus.call(
+            COMP,
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+        );
+    };
+
+    for title_click in [true, false] {
+        move_pointer(&f, 1100.0, 640.0);
+        f.bus.call(COMP, "comp.window.raise", target(&row));
+        f.bus.call(COMP, "comp.window.raise", target(&peer));
+        wait_stack(&mut f, [a, b]);
+        let truth = f.bus.call(COMP, "viud.truth", json!({}));
+        let titlebar = &truth["chrome"]["windows"][row["id"].to_string()]["titlebar"];
+        let x = titlebar[0].as_f64().unwrap() + titlebar[2].as_f64().unwrap() / 2.0;
+        let y = titlebar[1].as_f64().unwrap();
+        let h = titlebar[3].as_f64().unwrap();
+        move_pointer(&f, x, y + h + 30.0);
+        wait_stack(&mut f, [b, a]);
+        move_pointer(&f, x, y + h / 2.0);
+
+        // A passes the Wayland windows on its way to the bottom. The
+        // desired X11 order is unchanged, but pointer entry raised A in X11.
+        if title_click {
+            right_button(&f, "press");
+            right_button(&f, "release");
+        } else {
+            let reply = f.bus.call(COMP, "comp.window.lower", target(&row));
+            assert_eq!(reply["lowered"], true);
+        }
+        for order in f.stack_orders() {
+            assert_eq!(order.as_array().unwrap().last(), Some(&row["id"]));
+        }
+        wait_stack(&mut f, [a, b]);
+    }
 }
