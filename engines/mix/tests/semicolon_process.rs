@@ -144,30 +144,22 @@ fn semicolon_terminates_mix_pipeline_tail() {
 
 #[test]
 fn source_shell_fallback_still_executes_command_lists_with_arguments() {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-semicolon-source-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-semicolon-source.mix");
     fs::write(&path, "printf source-one; printf source-two\n").unwrap();
     let source = format!("source {:?}", path.to_string_lossy());
     let (code, stdout, stderr) = run(&source);
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stdout, "source-onesource-two");
 }
 
 #[test]
 fn sourced_assignment_chain_is_a_parse_error_not_a_shell_fallback() {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-assignment-chain-source-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-assignment-chain-source.mix");
     fs::write(&path, "$x = true || /usr/bin/printf SOURCED_FALSE_GREEN\n").unwrap();
     let source = format!("source {:?}", path.to_string_lossy());
     let (code, stdout, stderr) = run(&source);
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(1), "stderr={stderr}");
     assert!(stdout.is_empty(), "shell fallback ran: {stdout:?}");
     assert!(
@@ -178,15 +170,11 @@ fn sourced_assignment_chain_is_a_parse_error_not_a_shell_fallback() {
 
 #[test]
 fn source_pure_mix_file_whole_parses_semicolon_statements() {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-semicolon-pure-source-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-semicolon-pure-source.mix");
     fs::write(&path, "$a = 20; $b = 22; print($a + $b)\n").unwrap();
     let source = format!("source {:?}", path.to_string_lossy());
     let (code, stdout, stderr) = run(&source);
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stdout, "42\n");
 }
@@ -199,14 +187,10 @@ fn source_pure_mix_file_whole_parses_semicolon_statements() {
 /// parser's success arm.
 #[test]
 fn sourced_semicolon_list_does_not_shell_fallback_past_an_assignment_chain() {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-semicolon-assign-chain-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-semicolon-assign-chain.mix");
     fs::write(&path, "zqxfoo; $x = false || /usr/bin/printf FALSE_GREEN\n").unwrap();
     let (code, stdout, stderr) = run(&format!("source {:?}", path.to_string_lossy()));
-    let _ = fs::remove_file(&path);
 
     assert_eq!(code, Some(1), "stderr={stderr}");
     assert!(
@@ -295,14 +279,10 @@ fn tight_hyphenated_head_rejects_an_assignment_chain_in_both_modes() {
         "stderr={stderr}"
     );
 
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-tight-hyphen-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-tight-hyphen.mix");
     fs::write(&path, format!("{line}\n")).unwrap();
     let (code, stdout, stderr) = run(&format!("source {:?}", path.to_string_lossy()));
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(1), "sourced must reject: stderr={stderr}");
     assert!(
         !stdout.contains("SHELL_TAIL"),
@@ -328,14 +308,10 @@ fn bare_path_head_that_is_also_valid_mix_rejects_an_assignment_chain() {
     assert_eq!(code, Some(1), "-c must reject: stderr={stderr}");
     assert!(!stdout.contains("SHELL_TAIL"), "-c tail ran: {stdout:?}");
 
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "mix-bare-path-head-{}-{}.mix",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("mix-bare-path-head.mix");
     fs::write(&path, format!("{line}\n")).unwrap();
     let (code, stdout, stderr) = run(&format!("source {:?}", path.to_string_lossy()));
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(1), "sourced must reject: stderr={stderr}");
     assert!(
         !stdout.contains("SHELL_TAIL"),
@@ -407,13 +383,9 @@ fn speculative_classifier_probes_emit_no_parser_diagnostics() {
 #[test]
 fn sourced_deprecations_are_reported_once_per_winning_parse() {
     let deprecations = |stderr: &str| stderr.matches("is deprecated").count();
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
     let write = |name: &str, body: &str| -> PathBuf {
-        let path: PathBuf = std::env::temp_dir().join(format!(
-            "mix-deprecation-{}-{}-{}.mix",
-            name,
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        ));
+        let path = dir.path().join(format!("{name}.mix"));
         fs::write(&path, body).unwrap();
         path
     };
@@ -422,14 +394,12 @@ fn sourced_deprecations_are_reported_once_per_winning_parse() {
     // provisional whole-file attempt is discarded along with its warning.
     let path = write("fallback", "while false done\n/usr/bin/true\n");
     let (_, _, stderr) = run(&format!("source {:?}", path.to_string_lossy()));
-    let _ = fs::remove_file(&path);
     assert_eq!(deprecations(&stderr), 1, "stderr={stderr}");
 
     // Parses whole, so the provisional parse becomes the executed one and
     // must flush the deprecation it withheld.
     let path = write("whole", "while false\ndone\nprint(\"WHOLE\")\n");
     let (code, stdout, stderr) = run(&format!("source {:?}", path.to_string_lossy()));
-    let _ = fs::remove_file(&path);
     assert_eq!(code, Some(0), "stderr={stderr}");
     assert_eq!(stdout, "WHOLE\n");
     assert_eq!(deprecations(&stderr), 1, "stderr={stderr}");

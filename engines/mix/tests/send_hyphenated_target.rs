@@ -253,8 +253,8 @@ fn emit_and_address_take_the_same_target_path() {
 /// differential tests above are what go red.)
 #[test]
 fn check_and_lint_accept_a_hyphenated_target() {
-    let dir = std::env::temp_dir().join(format!("mix-send-hyphen-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let script = dir.join("s.mix");
     std::fs::write(&script, "send shell-ctl88 shell.debug.status timeout=1\n").unwrap();
     let p = script.to_str().unwrap();
@@ -273,7 +273,6 @@ fn check_and_lint_accept_a_hyphenated_target() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// **Nothing that worked before may change.** The bareword path
