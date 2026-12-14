@@ -156,7 +156,7 @@ fn main() -> ExitCode {
                     extension = Path::new(&value)
                         .extension()
                         .and_then(|ext| ext.to_str())
-                        .map(str::to_owned);
+                        .map(str::to_ascii_lowercase);
                 }
                 plain.push(value);
             }

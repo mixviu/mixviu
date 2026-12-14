@@ -1,4 +1,4 @@
-//! Owned, tightly packed I420 output from the pure Rust rav1d decoder.
+//! Owned, tightly packed video and still picture output from the pure Rust rav1d decoder.
 use crate::Error;
 use rav1d::include::dav1d::{
     data::Dav1dData,
@@ -23,6 +23,7 @@ pub struct Decoder {
     frames: u64,
     limit: u64,
     closed: bool,
+    still_side: Option<u32>,
 }
 fn check(code: i32) -> Result<(), Error> {
     if code < 0 {
@@ -47,6 +48,10 @@ impl Drop for Picture {
 }
 impl Decoder {
     pub fn new(threads: u8, max_frames: u64) -> Result<Self, Error> {
+        Self::open(threads, max_frames, None)
+    }
+
+    fn open(threads: u8, max_frames: u64, still_side: Option<u32>) -> Result<Self, Error> {
         if threads == 0 || threads > 64 || max_frames == 0 {
             return Err(Error("invalid decoder threads or frame limit".into()));
         }
@@ -58,7 +63,11 @@ impl Decoder {
         };
         settings.n_threads = threads.into();
         settings.max_frame_delay = 1;
-        settings.frame_size_limit = 8192 * 4320;
+        settings.frame_size_limit = if still_side.is_some() {
+            STILL_PIXELS
+        } else {
+            8192 * 4320
+        };
         settings.strict_std_compliance = 1;
         // SAFETY: the pinned Dav1dLogger is two nullable pointer Options;
         // all-zero sets both cookie and callback to None, disabling stderr logs.
@@ -79,6 +88,7 @@ impl Decoder {
             frames: 0,
             limit: max_frames,
             closed: false,
+            still_side,
         })
     }
     pub fn submit(
@@ -87,11 +97,20 @@ impl Decoder {
         timestamp_ns: i64,
         mut emit: impl FnMut(DecodedFrame) -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.submit_pictures(bytes, timestamp_ns, &mut |p| emit(video_frame(p)?))
+    }
+
+    fn submit_pictures(
+        &mut self,
+        bytes: &[u8],
+        timestamp_ns: i64,
+        emit: &mut impl FnMut(&Dav1dPicture) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if self.closed || bytes.is_empty() || bytes.len() > 64 * 1024 * 1024 {
             return Err(Error("closed decoder, empty or oversized AV1 input".into()));
         }
         let result = (|| {
-            validate_obus(bytes)?;
+            validate_obus(bytes, self.still_side)?;
             let mut data = Data(Dav1dData::default());
             // SAFETY: data is valid writable storage; allocation size is bounded.
             let ptr = unsafe { dav1d_data_create(Some(NonNull::from(&mut data.0)), bytes.len()) };
@@ -107,7 +126,7 @@ impl Decoder {
                 if code != -libc::EAGAIN {
                     check(code)?;
                 }
-                let drained = self.drain(&mut emit)?;
+                let drained = self.drain(emit)?;
                 if code == -libc::EAGAIN && drained == 0 {
                     return Err(Error("rav1d made no progress".into()));
                 }
@@ -127,11 +146,11 @@ impl Decoder {
             return Err(Error("decoder is closed".into()));
         }
         self.closed = true;
-        self.drain(&mut emit).map(|_| ())
+        self.drain(&mut |p| emit(video_frame(p)?)).map(|_| ())
     }
     fn drain(
         &mut self,
-        emit: &mut impl FnMut(DecodedFrame) -> Result<(), Error>,
+        emit: &mut impl FnMut(&Dav1dPicture) -> Result<(), Error>,
     ) -> Result<u64, Error> {
         let start = self.frames;
         loop {
@@ -143,61 +162,162 @@ impl Decoder {
             }
             check(code)?;
             let p = &p.0;
-            let (w, h) = (p.p.w as usize, p.p.h as usize);
-            if p.p.bpc != 8 || p.p.layout != 1 {
-                return Err(Error(
-                    "UNSUPPORTED_PIXEL_FORMAT: expected 8-bit I420".into(),
-                ));
-            }
-            if w == 0
-                || h == 0
-                || w > 8192
-                || h > 4320
-                || p.p.bpc != 8
-                || p.p.layout != 1
-                || self.frames >= self.limit
-            {
+            if self.frames >= self.limit {
                 return Err(Error("unsupported picture or frame limit exceeded".into()));
             }
-            let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-            for (i, plane) in planes.iter_mut().enumerate() {
-                let (width, height) = if i == 0 {
-                    (w, h)
-                } else {
-                    (w.div_ceil(2), h.div_ceil(2))
-                };
-                let stride = p.stride[usize::from(i != 0)];
-                let ptr = p.data[i].ok_or_else(|| Error("missing plane".into()))?;
-                if stride < width as isize {
-                    return Err(Error("invalid picture stride".into()));
-                }
-                plane.reserve_exact(width * height);
-                for row in 0..height {
-                    // SAFETY: rav1d's default allocator owns positive-stride planes
-                    // with p.p dimensions. Picture stays referenced while copying.
-                    let data = unsafe {
-                        std::slice::from_raw_parts(
-                            ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
-                            width,
-                        )
-                    };
-                    plane.extend_from_slice(data);
-                }
-            }
             self.frames += 1;
-            emit(DecodedFrame {
-                width: w,
-                height: h,
-                timestamp_ns: p.m.timestamp,
-                planes,
-            })?;
+            emit(p)?;
         }
         Ok(self.frames - start)
     }
 }
+fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
+    let (w, h) = (p.p.w as usize, p.p.h as usize);
+    if p.p.bpc != 8 || p.p.layout != 1 {
+        return Err(Error(
+            "UNSUPPORTED_PIXEL_FORMAT: expected 8-bit I420".into(),
+        ));
+    }
+    if w == 0 || h == 0 || w > 8192 || h > 4320 {
+        return Err(Error("unsupported picture or frame limit exceeded".into()));
+    }
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, plane) in planes.iter_mut().enumerate() {
+        let (width, height) = if i == 0 {
+            (w, h)
+        } else {
+            (w.div_ceil(2), h.div_ceil(2))
+        };
+        let stride = p.stride[usize::from(i != 0)];
+        let ptr = p.data[i].ok_or_else(|| Error("missing plane".into()))?;
+        if stride < width as isize {
+            return Err(Error("invalid picture stride".into()));
+        }
+        plane.reserve_exact(width * height);
+        for row in 0..height {
+            // SAFETY: rav1d's default allocator owns positive-stride planes
+            // with p.p dimensions. Picture stays referenced while copying.
+            let data = unsafe {
+                std::slice::from_raw_parts(
+                    ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
+                    width,
+                )
+            };
+            plane.extend_from_slice(data);
+        }
+    }
+
+    Ok(DecodedFrame {
+        width: w,
+        height: h,
+        timestamp_ns: p.m.timestamp,
+        planes,
+    })
+}
+
+const STILL_PIXELS: u32 = 7680 * 4320;
+
+pub struct StillPicture {
+    pub width: u32,
+    pub height: u32,
+    pub depth: u8,
+    pub monochrome: bool,
+    pub subsampling: (usize, usize),
+    pub planes: [Vec<u16>; 3],
+    pub primaries: u16,
+    pub transfer: u16,
+    pub matrix: u16,
+    pub full_range: bool,
+}
+
+/// Decode one AV1 still, retaining native chroma sampling and bit depth.
+pub fn decode_still(config: &[u8], data: &[u8], max_side: u32) -> Result<StillPicture, Error> {
+    let mut decoder = Decoder::open(1, 1, Some(max_side))?;
+    let mut picture = None;
+    let mut emit = |p: &Dav1dPicture| {
+        picture = Some(still_picture(p)?);
+        Ok(())
+    };
+    if !config.is_empty() {
+        decoder.submit_pictures(config, 0, &mut emit)?;
+    }
+    decoder.submit_pictures(data, 0, &mut emit)?;
+    decoder.drain(&mut emit)?;
+    picture.ok_or_else(|| Error("the AV1 data holds no picture".into()))
+}
+
+fn still_picture(p: &Dav1dPicture) -> Result<StillPicture, Error> {
+    use rav1d::include::dav1d::headers::*;
+    let (sx, sy) = match p.p.layout {
+        DAV1D_PIXEL_LAYOUT_I400 | DAV1D_PIXEL_LAYOUT_I444 => (0, 0),
+        DAV1D_PIXEL_LAYOUT_I420 => (1, 1),
+        DAV1D_PIXEL_LAYOUT_I422 => (1, 0),
+        _ => return Err(Error("invalid AV1 pixel layout".into())),
+    };
+    let mono = p.p.layout == DAV1D_PIXEL_LAYOUT_I400;
+    let (w, h) = (p.p.w as usize, p.p.h as usize);
+    let depth = p.p.bpc as u8;
+    let sample_bytes = match depth {
+        8 => 1,
+        10 | 12 => 2,
+        _ => return Err(Error("invalid AV1 bit depth".into())),
+    };
+    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
+    for (i, plane) in planes.iter_mut().enumerate().take(if mono { 1 } else { 3 }) {
+        let (width, height) = if i == 0 {
+            (w, h)
+        } else {
+            (w.div_ceil(1 << sx), h.div_ceil(1 << sy))
+        };
+        let row_bytes = width * sample_bytes;
+        let stride = p.stride[usize::from(i != 0)];
+        let ptr = p.data[i].ok_or_else(|| Error("missing plane".into()))?;
+        if stride < row_bytes as isize {
+            return Err(Error("invalid picture stride".into()));
+        }
+        plane.reserve_exact(width * height);
+        for row in 0..height {
+            // SAFETY: the referenced rav1d picture owns these positive-stride rows.
+            let data = unsafe {
+                std::slice::from_raw_parts(
+                    ptr.as_ptr().cast::<u8>().offset(row as isize * stride),
+                    row_bytes,
+                )
+            };
+            if sample_bytes == 1 {
+                plane.extend(data.iter().copied().map(u16::from));
+            } else {
+                plane.extend(
+                    data.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .copied()
+                        .map(u16::from_ne_bytes),
+                );
+            }
+        }
+    }
+    let seq = p
+        .seq_hdr
+        .ok_or_else(|| Error("missing AV1 sequence header".into()))?;
+    // SAFETY: the header is referenced by the live picture.
+    let seq = unsafe { seq.as_ref() };
+    Ok(StillPicture {
+        width: w as u32,
+        height: h as u32,
+        depth,
+        monochrome: mono,
+        subsampling: (sx, sy),
+        planes,
+        primaries: seq.pri as u16,
+        transfer: seq.trc as u16,
+        matrix: seq.mtrx as u16,
+        full_range: seq.color_range != 0,
+    })
+}
 // Inspect every sequence header before rav1d can allocate reference pictures.
 // Low-overhead OBU streams need explicit sizes, as in WebM temporal units.
-fn validate_obus(bytes: &[u8]) -> Result<(), Error> {
+fn validate_obus(bytes: &[u8], still_side: Option<u32>) -> Result<(), Error> {
     let mut at = 0usize;
     while at < bytes.len() {
         let start = at;
@@ -247,16 +367,26 @@ fn validate_obus(bytes: &[u8]) -> Result<(), Error> {
             check(code)?;
             // SAFETY: successful parse initialised seq.
             let seq = unsafe { seq.assume_init() };
-            if seq.max_width <= 0
-                || seq.max_height <= 0
-                || seq.max_width > 8192
-                || seq.max_height > 4320
-                || seq.hbd != 0
-                || seq.layout != 1
-            {
-                return Err(Error(
-                    "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits".into(),
-                ));
+            let valid = seq.max_width > 0
+                && seq.max_height > 0
+                && if let Some(side) = still_side {
+                    seq.max_width as u32 <= side
+                        && seq.max_height as u32 <= side
+                        && (seq.max_width as u64) * (seq.max_height as u64)
+                            <= u64::from(STILL_PIXELS)
+                } else {
+                    seq.max_width <= 8192
+                        && seq.max_height <= 4320
+                        && seq.hbd == 0
+                        && seq.layout == 1
+                };
+            if !valid {
+                let message = if still_side.is_some() {
+                    "UNSUPPORTED_AV1_SEQUENCE: exceeds still image limits"
+                } else {
+                    "UNSUPPORTED_AV1_SEQUENCE: exceeds 8192x4320 8-bit I420 limits"
+                };
+                return Err(Error(message.into()));
             }
         }
     }

@@ -76,6 +76,17 @@ an HEVC file can suggest this command:
 ffmpeg -i 'phone clip.mp4' -c:v libaom-av1 -c:a libopus 'phone clip.mp4.av1.webm' && av probe 'phone clip.mp4.av1.webm'
 ```
 
+## Limits on untrusted files
+
+`av probe` and `av decode` are written for files from anywhere. Input is
+capped at 256 MiB, MP4 sample tables are checked against the file before
+it is opened, H.264 frames are capped at 8192 × 8192, and every decoded
+output counts against `--max-output-bytes` (64 GiB by default). MP4 decode
+accepts one normal-speed edit per track, including a leading gap; for other
+edit lists it prints the ffmpeg stream-copy command that rewrites them and
+the av command to carry on with. MP4 files av writes use unsigned
+composition offsets (`ctts` version 0), which older players expect.
+
 ## Build it on its own
 
 From the repository root, with Rust, Cargo and `nasm` installed:

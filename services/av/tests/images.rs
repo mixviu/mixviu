@@ -51,8 +51,25 @@ fn png(path: &Path, rgb: [u8; 4], metadata: bool) {
 
 fn pixel(path: &Path) -> [u8; 4] {
     let bytes = fs::read(path).unwrap();
-    let image = craft_image_codecs::decode(&bytes).unwrap();
-    image.to_rgba8()[0..4].try_into().unwrap()
+    png_rgba(&bytes)[0..4].try_into().unwrap()
+}
+
+// Decode the PNG written by the CLI independently of av's still image path.
+fn png_rgba(bytes: &[u8]) -> Vec<u8> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().unwrap();
+    let mut data = vec![0; reader.output_buffer_size().unwrap()];
+    let frame = reader.next_frame(&mut data).unwrap();
+    data.truncate(frame.buffer_size());
+    match frame.color_type {
+        png::ColorType::Rgb => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::Rgba => data,
+        other => panic!("expected RGB or RGBA, got {other:?}"),
+    }
 }
 
 fn round_trip(ext: &str, alpha: u8, lossless: bool, tolerance: u8) {
@@ -383,9 +400,7 @@ fn web_size_at_matched_psnr() {
                 ok(&root, &["convert", &encoded, "decoded.png"]);
                 let path = root.path().join("decoded.png");
                 let bytes = fs::read(&path).unwrap();
-                let image = craft_image_codecs::decode(&bytes).unwrap();
-                let mse = image
-                    .to_rgba8()
+                let mse = png_rgba(&bytes)
                     .chunks_exact(4)
                     .flat_map(|p| [p[0], p[1], p[2]])
                     .zip(&rgb)

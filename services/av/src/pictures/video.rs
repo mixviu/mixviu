@@ -1,9 +1,8 @@
 use super::{Args, extension, publish, receipt};
 use crate::{
     decode, hint,
-    still::{self, Format, Result},
+    still::{self, Format, Image, Result},
 };
-use craft_image_codecs::Image;
 use media_audio::pending::Pending;
 use serde_json::{Value, json};
 use std::{
@@ -410,15 +409,7 @@ pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     if dry {
         return receipt(json!({"published":false, "input":input, "output":output}));
     }
-    let decoded =
-        craft_gif::frames::read_frames(&still::read(input)?, &still::gif_limits(MAX_SLIDES))?;
-    if decoded.stop != craft_gif::frames::Stop::End {
-        return Err(format!(
-            "GIF animation could not be decoded completely: {:?}",
-            decoded.stop
-        )
-        .into());
-    }
+    let decoded = still::gif_image::animation(&still::read(input)?, MAX_SLIDES)?;
     let slides = decoded.frames.into_iter().map(|frame| {
         Ok((
             still::rgba(decoded.width, decoded.height, frame.rgba)?,
