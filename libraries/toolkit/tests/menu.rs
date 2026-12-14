@@ -572,7 +572,11 @@ fn a_submenu_with_no_room_beside_its_parent_opens_clear_of_its_opener() {
         h.key_press(key);
         h.run_steps(3);
     }
-    assert_eq!(current(&h).map(|c| c.path.len()), Some(2), "the submenu is open");
+    assert_eq!(
+        current(&h).map(|c| c.path.len()),
+        Some(2),
+        "the submenu is open"
+    );
     let row = h.get_by_label(opener).rect();
     let first = h.get_by_label("Quarterly report draft one").rect();
     let second = h.get_by_label("Quarterly report draft two").rect();
@@ -586,7 +590,10 @@ fn a_submenu_with_no_room_beside_its_parent_opens_clear_of_its_opener() {
             item.top() >= row.bottom() - 0.5,
             "the submenu leaves its opener clear: {item:?} under {row:?}"
         );
-        assert!(window.contains_rect(item), "and stays in the window: {item:?}");
+        assert!(
+            window.contains_rect(item),
+            "and stays in the window: {item:?}"
+        );
     }
     let pos = second.center();
     h.event(Event::PointerMoved(pos));

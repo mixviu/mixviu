@@ -1893,7 +1893,8 @@ fn render_picked(
                     + metrics.menu_separator_height
                     + 6.0
             });
-            let max_height = (level_bottom - origin.y).max(metrics.menu_row_height + margin.sum().y)
+            let max_height = (level_bottom - origin.y)
+                .max(metrics.menu_row_height + margin.sum().y)
                 - margin.sum().y
                 - header_height;
             let deeper = st
