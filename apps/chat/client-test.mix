@@ -2,8 +2,14 @@
 -- Run the same integration under app_mix's eight-worker host runtime.
 $bins = require("../../tests/lib/binaries.mix")
 $test = realpath(dirname(script_path()) .. "/tests/chat_test.mix")
-$out = run_argv([$bins.binary("mix"), $test], {timeout: env("CHAT_TEST_POOL","")=="1" ? 25 : (env("MIX_TEST_CHAT_HOST_EXE","")!="" ? 10 : 5), env: {
+$host = env("MIX_TEST_CHAT_HOST_EXE", "")
+-- app_mix runs alongside other test binaries. Use the existing pool budget
+-- while keeping the tighter limits for standalone and native-host checks.
+$pool = env("CHAT_TEST_POOL", if $host == "" then "1" else "0" end)
+$timeout = if $pool == "1" then 25 elif $host != "" then 10 else 5 end
+$out = run_argv([$bins.binary("mix"), $test], {timeout: $timeout, env: {
   MIX_TEST_MIX_EXE: $bins.binary("mix"), MIX_TEST_NODED_EXE: $bins.binary("noded"),
-  MIX_TEST_CHAT_HOST_EXE:env("MIX_TEST_CHAT_HOST_EXE",""),CHAT_NATIVE_CHILD:env("MIX_TEST_CHAT_HOST_EXE","")!="" ? "1" : "",CHAT_TEST_POOL:env("CHAT_TEST_POOL","")}})
+  MIX_TEST_CHAT_HOST_EXE: $host, CHAT_NATIVE_CHILD: $host != "" ? "1" : "", CHAT_TEST_POOL: $pool}})
 print($out.stdout)
+if $out.timed_out then raise("CHAT_TEST", "Chat integration timed out after " .. to_string($timeout) .. " seconds") end
 if not $out.ok then raise("CHAT_TEST", $out.stderr) end
