@@ -1162,7 +1162,7 @@ mod tests {
         );
     }
 
-    fn rebind_after_broker_start() {
+    fn rebind_after_broker_start(presence_before_reconnect: bool) {
         use std::time::{Duration, Instant};
 
         fn wait_for(mut ready: impl FnMut() -> bool, failure: impl FnOnce() -> String) {
@@ -1200,17 +1200,32 @@ mod tests {
             sessions.call("state", handle, json!({})).unwrap()["binding_reason"],
             super::super::session_actor::BROKER_UNAVAILABLE
         );
-
-        broker.bounce();
+        let second = sessions
+            .call("create", "", json!({"source":"startup","pane_id":2}))
+            .unwrap();
+        let second = sessions.get(second["handle"].as_str().unwrap()).unwrap();
         wait_for(
-            || native.status()["diagnostic"] == "launch pool held: waiting for user presence",
-            || format!("Term did not reconnect to the broker: {}", native.status()),
+            || second.lock().unwrap().launch_label(Instant::now()) == Some("no Bus session"),
+            || format!("Second pane did not fall back: {}", native.status()),
         );
-        assert_eq!(native.presence_for_test(), 0);
-        assert_eq!(native.creates_for_test(1), 0);
-        assert_eq!(pane.lock().unwrap().pid, old_pid);
 
-        sessions.activity(); // Physical presence fixture without sending input to the pane.
+        // Recover one pane at a time. The pool's next look-ahead must skip
+        // the second graphics-only pane while its worker is still parked.
+        let second_lock = second.lock().unwrap();
+        if presence_before_reconnect {
+            sessions.activity(); // Physical presence without sending input to the pane.
+        }
+        broker.bounce();
+        if !presence_before_reconnect {
+            wait_for(
+                || native.status()["diagnostic"] == "launch pool held: waiting for user presence",
+                || format!("Term did not reconnect to the broker: {}", native.status()),
+            );
+            assert_eq!(native.presence_for_test(), 0);
+            assert_eq!(native.creates_for_test(1), 0);
+            assert_eq!(pane.lock().unwrap().pid, old_pid);
+            sessions.activity();
+        }
         wait_for(
             || {
                 native
@@ -1223,6 +1238,23 @@ mod tests {
         assert_eq!(pane.lock().unwrap().launch_label(Instant::now()), None);
         assert_eq!(native.creates_for_test(1), 1);
         assert_eq!(unsafe { libc::kill(old_pid, 0) }, -1);
+        wait_for(
+            || native.creates_for_test(3) > 0,
+            || format!("Pool did not move past both allocated pane IDs: {}", native.status()),
+        );
+        assert_eq!(native.creates_for_test(2), 0);
+        drop(second_lock);
+        wait_for(
+            || {
+                native
+                    .pane_generation(2)
+                    .and_then(|generation| native.child_binding(2, generation))
+                    .is_some()
+            },
+            || format!("Second pane did not enrol: {}", native.status()),
+        );
+        assert_eq!(second.lock().unwrap().launch_label(Instant::now()), None);
+        assert_eq!(native.creates_for_test(2), 1);
         sessions.shutdown();
     }
 
@@ -1278,7 +1310,16 @@ mod tests {
             // The embedded broker runs as this test's user, unlike the installed
             // noded account. Isolate its configuration in a subprocess; neither
             // the test runner nor the real PTY launcher changes global env.
-            for mode in ["close", "exit", "burst", "delay", "three", "rebind", "reconnect"] {
+            for mode in [
+                "close",
+                "exit",
+                "burst",
+                "delay",
+                "three",
+                "rebind",
+                "reconnect",
+                "reconnect-present",
+            ] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1315,9 +1356,10 @@ mod tests {
             }
             return;
         }
-        if std::env::var(CHILD).unwrap() == "reconnect" {
-            rebind_after_broker_start();
-            return;
+        match std::env::var(CHILD).unwrap().as_str() {
+            "reconnect" => return rebind_after_broker_start(false),
+            "reconnect-present" => return rebind_after_broker_start(true),
+            _ => {}
         }
         let mut sessions = Sessions::with_native(Arc::new(|| {}));
         let rebind = std::env::var(CHILD).unwrap() == "rebind";

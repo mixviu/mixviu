@@ -117,6 +117,7 @@ struct Shared {
     child_capabilities: Vec<Capability>,
     control: Option<std::sync::Weak<dyn ControlLane>>,
     next_id: u64,
+    lookahead_id: u64,
     ready: Option<Ready>,
     panes: HashMap<u64, std::sync::Weak<PaneState>>,
     status: HashMap<u64, String>,
@@ -141,6 +142,7 @@ impl Default for Shared {
             child_capabilities: capabilities(),
             control: None,
             next_id: 1,
+            lookahead_id: 1,
             ready: None,
             panes: HashMap::new(),
             status: HashMap::new(),
@@ -326,6 +328,7 @@ impl NativeSession {
     pub(crate) fn reserve_from(&self, id: u64, now: Instant, source: LaunchSource) {
         let mut shared = self.1.lock().unwrap();
         shared.sources.insert(id, source);
+        shared.lookahead_id = shared.lookahead_id.max(id.saturating_add(1));
         if shared.waiting.is_empty() {
             shared.next_id = id;
         }
@@ -413,10 +416,13 @@ impl NativeSession {
         shared.waiting.retain(|(pane, _)| *pane != id);
         shared.sources.remove(&id);
         shared.unavailable.remove(&id);
+        // A rebind can reserve an older ID. Speculate only beyond the IDs
+        // already handed out, including panes still waiting for recovery.
+        shared.lookahead_id = shared.lookahead_id.max(id.saturating_add(1));
         shared.next_id = shared
             .waiting
             .front()
-            .map_or(id.saturating_add(1), |(pane, _)| *pane);
+            .map_or(shared.lookahead_id, |(pane, _)| *pane);
     }
     pub fn pane_generation(&self, id: u64) -> Option<u64> {
         self.1
