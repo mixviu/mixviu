@@ -202,7 +202,7 @@ pub fn apply_focus_on(
     serial: Serial,
     press_position: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
 ) {
-    // Pointer-only OSD input leaves the person's keyboard focus untouched.
+    // Pointer-only furniture keeps the application's keyboard focus.
     if let SurfaceHit::Layer { surface, .. } = hit
         && (protocols::layershell::osd::marked(surface)
             || world::comp::placement_menu::is_menu_surface(_loop, surface))

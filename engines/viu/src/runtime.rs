@@ -140,6 +140,7 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
 }
 struct State {
     window_menu: Option<Arc<window_menu::Popup>>,
+    window_menu_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
     thumbnails: crate::thumbnails::Shared,
@@ -208,6 +209,7 @@ impl State {
         use settings::view::View;
         Self {
             window_menu: None,
+            window_menu_wake: None,
             panel_seats: BTreeMap::new(),
             window_previews: false,
             thumbnails: Default::default(),
@@ -1168,7 +1170,7 @@ async fn worker(
                     let _ = connection.borrow_and_update();
                     let mut shared = menu_state.lock().unwrap();
                     if shared.window_menu.take().is_some() {
-                        shared.wake();
+                        shared.wake_window_menu();
                     }
                     if changed.is_err() {
                         break;

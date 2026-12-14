@@ -3,7 +3,7 @@
 use super::*;
 use comp_model::observation::{PLACEMENT_REQUESTED_TOPIC_SUFFIX, WINDOW_MENU_LAYER};
 use scene::evaluator::{Compiled, DEFAULT_EVALUATOR, Limits};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, Weak};
 use toolkit::menu::{self, Entry, Menu, Row};
 
 const SOURCE: &str = include_str!("../../../../share/scenes/placement/menu.mix");
@@ -30,7 +30,6 @@ struct Choice {
 }
 
 pub(super) struct Popup {
-    seq: u64,
     output: String,
     anchor: egui::Pos2,
     requested_ms: f64,
@@ -81,7 +80,6 @@ impl Popup {
         }
         let anchor = &model["anchor"];
         Some(Self {
-            seq: model["event_seq"].as_u64()?,
             output: anchor["output"].as_str()?.to_owned(),
             anchor: egui::pos2(anchor["x"].as_f64()? as f32, anchor["y"].as_f64()? as f32),
             requested_ms: model["requested_ms"].as_f64()?,
@@ -113,7 +111,7 @@ pub(super) fn delivery(state: &Shared, comp: &str, topic: &str, command: &bus::I
         });
         let mut shared = state.lock().unwrap();
         shared.window_menu = popup.map(Arc::new);
-        shared.wake();
+        shared.wake_window_menu();
     }
     true
 }
@@ -124,10 +122,18 @@ pub(super) fn topic(comp: &str) -> String {
 
 #[derive(Default)]
 struct Paint {
-    seq: Option<u64>,
+    popup: Weak<Popup>,
     opened: bool,
     submenu_started: Option<Instant>,
     look_revision: u64,
+}
+
+impl State {
+    pub(super) fn wake_window_menu(&self) {
+        if let Some(wake) = &self.window_menu_wake {
+            wake();
+        }
+    }
 }
 
 struct Program {
@@ -143,17 +149,23 @@ fn output_key(info: &SurfaceInfo) -> String {
 
 impl LayerProgram for Program {
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
-        self.state.lock().unwrap().wakes.push(wake);
+        self.state.lock().unwrap().window_menu_wake = Some(wake);
     }
 
     fn setup(&mut self, ctx: &egui::Context) {
         toolkit::install(ctx, &toolkit::Theme::embedded());
     }
 
-    fn presentation(&mut self, _: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
+    fn presentation(&mut self, ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
         let key = output_key(info);
+        let shared = self.state.lock().unwrap();
+        let paint = self.paint.entry(key.clone()).or_default();
+        if paint.look_revision != shared.look_revision && let Some(look) = &shared.look {
+            appearance::install(ctx, &look.theme, look.text_scale, false);
+            paint.look_revision = shared.look_revision;
+        }
         LayerPresentation {
-            visible: self.state.lock().unwrap().window_menu.as_ref().is_some_and(|popup| popup.output == key),
+            visible: shared.window_menu.as_ref().is_some_and(|popup| popup.output == key),
             ..Default::default()
         }
     }
@@ -161,19 +173,13 @@ impl LayerProgram for Program {
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let started = Instant::now();
         let key = output_key(info);
-        let (popup, look, revision) = {
-            let shared = self.state.lock().unwrap();
-            (shared.window_menu.clone(), shared.look.clone(), shared.look_revision)
-        };
+        let popup = self.state.lock().unwrap().window_menu.clone();
         let Some(popup) = popup.filter(|popup| popup.output == key) else { return };
         let paint = self.paint.entry(key).or_default();
-        if paint.look_revision != revision && let Some(look) = look {
-            appearance::install(ui.ctx(), &look.theme, look.text_scale, false);
-            paint.look_revision = revision;
-        }
-        let opening = paint.seq != Some(popup.seq);
+        let identity = Arc::downgrade(&popup);
+        let opening = !paint.popup.ptr_eq(&identity);
         if opening {
-            paint.seq = Some(popup.seq);
+            paint.popup = identity;
             paint.opened = false;
             paint.submenu_started = None;
         }
@@ -187,7 +193,7 @@ impl LayerProgram for Program {
             let mut shared = self.state.lock().unwrap();
             if shared.window_menu.as_ref().is_some_and(|current| Arc::ptr_eq(current, &popup)) {
                 shared.window_menu = None;
-                shared.wake();
+                shared.wake_window_menu();
                 if let Some((command, body)) = picked.as_deref().and_then(|id| popup.action(id)) {
                     let _ = self.send.send(Outgoing::Fire(self.comp.clone(), command, body));
                 }
@@ -200,15 +206,17 @@ impl LayerProgram for Program {
         let key = output_key(info);
         let shared = self.state.lock().unwrap();
         let Some(popup) = shared.window_menu.as_ref().filter(|popup| popup.output == key) else { return };
-        let Some(paint) = self.paint.get_mut(&key).filter(|paint| paint.seq == Some(popup.seq)) else { return };
+        let Some(paint) = self.paint.get_mut(&key).filter(|paint| paint.popup.ptr_eq(&Arc::downgrade(popup))) else { return };
         if !paint.opened {
             paint.opened = true;
             if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-                tracing::info!(ms = now.as_secs_f64() * 1000.0 - popup.requested_ms, "window menu first paint");
+                let elapsed = now.as_secs_f64() * 1000.0 - popup.requested_ms;
+                eprintln!("VIU_WINDOW_MENU_OPEN_PAINT_MS={elapsed:.3}");
             }
         }
         if let Some(started) = paint.submenu_started.take() {
-            tracing::info!(ms = started.elapsed().as_secs_f64() * 1000.0, "window menu submenu paint");
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("VIU_WINDOW_MENU_SUBMENU_PAINT_MS={elapsed:.3}");
         }
     }
 
@@ -239,4 +247,86 @@ pub(super) fn start(state: Shared, comp: String, send: tokio::sync::mpsc::Unboun
             std::process::exit(1);
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn label(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(shape) if shape.galley.text() == text => {
+                Some(shape.pos + shape.galley.size() / 2.0)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| label(shape, text)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn window_menu_paints_both_levels_from_one_event() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let (send, mut outgoing) = tokio::sync::mpsc::unbounded_channel();
+        let mut program = Program {
+            state: state.clone(),
+            comp: "comp".into(),
+            send,
+            paint: BTreeMap::new(),
+        };
+        let ctx = egui::Context::default();
+        program.setup(&ctx);
+        let info = SurfaceInfo { output: Some("test".into()), width: 1280, height: 720, scale: 1.0 };
+        let input = |time, events| egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))),
+            events,
+            ..Default::default()
+        };
+        // Fonts and surface setup are complete before the compositor event.
+        ctx.run_ui(input(0., vec![]), |_| {}).drop_without_applying_deltas();
+        let topic = topic("comp");
+        let mut event = bus::IncomingCommand {
+            generation: 1,
+            from: "comp".into(),
+            command: PLACEMENT_REQUESTED_TOPIC_SUFFIX.into(),
+            id: None,
+            args: Value::Null,
+            body: json!({
+                "open":true,"id":7,"generation":3,"event_seq":1,"requested_ms":0.0,
+                "keep_above":true,"all_workspaces":false,"maximized":true,
+                "workspaces":["", "Work"],"window_workspace":2,"current_workspace":1,
+                "anchor":{"x":45,"y":80,"output":"o_test"}
+            }).to_string(),
+            headers: BTreeMap::from([
+                ("topic".into(), topic.clone()),
+                ("broker_origin".into(), "local".into()),
+                ("broker_service".into(), "comp".into()),
+            ]),
+        };
+        let _ = policy();
+        let start = Instant::now();
+        assert!(delivery(&state, "comp", &topic, &event));
+        assert!(program.presentation(&ctx, &info).visible);
+        let first = ctx.run_ui(input(1., vec![]), |ui| program.show(ui, &info));
+        let open_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let position = |out: &egui::FullOutput, text| {
+            out.shapes.iter().find_map(|shape| label(&shape.shape, text)).unwrap_or_else(|| panic!("{text} missing from paint"))
+        };
+        let move_to = position(&first, "Move to workspace");
+        position(&first, "Restore");
+        first.drop_without_applying_deltas();
+        let start = Instant::now();
+        let second = ctx.run_ui(input(1.016, vec![egui::Event::PointerMoved(move_to)]), |ui| program.show(ui, &info));
+        let submenu_ms = start.elapsed().as_secs_f64() * 1000.0;
+        position(&second, "Workspace 1");
+        position(&second, "Work");
+        second.drop_without_applying_deltas();
+        assert!(outgoing.try_recv().is_err(), "opening either level sends no command");
+        println!("WINDOW_MENU_RENDER open_ms={open_ms:.3} submenu_ms={submenu_ms:.3}");
+        assert!(open_ms < 50. && submenu_ms < 50.);
+
+        event.body = json!({"open":false,"id":7,"event_seq":2}).to_string();
+        assert!(delivery(&state, "comp", &topic, &event));
+        assert!(!program.presentation(&ctx, &info).visible);
+    }
 }

@@ -96,6 +96,21 @@ pub fn dismiss_target(lp: &mut Loop, id: u64) {
     }
 }
 
+pub fn outside_press(lp: &mut Loop) {
+    if lp.inner.comp.window_menu.is_none() {
+        return;
+    }
+    let Some(pointer) = lp.state.seat.seat.get_pointer() else { return };
+    let hit = crate::surface::interface::hit::surface_under_filtered(
+        lp,
+        pointer.current_location(),
+        &crate::surface::interface::hit::pass_all,
+    );
+    if hit.as_ref().and_then(|hit| hit.surface()).is_none_or(|surface| !is_menu_surface(lp, surface)) {
+        dismiss(lp);
+    }
+}
+
 pub fn escape(lp: &mut Loop, pressed: bool) -> bool {
     if !pressed {
         return std::mem::take(&mut lp.inner.comp.window_menu_escape);
