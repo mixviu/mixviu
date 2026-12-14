@@ -132,13 +132,12 @@ pub fn decode(format: Format, bytes: &[u8]) -> Result<Picture> {
 }
 
 pub fn gif_limits(max_frames: usize) -> craft_gif::frames::FrameLimits {
-    craft_gif::frames::FrameLimits {
-        max_frames,
-        max_bytes: MAX_BYTES as u64,
-        max_canvas_bytes: MAX_PIXELS * 4,
-        max_decode_bytes: Some(MAX_BYTES as u64),
-        merge_identical: false,
-    }
+    let mut limits = craft_gif::frames::FrameLimits::default();
+    limits.max_frames = max_frames;
+    limits.max_bytes = MAX_BYTES as u64;
+    limits.max_canvas_bytes = MAX_PIXELS * 4;
+    limits.max_decode_bytes = Some(MAX_BYTES as u64);
+    limits
 }
 
 fn from_web_pixels(width: u32, height: u32, pixels: Vec<u8>, alpha: bool) -> Result<Image> {
@@ -156,7 +155,10 @@ fn webp(bytes: &[u8]) -> Result<Picture> {
     let mut image = from_web_pixels(width, height, pixels, decoder.has_alpha())?;
     image.icc = decoder.icc_profile()?;
     image.meta.exif = decoder.exif_metadata()?.map(|bytes|
-        bytes.strip_prefix(b"Exif\0\0").map_or(bytes.clone(), <[u8]>::to_vec));
+        match bytes.strip_prefix(b"Exif\0\0") {
+            Some(payload) => payload.to_vec(),
+            None => bytes,
+        });
     image.meta.xmp = decoder.xmp_metadata()?.map(String::from_utf8).transpose()?;
     Ok(Picture { image, depth: 8, frames: decoder.num_frames().max(1) })
 }
@@ -203,12 +205,11 @@ pub fn srgb(image: &mut Image) -> Result<()> {
 
 pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, lossless: bool) -> Result<()> {
     let (width, height) = (image.width(), image.height());
-    let pixels;
     if format == Format::Png {
         return Ok(craft_image_codecs::encode_to(out, image, craft_image_codecs::Format::Png,
             &EncodeOptions { embed_icc: true, embed_metadata: true, ..Default::default() })?);
     }
-    pixels = image.to_rgba8();
+    let pixels = image.to_rgba8();
     let has_alpha = pixels.chunks_exact(4).any(|p| p[3] != 255);
     match format {
         Format::Png => unreachable!(),
@@ -235,7 +236,7 @@ pub fn encode(out: &mut impl Write, image: &Image, format: Format, quality: u8, 
             enc.encode(&pixels, width, height, image_webp::ColorType::Rgba8)?;
         }
         Format::Webp => {
-            use craft_video::vp8::encode::{Vp8Params, encode_rgba};
+            use craft_video::vp8::{Vp8Params, encode_rgba};
             let vp8 = encode_rgba(&pixels, width, height, &Vp8Params { quality, loop_filter: None })?;
             let alpha: Option<Vec<_>> = has_alpha.then(|| pixels.chunks_exact(4).map(|p| p[3]).collect());
             let bytes = craft_webp::still(width, height, &vp8.data, &craft_webp::Extras {

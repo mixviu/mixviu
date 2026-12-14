@@ -310,6 +310,7 @@ fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = 
     let root = tempfile::tempdir()?;
     let mut segments: Vec<Value> = Vec::new();
     let mut ns = 0u64;
+    let mut slot = 0u64;
     let mut canvas = size;
     let mut staged = 0;
     let mp4 = extension(output).eq_ignore_ascii_case("mp4");
@@ -334,10 +335,10 @@ fn render(output: &Path, size: Option<(u32, u32)>, slides: impl Iterator<Item = 
         }
         // Round cumulative time on the render engine's 30 fps grid.
         let frame = |ns| (ns * 30 + SECOND / 2) / SECOND;
-        let start = frame(ns);
+        let start = slot;
         ns += delay;
         let end = frame(ns).max(start + 1);
-        ns = ns.max(end * SECOND / 30 - SECOND / 60);
+        slot = end;
         segments.push(json!({"still":name, "at_s":start as f64 / 30.0, "duration_s":(end-start) as f64 / 30.0}));
     }
     let (w, h) = canvas.ok_or("no images")?;

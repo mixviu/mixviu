@@ -51,14 +51,14 @@ fn parse(command: &str, args: &[OsString]) -> Result<Args> {
             }
         } else {
             let mut retry = vec![OsString::from("av"), OsString::from(command)];
-            retry.extend(args_without_option(command, parsed, arg, args.map(|(_, a)| a.clone()), index));
+            retry.extend(args_without_option(parsed, arg, args.map(|(_, a)| a.clone()), index));
             return hint::refuse(format!("{name} is not an option for av {command}"), hint::command(retry));
         }
     }
     Ok(parsed)
 }
 
-fn args_without_option(command: &str, args: Args, flag: &OsStr, tail: impl Iterator<Item = OsString>, index: usize) -> Vec<OsString> {
+fn args_without_option(args: Args, flag: &OsStr, tail: impl Iterator<Item = OsString>, index: usize) -> Vec<OsString> {
     let mut retry: Vec<_> = args.files.iter().map(|p| p.as_os_str().to_owned()).collect();
     let takes_value = ["--quality", "--max-size", "--size", "--to", "--out", "--at", "--fps",
         "--every", "--from", "--width", "--loop", "--each"].iter().any(|name| flag == *name);
@@ -70,7 +70,6 @@ fn args_without_option(command: &str, args: Args, flag: &OsStr, tail: impl Itera
     if retry.is_empty() && index == 0 {
         return vec![OsString::from("--help")];
     }
-    let _ = command;
     retry
 }
 

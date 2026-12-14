@@ -62,13 +62,14 @@ fn main() -> ExitCode {
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
         return usage_error("expected a subcommand");
     };
-    if args.len() == 1 && args.clone().next().is_some_and(|arg| arg == "--help") {
+    let args = args.collect::<Vec<_>>();
+    if args.len() == 1 && args[0] == "--help" {
         let _ = writeln!(io::stdout().lock(), "{USAGE}");
         return ExitCode::SUCCESS;
     }
-    let json = args.clone().skip(1).any(|arg| arg == "--json");
+    let json = args.iter().skip(1).any(|arg| arg == "--json");
     if matches!(command, "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow") {
-        return finish(pictures::run(command, &args.collect::<Vec<_>>()), json);
+        return finish(pictures::run(command, &args), json);
     }
     let flags: &[&str] = match command {
         "--help" | "help" if args.len() == 0 => {
@@ -87,6 +88,7 @@ fn main() -> ExitCode {
     let mut audio_options = Vec::<(String, OsString)>::new();
     let mut extension = None;
     // The first argument is a path, including literal names like --progress.
+    let mut args = args.into_iter();
     plain.extend(args.next());
     while let Some(arg) = args.next() {
         if arg == "--json" {

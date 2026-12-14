@@ -13,6 +13,13 @@ Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
 Vorbis implementations. The audio integration uses the native per-codec
 features and the Ogg container feature, with default features disabled.
 
+The image integration uses the same revision and licence. Thanks to the
+ArtCraft team for the clean-room AV1 decoder, the VP8 key-frame encoder, the
+JPEG decoder and baseline encoder, and the bounded GIF and WebP container
+code. The image closure includes `craft-image-codecs`, `craft-cms`,
+`craft-color`, `craft-color-transform`, `craft-dds`, `craft-gif`, `craft-jpeg`,
+`craft-metadata`, `craft-tiff`, and `craft-webp`.
+
 ## Code imports
 
 - `crates/theme/src/contrast.rs@2d21b372f` → `libraries/design/src/roles.rs`: quantised multi-background lightness repair, searching both directions; extended to score the existing PAIRS constraints together.
