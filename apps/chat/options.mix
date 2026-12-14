@@ -1,9 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Pure presentation and validation shared by menus, dialogs and Bus actions.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
+fn macros_enabled($s)
+  return $s.macros_open==true or $s.dialog==nil
+end
 fn menus($s)
   $out=[]
-  for $group in ["Room","Message","Notifications","View","Account"]
+  for $group in ["Room","Message","Notifications","View","Account","Help"]
     $rows=[]
     for $a in $base
       if $a.menu!=$group then continue end
@@ -13,6 +16,7 @@ fn menus($s)
       if contains(["room.leave","room.invite","room.info"],$a.id) then $row.enabled=$s.room!=nil end
       if $group=="Message" then $row.enabled=$s.message!=nil and $s.encrypted!=true end
       if $a.id=="account.logout" then $row.enabled=$s.configured==true or $s.account_present==true end
+      if $a.id=="help.macros" then $row.enabled=macros_enabled($s) end
       push($rows,$row)
     end
     $entry={id:$group,label:if $group=="Notifications" then "Notifications ("..(($s.notifications ?? {})[$s.room] ?? "default")..")" else $group end,enabled:true,children:$rows}

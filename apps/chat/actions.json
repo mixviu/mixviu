@@ -374,6 +374,17 @@
   {
     "class": "intent",
     "enabled": true,
+    "id": "help.macros",
+    "label": "Macros",
+    "menu": "Help",
+    "schema": {
+      "properties": {},
+      "type": "object"
+    }
+  },
+  {
+    "class": "intent",
+    "enabled": true,
     "id": "view.search",
     "label": "Filter rooms and messages",
     "schema": {

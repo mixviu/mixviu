@@ -165,7 +165,7 @@ end
   $actions=call("chat","chat.actions").value.actions
   check("open action declared", any($actions, fn($v) = $v.id == "open"))
   check("Chat action registry matches the contract",deep_eq($actions,$contract.bus_surface.actions))
-  for $id in ["view.search","help.keys","view.mode"]
+  for $id in ["help.macros","view.search","help.keys","view.mode"]
     check("toolbar action declared: "..$id, any($actions,fn($a)=$a.id==$id and $a.enabled))
   end
   check("pending open accepted before initial refresh", call("chat", "chat.open", {room:"!invite:example.org"}).rc == 0)
@@ -316,14 +316,23 @@ end
 
   check("chat.execute opens keyboard help",call("chat","chat.execute",{id:"help.keys"}).rc==0 and chat_model().dialog.id=="help.keys")
   check("Gold keyboard help lists Chat shortcuts",await_frame(fn($v)=any($v.native_overlays ?? [],fn($o)=$o.definition.kind=="dialog-form" and $o.definition.properties.style=="gold" and deep_eq(map($o.definition.initial.grid ?? [],fn($r)=$r.keys[0]),["Ctrl+F","Escape","Enter"]))))
+  check("an open dialog blocks opening Macros",await_frame(fn($v)=$v.values["gold-toolbar"][0].enabled==false and $v.macros_open==false) and call("chat","chat.execute",{id:"help.macros"}).rc!=0)
   $_=call("chat","chat.dialog",{action:"answer",value:{choice:"done",instance:chat_model().dialog.serial}})
   check("Close dismisses keyboard help",chat_model().dialog==nil)
 
   $_=call("chat","viu.theme.changed",{mode:"light"})
-  check("toolbar shows three icon-only actions and follows the light session",await_frame(fn($v)=$v.mode=="light" and deep_eq(map($v.values["gold-toolbar"],fn($a)=$a.id),["view.search","help.keys","view.mode"]) and deep_eq(map($v.values["gold-toolbar"],fn($a)=$a.icon),["search","keyboard","moon"]) and all($v.values["gold-toolbar"],fn($a)=$a.icon_only and $a.enabled and not ($a.checked ?? false))))
-  check("chat.execute toggles local mode to dark",call("chat","chat.execute",{id:"view.mode"}).rc==0 and await_frame(fn($v)=$v.local_mode=="dark" and $v.values["gold-toolbar"][2].icon=="sun" and $v.values["gold-toolbar"][2].checked==false))
+  check("toolbar shows four icon-only actions and follows the light session",await_frame(fn($v)=$v.mode=="light" and deep_eq(map($v.values["gold-toolbar"],fn($a)=$a.id),["help.macros","view.search","help.keys","view.mode"]) and deep_eq(map($v.values["gold-toolbar"],fn($a)=$a.icon),["scroll-text","search","keyboard","moon"]) and all($v.values["gold-toolbar"],fn($a)=$a.icon_only and $a.enabled and not ($a.checked ?? false))))
+  check("Help menu offers Macros",await_frame(fn($v)=any($v.frame.menu.initial ?? [],fn($m)=$m.id=="Help" and any($m.children,fn($a)=$a.id=="help.macros" and $a.label=="Macros" and $a.enabled))))
+  $_=call("chat","viu.frame.intent",{value:{command:"help.macros",origin:"toolbar"}})
+  check("toolbar opens the shared Macros panel",await_frame(fn($v)=$v.macros_open==true))
+  check("chat.execute toggles the shared Macros panel closed",call("chat","chat.execute",{id:"help.macros"}).rc==0 and await_frame(fn($v)=$v.macros_open==false))
+  $_=call("chat","chat.execute",{id:"help.macros"})
+  check("Macros opens again",await_frame(fn($v)=$v.macros_open==true))
+  $_=call("chat","viu.macros.changed",{open:false})
+  check("panel close updates the Chat frame",await_frame(fn($v)=$v.macros_open==false))
+  check("chat.execute toggles local mode to dark",call("chat","chat.execute",{id:"view.mode"}).rc==0 and await_frame(fn($v)=$v.local_mode=="dark" and $v.values["gold-toolbar"][3].icon=="sun" and $v.values["gold-toolbar"][3].checked==false))
   $_=call("chat","viu.frame.intent",{value:{command:"view.mode",origin:"toolbar"}})
-  check("toolbar toggles back to light with the mode icon unchecked",await_frame(fn($v)=$v.local_mode=="light" and $v.values["gold-toolbar"][2].icon=="moon" and $v.values["gold-toolbar"][2].checked==false))
+  check("toolbar toggles back to light with the mode icon unchecked",await_frame(fn($v)=$v.local_mode=="light" and $v.values["gold-toolbar"][3].icon=="moon" and $v.values["gold-toolbar"][3].checked==false))
   -- The reviewed wedge: older page held, invite supersedes it, then join fails.
   $_=call("matrix","fixture.jobs.control",{timeline_hold:true,join_hold:true,join_fail:true})
   $timelines=timeline_calls()
