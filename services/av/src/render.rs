@@ -1902,6 +1902,64 @@ mod tests {
             "encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":1,"keyint_s":1}})).unwrap()
     }
     #[test]
+    fn webm_render_bytes_stay_stable() {
+        use md5::{Digest, Md5};
+        use std::io::{Seek, SeekFrom};
+
+        let root = tempfile::tempdir().unwrap();
+        let mut t: Timeline = serde_json::from_value(json!({
+            "version": 1, "duration_s": 0.1,
+            "video": {"width": 32, "height": 32, "fps": 30, "segments": [
+                {"solid": [10, 80, 180], "at_s": 0, "duration_s": 0.1}
+            ]},
+            "audio": {"sample_rate": 48000, "channels": 2,
+                "sources": [], "master": {"integrated_lufs": -14, "true_peak_dbtp": -1}},
+            "chapters": [{"t": 0, "title": "Start"}],
+            "encode": {"speed": 10, "qp": 100, "tile_cols": 1, "tile_rows": 1,
+                "threads": 1, "chunks": 1, "keyint_s": 1}
+        }))
+        .unwrap();
+        let (starts, directories) = t.validate(root.path()).unwrap();
+        let mut spool = tempfile::tempfile().unwrap();
+        let progress = media_audio::progress::Progress::new(false);
+        let video = encode_video(
+            &t,
+            &directories,
+            &starts,
+            &progress,
+            &mut spool,
+            Format::Webm,
+        )
+        .unwrap();
+        spool.seek(SeekFrom::Start(0)).unwrap();
+
+        // Keep the Opus packets fixed. The software encoder can produce
+        // different packets on different CPUs for the same input.
+        let head = media_opus::OpusHead {
+            channels: 2,
+            pre_skip: 312,
+            input_sample_rate: 48_000,
+            output_gain: 0,
+            mapping_family: 0,
+            stream_count: 1,
+            coupled_count: 1,
+        };
+        let audio: Vec<_> = (0..6)
+            .map(|i| media_opus::Packet {
+                data: vec![0xfc, 0xff, 0xfe],
+                discard_padding: if i == 5 { 648 } else { 0 },
+            })
+            .collect();
+        let path = root.path().join("small.webm");
+        let file = std::fs::File::create(&path).unwrap();
+        mux_webm(file, &mut spool, &t, video, &head, &audio, 4800).unwrap();
+        assert_eq!(
+            format!("{:x}", Md5::digest(std::fs::read(path).unwrap())),
+            "bece7c9c4d522cb73b7d94734e5c3e3a"
+        );
+    }
+
+    #[test]
     fn repeated_vfl_opens_and_scans_once() {
         let root = tempfile::tempdir().unwrap();
         let mut t = fixture(root.path());
