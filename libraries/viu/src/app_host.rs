@@ -2104,6 +2104,8 @@ impl Host {
                     },
                 )
                 .inner
+            } else if self.framed {
+                self.window_frame.content(ui, |ui| self.view.show(ui))
             } else {
                 self.view.show(ui)
             };

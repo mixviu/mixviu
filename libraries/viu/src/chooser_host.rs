@@ -332,7 +332,9 @@ impl Window {
             }
         }
         if let Some(view) = &mut self.view {
-            let events = ui.add_enabled_ui(self.ready, |ui| view.show(ui)).inner;
+            let events = ui
+                .add_enabled_ui(self.ready, |ui| self.frame.content(ui, |ui| view.show(ui)))
+                .inner;
             for event in events {
                 if let Err(error) = self.view.as_ref().unwrap().admit_intent(
                     event.body["id"].as_str().unwrap_or(""),

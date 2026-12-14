@@ -52,12 +52,14 @@ pub fn request_for(
         )
     });
     let (x, y) = client_anchor.map_or((f64::from(x), f64::from(y)), |p| (p.x, p.y));
+    let output_key = comp_model::snapshot::output_key(&output.name());
     let payload = json!({"id":id.0,"generation":record.generation(),"keep_above":record.keep_above(),
         "all_workspaces":record.all_workspaces(),
         "maximized":comp.placement(id).maximized(),
         "workspaces":comp.workspaces.names_list(),
+        "current_workspace":comp.workspaces.current_for(Some(&output_key)),
         "anchor":{"x":x-f64::from(origin.x),"y":y-f64::from(origin.y),
-            "output":comp_model::snapshot::output_key(&output.name())}});
+            "output":output_key}});
     comp.queue_placement_menu(payload.clone());
     Some(payload)
 }

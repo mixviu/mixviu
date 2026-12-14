@@ -1679,20 +1679,35 @@ pub fn lower_window(lp: &mut Loop, window: &Window) -> bool {
     if window.is_fullscreen() {
         return false;
     }
-    let order = lp.inner.worlds.get_mut(owner).storage_mut().get_mut(&DRAW_ORDER_MUT);
+    let order = lp
+        .inner
+        .worlds
+        .get_mut(owner)
+        .storage_mut()
+        .get_mut(&DRAW_ORDER_MUT);
     let before = order.ordered();
     let Some(root) = order.lower(ComponentId(uuid)) else {
         return false;
     };
-    let changed = before.iter().map(|(id, _)| id).ne(order.ordered().iter().map(|(id, _)| id));
+    let draw_changed = before
+        .iter()
+        .map(|(id, _)| id)
+        .ne(order.ordered().iter().map(|(id, _)| id));
+    // Space iterates back-to-front. Lower the pressed window first so its
+    // transient root, if any, can sit immediately behind it.
     let space = &mut lp.inner.space_of_mut(owner).state;
-    let root_window = space.elements().find(|peer| peer.uuid() == Some(root.0)).cloned();
+    let before: Vec<_> = space.elements().cloned().collect();
     space.lower_element(window);
-    if let Some(root) = root_window {
-        space.lower_element(&root);
+    if root != ComponentId(uuid)
+        && let Some(root) = before.iter().find(|peer| peer.uuid() == Some(root.0))
+    {
+        space.lower_element(root);
     }
-    lp.inner.comp.settings_changed("stack", "comp.window");
-    lp.inner.comp.mark_input_geometry_dirty();
-    lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+    let changed = draw_changed || before.iter().ne(space.elements());
+    if changed {
+        lp.inner.comp.settings_changed("stack", "comp.window");
+        lp.inner.comp.mark_input_geometry_dirty();
+        lp.schedule_redraw(dispatcher::state::RedrawReason::WindowState);
+    }
     changed
 }

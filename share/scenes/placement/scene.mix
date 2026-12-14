@@ -26,6 +26,6 @@ destinations: {widget:"column",fill:true,hidden:"= $model.submenu != true",child
 back: {widget:"row",height:30,hover:"panel.hover",on_click:"placement.back",padding_left:8,children:["back_label"]}
 back_label: {widget:"text",color:"panel.foreground",text:"◂ Move to workspace"}
 workspaces: {widget:"list",fill:true,row_height:30,on_click:"placement.move",row:"destination",rows:"= $model.workspaces ?? []"}
-destination: {widget:"row",hover:"panel.hover",padding_left:8,children:["destination_label"]}
-destination_label: {widget:"text",color:"panel.foreground",text:"= $item.label"}
+destination: {widget:"row",height:30,hover:"panel.hover",padding_left:8,children:["destination_label"]}
+destination_label: {widget:"text",color:"panel.foreground",text:"= $item.cells[0]"}
 ```

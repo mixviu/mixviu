@@ -388,7 +388,7 @@ impl Child {
         if let Err(error) = self.view.set_slots(slots) {
             self.error = error;
         }
-        for event in self.view.show(ui) {
+        for event in self.frame.content(ui, |ui| self.view.show(ui)) {
             self.emit(event.command, event.body, &ctx);
         }
         self.overlays.begin_frame();

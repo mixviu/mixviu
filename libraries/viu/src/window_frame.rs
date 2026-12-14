@@ -614,14 +614,33 @@ impl WindowFrame {
             self.geometry.extend(geometry);
         }
     }
+    fn resizable(&self, ui: &Ui) -> bool {
+        self.client
+            && !ui.input(|i| {
+                i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+            })
+    }
+
+    /// Keep the full scrollbar inside the east and south resize strips.
+    pub fn content<R>(&self, ui: &mut Ui, show: impl FnOnce(&mut Ui) -> R) -> R {
+        if !self.resizable(ui) {
+            return show(ui);
+        }
+        let edge = Metrics::of(ui.ctx()).resize_edge;
+        let limit = ui.ctx().content_rect().max - vec2(edge, edge);
+        let mut body = ui.available_rect_before_wrap();
+        body.max = body.max.min(limit).max(body.min);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.shrink_clip_rect(Rect::from_min_max(ui.clip_rect().min, limit));
+            show(ui)
+        })
+        .inner
+    }
+
     pub fn edges(&mut self, ui: &mut Ui) {
         // Resize hit zones only. toolkit's native frame hook paints the whole
         // outline using design::roles::Roles::window_outline, as viud does.
-        if !self.client
-            || ui.input(|i| {
-                i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
-            })
-        {
+        if !self.resizable(ui) {
             return;
         }
         let metrics = Metrics::of(ui.ctx());
@@ -634,24 +653,29 @@ impl WindowFrame {
             (
                 "ne",
                 D::NorthEast,
-                Rect::from_min_size(pos2(r.right() - c, r.top()), vec2(c, c)),
+                Rect::from_min_size(pos2(r.right() - e, r.top()), vec2(e, c)),
             ),
             (
                 "sw",
                 D::SouthWest,
-                Rect::from_min_size(pos2(r.left(), r.bottom() - c), vec2(c, c)),
+                Rect::from_min_size(pos2(r.left(), r.bottom() - e), vec2(c, e)),
             ),
             (
                 "se",
                 D::SouthEast,
-                Rect::from_min_size(r.max - vec2(c, c), vec2(c, c)),
+                Rect::from_min_size(r.max - vec2(e, c), vec2(e, c)),
+            ),
+            (
+                "se-bottom",
+                D::SouthEast,
+                Rect::from_min_size(r.max - vec2(c, e), vec2(c - e, e)),
             ),
             (
                 "n",
                 D::North,
                 Rect::from_min_max(
                     pos2(r.left() + c, r.top()),
-                    pos2(r.right() - c, r.top() + e),
+                    pos2(r.right() - e, r.top() + e),
                 ),
             ),
             (
@@ -667,7 +691,7 @@ impl WindowFrame {
                 D::West,
                 Rect::from_min_max(
                     pos2(r.left(), r.top() + c),
-                    pos2(r.left() + e, r.bottom() - c),
+                    pos2(r.left() + e, r.bottom() - e),
                 ),
             ),
             (
@@ -697,7 +721,7 @@ impl WindowFrame {
                 D::East => egui::CursorIcon::ResizeEast,
             };
             let response = response.on_hover_cursor(cursor);
-            if response.drag_started() {
+            if response.drag_started_by(egui::PointerButton::Primary) {
                 ui.ctx().send_viewport_cmd(Command::BeginResize(direction));
             }
         }

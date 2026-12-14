@@ -26,6 +26,7 @@ end
 -- End pure policy.
 
 fn placement_open($a)
+  global $state
   if type($a.id) != "number" or $a.id < 1 or floor($a.id) != $a.id then return $r.failure("invalid_args", "id must name a window") end
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
@@ -73,7 +74,8 @@ on placement.workspaces
   $index = 1
   for each $name in $state.request.workspaces ?? []
     $label = $name == "" ? "Workspace " .. to_string($index) : $name
-    $model.workspaces = push($model.workspaces, {id:to_string($index),index:$index,label:$label})
+    if $index == $state.request.current_workspace then $label = "✓ " .. $label end
+    $model.workspaces = push($model.workspaces, {id:to_string($index),index:$index,cells:[$label]})
     $index = $index + 1
   end
   $r.respond($r.publish_model($ctx, $model))

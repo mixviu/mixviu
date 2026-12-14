@@ -57,6 +57,14 @@ on comp.window.all_workspaces
   push($calls,{command:"comp.window.all_workspaces",args:$event.args})
   reply(0,{all_workspaces:true})
 end
+on comp.window.lower
+  push($calls,{command:"comp.window.lower",args:$event.args})
+  reply(0,{lowered:true})
+end
+on comp.window.send_to_workspace
+  push($calls,{command:"comp.window.send_to_workspace",args:$event.args})
+  reply(0,{index:$event.args.index})
+end
 on fixture.calls
   reply(0,$calls)
 end
@@ -79,8 +87,26 @@ end
   wait_popup(true)
   $_=call_peer("scene-placement","placement.all")
   wait_popup(false)
-  check(deep_eq(call_peer("comp","fixture.calls"),[{command:"comp.window.keep_above",args:{id:7}},{command:"comp.window.all_workspaces",args:{id:8}}]),"one native toggle per choice")
-  print("PASS cold placement event, warm event, check entries, native verbs and popup close")
+  $request={id:9,generation:3,workspaces:["","Work","",""],current_workspace:1,anchor:{x:20,y:40,output:"FAKE-1"}}
+  $_=call_peer("comp","fixture.event",$request)
+  wait_popup(true)
+  $_=call_peer("scene-placement","placement.workspaces")
+  $patches=filter(map(read_lines($tmp.."/host.jsonl"),fn($line)=json_parse($line)),fn($row)=$row.command=="shell.scene.patch" and $row.args.path=="model")
+  $rows=$patches[len($patches)-1].args.value.workspaces
+  check(deep_eq(map($rows,fn($row)=$row.cells[0]),["✓ Workspace 1","Work","Workspace 3","Workspace 4"]),"four labelled workspace rows")
+  $_=call_peer("scene-placement","placement.move",{item:$rows[1]})
+  wait_popup(false)
+  $_=call_peer("comp","fixture.event",$request)
+  wait_popup(true)
+  $_=call_peer("scene-placement","placement.lower")
+  wait_popup(false)
+  check(deep_eq(call_peer("comp","fixture.calls"),[
+    {command:"comp.window.keep_above",args:{id:7}},
+    {command:"comp.window.all_workspaces",args:{id:8}},
+    {command:"comp.window.send_to_workspace",args:{id:9,generation:3,index:2}},
+    {command:"comp.window.lower",args:{id:9,generation:3}}
+  ]),"one native request per choice with the selected target")
+  print("PASS placement menu state, destinations, native requests and popup close")
 catch $message,$error
   for $path in glob($tmp.."/*.log") eprint($path.."\n"..read_file($path)) end
   raise($error.code,$message,$error.details)
