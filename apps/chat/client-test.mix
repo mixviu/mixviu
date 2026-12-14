@@ -3,9 +3,9 @@
 $bins = require("../../tests/lib/binaries.mix")
 $test = realpath(dirname(script_path()) .. "/tests/chat_test.mix")
 $host = env("MIX_TEST_CHAT_HOST_EXE", "")
--- app_mix runs alongside other test binaries. Use the existing pool budget
--- while keeping the tighter limits for standalone and native-host checks.
-$pool = env("CHAT_TEST_POOL", if $host == "" then "1" else "0" end)
+-- app_mix passes --pool for the longer budget. An explicit environment
+-- override takes precedence. Direct runs retain their standalone budget.
+$pool = env("CHAT_TEST_POOL", if contains(args(), "--pool") then "1" else "" end)
 $timeout = if $pool == "1" then 25 elif $host != "" then 10 else 5 end
 $out = run_argv([$bins.binary("mix"), $test], {timeout: $timeout, env: {
   MIX_TEST_MIX_EXE: $bins.binary("mix"), MIX_TEST_NODED_EXE: $bins.binary("noded"),
