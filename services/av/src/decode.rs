@@ -135,14 +135,18 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         {
             let quote =
                 |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
-            let mut rewritten = Path::new(&input).file_name().unwrap_or(&input).to_os_string();
+            let mut rewritten = Path::new(&input)
+                .file_name()
+                .unwrap_or(&input)
+                .to_os_string();
             rewritten.push(".rewritten.mp4");
             let rewritten = quote(&rewritten);
             let mut decode = format!("av decode {rewritten}");
             for flag in &flags {
                 decode.push(' ');
                 if let Some(name) = flag.to_str().filter(|name| {
-                    name.starts_with("--") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    name.starts_with("--")
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 }) {
                     decode.push_str(name);
                 } else {
@@ -157,7 +161,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 )
             } else {
                 (
-                    format!("ffmpeg -i {source} -vf setpts=PTS-STARTPTS -c:v libx264 -pix_fmt yuv420p -c:a copy"),
+                    format!(
+                        "ffmpeg -i {source} -vf setpts=PTS-STARTPTS -c:v libx264 -pix_fmt yuv420p -c:a copy"
+                    ),
                     "External ffmpeg re-encodes AVC with presentation starting at zero.",
                 )
             };

@@ -368,22 +368,36 @@ fn mp4_video_timestamps_include_a_leading_empty_edit() {
         },
         video.edits[0],
     ];
-    let mut writer = isobmff::Mp4Writer::new(fs::File::create(root.join("gap.mp4")).unwrap(), options).unwrap();
+    let mut writer =
+        isobmff::Mp4Writer::new(fs::File::create(root.join("gap.mp4")).unwrap(), options).unwrap();
     let track = writer.add_track(config).unwrap();
     for (i, sample) in video.samples.iter().enumerate() {
-        writer.write_sample(track, isobmff::WriteSample {
-            data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
-            duration: sample.duration,
-            composition_offset: (sample.pts - sample.dts as i64).try_into().unwrap(),
-            is_sync: sample.is_sync,
-        }).unwrap();
+        writer
+            .write_sample(
+                track,
+                isobmff::WriteSample {
+                    data: &movie.read_sample(bytes.as_slice(), 0, i).unwrap(),
+                    duration: sample.duration,
+                    composition_offset: (sample.pts - sample.dts as i64).try_into().unwrap(),
+                    is_sync: sample.is_sync,
+                },
+            )
+            .unwrap();
     }
     writer.finish().unwrap();
     receipt(&run(root, &["decode", "gap.mp4", "--framemd5", "gap.md5"]));
     let hashes = fs::read_to_string(root.join("gap.md5")).unwrap();
-    let timestamps: Vec<u64> = hashes.lines().skip(1).map(|line| {
-        line.split_ascii_whitespace().last().unwrap().parse().unwrap()
-    }).collect();
+    let timestamps: Vec<u64> = hashes
+        .lines()
+        .skip(1)
+        .map(|line| {
+            line.split_ascii_whitespace()
+                .last()
+                .unwrap()
+                .parse()
+                .unwrap()
+        })
+        .collect();
     assert_eq!(timestamps.len(), FRAMES);
     for (i, timestamp) in timestamps.into_iter().enumerate() {
         assert_eq!(timestamp, 500_000_000 + i as u64 * 1_000_000_000 / 30);
@@ -488,7 +502,12 @@ fn audio_m4a_masters_probes_and_decodes() {
         "unsupported AAC edit list",
     );
     let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
-    assert!(hint["hint"]["reason"].as_str().unwrap().contains("priming trim"));
+    assert!(
+        hint["hint"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("priming trim")
+    );
     let command = hint["hint"]["command"].as_str().unwrap();
     assert!(
         command.contains("segments.m4a")

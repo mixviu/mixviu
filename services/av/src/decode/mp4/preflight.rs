@@ -57,7 +57,9 @@ impl Scan<'_> {
                 (b"moov", b"trak") => {
                     self.tracks += 1;
                     if self.tracks > MAX_TRACKS {
-                        return Err(format!("MP4: track count exceeds MAX_TRACKS ({MAX_TRACKS})").into());
+                        return Err(
+                            format!("MP4: track count exceeds MAX_TRACKS ({MAX_TRACKS})").into(),
+                        );
                     }
                     self.boxes(kind, body, pos)?;
                 }
