@@ -1,4 +1,17 @@
-# ArtCraft code imports
+# ArtCraft provenance
+
+## av dependencies
+
+`services/av` uses `craft-video`, `craft-media` and `craft-audio` as
+unmodified git dependencies (Mark, 2026-12-15). They come from
+[storytold/craft-libs](https://github.com/storytold/craft-libs) at revision
+`1076f1a27c8b07c367d4f53dac715e18b1a8203a` and are licensed MIT OR Apache-2.0.
+
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
+
+Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
+
+## Code imports
 
 - `crates/theme/src/contrast.rs@2d21b372f` → `libraries/design/src/roles.rs`: quantised multi-background lightness repair, searching both directions; extended to score the existing PAIRS constraints together.
 

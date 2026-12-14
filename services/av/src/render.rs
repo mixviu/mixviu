@@ -2,6 +2,20 @@ use media_av1::{Encoder, Settings, Target, reference::ReferenceTracker};
 use media_frame::Bgra;
 use media_vfl::reader::{Directory, Reader};
 use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+mod mp4;
+pub use mp4::{Mp4Options, audio_mp4};
+
+#[derive(Clone, Copy)]
+enum Format {
+    Webm,
+    Mp4(Mp4Options),
+}
+
+enum AudioPackets {
+    Opus(media_opus::OpusHead, Vec<media_opus::Packet>),
+    Aac(mp4::Aac),
+}
+
 type Directories = Vec<Input>;
 #[derive(Clone, Debug)]
 enum Input {
@@ -836,10 +850,16 @@ impl Source {
     }
 }
 struct Chunk {
-    packets: Vec<media_av1::Packet>,
+    packets: Vec<SpoolPacket>,
     config: Vec<u8>,
     encoded: usize,
     scaling: ScaleStats,
+}
+
+struct SpoolPacket {
+    pts: u64,
+    key_frame: bool,
+    data: Vec<u8>,
 }
 fn compose(
     v: &Video,
@@ -1020,7 +1040,11 @@ fn chunk(
                 key_frame: false,
             }
         };
-        packets.push(packet);
+        packets.push(SpoolPacket {
+            pts: packet.pts,
+            key_frame: packet.key_frame,
+            data: packet.data,
+        });
     }
     Ok(Chunk {
         packets,
@@ -1065,6 +1089,7 @@ fn encode_video(
     starts: &[u64],
     progress: &media_audio::progress::Progress,
     spool: &mut std::fs::File,
+    format: Format,
 ) -> Result<VideoResult> {
     let wall = Instant::now();
     let chunk_count = starts.len() - 1;
@@ -1097,8 +1122,13 @@ fn encode_video(
                             "start",
                             serde_json::json!({"chunk":index,"chunks_total":chunk_count}),
                         );
-                        let result =
-                            chunk(t, directories, r[0], r[1], progress).map_err(|e| e.to_string());
+                        let result = match format {
+                            Format::Webm => chunk(t, directories, r[0], r[1], progress),
+                            Format::Mp4(options) => {
+                                mp4::chunk(t, directories, r[0], r[1], progress, options)
+                            }
+                        }
+                        .map_err(|e| e.to_string());
                         progress.event(
                             "video",
                             "end",
@@ -1135,6 +1165,80 @@ fn encode_video(
     result.wall_s = wall.elapsed().as_secs_f64();
     progress.event("video", "end", serde_json::json!({}));
     Ok(result)
+}
+
+fn read_packet(spool: &mut impl Read) -> Result<SpoolPacket> {
+    let mut header = [0u8; 17];
+    spool.read_exact(&mut header)?;
+    let pts = u64::from_le_bytes(header[..8].try_into().unwrap());
+    let len = u64::from_le_bytes(header[8..16].try_into().unwrap());
+    if len > CHUNK_BYTES_LIMIT as u64 {
+        return refuse("spool_packet_limit");
+    }
+    let mut data = vec![0; len as usize];
+    spool.read_exact(&mut data)?;
+    Ok(SpoolPacket {
+        pts,
+        key_frame: header[16] != 0,
+        data,
+    })
+}
+
+fn mux_webm(
+    file: std::fs::File,
+    spool: &mut impl Read,
+    t: &Timeline,
+    video: VideoResult,
+    head: &media_opus::OpusHead,
+    audio_packets: &[media_opus::Packet],
+    audio_samples: usize,
+) -> Result<usize> {
+    let mut writer = media_webm::Writer::new(
+        BufWriter::new(file),
+        media_webm::Video {
+            width: t.video.width as u32,
+            height: t.video.height as u32,
+            codec_private: video.config,
+        },
+        Some(media_webm::Opus {
+            channels: head.channels,
+            pre_skip: head.pre_skip,
+            input_sample_rate: head.input_sample_rate,
+        }),
+    )?;
+    writer.set_chapters(
+        &t.chapters
+            .iter()
+            .map(|c| media_webm::Chapter {
+                start_ns: chapter_ns(c.t),
+                title: c.title.clone(),
+            })
+            .collect::<Vec<_>>(),
+    )?;
+    let mut keyframes = 0;
+    let mut packets = audio_packets.iter().enumerate().peekable();
+    for _ in 0..video.packets {
+        let packet = read_packet(spool)?;
+        let ms = packet.pts * 1000 / 30;
+        while packets.peek().is_some_and(|(i, _)| *i as u64 * 20 <= ms) {
+            let (i, a) = packets.next().unwrap();
+            writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
+        }
+        keyframes += usize::from(packet.key_frame);
+        writer.packet(
+            1,
+            ms,
+            (packet.pts + 1) * 1000 / 30 - ms,
+            packet.key_frame,
+            &packet.data,
+        )?;
+    }
+    for (i, a) in packets {
+        writer.opus_packet(i as u64 * 20, &a.data, a.discard_padding)?;
+    }
+    writer.set_duration_samples(audio_samples as u64);
+    writer.finish()?.flush()?;
+    Ok(keyframes)
 }
 
 fn thread_cpu() -> f64 {
@@ -1182,12 +1286,20 @@ fn peak_rss_kib() -> Option<u64> {
         })
 }
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<u8> {
+    run_with_mp4(args, Mp4Options::default())
+}
+
+pub fn run_with_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -> Result<u8> {
     let (args, progress) = media_audio::progress::arguments(args);
-    let result = run_inner(args, &progress);
+    let result = run_inner(args, &progress, options);
     progress.done(&result);
     result
 }
-fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) -> Result<u8> {
+fn run_inner(
+    args: Vec<OsString>,
+    progress: &media_audio::progress::Progress,
+    options: Mp4Options,
+) -> Result<u8> {
     let overall = Instant::now();
     let total_cpu = cpu();
     progress.event("input", "start", serde_json::json!({}));
@@ -1208,6 +1320,10 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
         i += 2;
     }
     let out = out.ok_or("render: missing --out")?;
+    let format = match out.extension().and_then(|ext| ext.to_str()) {
+        Some("mp4") => Format::Mp4(options),
+        _ => Format::Webm,
+    };
     let mut bytes = Vec::new();
     let (file, base) = opened_timeline(path)?;
     file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
@@ -1217,7 +1333,17 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     let mut t: Timeline = serde_json::from_slice(&bytes)?;
     t.limits = limits;
     let requested = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
-    let (starts, directories) = t.validate(&base)?;
+    let (mut starts, directories) = t.validate(&base)?;
+    if let Format::Mp4(options) = format {
+        if !t.video.width.is_multiple_of(2) || !t.video.height.is_multiple_of(2) {
+            return refuse("render: MP4 requires even dimensions");
+        }
+        let end = frame(t.duration_s);
+        starts = (0..end)
+            .step_by(options.gop_frames(t.video.fps) as usize)
+            .collect();
+        starts.push(end);
+    }
     let audio_peak_estimate_bytes =
         media_audio::timeline::peak_memory_bytes(t.duration_s, &t.audio.sources, &base)?;
     let audio = media_audio::timeline::Timeline {
@@ -1240,122 +1366,107 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
     let prepare_audio = || {
         let wall = Instant::now();
         let c = thread_cpu();
-        let a = media_audio::timeline::prepare(&audio, &base).map_err(|e| e.to_string())?;
+        use media_audio::timeline::{prepare, prepare_with_codec};
+        let (packets, receipt) = match format {
+            Format::Webm => {
+                let a = prepare(&audio, &base).map_err(|e| e.to_string())?;
+                (AudioPackets::Opus(a.head, a.packets), a.receipt)
+            }
+            Format::Mp4(options) => {
+                let (_, aac, receipt) = prepare_with_codec(&audio, &base, |audio| {
+                    mp4::Aac::encode_checked(audio, options.aac_kbps)
+                })
+                .map_err(|e| e.to_string())?;
+                (AudioPackets::Aac(aac), receipt)
+            }
+        };
         progress.event(
             "audio",
             "end",
-            serde_json::json!({"audio_pass":a.receipt.codec_passes}),
+            serde_json::json!({"audio_pass":receipt.codec_passes}),
         );
-        Ok::<_, String>((a, wall.elapsed().as_secs_f64(), thread_cpu() - c))
+        Ok::<_, String>((
+            packets,
+            receipt,
+            wall.elapsed().as_secs_f64(),
+            thread_cpu() - c,
+        ))
     };
     let (a, video) = join_stages(limits.cpu == Some(1), prepare_audio, || {
-        encode_video(&t, &directories, &starts, progress, &mut spool.file)
+        encode_video(&t, &directories, &starts, progress, &mut spool.file, format)
     });
-    let (a, audio_wall, audio_cpu) = a?;
+    let (audio_packets, mastering, audio_wall, audio_cpu) = a?;
     let video = video?;
     // Process CPU over both joined stages, less the serial audio thread's CPU.
     let video_cpu = (cpu() - total_cpu - input_cpu - audio_cpu).max(0.0);
     let stages = serde_json::json!({
         "input": {"wall_s": input_wall, "cpu_s": input_cpu},
         "audio": {"wall_s": audio_wall, "cpu_s": audio_cpu,
-            "limiter_passes": a.receipt.passes, "codec_attempts": a.receipt.codec_attempts},
+            "limiter_passes": mastering.passes, "codec_attempts": mastering.codec_attempts},
         "video": {"wall_s": video.wall_s, "cpu_s": video_cpu,
             "codec_passes_per_chunk": 1, "codec_attempts": starts.len() - 1},
         "mux": {"wall_s": 0.0, "cpu_s": 0.0}
     });
-    if a.receipt.refused {
+    if mastering.refused {
         let _ = media_audio::cli::diagnostic(format_args!(
             "mastering refused: encoded {:.3} LUFS, {:.3} dBTP; target {:.3} LUFS, ceiling {:.3} dBTP",
-            a.receipt.encoded.integrated_lufs,
-            a.receipt.encoded.true_peak_dbtp,
+            mastering.encoded.integrated_lufs,
+            mastering.encoded.true_peak_dbtp,
             audio.master.integrated_lufs,
             audio.master.true_peak_dbtp
         ));
-        let mut receipt = serde_json::to_value(&a.receipt)?;
+        let mut receipt = serde_json::to_value(&mastering)?;
+        if let Format::Mp4(options) = format {
+            receipt["encode"] = options.receipt(true);
+        }
         receipt["stages"] = stages;
         receipt["wall_s"] = serde_json::json!(overall.elapsed().as_secs_f64());
         return deliver_receipt(&serde_json::to_string(&receipt)?, 3);
     }
-    drop(a.audio);
     let encoded = video.encoded;
     let scaled_frames = video.scaling.frames;
     let scale_wall_s = video.scaling.wall_s;
     let chunk_count = starts.len() - 1;
-    let mut keyframes = 0;
-    let mut ai = 0;
-    let mut mux_wall = 0.0;
-    let mut mux_cpu = 0.0;
     use std::io::{Seek, SeekFrom};
     spool.file.seek(SeekFrom::Start(0))?;
     let mut spool_reader = io::BufReader::new(&mut spool.file);
     progress.event("mux", "start", serde_json::json!({}));
     let wall = Instant::now();
     let c = cpu();
-    let mut writer = Some(media_webm::Writer::new(
-        BufWriter::new(pending.file.try_clone()?),
-        media_webm::Video {
-            width: t.video.width as u32,
-            height: t.video.height as u32,
-            codec_private: video.config,
-        },
-        Some(media_webm::Opus {
-            channels: a.head.channels,
-            pre_skip: a.head.pre_skip,
-            input_sample_rate: a.head.input_sample_rate,
-        }),
-    )?);
-    writer.as_mut().ok_or("missing_muxer")?.set_chapters(
-        &t.chapters
-            .iter()
-            .map(|c| media_webm::Chapter {
-                start_ns: chapter_ns(c.t),
-                title: c.title.clone(),
-            })
-            .collect::<Vec<_>>(),
-    )?;
-    for _ in 0..video.packets {
-        let mut header = [0u8; 17];
-        spool_reader.read_exact(&mut header)?;
-        let pts = u64::from_le_bytes(header[..8].try_into().unwrap());
-        let len = u64::from_le_bytes(header[8..16].try_into().unwrap()) as usize;
-        if len > CHUNK_BYTES_LIMIT {
-            return refuse("spool_packet_limit");
+    let mut audio_receipt = serde_json::to_value(&mastering)?;
+    let file = pending.file.try_clone()?;
+    let keyframes = match audio_packets {
+        AudioPackets::Aac(aac) => {
+            audio_receipt["mastering_codec"] = serde_json::json!("aac");
+            mp4::mux(file, &mut spool_reader, &t, video, aac)?
         }
-        let mut data = vec![0; len];
-        spool_reader.read_exact(&mut data)?;
-        let ms = pts * 1000 / 30;
-        let w = writer.as_mut().ok_or("missing_muxer")?;
-        while ai < a.packets.len() && ai as u64 * 20 <= ms {
-            let packet = &a.packets[ai];
-            w.opus_packet(ai as u64 * 20, &packet.data, packet.discard_padding)?;
-            ai += 1;
-        }
-        let key = header[16] != 0;
-        keyframes += usize::from(key);
-        w.packet(1, ms, (pts + 1) * 1000 / 30 - ms, key, &data)?;
-    }
-    mux_wall += wall.elapsed().as_secs_f64();
-    mux_cpu += cpu() - c;
-    let mux_start = Instant::now();
-    let c = cpu();
-    let mut w = writer.ok_or("missing_muxer")?;
-    for (i, p) in a.packets.iter().enumerate().skip(ai) {
-        w.opus_packet(i as u64 * 20, &p.data, p.discard_padding)?;
-    }
-    w.set_duration_samples(a.receipt.sample_count as u64);
-    w.finish()?.flush()?;
+        AudioPackets::Opus(head, packets) => mux_webm(
+            file,
+            &mut spool_reader,
+            &t,
+            video,
+            &head,
+            &packets,
+            mastering.sample_count,
+        )?,
+    };
     let size = pending.file.metadata()?.len();
-    mux_wall += mux_start.elapsed().as_secs_f64();
-    mux_cpu += cpu() - c;
+    let mux_wall = wall.elapsed().as_secs_f64();
+    let mux_cpu = cpu() - c;
     progress.event("mux", "end", serde_json::json!({"bytes":size}));
     let n = frame(t.duration_s);
-    let mut receipt = serde_json::json!({"peak_rss_kib":peak_rss_kib(), "scaling": {"filter":"bicubic_catmull_rom_gamma","frames":scaled_frames,"sum_wall_s":scale_wall_s,"mean_ms":scale_wall_s*1000.0/scaled_frames.max(1) as f64}, "frames_out": n, "frames_encoded": encoded, "repeats": n-encoded as u64, "keyframes": keyframes, "chunks": chunk_count, "parallel_chunks": t.encode.chunks, "wall_s": overall.elapsed().as_secs_f64(), "cpu_s": cpu()-total_cpu, "effective_fps": n as f64/overall.elapsed().as_secs_f64(), "bytes": size, "audio": a.receipt});
+    let mut receipt = serde_json::json!({"peak_rss_kib":peak_rss_kib(), "scaling": {"filter":"bicubic_catmull_rom_gamma","frames":scaled_frames,"sum_wall_s":scale_wall_s,"mean_ms":scale_wall_s*1000.0/scaled_frames.max(1) as f64}, "frames_out": n, "frames_encoded": encoded, "repeats": n-encoded as u64, "keyframes": keyframes, "chunks": chunk_count, "parallel_chunks": t.encode.chunks, "wall_s": overall.elapsed().as_secs_f64(), "cpu_s": cpu()-total_cpu, "effective_fps": n as f64/overall.elapsed().as_secs_f64(), "bytes": size, "audio": audio_receipt});
     receipt["limits"] = serde_json::json!({"cpu":limits.cpu,"mem_bytes":limits.mem.unwrap_or(8 * 1024 * 1024 * 1024)});
     receipt["audio_peak_estimate_bytes"] = serde_json::json!(audio_peak_estimate_bytes);
     receipt["stages"] = stages;
     receipt["stages"]["mux"] = serde_json::json!({"wall_s":mux_wall,"cpu_s":mux_cpu});
     receipt["encode_requested"] = requested;
     receipt["encode_effective"] = serde_json::json!({"chunks":t.encode.chunks,"threads":t.encode.threads,"tile_cols":t.encode.tile_cols,"tile_rows":t.encode.tile_rows});
+    if let Format::Mp4(options) = format {
+        receipt["video_codec"] = serde_json::json!("h264");
+        receipt["audio"]["codec"] = serde_json::json!("aac");
+        receipt["encode"] = options.receipt(true);
+    }
     let receipt = serde_json::to_string(&receipt)?;
     pending.publish()?;
     pending.commit();

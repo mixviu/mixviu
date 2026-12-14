@@ -1,8 +1,57 @@
 # av
 
-Offline media executor. `av audio` executes the audio timeline documented in
-`libraries/media/audio/README.md`. `av render TIMELINE.json --out FILE.webm`
-executes an explicitly planned video/audio timeline. Mix owns scene planning.
+Offline media executor. WebM is the default workflow and uses AV1 with Opus.
+MP4 provides H.264 and AAC-LC for older media programs. Both use the same
+mastering process and report the encoded audio's measured loudness and true
+peak. MP4 puts its index before the media data for fast start. Mix owns scene planning.
+
+```text
+av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
+av audio TIMELINE.json --out FILE.webm|FILE.m4a|FILE.mp4 [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
+av decode FILE.webm|FILE.mp4|FILE.m4a [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
+av probe FILE.webm|FILE.mp4|FILE.m4a|FILE.wav
+av help
+av --help
+```
+
+| MP4 option | Accepted values | Default |
+| --- | --- | --- |
+| `--h264-crf N` | Integer 0–51 | 18 |
+| `--h264-profile PROFILE` | `baseline`, `main`, `high` | `high` |
+| `--keyint-s S` | Closed GOP interval in seconds, from 1/30 to 10800, rounded to frames | 2 |
+| `--bframes N` | Integer 0–3 with the pinned encoder, or 0 for Baseline | 2 for Main and High, 0 for Baseline |
+| `--aac-kbps N` | Integer 64–512 kbit/s for 48 kHz stereo AAC-LC | 384 |
+
+WebM rejects all five MP4 flags. The MP4 `encode` receipt gives the settings
+applied to the streams. Audio-only output validates the H.264 flags and
+records the AAC setting. The audio subcommand takes the audio timeline in
+`libraries/media/audio/README.md` and can also write the float PCM master
+with `--wav`. The CPU and memory options are validated for audio and apply
+resource admission to render. `--mem` accepts bytes or binary `K`, `M` or
+`G` suffixes. `--progress` writes AVP records to stderr.
+
+Decode writes 8-bit 4:2:0 Y4M, [frame hashes](FRAMEMD5.md) and optional float
+WAV, using the same formats for both containers. WebM requires `--y4m` or
+`--framemd5`. MP4 also supports `--wav` alone, including AAC-only files,
+and uses the AAC edit list to trim priming and padding. Decode caps input at
+256 MiB and charges all selected outputs against `--max-output-bytes` (64
+GiB by default). Probe and decode detect MP4 by the file header.
+
+Help prints usage and exits 0. Unknown subcommands and flags print usage
+and exit 64.
+
+## Credits
+
+`av` uses `craft-video`, `craft-media` and `craft-audio` from
+[storytold/craft-libs](https://github.com/storytold/craft-libs) at revision
+`1076f1a27c8b07c367d4f53dac715e18b1a8203a` as unmodified git dependencies
+(Mark, 2026-12-15). They are licensed MIT OR Apache-2.0.
+
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors
+
+Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
+
+## Render timeline
 
 ```json
 {
@@ -79,7 +128,7 @@ include `segment_kind`, `segment_kind_fields`, `solid_colour`,
 decoder output after palette expansion and 16-bit stripping.
 `still_cache_poisoned` refuses a still cache whose lock was poisoned by a panic.
 
-`av probe FILE` detects RIFF WAV as well as WebM. WAV uses the audio reader's
+`av probe FILE` detects RIFF WAV, WebM and MP4. WAV uses the audio reader's
 validation and reports format, PCM sample format, rate, channels, sample-frame
 count and duration. PCM16/24/32 and float32 mono/stereo are supported, including
 ancillary RIFF chunks. Streaming WAVs with unbounded chunk lengths are refused
@@ -87,7 +136,8 @@ by the same reader used for render inputs.
 WAV probe input is capped at 256 MiB before sample decoding, matching WebM's
 input cap (`PROBE_INPUT_LIMIT` for oversized WAV files). The `frames` key counts
 audio sample frames for WAV (one sample per channel), and decoded AV1 video
-frames for WebM (zero for audio-only WebM).
+frames for WebM. MP4 counts video samples in its track tables. Audio-only
+WebM and MP4 report zero video frames.
 
 A crossfade starts at an incoming segment's start. The preceding segment's held
 last frame can cover a fade after its trim ends. Fades are sorted once and must
@@ -131,7 +181,9 @@ BT.709 limited-range I420 with centred 2x2 box chroma. Filtering stays in
 gamma-encoded BGRA space to match the current UI/video and
 crossfade contract; it does not introduce a separate linear-light workflow.
 
-Each chunk starts at a segment boundary or at most `keyint_s` apart. `chunks`
+Each WebM chunk starts at a segment boundary or at most the timeline's
+`encode.keyint_s` apart. MP4 chunks start at intervals set by `--keyint-s`.
+`chunks`
 limits concurrent encoders; omitted, it is available cores / 8, minimum one.
 `chunks * threads` must not exceed twice the available cores
 (`encode_thread_budget`). Explicit `--cpu N` reserves one slot for audio and
@@ -158,7 +210,7 @@ If video encoding fails while audio mastering returns a refusal, the video
 error takes precedence and no audio refusal receipt is emitted. Both stages
 still join and temporary files are removed. An audio preparation error takes
 precedence over a video error.
-Each render encoder uses pinned rav1e 0.8.1, Main 8-bit 420, low latency,
+WebM render uses pinned rav1e 0.8.1, Main 8-bit 420, low latency,
 error-resilient frames, constant QP,
 no reordering and one GOP. Actual sequence OBUs must match across chunks.
 The bitstream parser reads refresh masks to choose the last shown frame's slot.
@@ -183,7 +235,8 @@ rounding to nanoseconds) and less than `duration_s`. Titles must be nonblank
 after trimming; their original text is retained. Invalid chapters fail before
 encoding. Absent or empty chapters preserve the existing WebM bytes. Nonempty
 chapters are stored as Matroska Chapters before the first Cluster, with English
-display language. `av probe` includes `"chapters": [{"t": 0.0, "title":
+display language. MP4 writes QuickTime chapter text and Nero `chpl` chapters.
+`av probe` includes `"chapters": [{"t": 0.0, "title":
 "Introduction"}]`, using seconds, or an empty list when none exist.
 
 Unknown JSON fields, non-relative or parent-traversing paths, oversized timelines,
@@ -200,8 +253,8 @@ covering validation, audio and all video workers, rather than summing per-thread
 resident pages. It is null if Linux process metrics are unavailable.
 `repeats` counts injected units; keyframe successors are included in encoded
 frames. CPU accounting uses Linux process counters, including encoder threads.
-The nested audio byte count is Opus payload bytes; the outer byte count is the
-complete WebM. Only the active/outgoing segment pair retains decoded canvases per
+The nested audio byte count is codec payload bytes. The outer byte count is
+the complete output file. Only the active/outgoing segment pair retains decoded canvases per
 chunk. A completed batch is muxed in order and released before another starts;
 at most `chunks` results are retained. Each chunk's coded payload is capped at
 64 MiB (`chunk_bytes_limit`), plus at most 324,000 five-byte repeats and bounded

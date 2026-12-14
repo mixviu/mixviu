@@ -80,7 +80,8 @@ fn check($policy, $members, $closures)
       end
     end
     -- "asm": hand-written assembly built by an assembler, no C (rav1e, rav1d).
-    if not contains(["system", "vendored", "asm"], $entry.kind) then
+    -- "rust": a pure-Rust dependency scoped to the admitted members.
+    if not contains(["system", "vendored", "asm", "rust"], $entry.kind) then
       push($bad, $name .. ": invalid kind")
     end
     if $entry.by != "Mark" then push($bad, $name .. ": admission must be by Mark") end

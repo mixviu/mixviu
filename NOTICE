@@ -29,3 +29,9 @@ directory from that revision, including ISC/MIT licence text. See
 libraries/icons/assets/LICENSE-lucide.txt and provenance/icons.json. The
 catalogue and Viu renderer adapter are new project code. SVG loading uses
 egui_extras/resvg and their pure-Rust dependency closure recorded in Cargo.lock.
+
+Third-party material. The av service uses craft-video, craft-media and
+craft-audio from https://github.com/storytold/craft-libs at revision
+1076f1a27c8b07c367d4f53dac715e18b1a8203a as unmodified git dependencies,
+licensed MIT OR Apache-2.0. Copyright (c) 2026 ArtCraft Team and the
+craft-libs contributors. Thanks to the ArtCraft team. See provenance/artcraft.md.
