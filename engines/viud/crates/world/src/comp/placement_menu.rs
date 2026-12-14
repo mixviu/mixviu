@@ -144,6 +144,8 @@ pub fn service(lp: &mut Loop) {
         Some("popup unmapped")
     } else if super::session_lock::active(lp) {
         Some("session locked")
+    } else if super::latch::active(lp) {
+        Some("keyboard modal open")
     } else if focus(lp) != menu.focus {
         Some("keyboard focus changed")
     } else if lp.inner.comp.workspaces.current_for(Some(&menu.output)) != menu.workspace {
@@ -186,6 +188,11 @@ pub fn request_for(
 ) -> Option<Value> {
     if super::session_lock::active(lp) {
         return refused(id, "session locked");
+    }
+    // An exclusive-keyboard Top/Overlay layer is a modal: the menu would map
+    // above it on Overlay and take its pointer input (#704 r1 review).
+    if super::latch::active(lp) {
+        return refused(id, "keyboard modal open");
     }
     let comp = &lp.inner.comp;
     let Some(state) = state(lp, id, window) else {
