@@ -2,7 +2,11 @@ use craft_audio::{flac, vorbis};
 use craft_media::ogg;
 use media_audio::{Audio, WavFormat, pending::Pending, timeline::CodecOutput};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, ffi::OsString, io::{BufWriter, Write}};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    io::{BufWriter, Write},
+};
 
 mod mp3;
 mod tags;
@@ -10,8 +14,13 @@ mod tags;
 type Result<T> = media_audio::timeline::Result<T>;
 pub(super) type Tags = BTreeMap<String, String>;
 pub(super) const TAG_FLAGS: &[&str] = &["--title", "--artist", "--album", "--date", "--comment"];
-pub(super) const FLAGS: &[&str] =
-    &["--mp3-kbps", "--mp3-vbr", "--flac-level", "--bits", "--vorbis-quality"];
+pub(super) const FLAGS: &[&str] = &[
+    "--mp3-kbps",
+    "--mp3-vbr",
+    "--flac-level",
+    "--bits",
+    "--vorbis-quality",
+];
 
 pub(super) enum Options {
     Mp3 { kbps: u32, vbr: Option<u8> },
@@ -20,7 +29,10 @@ pub(super) enum Options {
 }
 
 impl Options {
-    pub(super) fn parse(ext: Option<&str>, flags: &[(String, OsString)]) -> Result<Option<(Self, Tags)>> {
+    pub(super) fn parse(
+        ext: Option<&str>,
+        flags: &[(String, OsString)],
+    ) -> Result<Option<(Self, Tags)>> {
         let allowed = match ext {
             Some("mp3") => &FLAGS[..2],
             Some("flac") => &FLAGS[2..4],
@@ -30,23 +42,36 @@ impl Options {
         let mut tags = Tags::new();
         for (flag, value) in flags {
             if TAG_FLAGS.contains(&flag.as_str()) && !allowed.is_empty() {
-                let value = value.to_str().filter(|v| v.len() <= 64 * 1024)
+                let value = value
+                    .to_str()
+                    .filter(|v| v.len() <= 64 * 1024)
                     .ok_or("tag must be valid UTF-8 and at most 64 KiB")?;
                 tags.insert(flag[2..].into(), value.into());
             } else if !allowed.contains(&flag.as_str()) {
-                return Err(format!("{flag} requires {}", match flag.as_str() {
-                    "--mp3-kbps" | "--mp3-vbr" => ".mp3 output",
-                    "--flac-level" | "--bits" => ".flac output",
-                    "--vorbis-quality" => ".ogg output",
-                    _ => ".mp3, .flac or .ogg output (MP4 tag writing is unavailable)",
-                }).into());
+                return Err(format!(
+                    "{flag} requires {}",
+                    match flag.as_str() {
+                        "--mp3-kbps" | "--mp3-vbr" => ".mp3 output",
+                        "--flac-level" | "--bits" => ".flac output",
+                        "--vorbis-quality" => ".ogg output",
+                        _ => ".mp3, .flac or .ogg output (MP4 tag writing is unavailable)",
+                    }
+                )
+                .into());
             }
         }
         let options = match ext {
             Some("mp3") => {
-                let kbps = select(flags, "--mp3-kbps", 320, |n| craft_audio::mp3::bitrates(48_000).contains(&n),
-                    "an MPEG-1 Layer III bitrate (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256 or 320)")?;
-                let vbr = flags.iter().any(|(key, _)| key == "--mp3-vbr")
+                let kbps = select(
+                    flags,
+                    "--mp3-kbps",
+                    320,
+                    |n| craft_audio::mp3::bitrates(48_000).contains(&n),
+                    "an MPEG-1 Layer III bitrate (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256 or 320)",
+                )?;
+                let vbr = flags
+                    .iter()
+                    .any(|(key, _)| key == "--mp3-vbr")
                     .then(|| select(flags, "--mp3-vbr", 0, |n| n <= 9, "an integer from 0 to 9"))
                     .transpose()?;
                 if vbr.is_some() && flags.iter().any(|(key, _)| key == "--mp3-kbps") {
@@ -55,11 +80,23 @@ impl Options {
                 Self::Mp3 { kbps, vbr }
             }
             Some("flac") => Self::Flac {
-                level: select(flags, "--flac-level", 5, |n| n <= 8, "an integer from 0 to 8")?,
+                level: select(
+                    flags,
+                    "--flac-level",
+                    5,
+                    |n| n <= 8,
+                    "an integer from 0 to 8",
+                )?,
                 bits: select(flags, "--bits", 24, |n| matches!(n, 16 | 24), "16 or 24")?,
             },
             Some("ogg") => Self::Vorbis {
-                quality: select(flags, "--vorbis-quality", 6.0, |q| (-1.0..=10.0).contains(&q), "a number from -1 to 10")?,
+                quality: select(
+                    flags,
+                    "--vorbis-quality",
+                    6.0,
+                    |q| (-1.0..=10.0).contains(&q),
+                    "a number from -1 to 10",
+                )?,
             },
             _ => return Ok(None),
         };
@@ -70,8 +107,12 @@ impl Options {
         match self {
             Self::Mp3 { vbr: Some(q), .. } => json!({"codec":"mp3", "encode":{"mp3_vbr":q}}),
             Self::Mp3 { kbps, vbr: None } => json!({"codec":"mp3", "encode":{"mp3_kbps":kbps}}),
-            Self::Flac { level, bits } => json!({"codec":"flac", "bit_exact":true, "encode":{"flac_level":level,"bits":bits}}),
-            Self::Vorbis { quality } => json!({"codec":"vorbis", "encode":{"vorbis_quality":quality}}),
+            Self::Flac { level, bits } => {
+                json!({"codec":"flac", "bit_exact":true, "encode":{"flac_level":level,"bits":bits}})
+            }
+            Self::Vorbis { quality } => {
+                json!({"codec":"vorbis", "encode":{"vorbis_quality":quality}})
+            }
         }
     }
 
@@ -87,15 +128,29 @@ impl Options {
         let data = match *self {
             Self::Mp3 { kbps, vbr } => mp3::encode(audio.rate(), &planar, kbps, vbr, tags)?,
             Self::Flac { level, bits } => {
-                let mut cfg = flac::EncoderConfig::new(audio.rate(), audio.channels().try_into()?, bits);
+                let mut cfg =
+                    flac::EncoderConfig::new(audio.rate(), audio.channels().try_into()?, bits);
                 cfg.level = level;
                 let mut enc = flac::Encoder::new(cfg)?;
-                let comments: Vec<_> = tags.iter().map(|(k, v)| format!("{}={v}", k.to_ascii_uppercase())).collect();
-                let mut bytes = enc.header(&comments.iter().map(String::as_str).collect::<Vec<_>>());
-                let quantized: Vec<Vec<i32>> = pcm.iter().map(|plane| {
-                    let scale = 1_i32 << (bits - 1);
-                    plane.iter().map(|&v| ((f64::from(v) * f64::from(scale)).round() as i32).clamp(-scale, scale - 1)).collect()
-                }).collect();
+                let comments: Vec<_> = tags
+                    .iter()
+                    .map(|(k, v)| format!("{}={v}", k.to_ascii_uppercase()))
+                    .collect();
+                let mut bytes =
+                    enc.header(&comments.iter().map(String::as_str).collect::<Vec<_>>());
+                let quantized: Vec<Vec<i32>> = pcm
+                    .iter()
+                    .map(|plane| {
+                        let scale = 1_i32 << (bits - 1);
+                        plane
+                            .iter()
+                            .map(|&v| {
+                                ((f64::from(v) * f64::from(scale)).round() as i32)
+                                    .clamp(-scale, scale - 1)
+                            })
+                            .collect()
+                    })
+                    .collect();
                 bytes.extend(enc.encode(&quantized.iter().map(Vec::as_slice).collect::<Vec<_>>())?);
                 bytes.extend(enc.finish());
                 let offset = flac::STREAMINFO_OFFSET as usize;
@@ -103,7 +158,11 @@ impl Options {
                 bytes
             }
             Self::Vorbis { quality } => {
-                let mut enc = vorbis::encoder::Encoder::new(vorbis::encoder::EncoderConfig::new(audio.rate(), channels, quality))?;
+                let mut enc = vorbis::encoder::Encoder::new(vorbis::encoder::EncoderConfig::new(
+                    audio.rate(),
+                    channels,
+                    quality,
+                ))?;
                 let mut writer = ogg::PageWriter::new(1);
                 let mut bytes = writer.header(&enc.identification());
                 let comments: Vec<_> = tags.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -125,32 +184,59 @@ impl Options {
                 return Err("encoded audio exceeded the timeline length".into());
             }
             match block {
-                Samples::Float(planes) => interleave(planes, |v| { samples.push(f64::from(v)); Ok(()) }),
-                Samples::Int(planes) => interleave(planes, |v| { samples.push(f64::from(v) / floor as f64); Ok(()) }),
+                Samples::Float(planes) => interleave(planes, |v| {
+                    samples.push(f64::from(v));
+                    Ok(())
+                }),
+                Samples::Int(planes) => interleave(planes, |v| {
+                    samples.push(f64::from(v) / floor as f64);
+                    Ok(())
+                }),
             }
         })?;
         if samples.len() != audio.samples().len() {
             return Err("encoded audio is shorter than the timeline".into());
         }
         let meter = Audio::new(audio.rate(), audio.channels(), samples)?.measure()?;
-        Ok(CodecOutput { bytes: data.len() as u64, packet_count: packets, data, meter })
+        Ok(CodecOutput {
+            bytes: data.len() as u64,
+            packet_count: packets,
+            data,
+            meter,
+        })
     }
 }
 
 fn select<T: std::str::FromStr>(
-    flags: &[(String, OsString)], name: &str, default: T, valid: impl FnOnce(T) -> bool,
+    flags: &[(String, OsString)],
+    name: &str,
+    default: T,
+    valid: impl FnOnce(T) -> bool,
     expected: &str,
-) -> Result<T> where T: Copy {
+) -> Result<T>
+where
+    T: Copy,
+{
     match flags.iter().find(|(key, _)| key == name) {
         None => Ok(default),
-        Some((_, value)) => value.to_str().and_then(|v| v.parse::<T>().ok())
-            .filter(|v| valid(*v)).ok_or_else(|| format!("{name}: expected {expected}").into()),
+        Some((_, value)) => value
+            .to_str()
+            .and_then(|v| v.parse::<T>().ok())
+            .filter(|v| valid(*v))
+            .ok_or_else(|| format!("{name}: expected {expected}").into()),
     }
 }
 
-pub(super) fn render(args: impl Iterator<Item = OsString>, options: Options, tags: Tags) -> Result<u8> {
+pub(super) fn render(
+    args: impl Iterator<Item = OsString>,
+    options: Options,
+    tags: Tags,
+) -> Result<u8> {
     media_audio::cli::run_with(args, |timeline, base, out, wav, progress| {
-        let (pcm, bytes, receipt) = media_audio::timeline::prepare_with_codec(timeline, base, |pcm| options.encode(pcm, &tags))?;
+        let (pcm, bytes, receipt) =
+            media_audio::timeline::prepare_with_codec(timeline, base, |pcm| {
+                options.encode(pcm, &tags)
+            })?;
         progress.event("audio", "end", json!({"audio_pass":receipt.codec_passes}));
         progress.event("mux", "start", json!({}));
         if !receipt.refused {
@@ -192,8 +278,16 @@ pub(super) struct Source<'a> {
 
 enum Format<'a> {
     Mp3(mp3::Stream<'a>),
-    Flac { bytes: &'a [u8], stream: flac::StreamInfo },
-    Vorbis { bytes: &'a [u8], file: ogg::OggFile, index: usize, timing: ogg::VorbisTiming },
+    Flac {
+        bytes: &'a [u8],
+        stream: flac::StreamInfo,
+    },
+    Vorbis {
+        bytes: &'a [u8],
+        file: ogg::OggFile,
+        index: usize,
+        timing: ogg::VorbisTiming,
+    },
 }
 
 pub(super) enum Samples<'a> {
@@ -210,7 +304,10 @@ impl Samples<'_> {
     }
 }
 
-pub(super) fn interleave<T: Copy>(planes: &[Vec<T>], mut emit: impl FnMut(T) -> Result<()>) -> Result<()> {
+pub(super) fn interleave<T: Copy>(
+    planes: &[Vec<T>],
+    mut emit: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
     for i in 0..planes[0].len() {
         for plane in planes {
             emit(plane[i])?;
@@ -221,8 +318,10 @@ pub(super) fn interleave<T: Copy>(planes: &[Vec<T>], mut emit: impl FnMut(T) -> 
 
 impl<'a> Source<'a> {
     pub(super) fn sniff(bytes: &[u8]) -> bool {
-        bytes.starts_with(b"fLaC") || bytes.starts_with(b"OggS")
-            || bytes.starts_with(b"ID3") || mp3::sniff(bytes)
+        bytes.starts_with(b"fLaC")
+            || bytes.starts_with(b"OggS")
+            || bytes.starts_with(b"ID3")
+            || mp3::sniff(bytes)
     }
 
     pub(super) fn open(bytes: &'a [u8]) -> Result<Option<Self>> {
@@ -232,34 +331,75 @@ impl<'a> Source<'a> {
         let (bytes, id3) = tags::read_id3(bytes)?;
         if let Some(bytes) = bytes.strip_prefix(b"fLaC") {
             let (stream, tags, bytes) = tags::read_flac(bytes)?;
+            if stream.sample_rate == 0 {
+                return Err("FLAC: zero sample rate".into());
+            }
             let info = Info {
-                container:"flac", codec:"A_FLAC", rate:stream.sample_rate,
-                channels:u16::from(stream.channels), frames: (stream.total_samples != 0).then_some(stream.total_samples),
-                packets:None, bitrate:None, bits:Some(stream.bits_per_sample), tags,
+                container: "flac",
+                codec: "A_FLAC",
+                rate: stream.sample_rate,
+                channels: u16::from(stream.channels),
+                frames: (stream.total_samples != 0).then_some(stream.total_samples),
+                packets: None,
+                bitrate: None,
+                bits: Some(stream.bits_per_sample),
+                tags,
             };
-            return Ok(Some(Self { info, format: Format::Flac { bytes, stream } }));
+            return Ok(Some(Self {
+                info,
+                format: Format::Flac { bytes, stream },
+            }));
         }
         if bytes.starts_with(b"OggS") {
             let file = ogg::open(bytes)?;
-            let index = file.stream_of(ogg::Codec::Vorbis).ok_or("Ogg: no Vorbis stream")?;
+            let index = file
+                .stream_of(ogg::Codec::Vorbis)
+                .ok_or("Ogg: no Vorbis stream")?;
             let stream = &file.streams[index];
-            let [id, comments, ..] = stream.headers.as_slice() else { return Err("Ogg: missing Vorbis headers".into()); };
-            let id = ogg::VorbisInfo::parse(id).filter(|i| i.sample_rate > 0 && i.channels > 0).ok_or("Ogg: invalid Vorbis identification")?;
+            let [id, comments, ..] = stream.headers.as_slice() else {
+                return Err("Ogg: missing Vorbis headers".into());
+            };
+            let id = ogg::VorbisInfo::parse(id)
+                .filter(|i| i.sample_rate > 0 && i.channels > 0)
+                .ok_or("Ogg: invalid Vorbis identification")?;
             let timing = ogg::VorbisTiming::of(stream).ok_or("Ogg: invalid Vorbis timing")?;
             let frames = u64::try_from(timing.total)?;
             let bitrate = if frames > 0 {
                 let payload: u64 = stream.packets.iter().map(|p| u64::from(p.size)).sum();
                 Some(payload * 8 * u64::from(id.sample_rate) / frames)
-            } else { None };
-            let info = Info {
-                container:"ogg", codec:"A_VORBIS", rate:id.sample_rate, channels:u16::from(id.channels),
-                frames:Some(frames), packets:Some(stream.packets.len()), bitrate, bits:None,
-                tags: tags::read_comments(comments.strip_prefix(b"\x03vorbis").ok_or("Ogg: invalid comment packet")?)?,
+            } else {
+                None
             };
-            return Ok(Some(Self { info, format: Format::Vorbis { bytes, file, index, timing } }));
+            let info = Info {
+                container: "ogg",
+                codec: "A_VORBIS",
+                rate: id.sample_rate,
+                channels: u16::from(id.channels),
+                frames: Some(frames),
+                packets: Some(stream.packets.len()),
+                bitrate,
+                bits: None,
+                tags: tags::read_comments(
+                    comments
+                        .strip_prefix(b"\x03vorbis")
+                        .ok_or("Ogg: invalid comment packet")?,
+                )?,
+            };
+            return Ok(Some(Self {
+                info,
+                format: Format::Vorbis {
+                    bytes,
+                    file,
+                    index,
+                    timing,
+                },
+            }));
         }
         let (info, stream) = mp3::Stream::open(bytes, id3)?;
-        Ok(Some(Self { info, format: Format::Mp3(stream) }))
+        Ok(Some(Self {
+            info,
+            format: Format::Mp3(stream),
+        }))
     }
 
     pub(super) fn probe(&self) -> Result<Value> {
@@ -268,7 +408,10 @@ impl<'a> Source<'a> {
         let mut packets = i.packets;
         if frames.is_none() {
             let mut count = 0;
-            packets = Some(self.decode(|block| { count += block.frames() as u64; Ok(()) })?);
+            packets = Some(self.decode(|block| {
+                count += block.frames() as u64;
+                Ok(())
+            })?);
             frames = Some(count);
         }
         Ok(json!({
@@ -280,19 +423,30 @@ impl<'a> Source<'a> {
         }))
     }
 
-    pub(super) fn frames(&self) -> Option<u64> { self.info.frames }
+    pub(super) fn frames(&self) -> Option<u64> {
+        self.info.frames
+    }
 
     pub(super) fn wav_spec(&self) -> hound::WavSpec {
         hound::WavSpec {
-            channels:self.info.channels,
-            sample_rate:self.info.rate,
-            bits_per_sample:self.info.bits.map_or(32, |bits| u16::from(bits).div_ceil(8) * 8),
-            sample_format:if self.info.bits.is_some() { hound::SampleFormat::Int } else { hound::SampleFormat::Float },
+            channels: self.info.channels,
+            sample_rate: self.info.rate,
+            bits_per_sample: self
+                .info
+                .bits
+                .map_or(32, |bits| u16::from(bits).div_ceil(8) * 8),
+            sample_format: if self.info.bits.is_some() {
+                hound::SampleFormat::Int
+            } else {
+                hound::SampleFormat::Float
+            },
         }
     }
 
     pub(super) fn wav_shift(&self) -> u32 {
-        self.info.bits.map_or(0, |bits| u32::from(self.wav_spec().bits_per_sample - u16::from(bits)))
+        self.info.bits.map_or(0, |bits| {
+            u32::from(self.wav_spec().bits_per_sample - u16::from(bits))
+        })
     }
 
     pub(super) fn decode(&self, mut emit: impl FnMut(Samples<'_>) -> Result<()>) -> Result<usize> {
@@ -305,7 +459,10 @@ impl<'a> Source<'a> {
                 let mut frames = 0;
                 while !bytes.is_empty() {
                     let frame = decoder.decode_frame(bytes)?;
-                    if frame.channels.len() != usize::from(stream.channels) || frame.sample_rate != stream.sample_rate || frame.bits_per_sample != stream.bits_per_sample {
+                    if frame.channels.len() != usize::from(stream.channels)
+                        || frame.sample_rate != stream.sample_rate
+                        || frame.bits_per_sample != stream.bits_per_sample
+                    {
                         return Err("FLAC: frame format differs from STREAMINFO".into());
                     }
                     frames += frame.block_size as u64;
@@ -321,9 +478,16 @@ impl<'a> Source<'a> {
                 }
                 Ok(count)
             }
-            Format::Vorbis { bytes, file, index, timing } => {
+            Format::Vorbis {
+                bytes,
+                file,
+                index,
+                timing,
+            } => {
                 let stream = &file.streams[*index];
-                let [id, comment, setup, ..] = stream.headers.as_slice() else { return Err("Ogg: missing Vorbis headers".into()); };
+                let [id, comment, setup, ..] = stream.headers.as_slice() else {
+                    return Err("Ogg: missing Vorbis headers".into());
+                };
                 let mut decoder = vorbis::decoder::Decoder::new(id, comment, setup)?;
                 let mut packet = Vec::new();
                 let mut frames = 0;
@@ -333,8 +497,13 @@ impl<'a> Source<'a> {
                     let pos = timing.starts[i].saturating_sub(timing.first);
                     let len = pcm[0].len();
                     let start = usize::try_from(pos.saturating_neg()).unwrap_or(0).min(len);
-                    let end = usize::try_from(timing.total.saturating_sub(pos)).unwrap_or(0).min(len).max(start);
-                    if start == end { continue; }
+                    let end = usize::try_from(timing.total.saturating_sub(pos))
+                        .unwrap_or(0)
+                        .min(len)
+                        .max(start);
+                    if start == end {
+                        continue;
+                    }
                     if pos.max(0) != frames {
                         return Err("Ogg: discontinuous Vorbis granules".into());
                     }

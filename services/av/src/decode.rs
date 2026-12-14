@@ -91,10 +91,16 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             return print_probe(source.probe()?);
         }
         let wav = wav.as_deref().map(Path::new);
-        if let Some(wav) = wav && lexical_path(wav)? == lexical_path(Path::new(&input))? {
+        if let Some(wav) = wav
+            && lexical_path(wav)? == lexical_path(Path::new(&input))?
+        {
             return Err("OUTPUT_PATH_CONFLICT: input and output paths must differ".into());
         }
-        return decode_audio(&source, wav, max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES));
+        return decode_audio(
+            &source,
+            wav,
+            max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
+        );
     }
     let source = if is_mp4 {
         if file.metadata()?.len() > INPUT_LIMIT {
@@ -306,33 +312,44 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
 
 fn decode_audio(source: &audio_file::Source<'_>, wav: Option<&Path>, limit: u64) -> Result<u8> {
     let mut budget = OutputBudget { limit, used: 0 };
-    let mut pending = wav.map(Pending::new).transpose()?;
     let spec = source.wav_spec();
-    let mut buffered = pending.as_mut().map(|p| BufWriter::new(&mut p.file));
     let stride = u64::from(spec.channels) * u64::from(spec.bits_per_sample / 8);
-    if buffered.is_some() {
+    if wav.is_some() {
         budget.limit = budget.limit.min(u64::from(u32::MAX) - 1);
         charge_wav_header(spec, &mut budget)?;
-        if source.frames().is_some_and(|frames| frames.saturating_mul(stride) > budget.limit - budget.used) {
+        if source
+            .frames()
+            .is_some_and(|frames| frames.saturating_mul(stride) > budget.limit - budget.used)
+        {
             return Err("OUTPUT_LIMIT_EXCEEDED: WAV size".into());
         }
     }
-    let mut writer = buffered.as_mut().map(|w| hound::WavWriter::new(w, spec)).transpose()?;
+    let mut pending = wav.map(Pending::new).transpose()?;
+    let mut buffered = pending.as_mut().map(|p| BufWriter::new(&mut p.file));
+    let mut writer = buffered
+        .as_mut()
+        .map(|w| hound::WavWriter::new(w, spec))
+        .transpose()?;
     let mut samples = 0;
     let packets = source.decode(|block| {
         samples += block.frames();
         if let Some(writer) = &mut writer {
             budget.charge(block.frames() as u64 * stride)?;
             match block {
-                Samples::Float(planes) => audio_file::interleave(planes, |v| Ok(writer.write_sample(v)?))?,
-                Samples::Int(planes) => audio_file::interleave(planes, |v| Ok(writer.write_sample(v << source.wav_shift())?))?,
+                Samples::Float(planes) => {
+                    audio_file::interleave(planes, |v| Ok(writer.write_sample(v)?))?
+                }
+                Samples::Int(planes) => audio_file::interleave(planes, |v| {
+                    Ok(writer.write_sample(v << source.wav_shift())?)
+                })?,
             }
         }
         Ok(())
     })?;
-    if let Some(writer) = writer {
+    if let Some(writer) = writer.take() {
         writer.finalize()?;
     }
+    drop(writer);
     if let Some(buffered) = &mut buffered {
         buffered.flush()?;
     }

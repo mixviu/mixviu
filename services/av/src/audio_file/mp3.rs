@@ -15,7 +15,12 @@ fn frame(bytes: &[u8]) -> Result<(mpa::Header, &[u8])> {
     if header.layer != 3 {
         return Err("MP3: expected Layer III".into());
     }
-    let frame = bytes.get(..header.frame_bytes).ok_or("MP3: truncated frame")?;
+    if header.frame_bytes == 0 {
+        return Err("MP3: free-format bitrate is unsupported".into());
+    }
+    let frame = bytes
+        .get(..header.frame_bytes)
+        .ok_or("MP3: truncated frame")?;
     Ok((header, frame))
 }
 
@@ -28,9 +33,23 @@ pub(super) struct Stream<'a> {
 
 impl<'a> Stream<'a> {
     pub(super) fn open(mut bytes: &'a [u8], mut tags: Tags) -> Result<(Info, Self)> {
-        if bytes.len() >= 128 && let Some(legacy) = bytes.get(bytes.len() - 128..).filter(|tail| tail.starts_with(b"TAG")) {
-            for (name, range) in [("title", 3..33), ("artist", 33..63), ("album", 63..93), ("date", 93..97), ("comment", 97..127)] {
-                let text: String = legacy[range].iter().take_while(|&&b| b != 0).map(|&b| char::from(b)).collect();
+        if bytes.len() >= 128
+            && let Some(legacy) = bytes
+                .get(bytes.len() - 128..)
+                .filter(|tail| tail.starts_with(b"TAG"))
+        {
+            for (name, range) in [
+                ("title", 3..33),
+                ("artist", 33..63),
+                ("album", 63..93),
+                ("date", 93..97),
+                ("comment", 97..127),
+            ] {
+                let text: String = legacy[range]
+                    .iter()
+                    .take_while(|&&b| b != 0)
+                    .map(|&b| char::from(b))
+                    .collect();
                 let text = text.trim_end();
                 if !text.is_empty() {
                     tags.entry(name.into()).or_insert_with(|| text.into());
@@ -61,13 +80,35 @@ impl<'a> Stream<'a> {
         let (skip, frames) = if let Some((delay, padding)) = gapless {
             let trim = u64::from(delay) + u64::from(padding);
             let skip = u64::from(delay + DECODER_DELAY);
-            (skip, samples.checked_sub(trim.max(skip)).ok_or("MP3: invalid gapless trim")?)
-        } else { (0, samples) };
-        let info = Info {
-            container:"mp3", codec:"A_MPEG/L3", rate:first.sample_rate, channels:first.channels().try_into()?,
-            frames:Some(frames), packets:Some(packets), bitrate:Some(rates * 1000 / packets as u64), bits:None, tags,
+            (
+                skip,
+                samples
+                    .checked_sub(trim.max(skip))
+                    .ok_or("MP3: invalid gapless trim")?,
+            )
+        } else {
+            (0, samples)
         };
-        Ok((info, Self { bytes, packets, skip, frames }))
+        let info = Info {
+            container: "mp3",
+            codec: "A_MPEG/L3",
+            rate: first.sample_rate,
+            channels: first.channels().try_into()?,
+            frames: Some(frames),
+            packets: Some(packets),
+            bitrate: Some(rates * 1000 / packets as u64),
+            bits: None,
+            tags,
+        };
+        Ok((
+            info,
+            Self {
+                bytes,
+                packets,
+                skip,
+                frames,
+            },
+        ))
     }
 
     pub(super) fn decode(&self, mut emit: impl FnMut(Samples<'_>) -> Result<()>) -> Result<usize> {
@@ -97,7 +138,13 @@ impl<'a> Stream<'a> {
     }
 }
 
-pub(super) fn encode(rate: u32, pcm: &[&[f32]], kbps: u32, vbr: Option<u8>, tags: &Tags) -> Result<Vec<u8>> {
+pub(super) fn encode(
+    rate: u32,
+    pcm: &[&[f32]],
+    kbps: u32,
+    vbr: Option<u8>,
+    tags: &Tags,
+) -> Result<Vec<u8>> {
     // Q controls the native quantizer's bitrate budget and low-pass. VBR then
     // stores each frame at the smallest legal bitrate that carries its bits.
     const VBR_BUDGETS: [u32; 10] = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64];
@@ -115,7 +162,9 @@ pub(super) fn encode(rate: u32, pcm: &[&[f32]], kbps: u32, vbr: Option<u8>, tags
     let count = u32::try_from(encoder.frames())?;
     let audio_bytes = u32::try_from(info.len() + frames.len())?;
     let delay = encoder.delay() - DECODER_DELAY;
-    let padding = u32::try_from(encoder.frames() * encoder.frame_samples() as u64 - pcm[0].len() as u64)? - delay;
+    let padding =
+        u32::try_from(encoder.frames() * encoder.frame_samples() as u64 - pcm[0].len() as u64)?
+            - delay;
     let at = 4 + side;
     info[at..at + 4].copy_from_slice(if vbr.is_some() { b"Xing" } else { b"Info" });
     info[at + 4..at + 8].copy_from_slice(&3_u32.to_be_bytes());
@@ -149,12 +198,21 @@ fn reframe(mut bytes: &[u8], side: usize) -> Result<Vec<u8>> {
             bits += reader.read_bits(12)? as usize; // part2_3_length
             reader.skip(47)?;
         }
-        let start = reservoir.len().checked_sub(back).ok_or("MP3: invalid reservoir offset")?;
+        let start = reservoir
+            .len()
+            .checked_sub(back)
+            .ok_or("MP3: invalid reservoir offset")?;
         reservoir.extend_from_slice(&packet[slot..]);
-        let coded = reservoir.get(start..start + bits.div_ceil(8)).ok_or("MP3: truncated reservoir payload")?;
+        let coded = reservoir
+            .get(start..start + bits.div_ceil(8))
+            .ok_or("MP3: truncated reservoir payload")?;
         let rates = mp3::bitrates(h.sample_rate);
-        let (index, size) = rates.iter().map(|rate| (144_000 * rate / h.sample_rate) as usize)
-            .enumerate().find(|&(_, n)| n >= slot + coded.len()).ok_or("MP3: VBR frame exceeds maximum bitrate")?;
+        let (index, size) = rates
+            .iter()
+            .map(|rate| (144_000 * rate / h.sample_rate) as usize)
+            .enumerate()
+            .find(|&(_, n)| n >= slot + coded.len())
+            .ok_or("MP3: VBR frame exceeds maximum bitrate")?;
         let offset = output.len();
         output.extend_from_slice(&packet[..slot]);
         output[offset + 2] = output[offset + 2] & 0x0d | ((index + 1) as u8) << 4;

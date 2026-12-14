@@ -2,8 +2,11 @@ use super::{Result, Tags};
 use craft_audio::flac::StreamInfo;
 
 const FIELDS: [(&str, &[u8; 4]); 5] = [
-    ("title", b"TIT2"), ("artist", b"TPE1"), ("album", b"TALB"),
-    ("date", b"TDRC"), ("comment", b"COMM"),
+    ("title", b"TIT2"),
+    ("artist", b"TPE1"),
+    ("album", b"TALB"),
+    ("date", b"TDRC"),
+    ("comment", b"COMM"),
 ];
 
 fn syncsafe(n: usize) -> [u8; 4] {
@@ -46,23 +49,44 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
     let (version, flags) = (header[3], header[5]);
     let size = from_syncsafe(&header[6..])?;
     let mut frames = bytes.get(10..10 + size).ok_or("ID3: truncated tag")?;
-    let rest = bytes.get(10 + size + if version == 4 && flags & 0x10 != 0 { 10 } else { 0 }..)
+    let rest = bytes
+        .get(
+            10 + size
+                + if version == 4 && flags & 0x10 != 0 {
+                    10
+                } else {
+                    0
+                }..,
+        )
         .ok_or("ID3: truncated footer")?;
     if !matches!(version, 3 | 4) || flags & 0x80 != 0 {
         return Ok((rest, tags));
     }
     if flags & 0x40 != 0 {
         let len = frames.get(..4).ok_or("ID3: truncated extended header")?;
-        let len = if version == 4 { from_syncsafe(len)? } else { u32::from_be_bytes(len.try_into()?) as usize + 4 };
+        let len = if version == 4 {
+            from_syncsafe(len)?
+        } else {
+            u32::from_be_bytes(len.try_into()?) as usize + 4
+        };
         frames = frames.get(len..).ok_or("ID3: truncated extended header")?;
     }
     while let Some(head) = frames.get(..10).filter(|h| h[0] != 0) {
-        let len = if version == 4 { from_syncsafe(&head[4..8])? } else { u32::from_be_bytes(head[4..8].try_into()?) as usize };
+        let len = if version == 4 {
+            from_syncsafe(&head[4..8])?
+        } else {
+            u32::from_be_bytes(head[4..8].try_into()?) as usize
+        };
         let body = frames.get(10..10 + len).ok_or("ID3: truncated frame")?;
         frames = &frames[10 + len..];
-        let field = FIELDS.iter().find(|(_, id)| **id == head[..4]).map(|(key, _)| *key)
+        let field = FIELDS
+            .iter()
+            .find(|(_, id)| **id == head[..4])
+            .map(|(key, _)| *key)
             .or_else(|| (&head[..4] == b"TYER").then_some("date"));
-        if let Some(field) = field && head[9] == 0 {
+        if let Some(field) = field
+            && head[9] == 0
+        {
             if let Some(value) = read_text(body, field == "comment") {
                 tags.entry(field.into()).or_insert(value);
             }
@@ -76,9 +100,13 @@ fn read_text(bytes: &[u8], comment: bool) -> Option<String> {
     let body = if comment {
         let text = body.get(3..)?;
         let width = if matches!(encoding, 1 | 2) { 2 } else { 1 };
-        let end = text.chunks_exact(width).position(|c| c.iter().all(|&b| b == 0))?;
+        let end = text
+            .chunks_exact(width)
+            .position(|c| c.iter().all(|&b| b == 0))?;
         &text[(end + 1) * width..]
-    } else { body };
+    } else {
+        body
+    };
     let value = match encoding {
         0 => body.iter().map(|&b| char::from(b)).collect(),
         1 | 2 => {
@@ -87,10 +115,16 @@ fn read_text(bytes: &[u8], comment: bool) -> Option<String> {
                 [0xfe, 0xff, body @ ..] if encoding == 1 => (body, false),
                 _ => (body, false),
             };
-            let units = body.chunks_exact(2).map(|b| if little {
-                u16::from_le_bytes([b[0], b[1]])
-            } else { u16::from_be_bytes([b[0], b[1]]) });
-            char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+            let units = body.chunks_exact(2).map(|b| {
+                if little {
+                    u16::from_le_bytes([b[0], b[1]])
+                } else {
+                    u16::from_be_bytes([b[0], b[1]])
+                }
+            });
+            char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
         }
         3 => String::from_utf8_lossy(body).into_owned(),
         _ => return None,
@@ -100,21 +134,33 @@ fn read_text(bytes: &[u8], comment: bool) -> Option<String> {
 
 pub(super) fn read_comments(mut body: &[u8]) -> Result<Tags> {
     fn take_len(body: &mut &[u8]) -> Result<usize> {
-        let (head, rest) = body.split_at_checked(4).ok_or("truncated Vorbis comment length")?;
+        let (head, rest) = body
+            .split_at_checked(4)
+            .ok_or("truncated Vorbis comment length")?;
         *body = rest;
         Ok(u32::from_le_bytes(head.try_into()?) as usize)
     }
     let vendor = take_len(&mut body)?;
-    body = body.get(vendor..).ok_or("truncated Vorbis comment vendor")?;
+    body = body
+        .get(vendor..)
+        .ok_or("truncated Vorbis comment vendor")?;
     let count = take_len(&mut body)?;
     let mut tags = Tags::new();
     for _ in 0..count {
         let len = take_len(&mut body)?;
-        let (comment, rest) = body.split_at_checked(len).ok_or("truncated Vorbis comment")?;
+        let (comment, rest) = body
+            .split_at_checked(len)
+            .ok_or("truncated Vorbis comment")?;
         body = rest;
-        if let Ok(comment) = std::str::from_utf8(comment) && let Some((key, value)) = comment.split_once('=') {
-            if let Some((field, _)) = FIELDS.iter().find(|(field, _)| field.eq_ignore_ascii_case(key)) {
-                tags.entry((*field).to_owned()).or_insert_with(|| value.to_owned());
+        if let Ok(comment) = std::str::from_utf8(comment)
+            && let Some((key, value)) = comment.split_once('=')
+        {
+            if let Some((field, _)) = FIELDS
+                .iter()
+                .find(|(field, _)| field.eq_ignore_ascii_case(key))
+            {
+                tags.entry((*field).to_owned())
+                    .or_insert_with(|| value.to_owned());
             }
         }
     }
@@ -127,7 +173,9 @@ pub(super) fn read_flac(mut bytes: &[u8]) -> Result<(StreamInfo, Tags, &[u8])> {
     loop {
         let head = bytes.get(..4).ok_or("FLAC: truncated metadata header")?;
         let len = u32::from_be_bytes([0, head[1], head[2], head[3]]) as usize;
-        let block = bytes.get(4..4 + len).ok_or("FLAC: truncated metadata block")?;
+        let block = bytes
+            .get(4..4 + len)
+            .ok_or("FLAC: truncated metadata block")?;
         match (head[0] & 127, info.is_some()) {
             (0, false) if len == 34 => info = Some(StreamInfo::parse(block)?),
             (_, false) | (0 | 127, true) => return Err("FLAC: invalid metadata block".into()),

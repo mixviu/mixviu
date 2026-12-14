@@ -73,7 +73,9 @@ fn main() -> ExitCode {
         let name = arg.to_str().unwrap_or_default();
         let option_set = if encoding && Mp4Options::FLAGS.contains(&name) {
             Some(&mut options)
-        } else if command == "audio" && (audio_file::FLAGS.contains(&name) || audio_file::TAG_FLAGS.contains(&name)) {
+        } else if command == "audio"
+            && (audio_file::FLAGS.contains(&name) || audio_file::TAG_FLAGS.contains(&name))
+        {
             Some(&mut audio_options)
         } else {
             None
@@ -90,7 +92,10 @@ fn main() -> ExitCode {
             plain.push(arg);
             if let Some(value) = args.next() {
                 if plain.last().is_some_and(|arg| arg == "--out") {
-                    extension = Path::new(&value).extension().and_then(|ext| ext.to_str()).map(str::to_owned);
+                    extension = Path::new(&value)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .map(str::to_owned);
                 }
                 plain.push(value);
             }
@@ -105,7 +110,11 @@ fn main() -> ExitCode {
             return Err(format!("{name} requires MP4 output").into());
         }
         let settings = Mp4Options::parse(&options)?;
-        let standalone = if command == "audio" { audio_file::Options::parse(ext, &audio_options)? } else { None };
+        let standalone = if command == "audio" {
+            audio_file::Options::parse(ext, &audio_options)?
+        } else {
+            None
+        };
         let args = plain.into_iter();
         match command {
             "render" => render::run_with_mp4(args, settings),
