@@ -6,7 +6,7 @@
 //! maild consumes the engine as a git dependency pinned by `rev` in this
 //! workspace's Cargo.toml. Two silent failure modes exist:
 //!
-//! 1. an ambient `[patch."https://github.com/markc/spamlite"]` (user-level
+//! 1. an ambient `[patch."https://github.com/mixviu/spamlite"]` (user-level
 //!    or checkout-level) makes EVERY build — including a CI or foreman build —
 //!    use a working tree instead of the pin, and nothing in the build output
 //!    says so;
@@ -80,7 +80,7 @@ fn resolved_spamlite_is_the_git_pin_not_a_patch() {
         )
     });
     assert!(
-        source.starts_with("git+https://github.com/markc/spamlite?rev="),
+        source.starts_with("git+https://github.com/mixviu/spamlite?rev="),
         "spamlite resolved from an unexpected source: {source}"
     );
     let resolved = source
