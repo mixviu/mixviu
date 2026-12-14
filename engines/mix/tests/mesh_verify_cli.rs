@@ -228,6 +228,50 @@ fn mesh_is_reserved_at_the_prompt_with_an_explicit_script_escape() {
 }
 
 #[test]
+fn verify_accepts_either_public_key_input_without_secrets_db() {
+    let fixture = Fixture::new();
+    for (flag, key) in [
+        ("--genesis-pub", fixture.genesis_pub.to_str().unwrap()),
+        ("--genesis-pub-base64", fixture.pubkey_b64.as_str()),
+    ] {
+        let output = run(&strings(&[
+            "verify",
+            fixture.signed.to_str().unwrap(),
+            flag,
+            key,
+            "--json",
+        ]));
+        assert!(output.status.success(), "{flag}: {output:?}");
+        let report = json_stdout(&output);
+        assert_eq!(report["ok"], true, "{flag}");
+        assert_eq!(report["epoch"], 7, "{flag}");
+    }
+}
+
+#[test]
+fn verify_without_a_key_source_reports_missing_secrets_db_as_json() {
+    let fixture = Fixture::new();
+    let output = run(&strings(&[
+        "verify",
+        fixture.signed.to_str().unwrap(),
+        "--json",
+    ]));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        json_stdout(&output),
+        json!({
+            "ok": false,
+            "format": "cosmix-mesh-sign.verify.v1",
+            "error": {
+                "code": "missing_secrets_db",
+                "message": "--secrets-db PATH is required for verify"
+            }
+        })
+    );
+}
+
+#[test]
 fn genesis_pub_wrong_key_fails_without_opening_secrets_db() {
     let fixture = Fixture::new();
     let output = run(&strings(&[
