@@ -299,10 +299,17 @@ impl Source<'_> {
         match self {
             Self::Mp4(source) => source.video_info(),
             Self::Webm(d) => {
-                let track = d.tracks.iter().find(|t| t.codec == "V_AV1").ok_or("no AV1 track")?;
+                let track = d
+                    .tracks
+                    .iter()
+                    .find(|t| t.codec == "V_AV1")
+                    .ok_or("no AV1 track")?;
                 let interval = video_duration(d, track)?;
-                let rate = probe_video_rate(track.default_duration_ns, d.scale_ns,
-                    d.packets().iter().filter(|p| p.track == track.number));
+                let rate = probe_video_rate(
+                    track.default_duration_ns,
+                    d.scale_ns,
+                    d.packets().iter().filter(|p| p.track == track.number),
+                );
                 Ok((rate, interval, duration_frame_limit(d, track, interval)?))
             }
         }
@@ -312,7 +319,11 @@ impl Source<'_> {
         match self {
             Self::Mp4(source) => source.video(emit),
             Self::Webm(d) => {
-                let track = d.tracks.iter().find(|t| t.codec == "V_AV1").ok_or("no AV1 track")?;
+                let track = d
+                    .tracks
+                    .iter()
+                    .find(|t| t.codec == "V_AV1")
+                    .ok_or("no AV1 track")?;
                 let mut decoder = media_av1::Decoder::new(4, 500_000)?;
                 let mut emit = |frame| emit(frame).map_err(|e| media_av1::Error(e.to_string()));
                 for packet in d.packets().iter().filter(|p| p.track == track.number) {

@@ -1,5 +1,10 @@
 use av2::render::{self, Mp4Options};
-use std::{ffi::OsString, io::{self, Write}, path::Path, process::ExitCode};
+use std::{
+    ffi::OsString,
+    io::{self, Write},
+    path::Path,
+    process::ExitCode,
+};
 mod decode;
 
 const USAGE: &str = "+usage: av2 render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
@@ -46,7 +51,10 @@ fn main() -> ExitCode {
     let mut mp4 = false;
     if let Some(input) = args.next() {
         if input.as_encoded_bytes().starts_with(b"--") {
-            return usage_error(&format!("expected input path, got {}", input.to_string_lossy()));
+            return usage_error(&format!(
+                "expected input path, got {}",
+                input.to_string_lossy()
+            ));
         }
         plain.push(input);
     }

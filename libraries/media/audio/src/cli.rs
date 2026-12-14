@@ -57,13 +57,15 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> timeline::Result<u8> {
 }
 
 /// Execute an audio timeline with a caller-supplied encoder and receipt fields.
-pub fn run_with<F>(
-    args: impl IntoIterator<Item = OsString>,
-    render: F,
-) -> timeline::Result<u8>
+pub fn run_with<F>(args: impl IntoIterator<Item = OsString>, render: F) -> timeline::Result<u8>
 where
-    F: FnOnce(&Timeline, &Path, &Path, Option<&Path>, &crate::progress::Progress)
-        -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
+    F: FnOnce(
+        &Timeline,
+        &Path,
+        &Path,
+        Option<&Path>,
+        &crate::progress::Progress,
+    ) -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
 {
     let (a, progress) = crate::progress::arguments(args);
     let result = run_inner(a, &progress, render);
@@ -76,8 +78,13 @@ fn run_inner<F>(
     render: F,
 ) -> timeline::Result<u8>
 where
-    F: FnOnce(&Timeline, &Path, &Path, Option<&Path>, &crate::progress::Progress)
-        -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
+    F: FnOnce(
+        &Timeline,
+        &Path,
+        &Path,
+        Option<&Path>,
+        &crate::progress::Progress,
+    ) -> timeline::Result<(timeline::Receipt, Option<serde_json::Value>)>,
 {
     progress.event("input", "start", serde_json::json!({}));
     if a.len() < 3 {

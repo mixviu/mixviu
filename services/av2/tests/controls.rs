@@ -440,7 +440,6 @@ fn limits_progress_and_default_bytes() {
                 vec!["--mem", "1G", "--mem", "1G"],
                 "unknown_or_duplicate_option",
             ),
-            (vec!["--unknown", "x"], "unknown_or_duplicate_option"),
         ] {
             let failed = invoke(root, command, &flags, "invalid-options.webm");
             assert_eq!(failed.status.code(), Some(2));

@@ -32,12 +32,24 @@ pub struct Mp4Options {
 
 impl Default for Mp4Options {
     fn default() -> Self {
-        Self { crf: 18, profile: Profile::High, keyint_s: 2.0, bframes: 2, aac_kbps: 384 }
+        Self {
+            crf: 18,
+            profile: Profile::High,
+            keyint_s: 2.0,
+            bframes: 2,
+            aac_kbps: 384,
+        }
     }
 }
 
 impl Mp4Options {
-    pub const FLAGS: &[&str] = &["--h264-crf", "--h264-profile", "--keyint-s", "--bframes", "--aac-kbps"];
+    pub const FLAGS: &[&str] = &[
+        "--h264-crf",
+        "--h264-profile",
+        "--keyint-s",
+        "--bframes",
+        "--aac-kbps",
+    ];
 
     pub fn parse(args: &[(String, OsString)]) -> Result<Self> {
         let mut options = Self::default();
@@ -46,24 +58,39 @@ impl Mp4Options {
             let value = value.to_str().unwrap_or_default();
             let number = || value.parse::<u32>().ok();
             match flag.as_str() {
-                "--h264-crf" => options.crf = number().filter(|n| *n <= 51)
-                    .ok_or("--h264-crf: expected an integer from 0 to 51")? as u8,
-                "--h264-profile" => options.profile = match value {
-                    "baseline" => Profile::Baseline,
-                    "main" => Profile::Main,
-                    "high" => Profile::High,
-                    _ => return Err("--h264-profile: expected baseline, main or high".into()),
-                },
-                "--keyint-s" => options.keyint_s = value.parse::<f64>().ok()
-                    .filter(|s| (1.0 / 30.0..=10800.0).contains(s))
-                    .ok_or("--keyint-s: expected seconds from 1/30 to 10800")?,
+                "--h264-crf" => {
+                    options.crf = number()
+                        .filter(|n| *n <= 51)
+                        .ok_or("--h264-crf: expected an integer from 0 to 51")?
+                        as u8
+                }
+                "--h264-profile" => {
+                    options.profile = match value {
+                        "baseline" => Profile::Baseline,
+                        "main" => Profile::Main,
+                        "high" => Profile::High,
+                        _ => return Err("--h264-profile: expected baseline, main or high".into()),
+                    }
+                }
+                "--keyint-s" => {
+                    options.keyint_s = value
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|s| (1.0 / 30.0..=10800.0).contains(s))
+                        .ok_or("--keyint-s: expected seconds from 1/30 to 10800")?
+                }
                 "--bframes" => {
-                    options.bframes = number().filter(|n| *n <= 4)
-                        .ok_or("--bframes: expected an integer from 0 to 4")? as u8;
+                    options.bframes = number()
+                        .filter(|n| *n <= 4)
+                        .ok_or("--bframes: expected an integer from 0 to 4")?
+                        as u8;
                     explicit_bframes = true;
                 }
-                "--aac-kbps" => options.aac_kbps = number().filter(|n| (64..=512).contains(n))
-                    .ok_or("--aac-kbps: expected an integer from 64 to 512")?,
+                "--aac-kbps" => {
+                    options.aac_kbps = number()
+                        .filter(|n| (64..=512).contains(n))
+                        .ok_or("--aac-kbps: expected an integer from 64 to 512")?
+                }
                 _ => return Err(format!("unknown MP4 option: {flag}").into()),
             }
         }
@@ -110,7 +137,7 @@ pub(super) fn chunk(
     let mut cfg = EncoderConfig::new(v.width as u32, v.height as u32, v.fps, 1);
     cfg.profile = options.profile;
     cfg.preset = Preset::Speed;
-    cfg.rate = RateControl::Crf(f64::from(options.crf));
+    cfg.rate = RateControl::Crf(f32::from(options.crf));
     cfg.keyint = options.gop_frames(v.fps);
     cfg.bframes = options.bframes;
     cfg.scenecut = false;
@@ -259,14 +286,20 @@ impl Aac {
 }
 
 fn aac_sample(data: &[u8]) -> WriteSample<'_> {
-    WriteSample { data, duration: aac::FRAME_LEN as u32, composition_offset: 0, is_sync: true }
+    WriteSample {
+        data,
+        duration: aac::FRAME_LEN as u32,
+        composition_offset: 0,
+        is_sync: true,
+    }
 }
 
 pub fn audio_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -> Result<u8> {
     media_audio::cli::run_with(args, |t, base, out, wav, progress| {
-        let (pcm, aac, mut receipt) = media_audio::timeline::prepare_with_codec(t, base, |audio| {
-            Aac::encode_checked(audio, options.aac_kbps)
-        })?;
+        let (pcm, aac, mut receipt) =
+            media_audio::timeline::prepare_with_codec(t, base, |audio| {
+                Aac::encode_checked(audio, options.aac_kbps)
+            })?;
         progress.event("audio", "end", json!({"audio_pass":receipt.codec_passes}));
         progress.event("mux", "start", json!({}));
         if !receipt.refused {
@@ -293,7 +326,10 @@ pub fn audio_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -> R
             }
             output.commit();
         }
-        Ok((receipt, Some(json!({"codec":"aac","encode":options.receipt(false)}))))
+        Ok((
+            receipt,
+            Some(json!({"codec":"aac","encode":options.receipt(false)})),
+        ))
     })
 }
 

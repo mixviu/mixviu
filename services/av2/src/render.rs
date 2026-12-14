@@ -1132,7 +1132,9 @@ fn encode_video(
                         );
                         let result = match format {
                             Format::Webm => chunk(t, directories, r[0], r[1], progress),
-                            Format::Mp4(options) => mp4::chunk(t, directories, r[0], r[1], progress, options),
+                            Format::Mp4(options) => {
+                                mp4::chunk(t, directories, r[0], r[1], progress, options)
+                            }
                         }
                         .map_err(|e| e.to_string());
                         progress.event(
@@ -1301,7 +1303,11 @@ pub fn run_with_mp4(args: impl Iterator<Item = OsString>, options: Mp4Options) -
     progress.done(&result);
     result
 }
-fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress, options: Mp4Options) -> Result<u8> {
+fn run_inner(
+    args: Vec<OsString>,
+    progress: &media_audio::progress::Progress,
+    options: Mp4Options,
+) -> Result<u8> {
     let overall = Instant::now();
     let total_cpu = cpu();
     progress.event("input", "start", serde_json::json!({}));
@@ -1376,8 +1382,10 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress, op
                 (AudioPackets::Opus(a.head, a.packets), a.receipt)
             }
             Format::Mp4(options) => {
-                let (_, aac, receipt) = prepare_with_codec(&audio, &base, |audio| mp4::Aac::encode_checked(audio, options.aac_kbps))
-                    .map_err(|e| e.to_string())?;
+                let (_, aac, receipt) = prepare_with_codec(&audio, &base, |audio| {
+                    mp4::Aac::encode_checked(audio, options.aac_kbps)
+                })
+                .map_err(|e| e.to_string())?;
                 (AudioPackets::Aac(aac), receipt)
             }
         };

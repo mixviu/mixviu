@@ -4,7 +4,10 @@ use craft_media::isobmff::{self, CodecConfig, Mp4File, Track, TrackKind};
 use craft_video::h264::decode::Decoder;
 use media_av1::DecodedFrame;
 use serde_json::{Value, json};
-use std::{fs::File, io::{BufWriter, Write}};
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+};
 
 pub(super) struct Source<'a> {
     file: &'a File,
@@ -25,7 +28,13 @@ impl<'a> Source<'a> {
         kind: TrackKind,
         config: impl Fn(&'b CodecConfig) -> Option<&'b C>,
     ) -> Result<(usize, &'b Track, &'b C)> {
-        for (index, track) in self.movie.tracks.iter().enumerate().filter(|(_, t)| t.kind == kind) {
+        for (index, track) in self
+            .movie
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == kind)
+        {
             let Some(codec) = track.entries.first().and_then(|entry| config(&entry.codec)) else {
                 continue;
             };
@@ -37,7 +46,8 @@ impl<'a> Source<'a> {
         Err(match kind {
             TrackKind::Video => "MP4: no H.264 track",
             _ => "MP4: no AAC track",
-        }.into())
+        }
+        .into())
     }
 
     fn avc(&self) -> Result<(usize, &Track, &isobmff::AvcConfig)> {
@@ -54,7 +64,8 @@ impl<'a> Source<'a> {
             return Err("FRAME_COUNT_LIMIT_EXCEEDED: MP4 video sample count".into());
         }
         let duration = track.samples.first().map(|s| s.duration).filter(|d| *d > 0);
-        let rate = duration.filter(|d| track.samples.iter().all(|s| s.duration == *d))
+        let rate = duration
+            .filter(|d| track.samples.iter().all(|s| s.duration == *d))
             .map(|d| f64::from(track.timescale) / f64::from(d));
         let interval = duration.map(|d| u64::from(d) * 1_000_000_000 / u64::from(track.timescale));
         Ok((rate, interval, count))
@@ -80,7 +91,8 @@ impl<'a> Source<'a> {
         for (i, sample) in track.samples.iter().enumerate() {
             let pts = i128::from(sample.pts) + i128::from(track.edit_offset);
             let ns = (pts * 1_000_000_000 / i128::from(track.timescale))
-                .try_into().map_err(|_| "TIMESTAMP_OVERFLOW")?;
+                .try_into()
+                .map_err(|_| "TIMESTAMP_OVERFLOW")?;
             let data = self.movie.read_sample(self.file, index, i)?;
             emit_pictures(decoder.decode(&data, ns)?)?;
         }
@@ -102,8 +114,12 @@ impl<'a> Source<'a> {
         let mut decoder = aac::Decoder::new(&config.asc)?;
         let rate = decoder.sample_rate();
         let channels = decoder.channels();
-        let spec = hound::WavSpec { channels: channels.try_into()?, sample_rate: rate,
-            bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
+        let spec = hound::WavSpec {
+            channels: channels.try_into()?,
+            sample_rate: rate,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
         let rescale = |ticks: u64, timescale: u32| -> Result<usize> {
             let scale = u128::from(timescale);
             Ok(((u128::from(ticks) * u128::from(rate) + scale / 2) / scale).try_into()?)
@@ -119,7 +135,8 @@ impl<'a> Source<'a> {
             _ => return Err("MP4: unsupported AAC edit list".into()),
         };
         charge_wav_header(spec, budget)?;
-        let payload = (frames as u64).checked_mul(channels as u64 * 4)
+        let payload = (frames as u64)
+            .checked_mul(channels as u64 * 4)
             .filter(|bytes| *bytes <= u64::from(u32::MAX) - 128)
             .ok_or("OUTPUT_LIMIT_EXCEEDED: float WAV size")?;
         budget.charge(payload)?;

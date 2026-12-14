@@ -30,21 +30,41 @@ fn fifo_timeline_returns_promptly() {
 }
 #[test]
 fn av_errors_are_clean() {
-    for args in [
-        vec![],
-        vec!["audio"],
-        vec!["unknown", "x", "--out", "y"],
-        vec!["audio", "missing.json", "--out", "x", "--out", "y"],
+    for (args, code) in [
+        (vec![], 64),
+        (vec!["audio"], 2),
+        (vec!["unknown", "x", "--out", "y"], 64),
+        (vec!["audio", "missing.json", "--out", "x", "--out", "y"], 2),
     ] {
         let o = Command::new(env!("CARGO_BIN_EXE_av2"))
             .args(args)
             .output()
             .unwrap();
-        assert_eq!(o.status.code(), Some(2));
+        assert_eq!(o.status.code(), Some(code));
         assert!(o.stdout.is_empty());
         let error = String::from_utf8(o.stderr).unwrap();
         assert!(error.starts_with("av: "), "{error}");
         assert!(!error.contains("panicked"), "{error}");
+    }
+}
+
+#[test]
+fn help_and_unknown_flags() {
+    for flag in ["help", "--help"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_av2")).arg(flag).output().unwrap();
+        assert!(output.status.success());
+        let usage = String::from_utf8(output.stdout).unwrap();
+        for name in ["render", "audio", "decode", "probe", "--h264-crf", "--h264-profile",
+            "--keyint-s", "--bframes", "--aac-kbps", "--max-output-bytes", "--progress"] {
+            assert!(usage.contains(name), "{usage}");
+        }
+    }
+    for command in ["render", "audio", "decode", "probe"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_av2"))
+            .args([command, "input", "--unknown"])
+            .output().unwrap();
+        assert_eq!(output.status.code(), Some(64));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: av2"));
     }
 }
 
