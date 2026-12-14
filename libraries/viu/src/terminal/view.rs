@@ -2053,6 +2053,18 @@ impl Views {
                 value: json!(handle),
             });
         }
+        // A focused window with no focused widget gives the keyboard to its
+        // active pane. A press on the title bar or chrome surrenders pane
+        // focus, and focus-follows-pointer brings no click to restore it.
+        if focus_target
+            && ui.is_enabled()
+            && ui.input(|i| i.focused)
+            && ui.memory(|m| m.focused().is_none())
+            && !toolkit::menu::is_open(ui.ctx())
+            && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
+        {
+            response.request_focus();
+        }
         ui.memory_mut(|m| {
             m.set_focus_lock_filter(
                 id,
