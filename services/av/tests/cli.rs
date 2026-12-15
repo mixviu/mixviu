@@ -57,7 +57,14 @@ fn help_and_unknown_flags() {
             .unwrap();
         assert!(output.status.success());
         let usage = String::from_utf8(output.stdout).unwrap();
-        assert!(usage.starts_with("usage: av render"), "{usage}");
+        assert!(
+            usage.starts_with(concat!(
+                "av is a standalone command-line tool for everyday audio, video and image conversion.\n",
+                "Licence: MIT OR Apache-2.0\n\n",
+                "usage: av render"
+            )),
+            "{usage}"
+        );
         for name in [
             "render",
             "audio",
@@ -70,10 +77,20 @@ fn help_and_unknown_flags() {
             "--aac-kbps",
             "--max-output-bytes",
             "--progress",
+            "--version",
         ] {
             assert!(usage.contains(name), "{usage}");
         }
     }
+    let output = Command::new(env!("CARGO_BIN_EXE_av"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("av {} (MIT OR Apache-2.0)\n", env!("CARGO_PKG_VERSION"))
+    );
     for command in ["render", "audio", "decode", "probe"] {
         let output = Command::new(env!("CARGO_BIN_EXE_av"))
             .args([command, "input", "--unknown"])

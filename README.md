@@ -103,8 +103,8 @@ it is not a finished product. There is no packaged release yet.
   [preferences](apps/prefs), a [text editor](apps/ced),
   [slide decks](apps/deck), a live [Bus tap](apps/bustap), the agent
   [workshop](apps/workshop) and the [widget gallery](apps/gallery).
-- **Pure-Rust media.** The [`av`](services/av) service renders timelines to
-  AV1 and Opus WebM with no ffmpeg.
+- **Pure-Rust media.** [`av`](services/av/README.md) runs on its own for audio,
+  video and image conversion. It renders timelines to AV1 and Opus WebM.
 - **Self-disclosure.** The node daemon keeps a rotating history of Bus
   traffic, so the system can show you what it did. This is the first step of
   a wider plan.
