@@ -20,7 +20,7 @@ pub enum Selection {
     Path(String),
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Device {
     pub name: String,
     pub node: String,
@@ -35,11 +35,16 @@ pub struct Device {
     primary: bool,
     #[serde(skip)]
     has_keys: bool,
+    #[serde(skip)]
+    has_letters: bool,
+    #[serde(skip)]
+    has_axes: bool,
 }
 
 impl Device {
     fn virtual_device(&self) -> bool {
-        self.sysfs.starts_with("/devices/virtual/")
+        // UHID-backed Bluetooth keyboards live under /devices/virtual/misc/uhid.
+        self.sysfs.starts_with("/devices/virtual/input/")
     }
 
     fn keyboard(&self, inventory: &[Self]) -> bool {
@@ -99,8 +104,10 @@ pub fn parse(text: &str) -> Vec<Device> {
                 .rsplit_once("/input")
                 .map_or(phys, |(parent, _)| parent);
             let ev_key = bits("B: EV=") & (1 << crate::grab::EV_KEY) != 0;
-            let primary = (handler("kbd") && handler("leds"))
-                || ev_key && has_letters(field("B: KEY=").unwrap_or_default());
+            let has_letters = ev_key && has_letters(field("B: KEY=").unwrap_or_default());
+            let rel = bits("B: REL=");
+            let has_abs = field("B: ABS=")
+                .is_some_and(|bitmap| bitmap.bytes().any(|b| b.is_ascii_hexdigit() && b != b'0'));
             Some(Device {
                 name,
                 node: format!("/dev/input/{node}"),
@@ -109,11 +116,13 @@ pub fn parse(text: &str) -> Vec<Device> {
                 pointer: handlers
                     .split_whitespace()
                     .any(|token| token.starts_with("mouse"))
-                    || bits("B: REL=") & 3 == 3,
+                    || rel & 3 == 3,
                 sysfs: field("S: Sysfs=").unwrap_or_default().to_owned(),
                 physical: physical.to_owned(),
-                primary,
+                primary: has_letters || handler("kbd") && handler("leds"),
                 has_keys: ev_key && handler("kbd"),
+                has_letters,
+                has_axes: rel != 0 || has_abs,
             })
         })
         .collect()
@@ -138,7 +147,37 @@ impl NodeIdentity {
 pub struct Candidate {
     pub device: Device,
     pub identity: Option<NodeIdentity>,
-    pub skipped: Option<String>,
+    pub skipped: Option<SkipReason>,
+    pub explicit: bool,
+}
+
+#[derive(PartialEq, Eq)]
+pub enum SkipReason {
+    Disabled,
+    OwnKeyboard,
+    Pointer,
+    Axes,
+    NotKeyboard,
+    Virtual,
+    NotSelected,
+    EarlierName,
+    Unavailable(String),
+}
+
+impl SkipReason {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Disabled => "grabbing disabled",
+            Self::OwnKeyboard => "inputd re-emitter",
+            Self::Pointer => "pointer node",
+            Self::Axes => "has pointer axes",
+            Self::NotKeyboard => "no keyboard capabilities",
+            Self::Virtual => "virtual keyboard requires --grab-name or --grab",
+            Self::NotSelected => "does not match selection",
+            Self::EarlierName => "an earlier available event node has this name",
+            Self::Unavailable(reason) => reason,
+        }
+    }
 }
 
 /// Keep the order reported by the kernel for an exact name match.
@@ -147,7 +186,7 @@ pub fn candidates(
     selection: Option<&Selection>,
     mut probe: impl FnMut(&str) -> io::Result<NodeIdentity>,
 ) -> Vec<Candidate> {
-    let explicit = match selection {
+    let path_identity = match selection {
         Some(Selection::Path(path)) => probe(path).ok(),
         _ => None,
     };
@@ -156,48 +195,47 @@ pub fn candidates(
         .iter()
         .map(|device| {
             let identity = probe(&device.node);
-            let named = matches!(selection, Some(Selection::Name(name)) if *name == device.name);
-            let skipped = if selection.is_none() {
-                Some("grabbing disabled".to_owned())
-            } else if device.name == VIRTUAL_KEYBOARD {
-                Some("inputd re-emitter".to_owned())
-            } else if device.pointer {
-                Some("pointer node".to_owned())
-            } else if !device.keyboard(inventory) {
-                Some("no keyboard capabilities".to_owned())
-            } else {
-                match selection {
-                    Some(Selection::Keyboards | Selection::Path(_)) if device.virtual_device() => {
-                        Some("virtual keyboard requires --grab-name".to_owned())
-                    }
-                    Some(Selection::Name(_)) if !named => Some("name does not match".to_owned()),
-                    Some(Selection::Name(_)) if matched_name => {
-                        Some("an earlier keyboard node has this name".to_owned())
-                    }
-                    Some(Selection::Path(_))
-                        if explicit.is_none() || identity.as_ref().ok() != explicit.as_ref() =>
-                    {
-                        Some("node does not match".to_owned())
-                    }
-                    _ => match &identity {
-                        Ok(_) => {
-                            matched_name |= named;
-                            None
-                        }
-                        Err(error) => Some(format!("node unavailable: {error}")),
-                    },
+            let explicit = match selection {
+                Some(Selection::Name(name)) => *name == device.name,
+                Some(Selection::Path(path)) => {
+                    *path == device.node || path_identity.is_some() && identity.as_ref().ok() == path_identity.as_ref()
                 }
+                _ => false,
+            };
+            let skipped = match selection {
+                None => Some(SkipReason::Disabled),
+                Some(Selection::Path(_) | Selection::Name(_)) if !explicit => {
+                    Some(SkipReason::NotSelected)
+                }
+                _ if device.name == VIRTUAL_KEYBOARD => Some(SkipReason::OwnKeyboard),
+                Some(Selection::Keyboards) if device.pointer => Some(SkipReason::Pointer),
+                Some(Selection::Keyboards) if !device.keyboard(inventory) => {
+                    Some(SkipReason::NotKeyboard)
+                }
+                Some(Selection::Keyboards) if device.has_axes && !device.has_letters => {
+                    Some(SkipReason::Axes)
+                }
+                Some(Selection::Keyboards) if device.virtual_device() => Some(SkipReason::Virtual),
+                Some(Selection::Name(_)) if matched_name => Some(SkipReason::EarlierName),
+                _ => match &identity {
+                    Ok(_) => {
+                        matched_name |= matches!(selection, Some(Selection::Name(_)));
+                        None
+                    }
+                    Err(error) => Some(SkipReason::Unavailable(format!("node unavailable: {error}"))),
+                },
             };
             Candidate {
                 device: device.clone(),
                 identity: identity.ok(),
                 skipped,
+                explicit,
             }
         })
         .collect()
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub active: bool,
     pub grabbed: Vec<Device>,
@@ -206,7 +244,7 @@ pub struct Report {
     pub error: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub struct Skipped {
     #[serde(flatten)]
     pub device: Device,
@@ -329,6 +367,10 @@ pub mod tests {
         })
     }
 
+    pub fn replacement_node(node: &str) -> io::Result<NodeIdentity> {
+        fake_node(node).map(|old| NodeIdentity { inode: old.inode + 100, ..old })
+    }
+
     fn selected(inventory: &[Device], selection: Selection) -> Vec<String> {
         candidates(inventory, Some(&selection), fake_node)
             .into_iter()
@@ -338,43 +380,40 @@ pub mod tests {
     }
 
     #[test]
-    fn keyboard_selection_includes_composite_interfaces_and_excludes_pointers_and_virtuals() {
+    fn keyboard_selection_leaves_composite_pointer_axes_and_uinput_nodes_alone() {
         let mut devices = parse(FIXTURE);
         assert_eq!(devices[0].name, "USB OPTICAL MOUSE ");
         assert!(devices[0].pointer);
         assert_eq!(devices[2].vendor, "05ac");
         assert_eq!(devices[2].product, "024f");
-        assert_eq!(
-            selected(&devices, Selection::Keyboards),
-            [
-                "/dev/input/event15",
-                "/dev/input/event4",
-                "/dev/input/event5",
-                "/dev/input/event3"
-            ]
-        );
+        assert_eq!(selected(&devices, Selection::Keyboards), [
+            "/dev/input/event4", "/dev/input/event3", "/dev/input/event22", "/dev/input/event23"
+        ]);
+        let automatic = candidates(&devices, Some(&Selection::Keyboards), fake_node);
+        for node in ["/dev/input/event15", "/dev/input/event5"] {
+            let item = automatic.iter().find(|item| item.device.node == node).unwrap();
+            assert_eq!(item.skipped.as_ref().map(SkipReason::text), Some("has pointer axes"));
+        }
 
-        // Put the Flow84 pointer first to prove that name matching filters
-        // by capability before choosing the first eligible node.
+        // Exact names use kernel order even when the first node is a pointer.
         devices.swap(2, 4);
         devices.swap(3, 4);
         let selection = Selection::Name("Compx Flow84@Lofree".into());
         let named = candidates(&devices, Some(&selection), fake_node);
-        assert!(named[3].skipped.is_none());
-        assert_eq!(named[2].skipped.as_deref(), Some("pointer node"));
-        assert_eq!(
-            named[4].skipped.as_deref(),
-            Some("an earlier keyboard node has this name")
-        );
+        assert!(named[2].skipped.is_none());
+        assert!(matches!(named[3].skipped, Some(SkipReason::EarlierName)));
+        assert!(matches!(named[4].skipped, Some(SkipReason::EarlierName)));
         assert_eq!(
             selected(&devices, Selection::Name("keyd virtual keyboard".into())),
             ["/dev/input/event19"]
         );
         assert!(selected(&devices, Selection::Name(VIRTUAL_KEYBOARD.into())).is_empty());
         assert!(selected(&devices, Selection::Path("/dev/input/event20".into())).is_empty());
-        assert_eq!(
-            selected(&devices, Selection::Path("/dev/input/event3".into())),
-            ["/dev/input/event3"]
-        );
+        for node in ["/dev/input/event3", "/dev/input/event19", "/dev/input/event21"] {
+            assert_eq!(selected(&devices, Selection::Path(node.into())), [node]);
+        }
+        assert_eq!(selected(&devices, Selection::Name("USB OPTICAL MOUSE  Keyboard".into())), [
+            "/dev/input/event15"
+        ]);
     }
 }

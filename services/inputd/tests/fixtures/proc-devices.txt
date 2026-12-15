@@ -103,3 +103,17 @@ H: Handlers=kbd event21
 B: PROP=0
 B: EV=3
 B: KEY=8000 10000000000000 0
+
+I: Bus=0005 Vendor=1234 Product=5678 Version=0001
+N: Name="Bluetooth Keyboard"
+S: Sysfs=/devices/virtual/misc/uhid/0005:1234:5678.0006/input/input22
+H: Handlers=kbd event22
+B: EV=13
+B: KEY=fffffffffffffffe
+B: MSC=10
+
+I: Bus=0003 Vendor=1234 Product=5679 Version=0001
+N: Name="Example Consumer Control"
+H: Handlers=kbd event23
+B: EV=3
+B: KEY=1 0 0 0 0 0 0

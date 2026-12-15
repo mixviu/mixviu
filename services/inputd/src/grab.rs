@@ -192,6 +192,8 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
     pub fn pending_reason(&self) -> &'static str {
         if self.waiting {
             "waiting for keys to be released"
+        } else if self.failures > 0 {
+            "keyboard grab busy (another holder); retrying"
         } else {
             "waiting to acquire grab"
         }

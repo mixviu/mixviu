@@ -47,9 +47,11 @@ changed while a key is held applies from that key's next press.
 Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
 inputd follows `/dev/input` changes and grabs keyboard interfaces, including
 the separate consumer-control or keyboard interfaces on composite devices.
-Pointer nodes stay with the compositor. `--grab DEVICE` selects one physical
-keyboard node. `--grab-name NAME` selects the first keyboard node with
-that exact name and also accepts virtual keyboards such as keyd's.
+Pointer nodes and secondary interfaces with relative or absolute axes
+stay with the compositor. `--grab DEVICE` selects a specific event node.
+`--grab-name NAME` selects the first available event node with that exact
+name. Both accept virtual keyboards such as keyd's. If the explicit device
+is missing or unavailable, inputd logs the reason and waits for it.
 
 Each node has its own modifier state, so a binding chord cannot span
 devices. Passed keys from all nodes use the same virtual keyboard.
@@ -66,7 +68,8 @@ is active.
   checks again at each report from the keyboard, and also on a timed retry
   with a backoff from 50 ms up to 2 s (in case another holder takes the
   last release). While another holder still has the device, it retries on
-  the same backoff.
+  the same backoff. Other scan, open and grab failures retry from 500 ms
+  up to 5 s, even when there is no device or VT change.
 - **If the kernel drops events** (`SYN_DROPPED`), inputd re-reads which
   keys are down, releases every key it had passed on, and swallows any key
   still held until it is released.
@@ -80,10 +83,11 @@ inputd logs a warning and sends one desktop notification through the Bus.
 
 ## Known limits
 
-All of these happen only while inputd takes the grab (at startup or on
-switching to its VT) with keys in motion, and none can be closed from inputd. They
-close where the compositor enforces the user keys itself: compd's user-key
-layer.
+The re-emitter carries keys. A full keyboard or explicitly selected mixed
+interface can also produce axes or scan codes that the re-emitter drops
+while grabbed. A secondary interface left with the compositor sends its
+keys there too. Automatic sibling detection needs a shared physical path
+or a recognised interface name.
 
 - **A key can stay down in the compositor.** If a key is pressed before the
   grab and released in the brief window while inputd checks, grabs and
@@ -104,8 +108,8 @@ layer.
 | (none) | the Bus service only; no keyboard |
 | `--observe DEVICE` | read a keyboard without grabbing it, and log what each key would do |
 | `--grab-keyboards` | grab physical keyboard nodes as they appear |
-| `--grab DEVICE` | grab this physical keyboard event node |
-| `--grab-name NAME` | grab the first keyboard node with this exact name, including a named virtual keyboard |
+| `--grab DEVICE` | grab this event node, including a virtual keyboard |
+| `--grab-name NAME` | grab the first available event node with this exact name |
 | `--vt N[,M...]` | hold the grab only on these VTs |
 | `--grab-timeout SECONDS` | exit after this long, which releases the grab |
 | `--keymap PATH` | the keymap file (default: `keymap.json` in the configuration directory) |
