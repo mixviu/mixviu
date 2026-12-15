@@ -53,8 +53,9 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
         let url = format!("{}/dav/addressbooks/1/{book}/{uid}.vcf", f.url);
         // Fold inside a component to exercise logical-line unfolding too.
         let folded = n.replace("Zoë", "Zo\r\n ë");
+        let property = if i == 0 { "item1.N" } else { "N" };
         let raw = format!(
-            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Display\r\nN:{folded}\r\nX-KEEP:yes\r\nEND:VCARD\r\n"
+            "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:{uid}\r\nFN:Display\r\n{property}:{folded}\r\nX-KEEP:yes\r\nEND:VCARD\r\n"
         );
         let put = f
             .client
@@ -139,6 +140,10 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
             assert!(text.contains("X-KEEP:yes\r\n"), "{text}");
             let parsed = davproto::vcard::parse_vcf(&text).unwrap();
             assert_eq!(parsed.data["name"]["components"], replacement);
+            if i == 0 {
+                assert_eq!(text.matches("\r\nitem1.N:").count(), usize::from(!replacement.is_null()));
+                assert!(!text.contains("\r\nN:"), "{text}");
+            }
         }
     }
 }

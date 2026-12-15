@@ -182,6 +182,7 @@ pub fn patch_name(raw: &str, data: &serde_json::Value) -> String {
     for line in unfold(raw).lines() {
         let line = line.trim_end_matches('\r');
         let prop = line.split([';', ':']).next().unwrap_or("");
+        let prop = prop.rsplit('.').next().unwrap_or(prop);
         if prop.eq_ignore_ascii_case("N") {
             if !written && let Some(value) = &name {
                 let header = line.split_once(':').map(|(h, _)| h).unwrap_or("N");
@@ -226,6 +227,7 @@ pub fn parse_vcf(vcf: &str) -> anyhow::Result<ParsedContact> {
         let prop = name_and_params
             .split(';')
             .next()
+            .and_then(|name| name.rsplit('.').next())
             .unwrap_or("")
             .to_ascii_uppercase();
         match prop.as_str() {
