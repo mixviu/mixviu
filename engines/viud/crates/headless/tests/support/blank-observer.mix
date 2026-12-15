@@ -7,9 +7,9 @@ $record_states = []
 $placements = []
 subscribe("comp-headless.props.changed")
 subscribe("comp-headless.record.state")
-subscribe("comp-headless.window.placement_requested")
-on window.placement_requested
-  push($placements, $event.args)
+subscribe("comp-headless.window.menu.changed")
+on window.menu.changed
+  if $event.args.open == true then push($placements, $event.args) end
 end
 on observer.placements
   reply(0, json_encode($placements))

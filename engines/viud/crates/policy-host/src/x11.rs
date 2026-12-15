@@ -189,6 +189,7 @@ thread_local! {
 /// configure is refused) and is not in the client list. Written only when the
 /// order changed.
 pub fn sync_stacking(lp: &mut Loop) {
+    let restack = std::mem::take(&mut lp.inner.comp.x11_restack_pending);
     if lp.state.xwayland.xwm.is_none() {
         STACKED.with(|stacked| stacked.borrow_mut().clear());
         return;
@@ -237,7 +238,8 @@ pub fn sync_stacking(lp: &mut Loop) {
             .collect()
     };
     let order: Vec<u32> = windows.iter().map(|window| window.window_id()).collect();
-    if order.is_empty() || STACKED.with(|stacked| *stacked.borrow() == order) {
+    // Pointer entry may raise an X11 window without changing the draw order.
+    if order.is_empty() || (!restack && STACKED.with(|stacked| *stacked.borrow() == order)) {
         return;
     }
     let Some(xwm) = lp.state.xwayland.xwm.as_mut() else {

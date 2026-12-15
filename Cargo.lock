@@ -5761,12 +5761,14 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "sha2 0.10.9",
  "smtp-proto",
  "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-stream",
+ "tower",
  "tower-http",
  "tracing",
  "unicode-normalization",
@@ -9852,7 +9854,7 @@ dependencies = [
 [[package]]
 name = "spamlite"
 version = "0.9.6"
-source = "git+https://github.com/markc/spamlite?rev=a4d8202a4d78bbcd1fd737b617bca3591d4e096d#a4d8202a4d78bbcd1fd737b617bca3591d4e096d"
+source = "git+https://github.com/mixviu/spamlite?rev=a4d8202a4d78bbcd1fd737b617bca3591d4e096d#a4d8202a4d78bbcd1fd737b617bca3591d4e096d"
 dependencies = [
  "mail-parser",
  "nanohtml2text",
