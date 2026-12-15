@@ -5,7 +5,7 @@ use media_opus::{Channels, Decoder as _, OpusDecoder};
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::File,
     io::{self, BufWriter, Cursor, Read, Write},
     path::{Component, Path, PathBuf},
@@ -41,8 +41,10 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     let mut framemd5 = None;
     let mut wav = None;
     let mut max_output_bytes = None;
+    let mut json = false;
     while let Some(arg) = args.next() {
         if arg == "--json" {
+            json = true;
             continue;
         }
         if probe {
@@ -137,15 +139,26 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(probe_wav(Path::new(&input))?);
     }
     if !is_mp4 && audio_file::Source::sniff(&bytes) {
-        if y4m.is_some() || framemd5.is_some() {
-            return wav_only(&input, wav.as_deref(), max_output_bytes);
-        }
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > INPUT_LIMIT {
             return Err("INPUT_LIMIT: audio input exceeds 256 MiB".into());
         }
-        let source = audio_file::Source::open(&bytes)?.ok_or("invalid audio input")?;
+        let source = match audio_file::Source::open(&bytes) {
+            Err(error) if error.is::<audio_file::OggOpus>() => {
+                let wav = Path::new(&input).with_extension("wav");
+                return crate::hint::refuse(
+                    error.to_string(),
+                    crate::hint::command([
+                        OsStr::new("ffmpeg"), OsStr::new("-i"), &input, wav.as_os_str()
+                    ]),
+                );
+            }
+            result => result?.ok_or("invalid audio input")?,
+        };
+        if y4m.is_some() || framemd5.is_some() {
+            return wav_only(&input, wav.as_deref(), max_output_bytes, json);
+        }
         if probe {
             return print_probe(source.probe()?);
         }
@@ -169,6 +182,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     } else {
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
+        }
         let demuxer = Demuxer::new(&bytes)?;
         if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
             return transcode(crate::hint::HEVC);
@@ -218,7 +234,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
     if audio_webm && (wants_video || wav.is_none()) {
-        return wav_only(&input, wav.as_deref(), max_output_bytes);
+        return wav_only(&input, wav.as_deref(), max_output_bytes, json);
     }
     if !wants_video && (!(is_mp4 || audio_webm) || wav.is_none()) {
         return crate::hint::refuse(
@@ -231,12 +247,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         if let Err(error) = &result
             && (error.is::<mp4::UnsupportedEdit>() || error.is::<mp4::NegativeVideoTimestamp>())
         {
-            let mut rewritten = Path::new(&input)
-                .file_name()
-                .unwrap_or(&input)
-                .to_os_string();
+            let mut rewritten = input.clone();
             rewritten.push(".rewritten.mp4");
-            let rewritten = Path::new("./").join(rewritten);
+            let rewritten = Path::new(&rewritten);
             let decode = decoded_command(&rewritten, false);
             let source = crate::hint::command([input_path.as_os_str()]);
             let output = crate::hint::command([rewritten.as_os_str()]);
@@ -611,6 +624,7 @@ fn wav_only(
     input: &std::ffi::OsStr,
     wav: Option<&std::ffi::OsStr>,
     limit: Option<u64>,
+    json: bool,
 ) -> Result<u8> {
     let default_output = Path::new(input).with_extension("wav");
     let wav = wav.unwrap_or_else(|| default_output.as_os_str());
@@ -623,6 +637,9 @@ fn wav_only(
     ];
     if let Some(limit) = limit {
         argv.extend(["--max-output-bytes".into(), limit.to_string().into()]);
+    }
+    if json {
+        argv.push("--json".into());
     }
     crate::hint::refuse(
         "audio input accepts only WAV output",
@@ -939,6 +956,9 @@ pub fn visit_video(
     let mut bytes = prefix.to_vec();
     file.take(INPUT_LIMIT + 1 - prefix.len() as u64)
         .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > INPUT_LIMIT {
+        return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
+    }
     let demuxer = Demuxer::new(&bytes)?;
     if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
         return Err(crate::hint::HEVC.into());

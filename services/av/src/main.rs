@@ -149,7 +149,7 @@ fn main() -> ExitCode {
         let name = arg.to_str().unwrap_or_default();
         let option_set = if encoding && Mp4Options::FLAGS.contains(&name) {
             Some(&mut options)
-        } else if command == "audio"
+        } else if encoding
             && (audio_file::FLAGS.contains(&name) || audio_file::TAG_FLAGS.contains(&name))
         {
             Some(&mut audio_options)
@@ -199,6 +199,21 @@ fn main() -> ExitCode {
             .map(str::to_ascii_lowercase);
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
+        let settings = Mp4Options::parse(&options).map_err(|error| {
+            if mp4 {
+                Box::new(hint::Refusal {
+                    reason: error.to_string(),
+                    command: legacy_command(command, &plain),
+                })
+            } else {
+                error
+            }
+        })?;
+        if !audio_options.is_empty() {
+            for family in ["mp3", "flac", "ogg"] {
+                audio_file::Options::parse(Some(family), &audio_options)?;
+            }
+        }
         if !mp4 && let Some((name, _)) = options.first() {
             return hint::refuse(
                 format!("{name} requires MP4 output"),
@@ -208,10 +223,10 @@ fn main() -> ExitCode {
         let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
         for (flag, _) in &audio_options {
             let (needed, reason) = match audio_file::option_extension(flag) {
-                Some(needed) if ext != Some(needed) => {
+                Some(needed) if command == "render" || ext != Some(needed) => {
                     (needed, format!("{flag} requires .{needed} output"))
                 }
-                None if !tagged => (
+                None if command == "render" || !tagged => (
                     "mp3",
                     format!(
                         "{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)"
@@ -227,13 +242,9 @@ fn main() -> ExitCode {
                 .cloned();
             return hint::refuse(
                 reason,
-                encode_alternative(command, &plain, needed, compatible),
+                encode_alternative("audio", &plain, needed, compatible),
             );
         }
-        let settings = Mp4Options::parse(&options).map_err(|error| hint::Refusal {
-            reason: error.to_string(),
-            command: legacy_command(command, &plain),
-        })?;
         let standalone = if command == "audio" {
             audio_file::Options::parse(ext, &audio_options).map_err(|error| hint::Refusal {
                 reason: error.to_string(),

@@ -168,6 +168,7 @@ pub(super) fn strip_trailing_metadata<'a>(
         }
         let size = u32::from_le_bytes(footer[12..16].try_into()?) as usize;
         let flags = u32::from_le_bytes(footer[20..24].try_into()?);
+        // Bits 29 (is a header) and 30 (no footer) cannot describe a footer.
         if size < 32 || flags & 0x6000_0000 != 0 {
             return Err("APEv2: invalid footer".into());
         }

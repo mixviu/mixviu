@@ -509,12 +509,39 @@ fn audio_m4a_masters_probes_and_decodes() {
             .contains("priming trim")
     );
     let command = hint["hint"]["command"].as_str().unwrap();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::rename(root.join("segments.m4a"), nested.join("segments.m4a")).unwrap();
+    let error = refusal(
+        root,
+        &["decode", "nested/segments.m4a", "--wav", "segments.wav", "--json"],
+        "unsupported AAC edit list",
+    );
+    let nested_hint: Value = serde_json::from_slice(&error.stdout).unwrap();
+    assert!(nested_hint["hint"]["command"].as_str().unwrap().contains(
+        "nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4"
+    ));
     assert!(
         command.contains("segments.m4a")
             && command.contains("&& av decode")
             && command.contains("--wav segments.wav --json")
     );
     assert!(!root.join("segments.wav").exists());
+    // Supply the rewritten media directly so this test needs no ffmpeg binary.
+    fs::copy(
+        root.join("master.M4A"),
+        nested.join("segments.m4a.rewritten.mp4"),
+    )
+    .unwrap();
+    receipt(&run(
+        root,
+        &[
+            "decode",
+            "nested/segments.m4a.rewritten.mp4",
+            "--wav",
+            "segments.wav",
+        ],
+    ));
 }
 
 #[test]
