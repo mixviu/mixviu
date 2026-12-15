@@ -266,9 +266,11 @@ fn message_id(raw: &str) -> Option<(String, &str)> {
     id.push('@');
     raw = after_cfws(raw)?;
     let rest = if raw.starts_with('[') {
-        let (literal, rest) = delimited_id(raw, b']', |byte| {
-            matches!(byte, 33..=90 | 94..=126 | b' ' | b'\t')
-        })?;
+        let (literal, rest) = delimited_id(
+            raw,
+            b']',
+            |byte| matches!(byte, 33..=90 | 94..=126 | b' ' | b'\t'),
+        )?;
         id.push_str(literal);
         after_cfws(rest)?
     } else {
@@ -299,11 +301,7 @@ fn id_atoms<'a>(mut raw: &'a str, id: &mut String, quoted: bool) -> Option<&'a s
     }
 }
 
-fn delimited_id(
-    raw: &str,
-    closing: u8,
-    allowed: impl Fn(u8) -> bool,
-) -> Option<(&str, &str)> {
+fn delimited_id(raw: &str, closing: u8, allowed: impl Fn(u8) -> bool) -> Option<(&str, &str)> {
     let mut escaped = false;
     for (index, byte) in raw.bytes().enumerate().skip(1) {
         if escaped {

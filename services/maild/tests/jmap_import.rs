@@ -544,7 +544,10 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
             json!(["mailto:news@example.com", "https://example.com/news"]),
         ),
         ("header:X-Repeat", json!(" last")),
-        ("header:X-Repeat:asRaw:all", json!([" first", " middle", " last"])),
+        (
+            "header:X-Repeat:asRaw:all",
+            json!([" first", " middle", " last"]),
+        ),
         ("header:x-REPEAT:all", json!([" first", " middle", " last"])),
         (
             "header:X-Text:asText",
@@ -556,12 +559,18 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         ("header:X-Bad-Id:asMessageIds", Value::Null),
         ("header:X-Bad-Atom:asMessageIds", Value::Null),
         ("header:X-Bad-Separator:asMessageIds", Value::Null),
-        ("header:X-Obsolete-Id:asMessageIds", json!(["\"old.id\"@example.com"])),
+        (
+            "header:X-Obsolete-Id:asMessageIds",
+            json!(["\"old.id\"@example.com"]),
+        ),
         ("header:X-Unclosed-Comment:asMessageIds", Value::Null),
         ("header:X-Many-Ids:asMessageIds", Value::Null),
         ("header:X-Empty-Addresses:asAddresses", json!([])),
         ("header:X-Empty-Addresses:asGroupedAddresses", json!([])),
-        ("header:X-Unknown-Charset:asText", json!("=?unknown-charset?Q?value?=")),
+        (
+            "header:X-Unknown-Charset:asText",
+            json!("=?unknown-charset?Q?value?="),
+        ),
         ("header:X-Bad-Base64:asText", json!("=?UTF-8?B?@@@@?=")),
         ("header:X-Invalid-Utf8:asRaw", json!(" �")),
         ("header:List-Archive:asURLs", Value::Null),
