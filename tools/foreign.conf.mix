@@ -1,12 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- foreign.conf.mix — policy for crates that compile or bind foreign (C, C++,
--- assembly) code. Read by tools/foreign_gate.mix. Rule: AGENTS.md "Foreign
+-- foreign.conf.mix — policy for native code and ArtCraft dependencies.
+-- Read by tools/foreign_gate.mix. Rule: AGENTS.md "Foreign
 -- code has a high bar" (2026-10-28).
 --
 -- allow: accepted code strict crates may reach; debt: existing code to remove.
 -- admitted: deliberately accepted for named non-strict members only.
 -- Every foreign crate is in exactly one list. Debt only shrinks.
--- `kind`: vendored compiles bundled C/C++; system binds a host library.
+-- `kind`: vendored compiles bundled C/C++; system binds a host library;
+-- asm builds hand-written assembly; rust is pure Rust.
 -- strict: crates whose closure may reach `allow` entries only (the `mix`
 --         shell is every server's login shell).
 foreign: {
@@ -42,6 +43,36 @@ foreign: {
       exit: "a pure-Rust rustls crypto provider when one is mature"}
   },
   admitted: {
+    "mailcraft-ber": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-charset": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-dav": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-html": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-i18n": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-jmap": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-jmap-types": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-link": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-mime": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-mime-model": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-model": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-names": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-pst": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-time": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
+    "mailcraft-tnef": {kind: "rust", via: "maild test oracle (JMAP, CardDAV)", only: ["maild"], by: "Mark", on: "2026-12-09",
+      exit: "Drop them when the Stalwart lane and maild's own RFC and hostile-input tests cover the same MUSTs, or at once if upstream stops being MIT OR Apache-2.0 or needs a toolchain the workers lack."},
     "rav1d": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
     "rav1e": {kind: "asm", via: "nasm", exit: "asm feature off (pure-Rust fallback)", only: ["media-av1", "av"], by: "Mark", on: "2026-11-14"},
     "pipewire-sys": {kind: "system", via: "pipewire (portald ScreenCast and media-out playback)", exit: "a pure-Rust PipeWire native-protocol client", only: ["portald", "media-out"], by: "Mark", on: "2026-12-03"},

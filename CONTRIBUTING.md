@@ -3,6 +3,9 @@
 mixviu is four engines (`mix`, `mixd`, `viu`, `viud`) and applications
 written in Mix. Most new work is Mix; Rust is for engine primitives.
 
+Follow the [code of conduct](CODE_OF_CONDUCT.md) and report vulnerabilities
+privately as described in the [security policy](SECURITY.md).
+
 ## How a change lands
 
 1. Open an issue first for anything bigger than a fix, so direction is

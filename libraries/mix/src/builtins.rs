@@ -282,7 +282,7 @@ builtin_table! {
     ("is_file", CapabilityClass::FsRead,         "io",      "Test if path is a regular file", contract!((path: string) -> bool)),
     ("mix_path", CapabilityClass::FsRead, "io", "Resolve prefix/share/lib/etc/var/run/cache or a logical path. Override > MIX_ROOT > layout.mx > uid/XDG defaults. Optional tier: system or user. Relative paths cannot escape", contract!((root: string, rel?: string, opts?: map) -> string; failure[raises])),
     ("realpath", CapabilityClass::FsRead,        "io",      "Canonicalise a path: resolve every symlink + `.`/`..` to the absolute real path (like `readlink -f` / realpath(3)). The path MUST exist. realpath(path) -> string | nil (nil ONLY when a component is missing; a permission/IO/symlink-loop/non-UTF-8 failure RAISES — v0.103.14). NORMALISATION ONLY, not a race-free authorization primitive: canonicalise-then-use is not atomic, so for an exec/open safety check, exec/open the RETURNED canonical path (which has no symlinks to re-traverse), not the original (v0.31.2)", contract!((path: string) -> any_of(string, nil); failure[raises])),
-    ("glob", CapabilityClass::FsRead,            "io",      "List files matching a glob pattern (supports ** globstar in v0.2.1)", contract!((pattern: string) -> list(string); failure[raises])),
+    ("glob", CapabilityClass::FsRead,            "io",      "List files matching a glob pattern: * and ? within a name, bracket classes ([abc], [a-z], [!x] or [^x]; a bracket-only component that matches no entry is taken as a literal name), ** for zero or more directory levels (v0.2.1). Matches names, so a dangling symlink is listed", contract!((pattern: string) -> list(string); failure[raises])),
     ("ls", CapabilityClass::FsRead,              "io",      "List directory entries", contract!((path?: string) -> list(string); failure[raises])),
     ("mkdir", CapabilityClass::FsWrite,           "io",      "Create directory: mkdir(path[, {parents}]). parents defaults to true (create_dir_all). {parents: false} creates only the final component and fails if the parent is missing — the form to use when the parent was placed deliberately and re-creating it would hide its removal (v0.42.0)", contract!((path: string, opts?: any_of(map, nil)) -> nil; failure[raises])),
     ("flock", CapabilityClass::FsWrite,           "io",      "Take a process-held advisory file lock: flock(path[, {shared, wait, create}]) -> bool. Exclusive and non-blocking by default; contention returns false, genuine filesystem errors raise. wait is seconds (0 = do not wait). A shared lock opens an existing file read-only, so it needs no write access; an exclusive one opens read-write. A missing file is created (0644) unless create:false, which raises LOCK_FILE_MISSING (v0.117.0). Repeated acquisition of the same canonical path by this process is idempotent-true (v0.43.0)", contract!((path: string, opts?: any_of(map, nil)) -> bool; failure[raises])),
@@ -14532,8 +14532,8 @@ fn builtin_glob(args: Vec<Value>) -> MixResult<Option<Value>> {
     // v0.2.1: multi-component glob with `**` recursive descent.
     //
     // Pattern splits on `/`. Each non-empty component is matched
-    // against directory entries with `glob_match` (supports `*` and
-    // `?`). The special token `**` matches zero or more directory
+    // against directory entries with `glob_match` (supports `*`, `?`
+    // and bracket classes). The special token `**` matches zero or more directory
     // levels — i.e. the remaining pattern is tried at the current
     // directory AND at every descendant, in breadth-first-ish order.
     //
@@ -14592,7 +14592,9 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
     if components.is_empty() {
         // A complete pattern. `/srv` on `base = /srv` lands here
         // only when the prefix matched; include it if it exists.
-        if base.exists() {
+        // POSIX glob matches names, not targets: lstat, so a dangling
+        // symlink is still listed.
+        if std::fs::symlink_metadata(base).is_ok() {
             out.push(base.to_path_buf());
         }
         return;
@@ -14619,16 +14621,23 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
         return;
     }
 
-    if first.contains('*') || first.contains('?') {
+    if first.contains(['*', '?', '[']) {
+        let mut matched = false;
         if let Ok(entries) = std::fs::read_dir(base) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if glob_match(first, &name) {
+                    matched = true;
                     glob_expand(&e.path(), rest, out);
                 }
             }
         }
-        return;
+        // A bracket-only component that matched nothing falls back to
+        // the literal name, so a path such as `run[1]` that was found
+        // before classes existed is still found.
+        if matched || first.contains(['*', '?']) {
+            return;
+        }
     }
 
     // Literal component — join without touching the filesystem so
@@ -14639,7 +14648,10 @@ fn glob_expand(base: &std::path::Path, components: &[&str], out: &mut Vec<std::p
     glob_expand(&next, rest, out);
 }
 
-/// Simple glob matching supporting * and ?
+/// Glob matching for one path component: `*`, `?` and POSIX bracket
+/// classes (`[abc]`, `[a-z]`, `[!x]` or `[^x]`; a `]` first in the set
+/// and a `-` first or last are literal). A `[` with no closing `]` is a
+/// literal `[`.
 fn glob_match(pattern: &str, text: &str) -> bool {
     let pat: Vec<char> = pattern.chars().collect();
     let txt: Vec<char> = text.chars().collect();
@@ -14655,8 +14667,95 @@ fn glob_match_inner(pat: &[char], txt: &[char]) -> bool {
                 || (!txt.is_empty() && glob_match_inner(pat, &txt[1..]))
         }
         (Some('?'), Some(_)) => glob_match_inner(&pat[1..], &txt[1..]),
+        (Some('['), Some(t)) => match glob_class(&pat[1..], *t) {
+            Some((true, used)) => glob_match_inner(&pat[1 + used..], &txt[1..]),
+            Some((false, _)) => false,
+            None => *t == '[' && glob_match_inner(&pat[1..], &txt[1..]),
+        },
         (Some(p), Some(t)) if p == t => glob_match_inner(&pat[1..], &txt[1..]),
         _ => false,
+    }
+}
+
+/// Matches `c` against the bracket class whose body starts at `body`
+/// (just past the `[`). Returns whether it matched and how many pattern
+/// chars the class used, including the closing `]`, or None when the
+/// class is unterminated.
+fn glob_class(body: &[char], c: char) -> Option<(bool, usize)> {
+    let mut i = 0;
+    let negate = matches!(body.first(), Some('!') | Some('^'));
+    if negate {
+        i += 1;
+    }
+    let mut matched = false;
+    let mut first = true;
+    loop {
+        let ch = *body.get(i)?;
+        if ch == ']' && !first {
+            return Some((matched != negate, i + 1));
+        }
+        first = false;
+        if body.get(i + 1) == Some(&'-') && body.get(i + 2).is_some_and(|e| *e != ']') {
+            let end = body[i + 2];
+            if ch <= c && c <= end {
+                matched = true;
+            }
+            i += 3;
+        } else {
+            if ch == c {
+                matched = true;
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod glob_tests {
+    use super::{glob_expand, glob_match};
+
+    #[test]
+    fn bracket_classes_match_sets_ranges_and_negation() {
+        assert!(glob_match("*-[123].time", "a-1.time"));
+        assert!(glob_match("*-[123].time", "a-3.time"));
+        assert!(!glob_match("*-[123].time", "a-9.time"));
+        assert!(glob_match("[a-c]x", "bx"));
+        assert!(!glob_match("[a-c]x", "dx"));
+        assert!(glob_match("[!a-c]x", "dx"));
+        assert!(glob_match("[^a-c]x", "dx"));
+        assert!(!glob_match("[!a-c]x", "ax"));
+        assert!(glob_match("[]]", "]"));
+        assert!(glob_match("[!]]", "a"));
+        assert!(glob_match("[a-]", "-"));
+        assert!(glob_match("[-a]", "-"));
+        assert!(glob_match("x[", "x["));
+        assert!(glob_match("[ab", "[ab"));
+        assert!(!glob_match("[ab", "a"));
+        assert!(glob_match("?[0-9]*", "v1.2"));
+    }
+
+    #[test]
+    fn dangling_symlinks_are_listed_by_name() {
+        let dir = std::env::temp_dir().join(format!("mix-glob-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("live.service"), "").unwrap();
+        std::os::unix::fs::symlink(dir.join("live.service"), dir.join("a.service")).unwrap();
+        std::os::unix::fs::symlink(dir.join("missing.service"), dir.join("b.service")).unwrap();
+        let mut out = Vec::new();
+        glob_expand(&dir, &["[ab].service"], &mut out);
+        out.sort();
+        assert_eq!(out, vec![dir.join("a.service"), dir.join("b.service")]);
+        let mut literal = Vec::new();
+        glob_expand(&dir, &["b.service"], &mut literal);
+        assert_eq!(literal, vec![dir.join("b.service")]);
+        // A literal name with brackets is still found when the class
+        // matches nothing.
+        std::fs::write(dir.join("run[1]"), "").unwrap();
+        let mut bracketed = Vec::new();
+        glob_expand(&dir, &["run[1]"], &mut bracketed);
+        assert_eq!(bracketed, vec![dir.join("run[1]")]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
