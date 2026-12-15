@@ -2811,7 +2811,27 @@ async fn queue_identity_answer(
     }
 }
 
+// L0 lab only: count actual Bus text frames at the socket boundary, without
+// logging their bodies. Disabled during latency runs.
+fn chat_lab_frame(side: &str, lane: &str, message: &BusMessage, bytes: usize) {
+    let Some(command @ ("chat.post" | "chat.message")) = message.command_name() else {
+        return;
+    };
+    eprintln!(
+        "CHAT_LAB_FRAME {side} {lane} {command} {} {} {} {bytes}",
+        message.message_type().unwrap_or("request"),
+        message.from_addr().unwrap_or("-"),
+        message.to_addr().unwrap_or("-"),
+    );
+}
+
 async fn handle_socket(socket: WebSocket, mut state: AppState, transport: TransportIdentity) {
+    let chat_lab_trace = std::env::var_os("CHAT_LAB_TRACE").is_some();
+    let chat_lab_lane = if matches!(&transport, TransportIdentity::LocalUnix { .. }) {
+        "unix"
+    } else {
+        "tcp"
+    };
     // Shared with every alias registered on this connection, never with a
     // successor connection. No clock or correlation cleanup clears this bit.
     state.protected_responses = Default::default();
@@ -2902,6 +2922,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             } else {
                 msg
             };
+            if chat_lab_trace && let Ok(frame) = bus::parse(&msg) {
+                chat_lab_frame("out", chat_lab_lane, &frame, msg.len());
+            }
             if ws_sink.send(Message::Text(msg.into())).await.is_err() {
                 break;
             }
@@ -3025,6 +3048,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
         };
 
+        if chat_lab_trace {
+            chat_lab_frame("in", chat_lab_lane, &bus_msg, text.len());
+        }
         if bus_msg.is_empty_message() {
             continue;
         }

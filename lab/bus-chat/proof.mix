@@ -113,6 +113,22 @@ fn wire_totals($path)
   return $totals
 end
 print(json_encode({alpha_wire:wire_totals($wa),beta_wire:wire_totals($wb)}))
+if env("CHAT_LAB_TRACE")!=nil then
+  $frames=[]
+  for $node in [$a,$b]
+    for $line in lines(read_file($node.dir .. "/noded.log.err"))
+      if starts_with($line,"CHAT_LAB_FRAME ") then push($frames,fields($line)) end
+    end
+  end
+  $bytes={}
+  for $frame in $frames
+    $key=join(slice($frame,1,7),"/")
+    $sum=$bytes[$key] ?? {frames:0,bytes:0}
+    $bytes[$key]={frames:$sum.frames+1,bytes:$sum.bytes+to_number($frame[7])}
+  end
+  $f.require_ok(len($frames)==300,"expected 30 posts × 10 socket legs; got " .. len($frames) .. " " .. json_encode($bytes))
+  print(json_encode({socket_frames:len($frames),socket_legs:$bytes}))
+end
 $f.require_ok(len(filter(rows($outsider.log),fn($v)=$v.kind=="message"))==0,"direct feed reached nonmember")
 
 chat_ok($a,"owner","typing",{channel:"private",state:"started"})

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Helpers for disposable headless processes. All listeners are loopback-only.
 $mix=env("CHAT_LAB_MIX","/usr/local/bin/mix")
-$mixd=env("CHAT_LAB_MIXD","/opt/mix/bin/mixd")
+$noded=env("CHAT_LAB_NODED","/opt/mix/bin/noded")
 $base=dirname(script_path())
 
 fn require_ok($condition,$message)
@@ -57,7 +57,7 @@ fn nodes($root,$count=2)
   run_argv_must(concat($keycmd,["sign",$inventory,"--out",$signed]))
   $db=sqlopen($secrets)
   $result={}
-  symlink($mixd,$root .. "/noded")
+  symlink($noded,$root .. "/noded")
   for $node in $members
     $name=$node.name
     $dir=$root .. "/" .. $name
@@ -78,6 +78,7 @@ fn nodes($root,$count=2)
       unix_socket:$socket,admission:"enforce",frame_policy:"enforce",name_owners:$owners}}),0o600)
     write_file($dir .. "/etc/mesh.conf.mix",data_encode({node_name:$name,peers:[]}))
     $e=fixture($dir,$socket,$cfg)
+    if env("CHAT_LAB_TRACE")!=nil then $e.CHAT_LAB_TRACE="1" end
     $pid=launch([$root .. "/noded","serve","--no-monitor","--no-log"],$e,$dir .. "/noded.log")
     $start=monotonic()
     while not exists($socket)

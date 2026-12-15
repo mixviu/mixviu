@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Execute via cbc-build with the pushed lab commit explicitly selected.
+fn checked($args,$opts={})
+  $r=run_argv($args,merge({timeout:1200,stderr:"stdout",max_output:4000000},$opts))
+  print($r.stdout)
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+
+checked(["cargo","build","--locked","-p","noded"])
+$target=realpath(env("CARGO_TARGET_DIR","target") .. "/debug")
+export CHAT_LAB_NODED=$target .. "/noded"
+export MIX_TEST_MIX_EXE="/usr/local/bin/mix"
+checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/proof.mix"])
+checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/proof.mix"],{env:{CHAT_LAB_TRACE:"1"}})
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"])
