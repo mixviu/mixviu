@@ -302,42 +302,13 @@ pub fn prepare(t: &Timeline, base: &Path) -> Result<Encoded> {
     prepare_with_encoder(t, base, encode_checked)
 }
 
+// Private injection point for deterministic codec-budget refusal coverage.
+// Production always supplies the real encode/decode/meter implementation.
 fn prepare_with_encoder(
     t: &Timeline,
     base: &Path,
     mut encode: impl FnMut(&Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)>,
 ) -> Result<Encoded> {
-    let (audio, (head, packets), receipt) = prepare_with_codec(t, base, |audio| {
-        let (head, packets, meter) = encode(audio)?;
-        Ok(CodecOutput {
-            packet_count: packets.len(),
-            bytes: packets.iter().map(|p| p.data.len() as u64).sum(),
-            data: (head, packets),
-            meter,
-        })
-    })?;
-    Ok(Encoded {
-        audio,
-        head,
-        packets,
-        receipt,
-    })
-}
-
-pub struct CodecOutput<T> {
-    pub data: T,
-    pub packet_count: usize,
-    pub bytes: u64,
-    pub meter: Loudness,
-}
-
-/// Master against a codec's measured reconstruction with the same bounded
-/// loudness and peak corrections used for Opus.
-pub fn prepare_with_codec<T>(
-    t: &Timeline,
-    base: &Path,
-    mut encode: impl FnMut(&Audio) -> Result<CodecOutput<T>>,
-) -> Result<(Audio, T, Receipt)> {
     let original = t.mix(base)?;
     let mut pcm_target = t.master.integrated_lufs;
     let mut codec_trim_db = 0.0;
@@ -345,7 +316,7 @@ pub fn prepare_with_codec<T>(
     let mut mastering_cost = Vec::new();
     let mut total_passes = 0;
     let mut max_gain_reduction_db: f64 = 0.0;
-    let (audio, r, output, reached) = loop {
+    let (audio, r, head, packets, encoded, reached) = loop {
         let mut audio = original.try_clone()?;
         let wall = std::time::Instant::now();
         let start = cpu_seconds();
@@ -360,8 +331,7 @@ pub fn prepare_with_codec<T>(
         max_gain_reduction_db = max_gain_reduction_db.max(r.max_gain_reduction_db);
         let start = cpu_seconds();
         let wall = std::time::Instant::now();
-        let output = encode(&audio)?;
-        let encoded = output.meter;
+        let (head, packets, encoded) = encode(&audio)?;
         mastering_cost.push(MasteringCost {
             limiter_passes: r.passes,
             limiter_cpu_s: r.pass_cpu_s[..usize::from(r.passes)].to_vec(),
@@ -378,7 +348,7 @@ pub fn prepare_with_codec<T>(
             )
             && encoded.true_peak_dbtp <= t.master.true_peak_dbtp;
         if reached || r.refused || codec_passes + 1 == MAX_CODEC_ATTEMPTS {
-            break (audio, r, output, reached);
+            break (audio, r, head, packets, encoded, reached);
         }
         // Lower the PCM ceiling for reconstruction overshoot and compensate
         // measured codec loudness loss. Re-limit the ORIGINAL, never an already
@@ -389,7 +359,6 @@ pub fn prepare_with_codec<T>(
     };
     let after = audio.measure()?;
     let count = audio.frames();
-    let encoded = output.meter;
     let receipt = Receipt {
         before: r.before.into(),
         after: after.into(),
@@ -408,8 +377,8 @@ pub fn prepare_with_codec<T>(
                 && encoded.true_peak_dbtp <= t.master.true_peak_dbtp),
         passes: total_passes,
         sample_count: count,
-        packets: output.packet_count,
-        bytes: output.bytes,
+        packets: packets.len(),
+        bytes: packets.iter().map(|p| p.data.len() as u64).sum(),
         seconds: count as f64 / 48000.0,
         encoded: encoded.into(),
         codec_trim_db,
@@ -417,7 +386,12 @@ pub fn prepare_with_codec<T>(
         codec_attempts: codec_passes + 1,
         mastering_cost,
     };
-    Ok((audio, output.data, receipt))
+    Ok(Encoded {
+        audio,
+        head,
+        packets,
+        receipt,
+    })
 }
 
 pub fn render(t: &Timeline, base: &Path, out: &Path, wav: Option<&Path>) -> Result<Receipt> {
