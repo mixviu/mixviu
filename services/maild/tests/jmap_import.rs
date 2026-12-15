@@ -91,9 +91,12 @@ async fn session_and_download_contract() {
         json!({"maxDelayedSend":0,"submissionExtensions":{}})
     );
     for level in [&s["capabilities"], caps] {
-        assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
+    assert_eq!(s["capabilities"]["https://mixviu.ai/jmap/pim"], json!({}));
+    let pim = &caps["https://mixviu.ai/jmap/pim"];
+    assert_eq!(pim["maxSizeContactCard"], 2 * 1024 * 1024);
+    assert_eq!(pim["maxSizeContactMedia"], 1024 * 1024);
     assert_eq!(
         s["capabilities"]["urn:ietf:params:jmap:contacts"],
         json!({})
