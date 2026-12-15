@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use uuid::Uuid;
 
 use crate::db::calendar::EventMetadata;
-use crate::db::contact::ContactMetadata;
+use crate::db::contact::{ContactMetadata, MAX_CARD_BYTES};
 use crate::db::{self, DavPrecondition, DeleteOutcome, IfClause, UpsertOutcome};
 use crate::jmap::{AppState, StateChange};
 
@@ -123,6 +123,7 @@ async fn put_event(
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
             super::server_error()
@@ -141,6 +142,9 @@ async fn put_contact(
     let Ok(book_uuid) = book_id.parse::<Uuid>() else {
         return super::not_found();
     };
+    if body.len() > MAX_CARD_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
     let Ok(body_str) = std::str::from_utf8(body) else {
         return unprocessable();
     };
@@ -180,6 +184,7 @@ async fn put_contact(
         }
         Ok(UpsertOutcome::PreconditionFailed) => precondition_failed(),
         Ok(UpsertOutcome::CollectionMissing) => super::not_found(),
+        Ok(UpsertOutcome::PayloadTooLarge) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
         Err(e) => {
             tracing::warn!(target: "maild::dav", error = %e, "PUT: upsert failed");
             super::server_error()

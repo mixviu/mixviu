@@ -138,7 +138,7 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
     account_caps.insert(
         CAPABILITY_PIM.into(),
         serde_json::json!({
-            "maxSizeContactCard": contact_card::MAX_CARD_BYTES,
+            "maxSizeContactCard": db::contact::MAX_CARD_BYTES,
             "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
         }),
     );

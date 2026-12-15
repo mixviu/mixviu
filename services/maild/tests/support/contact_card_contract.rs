@@ -285,6 +285,144 @@ async fn contact_size_limits_reject_oversized_photos_and_cards() {
 }
 
 #[tokio::test]
+async fn one_default_is_assigned_when_a_call_creates_the_first_books() {
+    let f = Fixture::new().await;
+    let seeded = f.call("AddressBook/get", json!({})).await;
+    let seeded = &seeded["list"][0]["id"];
+    let deleted = f.call("AddressBook/set", json!({"destroy":[seeded]})).await;
+    assert_eq!(deleted["destroyed"], json!([seeded]));
+
+    let created = f
+        .call(
+            "AddressBook/set",
+            json!({"create":{
+                "a":{"name":"First"},
+                "b":{"name":"Second"}
+            }}),
+        )
+        .await;
+    assert_eq!(created["created"]["a"]["isDefault"], true);
+    assert_eq!(created["created"]["b"]["isDefault"], false);
+    let first = &created["created"]["a"]["id"];
+    let second = &created["created"]["b"]["id"];
+    let failed = f
+        .call(
+            "AddressBook/set",
+            json!({
+                "create":{"bad":{"name":""}}, "onSuccessSetIsDefault":second
+            }),
+        )
+        .await;
+    assert_eq!(failed["notCreated"]["bad"]["type"], "invalidProperties");
+    let books = f.call("AddressBook/get", json!({})).await;
+    let defaults: Vec<_> = books["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|book| book["isDefault"] == true)
+        .map(|book| &book["id"])
+        .collect();
+    assert_eq!(defaults, [first]);
+}
+
+#[tokio::test]
+async fn patching_one_photo_preserves_unchanged_legacy_media() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let card = uuid::Uuid::new_v4().to_string();
+    let legacy_uri = format!("data:image/gif;base64,{}", "A".repeat(2 * 1024 * 1024));
+    {
+        let conn = f.built.app_state.db.conn.lock().unwrap();
+        let data = json!({
+            "media": {
+                "p": {"kind":"photo","mediaType":"image/png","uri":"https://example.com/p.png","label":"old"},
+                "q": {"kind":"photo","mediaType":"image/gif","uri":legacy_uri}
+            }
+        });
+        conn.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,1,?2,'legacy-media',?3)",
+            rusqlite::params![card,book,data.to_string()]).unwrap();
+    }
+    let patched = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{&card:{"media/p/label":"new"}}}),
+        )
+        .await;
+    assert!(patched["updated"].get(&card).is_some(), "{patched}");
+    let got = f
+        .call(
+            "ContactCard/get",
+            json!({"ids":[&card],"properties":["media"]}),
+        )
+        .await;
+    assert_eq!(got["list"][0]["media"]["p"]["label"], "new");
+    assert_eq!(got["list"][0]["media"]["q"]["uri"], legacy_uri);
+
+    let rejected = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{&card:{"media/q/label":"new"}}}),
+        )
+        .await;
+    assert_eq!(
+        rejected["notUpdated"][&card]["properties"],
+        json!(["media/q"])
+    );
+    let growth = f
+        .call(
+            "ContactCard/set",
+            json!({"update":{&card:{"name":{"full":"Too large"}}}}),
+        )
+        .await;
+    assert_eq!(growth["notUpdated"][&card]["type"], "invalidProperties");
+}
+
+#[tokio::test]
+async fn dav_rejects_cards_that_exceed_the_stored_size_limit() {
+    let f = Fixture::new().await;
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let url = format!("{}/dav/addressbooks/1/{book}/", f.url);
+    let vcard = "BEGIN:VCARD\r\nVERSION:4.0\r\nFN:DAV save\r\nNOTE:";
+    let limit = 2 * 1024 * 1024;
+    let large = format!("{vcard}{}\r\nEND:VCARD\r\n", "x".repeat(limit));
+    let response = f
+        .client
+        .put(format!("{url}too-big.vcf"))
+        .basic_auth("alice@example.com", Some("password"))
+        .body(large)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    let card = f
+        .call(
+            "ContactCard/set",
+            json!({"create":{"card":{
+                "uid":"nearly-full","addressBookIds":{book:true},
+                "name":{"full":"Original"},"notes":{"n":{"note":"a".repeat(limit - 512)}}
+            }}}),
+        )
+        .await;
+    let id = card["created"]["card"]["id"].as_str().unwrap();
+    let response = f
+        .client
+        .put(format!("{url}nearly-full.vcf"))
+        .basic_auth("alice@example.com", Some("password"))
+        .body(format!("{vcard}{}\r\nEND:VCARD\r\n", "x".repeat(1024)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 413);
+    let after = f
+        .call("ContactCard/get", json!({"ids":[id],"properties":["name"]}))
+        .await;
+    assert_eq!(after["state"], card["newState"]);
+    assert_eq!(after["list"][0]["name"]["full"], "Original");
+}
+
+#[tokio::test]
 async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
     let f = Fixture::new().await;
     let initial = f.call("AddressBook/get", json!({})).await;
@@ -549,6 +687,27 @@ async fn upgrade_preserves_dav_history_and_edits_to_preexisting_uid_copies() {
         before
     };
     db.migrate().await.unwrap();
+    let recent = uuid::Uuid::new_v4().to_string();
+    {
+        let conn = db.conn.lock().unwrap();
+        let picked: String = conn
+            .query_row(
+                "SELECT id FROM addressbooks WHERE account_id=1 AND is_default=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(picked, first);
+        // A partially upgraded schema and new history written by an older binary.
+        conn.execute_batch(
+            "ALTER TABLE addressbooks DROP COLUMN is_subscribed;
+                            UPDATE addressbooks SET is_default=0 WHERE account_id=1;",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO dav_tombstones(object_id,account_id,object_type,collection_id,uid) VALUES (?1,1,'Contact',?2,'recent')", [&recent,&first]).unwrap();
+        conn.execute("INSERT INTO changelog(account_id,object_type,object_id,change_type) VALUES (1,'Contact',?1,'destroyed')", [&recent]).unwrap();
+    }
+    db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     let books = f.call("AddressBook/get", json!({})).await;
     let defaults: Vec<_> = books["list"]
@@ -559,6 +718,13 @@ async fn upgrade_preserves_dav_history_and_edits_to_preexisting_uid_copies() {
         .map(|book| &book["id"])
         .collect();
     assert_eq!(defaults, vec![&json!(first)]);
+    assert!(
+        books["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|book| book["isSubscribed"] == true)
+    );
     let url = format!("{}/dav/addressbooks/1/{first}/", f.url);
     let report = format!(
         r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>https://mixos.invalid/ns/sync/{before}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#
@@ -572,7 +738,9 @@ async fn upgrade_preserves_dav_history_and_edits_to_preexisting_uid_copies() {
         .await
         .unwrap();
     assert_eq!(response.status(), 207);
-    assert!(response.text().await.unwrap().contains("removed.vcf"));
+    let body = response.text().await.unwrap();
+    assert!(body.contains("removed.vcf"));
+    assert!(body.contains("recent.vcf"));
     let dav = f
         .client
         .put(format!("{url}same.vcf"))
