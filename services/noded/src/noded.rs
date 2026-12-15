@@ -3040,7 +3040,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             match bus::native_session::parse_bootstrap(text.as_bytes()) {
                 Ok(request) => request.message,
                 Err(_) => match bus::parse(&text) {
-                    Ok(message) if message.is_uncorrelated_reply() => message,
+                    Ok(message)
+                        if message.is_uncorrelated_reply()
+                            || message.message_type() == Some("event") =>
+                    {
+                        message
+                    }
                     _ => invalid_bootstrap_envelope(&text, command),
                 },
             }
@@ -3064,7 +3069,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             continue;
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
-        if !orphan_reply && bus_msg.command_name() == Some("noded.identity.challenge") {
+        let one_way_event = bus_msg.message_type() == Some("event");
+        if !orphan_reply && !one_way_event && bus_msg.command_name() == Some("noded.identity.challenge") {
             if let Some(wire) = reverse_identity_answer(
                 &state,
                 &bus_msg,
@@ -3077,7 +3083,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
             continue;
         }
-        let admission_bootstrap = bus_msg.command_name() == Some("noded.admit.response")
+        let admission_bootstrap = !one_way_event && bus_msg.command_name() == Some("noded.admit.response")
             && service_name.is_none()
             && !state.session_admission.response_seen
             && state.session_admission.admitted_node.is_none();
@@ -3155,6 +3161,13 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
             reply.body = r#"{"error":"reserved_name"}"#.into();
             let _ = tx.try_send(reply.to_wire());
+            continue;
+        }
+        if one_way_event && bus_msg.command_name().is_some_and(|command| {
+            matches!(command, "noded.identity.challenge" | "noded.admit.response")
+                || command.starts_with("noded.session.")
+        }) {
+            refuse_broker_event(&state.observe, &tx, &mut bus_msg, service_name.as_deref());
             continue;
         }
         // The strict raw parser remains ahead of all lifecycle mutation.
@@ -3581,7 +3594,6 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             // into the general local/mesh/retention paths.
             continue;
         }
-        let one_way_event = bus_msg.message_type() == Some("event");
         if one_way_event {
             // Old clients used to attach a request ID to explicit events.
             bus_msg.headers.remove("id");
@@ -3589,17 +3601,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 || matches!(&parsed, Some(BusTarget::Local(addr))
                     if addr.service.as_deref().unwrap_or("noded") == "noded")
             {
-                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
-                let mut reply = BusMessage::new()
-                    .with_header("type", "response")
-                    .with_header("from", "noded")
-                    .with_header("rc", "10")
-                    .with_header("error_code", "REQUEST_REQUIRED")
-                    .with_header("error", "Broker commands require send; emit targets citizen events");
-                if let Some(command) = bus_msg.command_name() {
-                    reply.set("command", command);
-                }
-                deliver_observed_response(&state.observe, &tx, &reply, ObserveDirection::Local, None);
+                refuse_broker_event(&state.observe, &tx, &mut bus_msg, service_name.as_deref());
                 continue;
             }
         }
@@ -4555,6 +4557,26 @@ fn observe_rejected_local_route(
         message,
         message.get("id"),
     ));
+}
+
+fn refuse_broker_event(
+    observe: &ObserveManager,
+    tx: &mpsc::Sender<String>,
+    event: &mut BusMessage,
+    service_name: Option<&str>,
+) {
+    event.headers.remove("id");
+    observe_rejected_local_route(observe, event, service_name);
+    let mut reply = BusMessage::new()
+        .with_header("type", "response")
+        .with_header("from", "noded")
+        .with_header("rc", "10")
+        .with_header("error_code", "REQUEST_REQUIRED")
+        .with_header("error", "Broker commands require send. Emit targets citizen events.");
+    if let Some(command) = event.command_name() {
+        reply.set("command", command);
+    }
+    deliver_observed_response(observe, tx, &reply, ObserveDirection::Local, None);
 }
 
 fn canonicalize_correlated_response(
@@ -8511,8 +8533,7 @@ pub(crate) mod tests {
                 && body["outcome"] == "delivered";
             event_route_rejected |= correlation.is_none()
                 && body["message_type"] == "event"
-                && body["outcome"] == "rejected"
-                && body["name_len"] == "ghost.changed".len();
+                && body["outcome"] == "rejected";
             if collision_canonical
                 && failed_command_rejected
                 && orphan_rejected

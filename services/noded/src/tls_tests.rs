@@ -364,16 +364,23 @@ async fn directed_events_deliver_one_frame_per_reader_without_replies() {
         assert_eq!(event.get("id"), None);
         assert_eq!(event.body, r#"{"id":43}"#);
     }
-    for target in ["noded", "alpha.bus", "noded.beta.bus", "beta.bus"] {
+    for (target, command) in [
+        ("noded", "noded.ping"),
+        ("alpha.bus", "noded.ping"),
+        ("noded.beta.bus", "noded.ping"),
+        ("beta.bus", "noded.ping"),
+        ("noded", "noded.session.open"),
+    ] {
         let event = BusMessage::new()
             .with_header("type", "event")
-            .with_header("command", "noded.ping")
+            .with_header("command", command)
             .with_header("to", target);
         sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
         let refusal = frame(&mut replies).await;
         assert_eq!(refusal.message_type(), Some("response"));
         assert_eq!(refusal.get("id"), None);
         assert_eq!(refusal.rc(), Some(10));
+        assert_eq!(refusal.get("error_code"), Some("REQUEST_REQUIRED"));
         assert!(refusal.error_message().contains("Broker commands require send"));
     }
     for stream in readers.iter_mut().map(|(_, _, stream)| stream).chain([&mut replies]) {

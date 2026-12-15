@@ -1930,7 +1930,13 @@ mod tests {
             loop {
                 if rows(&tmp.0)
                     .iter()
-                    .any(|r| r["correlation_id"] == "example-forgery" && r["command"] == "unknown")
+                    .any(|r| {
+                        r["message_type"] == "event"
+                            && r["direction"] == "local"
+                            && r["outcome"] == "delivered"
+                            && r["correlation_id"].is_null()
+                            && r["command"] == "unknown"
+                    })
                 {
                     break;
                 }

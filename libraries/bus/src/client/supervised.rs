@@ -710,7 +710,10 @@ impl SupervisedClient {
         rc: u8,
         body: &str,
     ) -> Result<(), SupervisedError> {
-        if incoming.headers.get("type").is_some_and(|kind| kind == "event")
+        if incoming
+            .headers
+            .get("type")
+            .is_some_and(|kind| kind == "event")
             || incoming.id.as_deref().is_none_or(str::is_empty)
         {
             return Ok(());
