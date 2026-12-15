@@ -4,7 +4,7 @@ use rav1e::prelude::*;
 use std::sync::Arc;
 mod decoder;
 pub mod reference;
-pub use decoder::{DecodedFrame, Decoder};
+pub use decoder::{DecodedFrame, Decoder, StillPicture, decode_still};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Target {
