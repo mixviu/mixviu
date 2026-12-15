@@ -124,6 +124,9 @@ fn selected_rows(
             let mut v: serde_json::Map<String, Value> =
                 serde_json::from_str(&raw).unwrap_or_default();
             v.retain(|k, _| CARD.contains(&k.as_str()) || k.contains(':'));
+            // Older contacts and DAV imports can lack the mandatory JSContact metadata.
+            v.entry("@type").or_insert_with(|| "Card".into());
+            v.entry("version").or_insert_with(|| "1.0".into());
             v.insert("id".into(), r.get::<_, String>(0)?.into());
             v.insert("uid".into(), r.get::<_, String>(2)?.into());
             let book: String = r.get(1)?;
@@ -1243,6 +1246,24 @@ pub async fn changes(db: &Db, a: i32, kind: &str, args: Value) -> Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_projection_supplies_missing_jscontact_metadata() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE contacts(id TEXT, addressbook_id TEXT, account_id INT, uid TEXT, data TEXT);
+               INSERT INTO contacts VALUES
+                 ('dav', 'book', 1, 'dav-uid', '{"@type":"Card","name":{"full":"DAV contact"}}'),
+                 ('legacy', 'book', 1, 'legacy-uid', '{}');"#,
+        )
+        .unwrap();
+        let contacts = selected_rows(&conn, 1, false, false, None).unwrap();
+        assert_eq!(contacts.len(), 2);
+        for contact in contacts {
+            assert_eq!(contact["@type"], "Card");
+            assert_eq!(contact["version"], "1.0");
+        }
+    }
 
     #[test]
     fn contact_projection_removes_raw_vcards_before_decoding() {
