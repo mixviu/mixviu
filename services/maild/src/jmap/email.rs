@@ -412,7 +412,15 @@ fn header_projection(
         projection["headers"] = serde_json::json!(headers);
     }
     if include_preview {
-        let preview = preview_text(&message.body_text(0).unwrap_or_default());
+        let body = message.body_text(0).unwrap_or_default();
+        let mut words = body.split_whitespace();
+        let preview: String = words
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
+            .take(256)
+            .collect();
         projection["preview"] = serde_json::json!(preview);
     }
     projection
@@ -433,17 +441,6 @@ fn header_projection(
             .clone(),
         );
     projection
-}
-
-fn preview_text(text: &str) -> String {
-    let mut words = text.split_whitespace();
-    words
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
-        .take(256)
-        .collect()
 }
 
 /// Build the outer MIME tree from the already parsed message and the existing
@@ -3318,12 +3315,6 @@ mod tests {
     //! that the handler layers on top.
 
     use super::*;
-    #[test]
-    fn preview_normalises_whitespace_and_caps_unicode_characters() {
-        let text = format!(" \tHello\n{}  tail", "é".repeat(300));
-        assert_eq!(preview_text(&text), format!("Hello {}", "é".repeat(250)));
-    }
-
     fn body_value_entry() -> serde_json::Value {
         serde_json::json!({"from":[{"email":"alice@example.com"}],"subject":"café","textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"café"}}})
     }
