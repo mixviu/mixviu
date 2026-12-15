@@ -219,10 +219,13 @@ fn assert_status(response: &DavResponse, expected: u16) {
 fn read_vcard(response: &DavResponse) -> Result<&str> {
     assert_status(response, 200);
     assert_eq!(
-        response.header("content-type").and_then(|h| h.split(';').next()),
+        response
+            .header("content-type")
+            .and_then(|h| h.split(';').next()),
         Some("text/vcard")
     );
-    std::str::from_utf8(response.body()).map_err(|err| anyhow!("invalid UTF-8 CardDAV response: {err}"))
+    std::str::from_utf8(response.body())
+        .map_err(|err| anyhow!("invalid UTF-8 CardDAV response: {err}"))
 }
 
 async fn multistatus(
