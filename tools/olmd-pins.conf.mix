@@ -4,6 +4,8 @@
 -- locked by Cargo in each profile.
 {
   roots: ["blake3","matrix-sdk-base","matrix-sdk-common","matrix-sdk-crypto","matrix-sdk-sqlite","matrix-sdk-store-encryption","ruma","rusqlite","vodozemac"],
+  -- The native libraries also use the older, already admitted rand series.
+  shared_series: {rand: ["=0.8.", "=0.9."]},
   pins: {
     "aead": "=0.6.1",
     "aes": "=0.9.4",

@@ -38,8 +38,10 @@ fn check_closure($base, $package, $policy)
   end
   for $name in sort(keys($policy.pins))
     $pin = $policy.pins[$name]
-    if not deep_eq($versions[$name], [$pin]) then
-      raise("OLM_PIN", $name .. " expected " .. $pin .. ", resolved " .. join($versions[$name] ?? [], ", "))
+    $shared = $policy.shared_series[$name] ?? []
+    $resolved = filter($versions[$name] ?? [], fn($v) = not any($shared, fn($series) = starts_with($v, $series)))
+    if not deep_eq($resolved, [$pin]) then
+      raise("OLM_PIN", $name .. " expected " .. $pin .. ", resolved " .. join($resolved, ", "))
     end
     print("PIN " .. $name .. " " .. $pin)
   end
