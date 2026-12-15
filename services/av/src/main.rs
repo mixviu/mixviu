@@ -73,6 +73,7 @@ fn encode_alternative(
     args: &[OsString],
     ext: &str,
     flags: impl IntoIterator<Item = (String, OsString)>,
+    json: bool,
 ) -> String {
     let mut argv = vec![OsString::from("av"), OsString::from(command)];
     let mut args = args.iter();
@@ -93,6 +94,7 @@ fn encode_alternative(
     for (flag, value) in flags {
         argv.extend([OsString::from(flag), value]);
     }
+    argv.extend(json.then(|| OsString::from("--json")));
     hint::command(argv)
 }
 
@@ -198,7 +200,7 @@ fn main() -> ExitCode {
             return finish_with_code(
                 hint::refuse(
                     format!("unknown option: {}", arg.to_string_lossy()),
-                    legacy_command(command, &corrected),
+                    legacy_command(command, corrected),
                 ),
                 json,
                 64,
@@ -216,11 +218,17 @@ fn main() -> ExitCode {
             .map(str::to_ascii_lowercase);
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
+        let retry = || {
+            legacy_command(
+                command,
+                plain.iter().cloned().chain(json.then(|| "--json".into())),
+            )
+        };
         let settings = Mp4Options::parse(&options).map_err(|error| {
             if mp4 {
                 Box::new(hint::Refusal {
                     reason: error.to_string(),
-                    command: legacy_command(command, &plain),
+                    command: retry(),
                 })
             } else {
                 error
@@ -234,16 +242,30 @@ fn main() -> ExitCode {
         if !mp4 && let Some((name, _)) = options.first() {
             return hint::refuse(
                 format!("{name} requires MP4 output"),
-                encode_alternative(command, &plain, "mp4", options),
+                encode_alternative(command, &plain, "mp4", options, json),
             );
         }
         let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
         for (flag, _) in &audio_options {
-            let (needed, reason) = match audio_file::option_extension(flag) {
-                Some(needed) if command == "render" || ext != Some(needed) => {
+            let option_ext = audio_file::option_extension(flag);
+            let (needed, reason) = match option_ext {
+                _ if command == "render" => {
+                    let action = if option_ext.is_some() {
+                        "does not apply standalone audio codec settings"
+                    } else {
+                        "does not write audio tags"
+                    };
+                    (
+                        option_ext.unwrap_or("mp3"),
+                        format!(
+                            "{flag} is an audio option. av render {action}. The alternative requires an audio timeline."
+                        ),
+                    )
+                }
+                Some(needed) if ext != Some(needed) => {
                     (needed, format!("{flag} requires .{needed} output"))
                 }
-                None if command == "render" || !tagged => (
+                None if !tagged => (
                     "mp3",
                     format!(
                         "{flag} requires .mp3, .flac or .ogg output (MP4 tag writing is unavailable)"
@@ -259,13 +281,13 @@ fn main() -> ExitCode {
                 .cloned();
             return hint::refuse(
                 reason,
-                encode_alternative("audio", &plain, needed, compatible),
+                encode_alternative("audio", &plain, needed, compatible, json),
             );
         }
         let standalone = if command == "audio" {
             audio_file::Options::parse(ext, &audio_options).map_err(|error| hint::Refusal {
                 reason: error.to_string(),
-                command: legacy_command(command, &plain),
+                command: retry(),
             })?
         } else {
             None
@@ -284,11 +306,11 @@ fn main() -> ExitCode {
     finish(result, json)
 }
 
-fn legacy_command(command: &str, args: &[OsString]) -> String {
+fn legacy_command(command: &str, args: impl IntoIterator<Item = OsString>) -> String {
     hint::command(
         [OsString::from("av"), OsString::from(command)]
             .into_iter()
-            .chain(args.iter().cloned()),
+            .chain(args),
     )
 }
 
