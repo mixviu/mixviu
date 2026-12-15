@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `finally` and exit semantics that need the real binary: the evaluator
 //! unwinds `exit()` through cleanup, then each binary entrypoint must consume
 //! the control signal as the exact requested process status.
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 fn run_args(args: &[&str], stdin: Option<&str>) -> Output {
     // Exercise the entrypoint without sourcing the operator's own .mixrc.
@@ -48,14 +44,6 @@ fn run(body: &str) -> (Option<i32>, String, String) {
     )
 }
 
-fn temp_path(label: &str) -> PathBuf {
-    let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "mix-finally-{label}-{}-{serial}.mix",
-        std::process::id()
-    ))
-}
-
 #[test]
 fn exit_runs_finally_and_preserves_status() {
     let (code, stdout, stderr) =
@@ -72,11 +60,11 @@ fn exit_zero_is_clean_from_c_file_and_stdin() {
     assert!(stdout.is_empty(), "stdout:\n{stdout}");
     assert!(stderr.is_empty(), "stderr:\n{stderr}");
 
-    let path = temp_path("zero");
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let path = dir.path().join("zero.mix");
     fs::write(&path, "exit(0)\n").expect("write script");
     let path_arg = path.to_string_lossy().into_owned();
     let file_out = run_args(&[&path_arg], None);
-    let _ = fs::remove_file(&path);
     assert_eq!(file_out.status.code(), Some(0));
     assert!(file_out.stdout.is_empty());
     assert!(file_out.stderr.is_empty());

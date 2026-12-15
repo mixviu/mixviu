@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Keymap persistence, so a rebind is remembered across restarts.
 //!
 //! The file is keymap.v1 JSON, `{"version":1,"physical":[...]}`, byte for
@@ -823,12 +823,12 @@ pub(crate) mod tests {
 
     #[test]
     fn save_then_load_round_trips_the_service() {
-        let dir = std::env::temp_dir().join(format!("inputd-keymap-test-{}", std::process::id()));
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         let rows = inputd_core::default_keymap().physical;
         save(&path, &rows).unwrap();
         let back = load(&path).unwrap().rows;
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(back, rows);
         assert!(back.iter().any(|r| r.service.as_deref() == Some("scenes")));
     }
@@ -848,7 +848,8 @@ pub(crate) mod tests {
         assert_eq!(loaded.rows[2].service.as_deref(), Some("clipd"));
         assert!(loaded.rows[3].passthrough);
         assert_eq!(loaded.rows[4].args, Some(serde_json::json!({"safe": true})));
-        let dir = scratch("legacy-bytes");
+        let temp = scratch("legacy-bytes");
+        let dir = temp.path();
         let path = dir.join(FILE_NAME);
         save(&path, &loaded.rows).unwrap();
         assert_eq!(
@@ -857,7 +858,6 @@ pub(crate) mod tests {
                 .trim_end()
                 .replace("\"service\": \"desktop-vt1\"", "\"service\": \"clipd\"")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     thread_local! {
@@ -883,7 +883,8 @@ pub(crate) mod tests {
     fn save_never_writes_through_a_planted_temp_symlink() {
         // The temp name the earlier code always used, planted as a symlink
         // to a file that must not be touched.
-        let dir = scratch("tmp-symlink");
+        let temp = scratch("tmp-symlink");
+        let dir = temp.path();
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, doc(NEXT_WITHOUT)).unwrap();
         let victim = dir.join("victim");
@@ -896,29 +897,29 @@ pub(crate) mod tests {
             inputd_core::default_keymap().physical
         );
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec!["keymap.json", "keymap.json.tmp", "victim"],
             "no temp file left behind"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn atomic_save_creates_and_replaces_keymaps_private() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("modes");
+        let temp = scratch("modes");
+        let dir = temp.path();
         let path = dir.join(FILE_NAME);
         save(&path, &[]).unwrap();
         assert_eq!(mode_of(&path), 0o600, "a new keymap is private");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
         save(&path, &inputd_core::default_keymap().physical).unwrap();
         assert_eq!(mode_of(&path), 0o600, "a rewrite removes group access");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn save_refuses_to_replace_a_symlinked_keymap() {
-        let dir = scratch("save-symlink");
+        let temp = scratch("save-symlink");
+        let dir = temp.path();
         let target = dir.join("real.json");
         std::fs::write(&target, doc(NEXT_WITHOUT)).unwrap();
         let path = dir.join(FILE_NAME);
@@ -927,27 +928,30 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("symlink"), "{error}");
         assert_eq!(std::fs::read_link(&path).unwrap(), target, "link untouched");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), doc(NEXT_WITHOUT));
-        assert_eq!(dir_names(&dir), vec!["keymap.json", "real.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json", "real.json"]);
     }
 
     #[test]
     fn every_rename_into_the_directory_is_followed_by_a_directory_fsync() {
-        let dir = scratch("dir-fsync");
+        let temp = scratch("dir-fsync");
+        let dir = temp.path();
         let path = dir.join(FILE_NAME);
         take_synced();
         // Initial creation (seeding a missing keymap).
         let _ = open(&path, STAMP);
-        assert_eq!(take_synced(), std::slice::from_ref(&dir), "seeding");
+        assert_eq!(take_synced(), [dir.to_path_buf()], "seeding");
         // A replacement.
         save(&path, &[]).unwrap();
-        assert_eq!(take_synced(), std::slice::from_ref(&dir), "save");
+        assert_eq!(take_synced(), [dir.to_path_buf()], "save");
         // Recovery: the bad file moved aside, then the defaults seeded.
         std::fs::write(&path, "not json").unwrap();
         let opened = open(&path, STAMP);
         assert!(opened.recovered_from.is_some());
-        assert_eq!(take_synced(), [dir.clone(), dir.clone()], "recovery");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            take_synced(),
+            [dir.to_path_buf(), dir.to_path_buf()],
+            "recovery"
+        );
     }
 
     #[test]
@@ -970,19 +974,18 @@ pub(crate) mod tests {
     }
 
     /// A fresh, empty directory unique to one test.
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("inputd-open-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn scratch(tag: &str) -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix(&format!("inputd-open-{tag}-"))
+            .tempdir()
+            .expect("create temporary test directory")
     }
 
-    /// Like [`scratch`] but under the test temp root (world-traversable), for tests whose
-    /// check runs as uid 65534 — the harness temp dir may be root-only.
-    pub(crate) fn scratch_tmp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("inputd-open-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+    /// Allow the test child running as uid 65534 to traverse the fixture root.
+    pub(crate) fn scratch_tmp(tag: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch(tag);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         dir
     }
 
@@ -1011,7 +1014,8 @@ pub(crate) mod tests {
             ("version-negative", version_negative.as_str()),
             ("no-version", r#"{"physical":[]}"#),
         ] {
-            let dir = scratch(tag);
+            let temp = scratch(tag);
+            let dir = temp.path();
             let path = dir.join("keymap.json");
             std::fs::write(&path, text).unwrap();
             let opened = open(&path, "20260924-101112");
@@ -1031,11 +1035,10 @@ pub(crate) mod tests {
                 "{tag}: defaults seeded"
             );
             assert_eq!(
-                dir_names(&dir),
+                dir_names(dir),
                 vec!["keymap.json", "keymap.json.bad-20260924-101112"],
                 "{tag}"
             );
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -1051,7 +1054,8 @@ pub(crate) mod tests {
             parse(&text, Path::new("t")).err().as_deref(),
             Some(expected.as_str())
         );
-        let dir = scratch("newer-version");
+        let temp = scratch("newer-version");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, &text).unwrap();
         match load(&path) {
@@ -1071,7 +1075,6 @@ pub(crate) mod tests {
         let seeded: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(seeded["version"], KEYMAP_SCHEMA_VERSION);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1113,14 +1116,14 @@ pub(crate) mod tests {
             )),
             "{reason}"
         );
-        let dir = scratch("older-version");
+        let temp = scratch("older-version");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, &text).unwrap();
         let opened = open(&path, STAMP);
         let backup = dir.join(format!("keymap.json.bad-{STAMP}"));
         assert_eq!(opened.recovered_from.as_deref(), Some(backup.as_path()));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), text);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1129,20 +1132,21 @@ pub(crate) mod tests {
         let loaded = parse(&text, Path::new("t")).expect("current version loads");
         assert_eq!(loaded.rows.len(), 1);
         assert!(loaded.dropped.is_empty());
-        let dir = scratch("current-version");
+        let temp = scratch("current-version");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, &text).unwrap();
         let opened = open(&path, STAMP);
         assert!(opened.recovered_from.is_none());
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"], "no backup");
+        assert_eq!(dir_names(dir), vec!["keymap.json"], "no backup");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_second_recovery_in_the_same_second_keeps_the_first_backup() {
-        let dir = scratch("twice");
+        let temp = scratch("twice");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, "first").unwrap();
         let _ = open(&path, "20260924-101112");
@@ -1155,26 +1159,25 @@ pub(crate) mod tests {
             "first"
         );
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "second");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_good_or_absent_file_makes_no_backup() {
-        let dir = scratch("good");
+        let temp = scratch("good");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, doc(NEXT_WITHOUT)).unwrap();
         let opened = open(&path, "20260924-101112");
         assert!(opened.recovered_from.is_none());
         assert_eq!(opened.rows.len(), 1);
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"], "file untouched");
+        assert_eq!(dir_names(dir), vec!["keymap.json"], "file untouched");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
         // Absent: a first run seeds without any backup.
         std::fs::remove_file(&path).unwrap();
         let opened = open(&path, "20260924-101112");
         assert!(opened.recovered_from.is_none());
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     const STAMP: &str = "20260924-101112";
@@ -1289,20 +1292,21 @@ pub(crate) mod tests {
 
     #[test]
     fn non_utf8_bytes_are_an_unusable_document() {
-        let dir = scratch("non-utf8");
+        let temp = scratch("non-utf8");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, [0xff, 0xfe, 0x7b]).unwrap();
         let opened = open(&path, STAMP);
         let backup = dir.join(format!("keymap.json.bad-{STAMP}"));
         assert_eq!(opened.recovered_from.as_deref(), Some(backup.as_path()));
         assert_eq!(std::fs::read(&backup).unwrap(), vec![0xff, 0xfe, 0x7b]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_read_error_never_moves_the_file_and_disables_persistence() {
         // EISDIR: an I/O error, not a document error (runs the same as root).
-        let dir = scratch("eisdir");
+        let temp = scratch("eisdir");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::create_dir(&path).unwrap();
         let opened = open(&path, STAMP);
@@ -1311,8 +1315,7 @@ pub(crate) mod tests {
         assert!(reason.contains("unreadable"), "{reason}");
         assert_eq!(opened.rows, inputd_core::default_keymap().physical);
         assert!(path.is_dir(), "the directory was left in place");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1320,16 +1323,16 @@ pub(crate) mod tests {
         // A VALID keymap the daemon cannot read (mode 0000, EACCES) must stay
         // exactly where it is. The directory is world-writable so a wrong
         // move-aside WOULD succeed — the test cannot pass vacuously.
-        let dir = scratch_tmp("eacces");
-        chmod(&dir, 0o777);
+        let temp = scratch_tmp("eacces");
+        let dir = temp.path();
+        chmod(dir, 0o777);
         let path = dir.join("keymap.json");
         std::fs::write(&path, doc(NEXT_WITHOUT)).unwrap();
         chmod(&path, 0o000);
-        run_perm_child("perm_child_eacces_file", &dir);
+        run_perm_child("perm_child_eacces_file", dir);
         chmod(&path, 0o644);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1353,16 +1356,16 @@ pub(crate) mod tests {
         // The real rename-failure branch: a readable but unusable file in a
         // read-only (0555) directory. renameat2 fails with EACCES; nothing may
         // be written and persistence must be disabled.
-        let dir = scratch_tmp("eacces-dir");
+        let temp = scratch_tmp("eacces-dir");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, "not json").unwrap();
         chmod(&path, 0o644);
-        chmod(&dir, 0o555);
-        run_perm_child("perm_child_readonly_dir", &dir);
-        chmod(&dir, 0o755);
+        chmod(dir, 0o555);
+        run_perm_child("perm_child_readonly_dir", dir);
+        chmod(dir, 0o755);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
-        assert_eq!(dir_names(&dir), vec!["keymap.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json"]);
     }
 
     #[test]
@@ -1380,7 +1383,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_symlinked_bad_keymap_is_left_alone() {
-        let dir = scratch("symlink");
+        let temp = scratch("symlink");
+        let dir = temp.path();
         let target = dir.join("real.json");
         std::fs::write(&target, "not json").unwrap();
         let path = dir.join("keymap.json");
@@ -1391,26 +1395,26 @@ pub(crate) mod tests {
         assert!(reason.contains("symlink"), "{reason}");
         assert_eq!(std::fs::read_link(&path).unwrap(), target, "link untouched");
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "not json");
-        assert_eq!(dir_names(&dir), vec!["keymap.json", "real.json"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dir_names(dir), vec!["keymap.json", "real.json"]);
     }
 
     #[test]
     fn link_move_moves_when_nothing_interferes() {
-        let dir = scratch("link-ok");
+        let temp = scratch("link-ok");
+        let dir = temp.path();
         let (from, to) = (dir.join("keymap.json"), dir.join("backup"));
         std::fs::write(&from, "bad").unwrap();
         link_move(&from, &to, &mut |_| {}, &mut |p| std::fs::remove_file(p)).unwrap();
         assert!(!from.exists());
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "bad");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn link_move_never_unlinks_a_replacement() {
         // Another writer replaces the source between link and unlink: the new
         // link is dropped, the replacement survives, the move fails.
-        let dir = scratch("link-swap");
+        let temp = scratch("link-swap");
+        let dir = temp.path();
         let (from, to) = (dir.join("keymap.json"), dir.join("backup"));
         std::fs::write(&from, "bad").unwrap();
         let error = link_move(
@@ -1426,12 +1430,12 @@ pub(crate) mod tests {
         );
         assert!(!to.exists(), "the link to the old bytes was removed");
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "valid");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn link_move_removes_the_link_when_the_unlink_fails() {
-        let dir = scratch("link-unlink");
+        let temp = scratch("link-unlink");
+        let dir = temp.path();
         let (from, to) = (dir.join("keymap.json"), dir.join("backup"));
         std::fs::write(&from, "bad").unwrap();
         let error = link_move(&from, &to, &mut |_| {}, &mut |_| {
@@ -1441,12 +1445,12 @@ pub(crate) mod tests {
         assert!(error.to_string().contains("injected"), "{error}");
         assert!(!to.exists(), "never left under two names");
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "bad");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn link_move_never_clobbers_an_existing_target() {
-        let dir = scratch("link-exists");
+        let temp = scratch("link-exists");
+        let dir = temp.path();
         let (from, to) = (dir.join("keymap.json"), dir.join("backup"));
         std::fs::write(&from, "bad").unwrap();
         std::fs::write(&to, "earlier backup").unwrap();
@@ -1455,12 +1459,12 @@ pub(crate) mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "earlier backup");
         assert_eq!(std::fs::read_to_string(&from).unwrap(), "bad");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_backup_name_taken_mid_rename_is_never_clobbered() {
-        let dir = scratch("clobber");
+        let temp = scratch("clobber");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, "original").unwrap();
         let first = dir.join(format!("keymap.json.bad-{STAMP}"));
@@ -1476,12 +1480,12 @@ pub(crate) mod tests {
         assert_eq!(opened.recovered_from.as_deref(), Some(second.as_path()));
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "intruder");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "original");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_file_replaced_before_the_move_aside_is_restored_and_loaded() {
-        let dir = scratch("replaced");
+        let temp = scratch("replaced");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, "not json").unwrap();
         let mut replaced = false;
@@ -1498,16 +1502,16 @@ pub(crate) mod tests {
         assert_eq!(opened.rows[0].action.as_str(), "desktop.workspace.next");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), doc(NEXT_WITHOUT));
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec!["keymap.json"],
             "no backup of the good file"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_file_that_reappears_before_seeding_is_never_overwritten() {
-        let dir = scratch("reappear");
+        let temp = scratch("reappear");
+        let dir = temp.path();
         let path = dir.join("keymap.json");
         std::fs::write(&path, "not json").unwrap();
         let opened = open_with(&path, STAMP, &mut |stage, p| {
@@ -1522,14 +1526,13 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "reappeared");
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), "not json");
         assert_eq!(
-            dir_names(&dir),
+            dir_names(dir),
             vec![
                 "keymap.json".to_string(),
                 format!("keymap.json.bad-{STAMP}")
             ],
             "no temp file left behind"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

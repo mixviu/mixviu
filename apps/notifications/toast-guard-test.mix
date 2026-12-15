@@ -8,7 +8,7 @@ for $marker in ["$FLASH_S = ", "\non refresh async", "fn disarm()", "\non toast.
     raise("TOAST_GUARD", "missing behaviour marker: " .. json_encode($marker))
   end
 end
-$code = "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
+$code = "$p = require(" .. json_encode($root .. "/share/scenes/lib/plain.mix") .. ")\n" .. "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
 $code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
 $code = $code .. "\nfn notification_created()\n" .. before(after($src, "on notification.created\n"), "\non notification.answered")
@@ -20,6 +20,8 @@ $calls = []
 $timers = []
 $models = []
 $reenter = false
+$reply_rc = 0
+$panel = {visible: false, page: "scene-notes"}
 $note = {id: 1, summary: "Restart?", actions: [{id: "ok", label: "Restart now", confirm: true}, {id: "cancel", label: "Cancel"}]}
 $ctx = {host: "shell", name: "toast", citizen: "scene-toast"}
 $NOTIFY = "notify"
@@ -36,7 +38,7 @@ fn rpc($to, $cmd, $body)
     $again = press(0, 103)
     check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
   end
-  return {ok: true, rc: 0, value: if $cmd == "notify.list" then [$note] else {} end}
+  return {ok: $reply_rc == 0, rc: $cmd == "notify.action" ? $reply_rc : 0, value: if $cmd == "notify.list" then [$note] elif $cmd == "shell.panel.state" then $panel else {} end}
 end
 fn publish_model($ctx, $m)
   push($models, $m)
@@ -123,6 +125,26 @@ check(pick([], nil, $now) == nil, "closed critical leaves toast")
 $event = {id: 3, urgency: "normal", actions: []}
 notification_created()
 check($state.flash.id == 3 and len($timers) == $timer_count + 1, "ordinary notice still flashes")
+$note = {id: 3, summary: "Passive", actions: []}
+$panel.visible = true
+refresh()
+check($state.flash == nil and not $state.visible, "panel absorbs passive flash")
+$panel.visible = false
+refresh()
+check(not $state.visible, "absorbed flash does not return")
+$note = $critical
+$panel.visible = true
+refresh()
+check(not $state.visible, "panel absorbs critical now cards have buttons")
+$panel.page = "other"
+$note = {id: 4, summary: "Other page", actions: []}
+$state.flash = {id: 4, until: $now + 6}
+refresh()
+check($state.visible, "other panel page does not absorb")
+$reply_rc = 15
+$state.shown_id = 4
+$state.actions = [{id: "ok", label: "OK"}]
+check(press(0, $now + 2).ok, "a concurrent panel answer is success")
 print("toast guard: OK")
 '
 -- require() runs in this test host, so the app pool needs no child process

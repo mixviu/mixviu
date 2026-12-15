@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- releases_test: the releasesd logic, offline. Builds fixture release
 -- tarballs with tar_pack and drives lib/releases.mix directly: validation,
 -- catalogue checks, asset choice, checksum verification (and its refusals),
@@ -80,10 +80,17 @@ try
   refuses("bad app name", "USAGE", fn() = $r.app_by_name($ctx, "../etc"))
 
   -- Catalogue.
-  for $category in ["mixos-desktop", "mixos-server", "creative", "other"]
+  for $category in ["mix-desktop", "mix-server", "creative", "other"]
     write_file($tmp .. "/category.mx", data_encode({schema:1, apps:[{name:"grouped", repo:"example/grouped", category:$category}]}))
     $grouped = $r.load_catalogue($tmp .. "/category.mx")[0]
     check("catalogue: category " .. $category .. " reaches rows", $r.row($ctx, $grouped).category == $category)
+  end
+  for $old_category in ["mixos-desktop", "mixos-server"]
+    $labels = {}
+    $labels[$old_category] = "Legacy group"
+    write_file($tmp .. "/legacy-category.mx", data_encode({schema:1, categories:$labels, apps:[{name:"grouped", repo:"example/grouped", category:$old_category}]}))
+    $grouped = $r.load_catalogue($tmp .. "/legacy-category.mx")[0]
+    check("catalogue: reads " .. $old_category, $grouped.category == replace($old_category, "mixos-", "mix-") and $grouped.category_label == "Legacy group")
   end
   for $bad in ["themes", "unknown", 3, []]
     write_file($tmp .. "/badcategory.mx", data_encode({schema:1, apps:[{name:"grouped", repo:"example/grouped", category:$bad}]}))
@@ -97,8 +104,8 @@ try
     write_file($tmp .. "/badlabels.mx", data_encode({schema:1,categories:$labels,apps:[]}))
     refuses("catalogue: invalid category labels", "CATALOGUE", fn() = $r.load_catalogue($tmp .. "/badlabels.mx"))
   end
-  check("catalogue: missing file follows MixOS itself",
-    deep_eq(map($r.load_catalogue($tmp .. "/absent.mx"), fn($a) = $a.name), ["mixos-desktop", "mixos-server"]))
+  check("catalogue: missing file follows Mix itself",
+    deep_eq(map($r.load_catalogue($tmp .. "/absent.mx"), fn($a) = $a.name), ["mix-desktop", "mix-server"]))
   -- Pinned signers, shipped catalogues and their merge under the user's.
   $fpr = "2B76741B414AAD6CD33E631213A005C0B9D7C3ED"
   write_file($tmp .. "/signed.mx", data_encode({schema:1,apps:[{name:"signed",repo:"a/s",signer:$fpr},{name:"own",repo:"a/o",signer:$fpr,signing_key:"own-key.asc"}]}))

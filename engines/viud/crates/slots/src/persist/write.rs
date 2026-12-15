@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Developer logging: bring error!/warn!/info!/trace!/abort! into scope.
 
 // The atomic file write (temp + fsync + rename) and the long-lived worker thread

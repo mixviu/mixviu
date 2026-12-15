@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct Published {
+    bands: std::collections::BTreeMap<String, f32>,
     bar: icons::Bar,
     fingerprint: Option<u64>,
     at: Option<Instant>,
@@ -18,6 +19,7 @@ impl Default for Published {
             .unwrap_or_default()
             .as_micros() as u64;
         Self {
+            bands: Default::default(),
             bar: icons::Bar {
                 revision,
                 items: Vec::new(),
@@ -26,6 +28,28 @@ impl Default for Published {
             at: None,
             dirty: false,
         }
+    }
+}
+
+/// The complete title band measured by its owning renderer, in logical pixels.
+pub fn band(ctx: &Context, height: f32) {
+    let height = height * ctx.zoom_factor();
+    let viewport = ctx.viewport_id();
+    let name = ctx
+        .data(|d| d.get_temp::<String>(crate::window_id(viewport, "toolkit.drive.viewport-name")))
+        .or_else(|| (viewport == egui::ViewportId::ROOT).then(String::new));
+    let Some(name) = name else {
+        return;
+    };
+    if !height.is_finite() || height < 0.0 {
+        return;
+    }
+    let shared = published(ctx);
+    let mut published = shared.lock().unwrap();
+    if published.bands.get(&name) != Some(&height) {
+        published.bands.insert(name, height);
+        published.dirty = true;
+        ctx.request_repaint();
     }
 }
 
@@ -101,10 +125,7 @@ pub(crate) fn registered(ctx: &Context) {
 }
 
 pub(crate) fn take_changed(ctx: &Context) -> Option<(String, serde_json::Value)> {
-    if !hosted(ctx) {
-        return None;
-    }
-    let service = crate::drive::menu_service(ctx)?;
+    let service = crate::drive::titlebar_service(ctx)?;
     let shared = published(ctx);
     let mut published = shared.lock().unwrap();
     if !std::mem::take(&mut published.dirty) {
@@ -137,7 +158,8 @@ pub fn form(ctx: &Context) -> serde_json::Value {
         "caption_side": chrome.captions.alignment(own).name(),
         "requested": {"title_align": chrome.band.title.name(), "caption_side": chrome.captions.name()},
         "hosted": hosted,
-        "service": crate::drive::menu_service(ctx),
+        "service": crate::drive::titlebar_service(ctx),
+        "bands": published.bands,
         "bar": if hosted { published.bar.clone() } else { icons::Bar::default() },
     })
 }
@@ -147,12 +169,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn csd_band_is_published_without_hosted_actions_and_only_on_change() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        crate::drive::install(&ctx, "demo");
+        crate::drive::set_service(&ctx, Some("demo"));
+        band(&ctx, 32.0);
+        assert_eq!(form(&ctx)["bands"][""], 32.0);
+        assert!(take_changed(&ctx).is_some());
+        band(&ctx, 32.0);
+        assert!(take_changed(&ctx).is_none());
+        band(&ctx, 38.0);
+        assert!(take_changed(&ctx).is_some());
+        band(&ctx, f32::NAN);
+        assert_eq!(form(&ctx)["bands"][""], 38.0);
+        assert!(take_changed(&ctx).is_none());
+        band(&ctx, 0.0);
+        assert_eq!(form(&ctx)["bands"][""], 0.0);
+        assert!(take_changed(&ctx).is_some());
+    }
+
+    #[test]
+    fn named_root_band_uses_its_owned_viewport_suffix() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded());
+        crate::drive::install(&ctx, "email");
+        crate::drive::set_service(&ctx, Some("email"));
+        crate::drive::register_viewport(
+            &ctx,
+            egui::ViewportId::ROOT,
+            "compose-2",
+            egui::ViewportId::ROOT,
+        );
+        band(&ctx, 38.0);
+        assert_eq!(form(&ctx)["bands"]["compose-2"], 38.0);
+        assert!(form(&ctx)["bands"].get("").is_none());
+    }
+
+    #[test]
     fn publication_is_hosted_coalesced_and_revisioned() {
         design::decorations::with_resolver(
             Arc::new(design::decorations::Resolver::new(
                 || design::decorations::SessionFacts {
                     wayland: true,
-                    desktops: "MixOS".into(),
+                    desktops: "Mix".into(),
                     decoration_global: Some(true),
                 },
                 || None,
@@ -216,7 +276,7 @@ mod tests {
 
     #[test]
     fn foreign_ssd_keeps_menu_and_actions_in_the_app() {
-        for desktop in ["KDE", "GNOME", "MixOS", "KDE:mixos"] {
+        for desktop in ["KDE", "GNOME", "Mix", "KDE:mix"] {
             design::decorations::with_resolver(
                 Arc::new(design::decorations::Resolver::new(
                     move || design::decorations::SessionFacts {

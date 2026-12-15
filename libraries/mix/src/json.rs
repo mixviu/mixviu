@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! JSON ↔ Mix Value conversion.
 //!
 //! Built in every configuration (it needs only serde_json). Provides

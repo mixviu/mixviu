@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::constraint::apply_pointer_constraint;
 use crate::pointer::input::extent;
 use crate::pointer::input::native_motion;
-use smithay::backend::input::{AbsolutePositionEvent, InputBackend, PointerMotionEvent};
+use smithay::backend::input::{AbsolutePositionEvent, Event, InputBackend, PointerMotionEvent};
 use smithay::utils::{Logical, Physical, Point};
 use world::camera::transform::translate::transform::Transform;
 use world::state::CoordinateTrait;
@@ -117,6 +117,10 @@ pub fn absolute<I: InputBackend>(
             delta_y: 0.0,
         };
         if crate::input::drive::route(_loop, ev) == slots::input::event::base::InputFlow::Consume {
+            use smithay::backend::input::Device;
+            if event.device().id() != "touch-emulated-pointer" {
+                crate::pointer::input::hover::consumed_motion(_loop);
+            }
             return;
         }
     }
@@ -628,6 +632,7 @@ pub fn relative<I: InputBackend>(
             delta_y: dt.y,
         };
         if crate::input::drive::route(_loop, ev) == slots::input::event::base::InputFlow::Consume {
+            crate::pointer::input::hover::consumed_motion(_loop);
             return;
         }
     }

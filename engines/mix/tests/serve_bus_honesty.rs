@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Serve-mode Bus error-honesty acceptance: the built `mix --serve`
 //! subprocess (a real `MixServeHandler` over a real `SupervisedClient`)
 //! booted against a real embedded `noded` broker
@@ -45,34 +45,24 @@ async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
 // ── fixture scaffolding ──────────────────────────────────────────────────
 
 /// Test-owned temp dir: node.conf, scripts, trace, citizen stderr.
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let d = std::env::temp_dir().join(format!(
-            "mix-honesty-{tag}-{}-{nanos:x}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("mix-honesty-{tag}-"))
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
     fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.0.path().join(name);
         std::fs::write(&p, contents).unwrap();
         p
     }
     fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
     }
 }
 
@@ -95,17 +85,17 @@ impl Citizen {
         script: &Path,
         load_prelude: bool,
     ) -> Citizen {
-        let stderr = File::create(dir.0.join("citizen.stderr")).unwrap();
-        let stdout = File::create(dir.0.join("citizen.stdout")).unwrap();
+        let stderr = File::create(dir.0.path().join("citizen.stderr")).unwrap();
+        let stdout = File::create(dir.0.path().join("citizen.stdout")).unwrap();
         let mut cmd = Command::new(bin);
         if !load_prelude {
             cmd.arg("--no-prelude");
         }
         cmd.args(["--serve", script.to_str().unwrap(), "--name", SVC])
-            .env("HOME", &dir.0)
+            .env("HOME", dir.0.path())
             .env("MIX_NODE_CONFIG", node_conf)
-            .env("MIX_ETC", &dir.0)
-            .env("HONEST_TRACE", dir.0.join("trace"))
+            .env("MIX_ETC", dir.0.path())
+            .env("HONEST_TRACE", dir.0.path().join("trace"))
             .env("MIX_STATS", "off")
             .env_remove("MIX_SESSION_FD")
             .env_remove("MIX_NODED_URL")
@@ -598,7 +588,7 @@ async fn sigint_ends_a_citizen_whose_catch_keeps_computing() {
 async fn a_handler_waiting_on_a_fifo_does_not_stop_quit() {
     let _g = lock().await;
     let dir = Dir::new("fifo-quit");
-    let fifo = dir.0.join("pipe");
+    let fifo = dir.0.path().join("pipe");
     let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
     let broker = Broker::start();
@@ -657,4 +647,159 @@ async fn a_handler_waiting_on_a_fifo_does_not_stop_quit() {
         "QUIT is a clean exit; citizen stderr: {}",
         dir.read("citizen.stderr")
     );
+}
+
+/// The real serve pump must admit a serial command during both the header
+/// wait and body wait of every Class C HTTP path. All requests overlap so
+/// the fixture takes about 1.6 s, rather than one delay per builtin.
+#[tokio::test]
+async fn async_http_yields_to_serial_bus_commands() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _g = lock().await;
+    let dir = Dir::new("http-yield");
+    let broker = Broker::start();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (phases, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let mut requests = tokio::task::JoinSet::new();
+        for _ in 0..5 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let phases = phases.clone();
+            requests.spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                // POST's small body may already be queued; consume it before
+                // closing, so the peer cannot see a reset instead of EOF.
+                if String::from_utf8_lossy(&head).starts_with("POST ") {
+                    let mut body = [0; 7];
+                    socket.read_exact(&mut body).await.unwrap();
+                    assert_eq!(&body, b"payload");
+                }
+                phases.send("headers").unwrap();
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nX-Probe: yes\r\nConnection: close\r\n\r\none\n").await.unwrap();
+                phases.send("body").unwrap();
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                socket.write_all(b"two\n").await.unwrap();
+            });
+        }
+        while let Some(result) = requests.join_next().await {
+            result.unwrap();
+        }
+    });
+    let node_conf = dir.write("node.conf.mix", &node_conf_text(&broker));
+    let source = r#"-- version: 0.1.0
+$url = "@URL@"
+$state = {pings: 0, lines: []}
+on rel.state
+  reply("ready")
+end
+on probe.ping
+  $state.pings = $state.pings + 1
+  reply($state.pings)
+end
+fn line_received($line)
+  $state.lines = push($state.lines, $line)
+end
+fn summary($r)
+  return {status: $r.status, body: $r.body, headers: $r.headers, error_code: $r.error_code, stopped: $r.stopped, bytes_received: $r.bytes_received}
+end
+on probe.get async
+  $r = http_get($url)
+  reply(summary($r))
+end
+on probe.post async
+  $r = http_post($url, "payload")
+  reply(summary($r))
+end
+on probe.request async
+  $r = http_request("GET", $url, {max_redirects: 0})
+  reply(summary($r))
+end
+on probe.idle async
+  $r = http_get($url, {idle_timeout: 2})
+  reply(summary($r))
+end
+on probe.stream async
+  $r = http_stream("GET", $url, fn($line) = line_received($line))
+  reply({response: summary($r), state: $state})
+end
+"#.replace("@URL@", &url);
+    let script = dir.write("svc.mix", &source);
+    let _citizen = Citizen::spawn(
+        Path::new(env!("CARGO_BIN_EXE_mix")),
+        &dir,
+        &node_conf,
+        &script,
+    );
+    let c = connect(&broker).await;
+    wait_service(&c, Duration::from_secs(3)).await;
+    let exercise = async {
+        let mut calls = tokio::task::JoinSet::new();
+        for cmd in [
+            "probe.get",
+            "probe.post",
+            "probe.request",
+            "probe.idle",
+            "probe.stream",
+        ] {
+            let peer = connect(&broker).await;
+            let stderr = dir.0.path().join("citizen.stderr");
+            calls.spawn(async move {
+                let result = call(&peer, cmd, json!({})).await.unwrap_or_else(|e| {
+                    panic!(
+                        "{cmd}: {e}; citizen stderr: {}",
+                        std::fs::read_to_string(stderr).unwrap_or_default()
+                    )
+                });
+                (cmd, result)
+            });
+        }
+        for (phase, count) in [("headers", 1), ("body", 2)] {
+            for _ in 0..5 {
+                assert_eq!(
+                    observed.recv().await.unwrap(),
+                    phase,
+                    "citizen stderr: {}",
+                    dir.read("citizen.stderr")
+                );
+            }
+            let ping = tokio::time::timeout(
+                Duration::from_millis(400),
+                call(&c, "probe.ping", json!({})),
+            )
+            .await
+            .expect("serial ping blocked behind HTTP")
+            .unwrap();
+            assert_eq!(ping, json!(count));
+        }
+        while let Some(result) = calls.join_next().await {
+            let (cmd, reply) = result.unwrap();
+            let response = if cmd == "probe.stream" {
+                assert_eq!(reply["state"], json!({"pings": 2, "lines": ["one", "two"]}));
+                assert_eq!(reply["response"]["stopped"], false);
+                assert_eq!(reply["response"]["bytes_received"], 8);
+                &reply["response"]
+            } else {
+                assert_eq!(reply["body"], "one\ntwo\n", "{cmd}: {reply}");
+                &reply
+            };
+            assert_eq!(response["status"], 200, "{cmd}: {response}");
+            assert_eq!(response["error_code"], Value::Null, "{cmd}: {response}");
+            assert_eq!(response["headers"]["x-probe"], json!(["yes"]));
+        }
+        server.await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(4), exercise)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "HTTP yield fixture timed out: {}",
+                dir.read("citizen.stderr")
+            )
+        });
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
@@ -51,6 +51,9 @@ pub fn button_on<I: InputBackend>(
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);
         return;
+    }
+    if event.state() == ButtonState::Pressed {
+        _loop.state.hover.cancel();
     }
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
@@ -288,6 +291,7 @@ fn agent_button<I: InputBackend>(
             &hit,
             &keyboard,
             SERIAL_COUNTER.next_serial(),
+            Some(pointer.current_location()),
         );
     }
     pointer.button(

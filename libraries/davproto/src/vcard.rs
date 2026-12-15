@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! JSContact (RFC 9553) → vCard 4.0 (RFC 6350) emit.
 //!
@@ -13,7 +13,9 @@
 /// Key under which a DAV PUT stashes the client's **verbatim** vCard in
 /// the stored JSContact `data`, for a lossless GET round-trip. JMAP-
 /// created contacts have no such key and emit from their fields.
-pub const RAW_VCARD_KEY: &str = "mixos:rawVCard";
+pub const RAW_VCARD_KEY: &str = "mix:rawVCard";
+/// Previous storage spelling, accepted by readers during the rename.
+pub const LEGACY_VCARD_KEY: &str = "mixos:rawVCard";
 
 /// Retired wire key, used only to reject data that needs migration.
 // Legacy key name, kept verbatim: stored objects written under it are refused
@@ -23,7 +25,10 @@ pub const RETIRED_VCARD_KEY: &str = "cosmix:rawVCard";
 /// Read the verbatim representation, rejecting retired keys before any fallback.
 pub fn raw_vcard(data: &serde_json::Value) -> anyhow::Result<Option<&str>> {
     crate::validate_raw_keys(data)?;
-    Ok(data.get(RAW_VCARD_KEY).and_then(|v| v.as_str()))
+    Ok(data
+        .get(RAW_VCARD_KEY)
+        .or_else(|| data.get(LEGACY_VCARD_KEY))
+        .and_then(|v| v.as_str()))
 }
 
 /// Escape a vCard text value (RFC 6350 §3.4): backslash, comma, semicolon,
@@ -393,7 +398,7 @@ mod tests {
     #[test]
     fn primary_phone_raw_fallback_exact_tel() {
         // A custom `TELX:` must not be mistaken for `TEL:`.
-        let d = serde_json::json!({"mixos:rawVCard":
+        let d = serde_json::json!({"mix:rawVCard":
             "BEGIN:VCARD\r\nFN:N\r\nTELX:nope\r\nTEL;TYPE=cell:real\r\nEND:VCARD\r\n"});
         assert_eq!(primary_phone(&d).unwrap().as_deref(), Some("real"));
     }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Phase 7a — concurrency stress.
 //!
 //! 32 OS threads racing add/copy/move/flag/remove against a shared

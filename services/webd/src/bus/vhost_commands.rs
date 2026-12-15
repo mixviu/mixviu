@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Vhost management and ACME intent commands for every Bus caller.
 //! Validated property writes and provisioner notifications share the same
 //! per-FQDN locks as the ACME provisioner.
@@ -706,6 +706,7 @@ mod tests {
                 crate::vhost_directory::VhostDirectory::empty(),
             ))),
             http_client: reqwest::Client::builder().build().expect("reqwest"),
+            dav_proxy_client: crate::dav_proxy_client(false).unwrap(),
             session: Arc::new(crate::session::SessionSealer::ephemeral()),
             served_mail_domains: HashSet::new(),
             mx: None,
@@ -1356,6 +1357,7 @@ mod tests {
                 login_pending: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
                 vhosts: node.vhosts.clone(),
                 http_client: node.http_client.clone(),
+                dav_proxy_client: node.dav_proxy_client.clone(),
                 session: node.session.clone(),
                 served_mail_domains: node.served_mail_domains.clone(),
                 mx: None,

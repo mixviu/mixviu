@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bus-injected input (`comp.input.*`), with explicit seat ownership.
 //!
 //! An injected human event is delivered exactly as a device event, so it
@@ -264,6 +264,9 @@ pub fn pointer_at_on(
         seat,
         Some(focus),
     );
+    if seat == surfaces::SeatKind::Human {
+        crate::pointer::input::hover::motion(lp);
+    }
 }
 
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {

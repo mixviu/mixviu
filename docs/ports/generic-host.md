@@ -108,7 +108,7 @@ testing independent Mix output projections.
 The old gallery comparator remains under `apps/gallery-reference` to retain
 its tests and independent Rust oracle; it is not used by the bundle host.
 
-Round 2 adds Screenshot and Prefs through this same host, bringing the total
+Round 2 adds Screenshot and prefs through this same host, bringing the total
 to five Mix bundles with zero per-app Rust. Shared job delivery, command
 deadlines and bounded image export are counted in
 [round2-native.md](round2-native.md); application inventories and deferrals are

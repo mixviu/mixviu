@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The widget families and their ports: names, types, defaults, enum
 //! values and minimums, plus the value checks every port goes through.
 
@@ -195,10 +195,11 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("hidden", "bool", false, Some("false")),
         pe("align", "\"left\"", &["left", "center", "right"]),
     ];
-    static FIELD: [Port; 6] = [
+    static FIELD: [Port; 7] = [
         p("value", "string", true, None),
         p("placeholder", "string", false, None),
         pn("width", false, None),
+        p("fill", "bool", false, Some("false")),
         p("password", "bool", false, Some("false")),
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
@@ -226,10 +227,12 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("label", "string", true, None),
         p("on_change", "string", false, None),
     ];
-    static LIST: [Port; 11] = [
+    static LIST: [Port; 15] = [
         p("rows", "list", true, None),
         p("row", "string", true, None),
         pn("row_height", true, Some(0.0)),
+        // Absence preserves existing resolved documents and fixed rows.
+        p("row_fit", "bool", false, None),
         pnd("gap", "0", None),
         pn("max_rows", false, Some(1.0)),
         p("fill", "bool", false, Some("false")),
@@ -241,6 +244,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         // renderer's vertical list.
         p("flow", "string", false, None),
         p("align", "string", false, None),
+        p("viewport", "bool", false, None),
+        p("stick_to_bottom", "bool", false, None),
+        p("scroll_to", "object", false, None),
     ];
     static IMAGE: [Port; 4] = [
         p("src", "string", true, None),
@@ -374,7 +380,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .iter_mut()
             .find(|p| p.name == "flow")
             .unwrap()
-            .enum_values = &["vertical", "horizontal"];
+            .enum_values = &["vertical", "horizontal", "wrap"];
         ports
             .iter_mut()
             .find(|p| p.name == "align")

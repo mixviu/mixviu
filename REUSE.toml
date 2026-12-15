@@ -1,7 +1,16 @@
 # REUSE-format licence annotations (https://reuse.software/spec/), so every
 # file is covered without a per-file header. A file that carries its own SPDX
-# header keeps it ("closest" precedence).
+# header keeps it ("closest" precedence) unless an "override" table matches it.
+#
+# When several tables match a file, the LAST one wins (REUSE spec 3.3), so the
+# catch-all comes first and every third-party table follows it.
 version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixviu.ai>"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
 
 [[annotations]]
 path = ["share/fonts/LiberationSans-*.ttf", "share/fonts/OFL-Liberation.txt"]
@@ -15,14 +24,54 @@ precedence = "override"
 SPDX-FileCopyrightText = "The Noto Project Authors"
 SPDX-License-Identifier = "OFL-1.1"
 
+# Toolkit fonts (Inter 4.1, JetBrains Mono): unmodified faces and their OFL texts
+# (the libraries/viu copies of the texts are byte-identical).
 [[annotations]]
-path = ["**"]
-precedence = "closest"
-SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixos.dev>"
-SPDX-License-Identifier = "MIT OR Apache-2.0"
+path = ["libraries/toolkit/assets/fonts/Inter-*.ttf", "libraries/toolkit/assets/fonts/OFL-Inter.txt", "libraries/viu/assets/fonts/OFL-Inter.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2016 The Inter Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
 
 [[annotations]]
-path = ["libraries/icons/assets/**"]
+path = ["libraries/toolkit/assets/fonts/JetBrainsMono-*.ttf", "libraries/toolkit/assets/fonts/OFL-JetBrainsMono.txt", "libraries/viu/assets/fonts/OFL-JetBrainsMono.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2020 The JetBrains Mono Project Authors"
+SPDX-License-Identifier = "OFL-1.1"
+
+# epaint_default_fonts 0.37.0 fallback licence texts, copied byte for byte
+# (holders as in libraries/toolkit/assets/fonts/fallbacks/README.md, which stays ours).
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-Hack.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2018 Source Foundry Authors", "2003 Bitstream Inc."]
+SPDX-License-Identifier = "MIT AND Bitstream-Vera"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-NotoEmoji.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2013 Google Inc."
+SPDX-License-Identifier = "OFL-1.1"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-Ubuntu.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2011 Canonical Ltd."
+SPDX-License-Identifier = "Ubuntu-font-1.0"
+
+[[annotations]]
+path = ["libraries/toolkit/assets/fonts/fallbacks/LICENSE-EmojiIcon.txt"]
+precedence = "override"
+SPDX-FileCopyrightText = "2014 John Slegers"
+SPDX-License-Identifier = "MIT"
+
+# IANA tz database licence text; zones.mx carries its own header.
+[[annotations]]
+path = ["share/daylight/LICENSE-tzdb.txt"]
+precedence = "override"
+SPDX-License-Identifier = "LicenseRef-Public-Domain"
+
+[[annotations]]
+path = ["libraries/icons/assets/**", "share/icons/lucide/**", "share/icons/LICENSE-lucide.txt", "services/webd/vhosts/assets/lucide.min.js", "services/webd/vhosts/assets/LICENSE-lucide.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Lucide Icons and Contributors", "2013-present Cole Bemis"]
 SPDX-License-Identifier = "ISC AND MIT"
@@ -32,3 +81,130 @@ path = ["provenance/opus-codecs.LICENSE"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2026 Stephen Berry", "2026 restsend.com", "2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon"]
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# Vendored third-party crates: licence from each crate's Cargo.toml/LICENSE (vendor/README.md lists upstream revisions).
+
+[[annotations]]
+path = ["vendor/calloop/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018 Victor Berger"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/dirs-sys/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2019 dirs-rs contributors"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/eframe/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/egui-wgpu/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2018-2021 Emil Ernerfeldt <emil.ernerfeldt@gmail.com>"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/input/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2017 Victor Brekenfeld"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/mail-parser/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Stalwart Labs <hello@stalw.art>"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+[[annotations]]
+path = ["vendor/msedit/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "Microsoft Corporation"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/opus-pure/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 Stephen Berry", "2026 restsend.com", "2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon"]
+SPDX-License-Identifier = "BSD-3-Clause"
+
+[[annotations]]
+path = ["vendor/pipewire/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "The pipewire-rs Contributors."
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/rio-vt/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2022-present Raphael Amorim"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/smithay/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2017 Victor Berger and Victoria Brekenfeld"
+SPDX-License-Identifier = "MIT"
+
+# smithay-drm-extras carries its own LICENSE and holder.
+[[annotations]]
+path = ["vendor/smithay/smithay-drm-extras/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2024 Bartłomiej Maryńczak"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/teletypewriter/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2022-present Raphael Amorim"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["vendor/tungstenite-0.26.2/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2017 Alexey Galakhov", "2016 Jason Housley"]
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/tungstenite-0.29.0/**"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2017 Alexey Galakhov", "2016 Jason Housley"]
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/wayland-backend/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2015 Elinor Berger"
+SPDX-License-Identifier = "MIT"
+
+# Keep MixViu's patch records and local additions under their existing licence.
+# The last matching annotation wins within this REUSE.toml.
+[[annotations]]
+path = [
+    "vendor/*/PATCHES.md",
+    "vendor/mail-parser/README.patch.md",
+    "vendor/msedit/README.md",
+    "vendor/msedit/buffer/README.md",
+    "vendor/pipewire/mixviu.patch",
+    "vendor/eframe/src/native/keyboard.rs",
+    "vendor/egui-wgpu/src/baseline.rs",
+    "vendor/egui-wgpu/src/window_frame.rs",
+    "vendor/egui-wgpu/src/window_frame.wgsl",
+    "vendor/egui-wgpu/src/window_frame_tests.rs",
+    "vendor/teletypewriter/patch_guard.rs",
+    "vendor/tungstenite-0.26.2/tests/log_redaction.rs",
+    "vendor/tungstenite-0.29.0/tests/log_redaction.rs",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixos.dev>"
+SPDX-License-Identifier = "MIT OR Apache-2.0"
+
+[[annotations]]
+path = ["vendor/smithay/src/desktop/wayland/layer/geometry.rs"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixos.dev>"
+SPDX-License-Identifier = "MIT"

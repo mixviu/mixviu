@@ -1190,6 +1190,7 @@ dependencies = [
  "serde",
  "serde_json",
  "strict",
+ "test-broker",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tracing",
@@ -3291,6 +3292,7 @@ name = "frames"
 version = "0.1.2"
 dependencies = [
  "comp-model",
+ "decor",
  "dispatcher",
  "effects",
  "graphics",
@@ -4128,6 +4130,7 @@ dependencies = [
  "serde_json",
  "strict",
  "tempfile",
+ "test-broker",
  "tokio",
  "tracing",
  "tracing-subscriber",

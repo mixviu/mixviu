@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Panel-only blanking, after plane blending. Scene buffers, damage, capture
 //! and client pacing are deliberately outside this module.
 

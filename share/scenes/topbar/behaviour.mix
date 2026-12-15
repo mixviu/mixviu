@@ -20,6 +20,30 @@ $BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher
 $POPUPS = {}
 for $row in values($BUTTONS) $POPUPS[$row.key] = $row.name end
 $VISITS = {}
+$OPEN = {}
+-- Selection follows the loader's inventory, including closes from elsewhere.
+fn apply_popup_inventory($inventory)
+  global $OPEN
+  if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
+  $next = {}
+  for $row in $inventory.scenes
+    if type($row) == "map" and $row.open == true and contains(values($POPUPS), $row.name) then $next[$row.name] = true end
+  end
+  $OPEN = $next
+  return true
+end
+fn sync_popup_inventory()
+  $out = $r.call($ctx.loader, "scenes.list", {})
+  if $out.ok then apply_popup_inventory($out.value) end
+end
+fn popup_selection($model)
+  for $key, $popup in {apps:"launcher", clock:"calendar", notes:"notes", network:"network"}
+    $selected = $OPEN[$POPUPS[$popup]] == true
+    $model[$key].background = $selected ? "panel.selected" : nil
+    $model[$key].color = $selected ? "panel.selected-foreground" : (contains(["notes", "network"], $key) ? "panel.muted" : "panel.foreground")
+  end
+  return $model
+end
 fn leave_popup($node)
   $VISITS[$node] = nil
   return {ok:true,rc:0,value:{left:true}}
@@ -50,10 +74,10 @@ fn hover_popup($node,$call)
   return $menus.hover($call,$ctx.loader,values($POPUPS),$row.name,$inventory)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
-$LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Term"},
-  files: {app: "dev.mixos.dopus", icon: "dev.mixos.dopus-symbolic", label: "Files"},
-  shot: {app: "dev.mixos.screenshot", icon: "dev.mixos.screenshot-symbolic", label: "Screenshot"},
-  settings: {app: "dev.mixos.prefs", icon: "dev.mixos.prefs-symbolic", label: "Settings"}}
+$LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Terminal"},
+  files: {app: "dev.mix.dopus", icon: "dev.mix.dopus-symbolic", label: "Files"},
+  shot: {app: "dev.mix.screenshot", icon: "dev.mix.screenshot-symbolic", label: "Screenshot"},
+  settings: {app: "dev.mix.prefs", icon: "dev.mix.prefs-symbolic", label: "Settings"}}
 -- Desk power actions. Each names a hostd command and passes this desk's name:
 -- restart and stop this machine only, never the host. Writes go only through
 -- hostd.
@@ -187,9 +211,9 @@ fn build_model()
   end
   $m.notes = button("Notes", "notifications-symbolic", "Notifications")
   $m.network = button("Network", "network-wired-activated-symbolic", "Network")
-  $m.restart = power_model("restart", "Restart", "dev.mixos.restart-symbolic")
-  $m.poweroff = power_model("poweroff", "Shutdown","dev.mixos.shutdown-symbolic")
-  return $m
+  $m.restart = power_model("restart", "Restart", "dev.mix.restart-symbolic")
+  $m.poweroff = power_model("poweroff", "Shutdown","dev.mix.shutdown-symbolic")
+  return popup_selection($m)
 end
 
 fn push_model()
@@ -290,6 +314,12 @@ on apps.changed
   push_model()
 end
 
+on scenes.changed
+  $before = $OPEN
+  if not apply_popup_inventory($r.event_args($event)) then sync_popup_inventory() end
+  if not deep_eq($before, $OPEN) then push_model() end
+end
+
 on "shell.panel.changed"
   if $event.headers.topic != $ctx.host .. ".panel.changed" then return end
   restore_default($event.args ?? {}, fn($t,$c,$a)=$r.call($t,$c,$a))
@@ -298,6 +328,7 @@ end
 on props.changed
   $a = $r.event_args($event)
   if $event.headers.topic == env("MIX_NODED_SERVICE", "noded") .. ".props.changed" and $a.path == "services.registered" and not $state.ready then
+    sync_popup_inventory()
     push_model()
   end
 end
@@ -308,6 +339,7 @@ on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
+  sync_popup_inventory()
   push_model()
   restore_initial()
 end
@@ -361,12 +393,14 @@ on clock.deadline async
 end
 
 subscribe($APPS .. ".changed")
+subscribe("scenes.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe($ctx.host .. ".panel.changed")
 $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 if $state.ready then
+  sync_popup_inventory()
   push_model()
   restore_initial()
 end

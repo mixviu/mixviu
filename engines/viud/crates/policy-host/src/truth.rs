@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `viud.truth`: viud's own view, for the Bus-truth
 //! comparator. Read straight from `CompState` and the engine, deliberately
 //! NOT through [`crate::project`], so a projection bug cannot agree with
@@ -48,6 +48,7 @@
 //!                             // so the comparator does not compare it
 //!   "engine": {
 //!     "windows": [1],         // drawn xdg toplevels in the engine's Spaces, as registry ids
+//!     "space_order": [1],     // mapped toplevels in the current Space, front to back
 //!     "keyboard": 1 | null    // the seat's live keyboard focus, as a registry id
 //!   },
 //!   "chrome": {              // server-side chrome (decor), as drawn
@@ -197,6 +198,21 @@ pub fn truth(lp: &Loop) -> Value {
         .collect();
     engine_windows.sort_unstable();
     engine_windows.dedup();
+    let space_order: Vec<u64> = lp
+        .inner
+        .space_state()
+        .state
+        .elements()
+        .rev()
+        .filter_map(SurfaceHandle::of_window)
+        .filter_map(|handle| registry.id_for_handle(&handle))
+        .filter(|id| {
+            registry
+                .get(*id)
+                .is_some_and(|record| record.mapped() && record.role().managed_toplevel())
+        })
+        .map(|id| id.0)
+        .collect();
     // Each decorated window with where its chrome parts are in its Space, so
     // a gate can aim injected input at a titlebar or a button.
     let mut decorated: BTreeMap<u64, Value> = BTreeMap::new();
@@ -264,6 +280,11 @@ pub fn truth(lp: &Loop) -> Value {
             "keyboard": comp.focused().map(|id| id.0),
             "window": focus_window,
         },
+        "focus_policy": {
+            "follows": decor::window::focus_policy().follows,
+            "delay_ms": decor::window::focus_policy().delay_ms,
+            "raise_on_click": if decor::window::focus_policy().titlebar { "titlebar" } else { "anywhere" },
+        },
         "corners": corners(lp),
         "input": {
             "agent_pointer": comp.injection.agent_pointer.map(|(x, y)| [x, y]),
@@ -297,6 +318,7 @@ pub fn truth(lp: &Loop) -> Value {
             .collect::<serde_json::Map<String, Value>>(),
         "engine": {
             "windows": engine_windows,
+            "space_order": space_order,
             "keyboard": engine_keyboard,
         },
         "chrome": chrome(decorated),
