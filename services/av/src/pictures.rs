@@ -198,6 +198,9 @@ impl Args {
             }
         }
         argv.extend(add.map(OsString::from));
+        if self.has("--json") {
+            argv.push("--json".into());
+        }
         hint::command(argv)
     }
 }
