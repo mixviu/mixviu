@@ -430,7 +430,10 @@ pub mod tests {
             .into_iter()
             .filter(|device| device.name == name)
             .collect();
-        assert_eq!(selected(&devices, Selection::Name(name.into())), ["/dev/input/event4"]);
+        assert_eq!(
+            selected(&devices, Selection::Name(name.into())),
+            ["/dev/input/event4"]
+        );
         devices.rotate_right(1);
         let named = candidates(&devices, Some(&selection), fake_node);
         assert!(named.iter().all(|item| item.explicit));
@@ -440,7 +443,10 @@ pub mod tests {
         assert!(named[1].skipped.is_none());
         assert_eq!(named[2].device.node, "/dev/input/event5");
         assert!(matches!(named[2].skipped, Some(SkipReason::EarlierName)));
-        assert_eq!(selected(&devices, Selection::Path("/dev/input/event6".into())), ["/dev/input/event6"]);
+        assert_eq!(
+            selected(&devices, Selection::Path("/dev/input/event6".into())),
+            ["/dev/input/event6"]
+        );
     }
 
     #[test]
