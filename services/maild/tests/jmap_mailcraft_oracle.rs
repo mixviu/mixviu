@@ -43,7 +43,20 @@ fn shapes(kind: RequestKind, body: &[u8]) {
     }
     let value: Value = serde_json::from_slice(body).expect("JMAP JSON response");
     if kind == RequestKind::Session {
-        let _: wire::Session = decode(&value);
+        let session: wire::Session = decode(&value);
+        assert_eq!(session.api_url, "https://mail.example.com/jmap");
+        assert_eq!(
+            session.download_url,
+            "https://mail.example.com/jmap/download/{accountId}/{blobId}?name={name}&accept={type}"
+        );
+        assert_eq!(
+            session.upload_url,
+            "https://mail.example.com/jmap/upload/{accountId}"
+        );
+        assert_eq!(
+            session.event_source_url,
+            "https://mail.example.com/jmap/eventsource?types={types}&closeafter={closeafter}&ping={ping}"
+        );
         return;
     }
     let _: wire::Response = decode(&value);
@@ -133,7 +146,19 @@ fn messages() -> Vec<Vec<u8>> {
     };
     vec![
         plain("unicode", "=?UTF-8?B?Wm/DqyBQYXJr?= <zoe@example.com>"),
-        format!("From: Zoe Park <zoe@example.com>\r\nTo: Alice <{ALICE}>\r\nSubject: attachment\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=oracle\r\n\r\n--oracle\r\nContent-Type: text/plain\r\n\r\nAttachment preview.\r\n--oracle\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nYXR0YWNobWVudCBieXRlcwo=\r\n--oracle--\r\n").into_bytes(),
+        format!(concat!(
+            "From: Zoe Park <zoe@example.com>\r\nTo: Alice <{0}>\r\nSubject: attachment\r\n",
+            "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=oracle\r\n\r\n",
+            "--oracle\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n",
+            "--alt\r\nContent-Type: text/plain\r\n\r\nAttachment preview.\r\n",
+            "--alt\r\nContent-Type: text/html\r\n\r\n<p>HTML preview.</p>\r\n--alt--\r\n",
+            "--oracle\r\nContent-Type: application/octet-stream\r\n",
+            "Content-Disposition: attachment; filename=sample.bin\r\n",
+            "Content-Transfer-Encoding: base64\r\n\r\nYXR0YWNobWVudCBieXRlcwo=\r\n",
+            "--oracle\r\nContent-Type: message/rfc822\r\n",
+            "Content-Disposition: attachment; filename=forward.eml\r\n\r\n",
+            "From: nested@example.com\r\nSubject: nested\r\n\r\nInside.\r\n--oracle--\r\n",
+        ), ALICE).into_bytes(),
         // A broken Date and an invalid transfer encoding must not poison a sync.
         b"From: Zoe Park <zoe@example.com>\r\nSubject: malformed\r\nDate: broken\r\nContent-Type: text/plain\r\nContent-Transfer-Encoding: unknown\r\n\r\nMalformed preview.\r\n".to_vec(),
     ]
@@ -280,40 +305,88 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         Connection::connect(http, SESSION, Credentials::basic(ALICE, PASSWORD)?).await?;
     assert_seeded(&sync(&connection, ALICE, SESSION, json!([])).await);
 
-    // Ask the real client for body-part metadata, then expand its session template.
-    let id = connection
-        .http()
-        .emails
-        .borrow()
-        .iter()
-        .find(|e| {
-            e.headers.as_ref().is_some_and(|headers| {
-                headers.iter().any(|header| {
-                    header.name.eq_ignore_ascii_case("subject")
-                        && header.value.trim() == "attachment"
-                })
-            })
-        })
-        .and_then(|e| e.id.clone())
-        .expect("attachment email id");
+    let client = connection.client();
+    let account_id = client.account_id().as_str();
+    let upload = client.upload_request("text/plain", Vec::new())?;
+    assert_eq!(
+        upload.url(),
+        format!("https://mail.example.com/jmap/upload/{account_id}")
+    );
+    let event_source = client
+        .event_source_request("Email", true, 30)?
+        .expect("usable eventSourceUrl");
+    assert_eq!(
+        event_source.url(),
+        "https://mail.example.com/jmap/eventsource?types=Email&closeafter=state&ping=30"
+    );
+
+    connection.http().emails.borrow_mut().clear();
     let mut request = mailcraft_jmap::ApiRequest::new();
     request
         .using(mailcraft_jmap::CAPABILITY_MAIL)
         .expect("mail capability");
-    request.add_call("Email/get", json!({"accountId":connection.client().account_id().as_str(), "ids":[id], "properties":["id","attachments"]}).as_object().unwrap().clone()).expect("Email/get call");
-    connection
-        .client()
-        .call(connection.http(), &request)
-        .await?;
-    let part = connection
-        .http()
-        .emails
-        .borrow()
+    request.add_call("Email/get", json!({
+        "accountId": account_id,
+    }).as_object().unwrap().clone()).expect("default Email/get call");
+    client.call(connection.http(), &request).await?;
+    let emails = connection.http().emails.take();
+    let find = |subject| {
+        emails
+            .iter()
+            .find(|e| e.subject.as_deref() == Some(subject))
+            .expect("default Email/get seed")
+    };
+    let default = find("attachment");
+    assert!(default.headers.is_none());
+    assert!(default.body_structure.is_none());
+    assert!(default.text_body.is_some());
+    assert!(default.html_body.is_some());
+    assert!(default.body_values.as_ref().unwrap().is_empty());
+    assert!(!default.extra.contains_key("undecodable"));
+    assert!(default.sent_at.is_none(), "missing Date");
+    assert!(find("malformed").sent_at.is_none(), "invalid Date");
+
+    let mut request = mailcraft_jmap::ApiRequest::new();
+    request.using(mailcraft_jmap::CAPABILITY_MAIL)?;
+    request.add_call("Email/get", json!({
+        "accountId": account_id,
+        "ids": [default.id.as_ref().unwrap()],
+        "properties": [
+            "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
+            "messageId", "inReplyTo", "references", "sender", "from", "to", "cc", "bcc",
+            "replyTo", "subject", "sentAt", "hasAttachment", "preview", "headers",
+            "bodyStructure", "textBody", "htmlBody", "bodyValues", "attachments"
+        ],
+        "fetchTextBodyValues": true,
+        "fetchHTMLBodyValues": true,
+    }).as_object().unwrap().clone()).expect("MIME Email/get call");
+    client.call(connection.http(), &request).await?;
+    let emails = connection.http().emails.take();
+    assert_eq!(emails.len(), 1);
+    let email = &emails[0];
+    let headers = email.headers.as_ref().expect("Email headers");
+    assert_eq!(headers[2].name, "Subject");
+    assert_eq!(headers[2].value, " attachment");
+    let tree = email.body_structure.as_ref().expect("bodyStructure");
+    assert_eq!(tree.kind.as_deref(), Some("multipart/mixed"));
+    let children = tree.sub_parts.as_ref().expect("mixed parts");
+    let alternatives = children[0].sub_parts.as_ref().expect("alternative parts");
+    for (part, display, expected) in [
+        (&alternatives[0], &email.text_body, "Attachment preview."),
+        (&alternatives[1], &email.html_body, "<p>HTML preview.</p>"),
+    ] {
+        let display_part = &display.as_ref().expect("display parts")[0];
+        assert_eq!(part.part_id, display_part.part_id);
+        assert_eq!(part.blob_id, display_part.blob_id);
+        let values = email.body_values.as_ref().expect("bodyValues");
+        assert_eq!(values[part.part_id.as_ref().unwrap()].value.trim_end(), expected);
+    }
+    let embedded = &children[2];
+    assert_eq!(embedded.kind.as_deref(), Some("message/rfc822"));
+    assert!(embedded.sub_parts.is_none());
+    let part = email.attachments.as_ref().expect("attachments")
         .iter()
-        .filter_map(|e| e.attachments.as_ref())
-        .flatten()
-        .next()
-        .cloned()
+        .find(|part| part.name.as_deref() == Some("sample.bin"))
         .expect("attachment part");
     let blob = mailcraft_jmap::Id::new(part.blob_id.as_deref().expect("attachment blobId"))?;
     let bytes = connection
