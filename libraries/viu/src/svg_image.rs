@@ -176,6 +176,23 @@ impl Svg {
         image::RgbaImage::from_raw(size[0], size[1], data).ok_or("SVG pixel shape".into())
     }
 }
+/// Scale `size` down, keeping its aspect, until `render` accepts it. A zoomed
+/// view asks for more pixels than the budget allows; it gets the largest
+/// raster the budget permits and the texture is scaled up on screen, rather
+/// than the picture being refused.
+pub fn fit_budget(size: [u32; 2]) -> [u32; 2] {
+    let [w, h] = [size[0].max(1) as f64, size[1].max(1) as f64];
+    let side = 8192.0 / w.max(h);
+    let area = (MAX_PIXELS as f64 / (w * h)).sqrt();
+    let k = side.min(area).min(1.0);
+    if k >= 1.0 {
+        return [w as u32, h as u32];
+    }
+    [
+        ((w * k).floor() as u32).max(1),
+        ((h * k).floor() as u32).max(1),
+    ]
+}
 fn check(size: [u32; 2]) -> Result<(), String> {
     crate::raster_decode::check_dimensions(size[0], size[1])?;
     if size[0] > 8192 || size[1] > 8192 {
@@ -204,6 +221,15 @@ mod tests {
         assert_eq!(rgba.get_pixel(64, 64).0, [255, 0, 0, 128]);
         assert!(svg.render([16000, 16000]).is_err());
         assert!(svg.render([16000, 1]).is_err());
+        for size in [[5000, 5000], [16000, 1], [20000, 300], [3000, 2800]] {
+            let fit = fit_budget(size);
+            assert!(check(fit).is_ok(), "{size:?} -> {fit:?}");
+            assert!(fit[0] <= size[0] && fit[1] <= size[1]);
+        }
+        assert_eq!(fit_budget([128, 64]), [128, 64]);
+        let fit = fit_budget([5000, 5000]);
+        assert!(fit[0] == fit[1] && fit[0] > 2800, "{fit:?}");
+        assert!(svg.render(fit_budget([5000, 5000])).is_ok());
         for href in [
             "https://example.com/a.png",
             "/tmp/a.png",
