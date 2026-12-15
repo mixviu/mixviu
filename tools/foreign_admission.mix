@@ -80,7 +80,8 @@ fn check($policy, $members, $closures)
       end
     end
     -- "asm": hand-written assembly built by an assembler, no C (rav1e, rav1d).
-    if not contains(["system", "vendored", "asm"], $entry.kind) then
+    -- "rust": a pure-Rust dependency scoped to the admitted members.
+    if not contains(["system", "vendored", "asm", "rust"], $entry.kind) then
       push($bad, $name .. ": invalid kind")
     end
     if $entry.by != "Mark" then push($bad, $name .. ": admission must be by Mark") end
@@ -107,6 +108,39 @@ fn check($policy, $members, $closures)
       end
     end
     if not $used then push($bad, $name .. ": stale admitted entry (no member uses it)") end
+  end
+  return $bad
+end
+
+-- The repository name also catches packages without a Craft name prefix.
+fn craft_packages($packages)
+  $craft = {}
+  for $p in $packages
+    $source = $p.source ?? ""
+    if starts_with($p.name, "mailcraft-") or re_match($source, "(?i)^git\\+[^?#]+/mailcraft(?:\\.git)?/?(?:[?#]|$)") then
+      $craft[$p.name] = "MailCraft"
+    elif starts_with($p.name, "craft-") or re_match($source, "(?i)^git\\+[^?#]+/craft-libs(?:\\.git)?/?(?:[?#]|$)") then
+      $craft[$p.name] = "craft-libs"
+    end
+  end
+  return $craft
+end
+
+fn check_craft($policy, $craft, $closures, $maild_normal_build)
+  $bad = []
+  for $name in sort(keys($craft))
+    if $policy.allow[$name] == nil and $policy.debt[$name] == nil and $policy.admitted[$name] == nil then
+      push($bad, "craft crate " .. $name .. " is in none of allow, debt, admitted")
+    end
+    if $craft[$name] != "MailCraft" then continue end
+    if $maild_normal_build[$name] == true then
+      push($bad, "maild normal/build dependencies reach MailCraft crate " .. $name)
+    end
+    for $member in keys($closures)
+      if $member != "maild" and $closures[$member][$name] == true then
+        push($bad, $member .. " reaches MailCraft crate " .. $name .. " (only maild dev-dependencies may reach it)")
+      end
+    end
   end
   return $bad
 end

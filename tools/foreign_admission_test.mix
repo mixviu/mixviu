@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Self-test for the foreign gate's admitted list, argument parsing and ELF count.
+-- Self-test for foreign admissions, Craft dependencies, arguments and ELF count.
 --   mix tools/foreign_admission_test.mix [--cargo]
 -- --cargo also runs `cargo tree` on a generated fixture workspace (offline,
--- path dependencies only): a target-specific edge and a `package =` rename.
+-- path dependencies only): a target-specific edge, a `package =` rename and
+-- a dev-only MailCraft oracle.
 -- CI passes it; without it the fixture cases are reported as not run.
 $admission = require("foreign_admission.mix")
 $entry = {kind: "system", via: "fixture", exit: "fixture", only: ["portal"], by: "Mark", on: "2026-11-12"}
@@ -78,6 +79,34 @@ $cases = $cases + expect($p, $members, $good, "YYYY-MM-DD")
 $p = {allow: {native: {}}, debt: {native: {}}}
 $cases = $cases + expect($p, $members, {}, "exactly one")
 
+-- Recognise both repository URLs and package prefixes.
+$craft = $admission.craft_packages([
+  {name: "renamed-theme", source: "git+https://example.org/team/craft-libs.git?rev=abc#abc"},
+  {name: "renamed-dav", source: "git+ssh://git@example.org/team/MailCraft#abc"},
+  {name: "craft-theme", source: nil},
+  {name: "mailcraft-dav", source: nil},
+  {name: "other", source: "git+https://example.org/team/other?branch=mailcraft"}
+])
+assert(deep_eq($craft, {"renamed-theme": "craft-libs", "renamed-dav": "MailCraft",
+  "craft-theme": "craft-libs", "mailcraft-dav": "MailCraft"}), json_encode($craft))
+$bad = $admission.check_craft($policy, $craft, {}, {})
+for $name in keys($craft)
+  assert(contains($bad, "craft crate " .. $name .. " is in none of allow, debt, admitted"), json_encode($bad))
+  $cases = $cases + 1
+end
+
+$oracle = {kind: "rust", via: "fixture", exit: "fixture", only: ["maild"], by: "Mark", on: "2026-12-09"}
+$oracle_policy = {allow: {}, debt: {}, admitted: {"mailcraft-dav": $oracle}, strict: ["mixd"]}
+$oracle_crates = {"mailcraft-dav": "MailCraft"}
+$oracle_closures = {maild: {"mailcraft-dav": true}}
+$cases = $cases + expect($oracle_policy, ["maild", "mixd"], $oracle_closures, "")
+$bad = $admission.check_craft($oracle_policy, $oracle_crates, $oracle_closures, {"mailcraft-dav": true})
+assert(deep_eq($bad, ["maild normal/build dependencies reach MailCraft crate mailcraft-dav"]), json_encode($bad))
+$cases = $cases + 1
+$bad = $admission.check_craft($oracle_policy, $oracle_crates, {mixd: {"mailcraft-dav": true}}, {})
+assert(deep_eq($bad, ["mixd reaches MailCraft crate mailcraft-dav (only maild dev-dependencies may reach it)"]), json_encode($bad))
+$cases = $cases + 1
+
 -- Argument parsing: every --elf is kept, and too few scanned is a failure.
 $o = $admission.parse_args(["--locked", "--elf", "/x/mix", "--elf", "/x/mixd", "--min-elf", "2"])
 assert(len($o.errors) == 0, json_encode($o.errors))
@@ -101,11 +130,15 @@ $fixtures = "not run (pass --cargo)"
 if contains(args(), "--cargo") then
   $dir = trim(run_argv_must(["mktemp", "-d", "--tmpdir=/var/tmp", "foreign-admission-XXXXXXXX"]))
   try
-    write_file($dir .. "/Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"portal\", \"other\", \"native\"]\n")
+    write_file($dir .. "/Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"portal\", \"other\", \"native\", \"maild\", \"mixd\"]\nexclude = [\"mailcraft-dav\"]\n")
     package($dir, "native", "")
     -- portal reaches native through a rename; other only on Windows.
     package($dir, "portal", "[dependencies]\nrenamed = { package = \"native\", path = \"../native\" }\n")
     package($dir, "other", "[target.'cfg(windows)'.dependencies]\nnative = { path = \"../native\" }\n")
+    package($dir, "mailcraft-dav", "")
+    $oracle_dep = "mailcraft-dav = { path = \"../mailcraft-dav\" }\n"
+    package($dir, "maild", "[dev-dependencies]\n" .. $oracle_dep)
+    package($dir, "mixd", "[dependencies]\nmaild = { path = \"../maild\" }\n")
     $manifest = $dir .. "/Cargo.toml"
     $fx_members = ["portal", "other", "native"]
     $closures = {}
@@ -125,6 +158,23 @@ if contains(args(), "--cargo") then
     $cases = $cases + expect($fx_policy, $fx_members, $closures, "other reaches admitted native outside only")
     $closures.other = {other: true}
     $cases = $cases + expect($fx_policy, $fx_members, $closures, "")
+
+    $oracle_closures = {}
+    for $m in ["maild", "mixd"]
+      $oracle_closures[$m] = $admission.tree_names($manifest, $m, ["--all-features"], "normal,build,dev", "all", ["--offline"])
+    end
+    $cases = $cases + expect($oracle_policy, ["maild", "mixd"], $oracle_closures, "")
+    $normal = $admission.tree_names($manifest, "maild", ["--all-features"], "normal,build", "all", ["--offline"])
+    $bad = $admission.check_craft($oracle_policy, $oracle_crates, $oracle_closures, $normal)
+    assert(len($bad) == 0, json_encode($bad))
+    $cases = $cases + 1
+
+    package($dir, "maild", "[features]\noracle = [\"dep:mailcraft-dav\"]\n" ..
+      "[target.'cfg(windows)'.dependencies]\nmailcraft-dav = { path = \"../mailcraft-dav\", optional = true }\n")
+    $normal = $admission.tree_names($manifest, "maild", ["--all-features"], "normal,build", "all", ["--offline"])
+    $bad = $admission.check_craft($oracle_policy, $oracle_crates, $oracle_closures, $normal)
+    assert(deep_eq($bad, ["maild normal/build dependencies reach MailCraft crate mailcraft-dav"]), json_encode($bad))
+    $cases = $cases + 1
     $fixtures = "run"
   finally
     remove_dir($dir)
