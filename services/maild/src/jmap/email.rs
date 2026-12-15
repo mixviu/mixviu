@@ -3248,17 +3248,19 @@ pub async fn changes(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn preview_normalises_whitespace_and_caps_unicode_characters() {
-        let text = format!(" \tHello\n{}  tail", "é".repeat(300));
-        assert_eq!(super::preview_text(&text), format!("Hello {}", "é".repeat(250)));
-    }
     //! Projection tests for `record_to_jmap` and `flags_to_keywords`.
     //! The async `get` handler exercises full MailStore plumbing in
     //! `mailstore::tests`; these tests cover the JSON-shape mapping
     //! that the handler layers on top.
 
     use super::*;
+
+    #[test]
+    fn preview_normalises_whitespace_and_caps_unicode_characters() {
+        let text = format!(" \tHello\n{}  tail", "é".repeat(300));
+        assert_eq!(preview_text(&text), format!("Hello {}", "é".repeat(250)));
+    }
+
     fn body_value_entry() -> serde_json::Value {
         serde_json::json!({"from":[{"email":"alice@example.com"}],"subject":"café","textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"café"}}})
     }
