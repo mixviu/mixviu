@@ -11,6 +11,7 @@ use std::path::Path;
 
 use crate::grab::{
     Console, EV_ABS, EV_KEY, EV_MSC, EV_REL, EV_SYN, Emit, GrabDevice, KEY_BITS_LEN, KeyState,
+    is_button,
 };
 
 /// The highest key code (`KEY_MAX`).
@@ -84,6 +85,7 @@ pub fn encode(kind: u16, code: u16, value: i32) -> [u8; EVENT_SIZE] {
 pub struct EvdevDevice {
     file: File,
     name: String,
+    path: String,
 }
 
 impl EvdevDevice {
@@ -105,6 +107,7 @@ impl EvdevDevice {
         Ok(Self {
             file,
             name: String::from_utf8_lossy(&name[..len]).into_owned(),
+            path: path.to_owned(),
         })
     }
 
@@ -138,6 +141,19 @@ impl EvdevDevice {
         Ok(info)
     }
 
+    fn key_capabilities(&self) -> io::Result<KeyState> {
+        let mut keys = KeyState::NONE;
+        // SAFETY: EVIOCGBIT(EV_KEY) writes at most the encoded length.
+        check(unsafe {
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(0x20 + EV_KEY, keys.0.len()),
+                keys.0.as_mut_ptr(),
+            )
+        })?;
+        Ok(keys)
+    }
+
     /// Every event readable now (empty when none is).
     pub fn read_events(&mut self) -> io::Result<Vec<(u16, u16, i32)>> {
         let mut events = Vec::new();
@@ -159,6 +175,10 @@ impl EvdevDevice {
 }
 
 impl GrabDevice for EvdevDevice {
+    fn label(&self) -> &str {
+        &self.path
+    }
+
     fn grab(&mut self, on: bool) -> io::Result<()> {
         // Confirm against the open fd as eventN can be reused after a scan.
         if on && owns_output(&self.name) {
@@ -186,17 +206,33 @@ impl GrabDevice for EvdevDevice {
     fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
         let rel = self.bits(0x20 + EV_REL)?;
         let abs = self.bits(0x20 + EV_ABS)?;
-        let msc = self.bits(0x20 + EV_MSC)?;
-        if rel | abs | msc == 0 {
+        if rel | abs == 0 {
             return Ok(None);
         }
-        let capabilities = PassthroughCaps::from_bits(rel, abs, msc, self.bits(0x09)?, |code| {
-            self.abs_info(code)
-        })?;
-        let name = format!("{PASSTHROUGH_PREFIX}{}", self.name);
-        let device = UinputDevice::create(&name, 3, |fd| capabilities.configure(fd))
-            .map_err(|error| io::Error::new(error.kind(), format!("create {name}: {error}")))?;
-        Ok(Some(Box::new(device)))
+        let create = || -> io::Result<Option<Box<dyn Emit>>> {
+            let abs = bit_codes(abs)
+                .map(|code| self.abs_info(code).map(|info| (code, info)))
+                .collect::<io::Result<Vec<_>>>()?;
+            PassthroughConfig::build(
+                &self.name,
+                rel,
+                abs,
+                self.bits(0x20 + EV_MSC)?,
+                self.bits(0x09)?,
+                self.key_capabilities()?,
+            )
+            .map(|config| {
+                UinputDevice::create(&config.name, 3, |fd| config.configure(fd))
+                    .map(|device| Box::new(device) as Box<dyn Emit>)
+            })
+            .transpose()
+        };
+        create().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("cannot set up companion for {} with axes: {error}", self.name),
+            )
+        })
     }
 }
 
@@ -218,39 +254,38 @@ struct AbsSetup {
     info: AbsInfo,
 }
 
-pub(crate) struct PassthroughCaps {
-    pub(crate) rel: u64,
-    pub(crate) msc: u64,
+pub(crate) struct PassthroughConfig {
+    name: String,
+    rel: u64,
+    msc: u64,
     props: u64,
     abs: Vec<AbsSetup>,
+    pub(crate) buttons: Vec<u16>,
 }
 
 fn bit_codes(bits: u64) -> impl Iterator<Item = u16> {
     (0..64).filter(move |&code| bits & (1 << code) != 0)
 }
 
-impl PassthroughCaps {
-    fn from_bits(
+impl PassthroughConfig {
+    fn build(
+        original_name: &str,
         rel: u64,
-        abs: u64,
+        abs: Vec<(u16, AbsInfo)>,
         msc: u64,
         props: u64,
-        mut abs_info: impl FnMut(u16) -> io::Result<AbsInfo>,
-    ) -> io::Result<Self> {
-        let abs = bit_codes(abs)
-            .map(|code| {
-                Ok(AbsSetup {
-                    code,
-                    padding: 0,
-                    info: abs_info(code)?,
-                })
-            })
-            .collect::<io::Result<_>>()?;
-        Ok(Self {
+        keys: KeyState,
+    ) -> Option<Self> {
+        if rel == 0 && abs.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: format!("{PASSTHROUGH_PREFIX}{original_name}"),
             rel,
             msc,
             props,
-            abs,
+            abs: abs.into_iter().map(|(code, info)| AbsSetup { code, padding: 0, info }).collect(),
+            buttons: keys.down_codes().into_iter().filter(|&code| is_button(code)).collect(),
         })
     }
 
@@ -271,6 +306,12 @@ impl PassthroughCaps {
             for axis in &self.abs {
                 // SAFETY: UI_ABS_SETUP reads this struct uinput_abs_setup.
                 check(unsafe { libc::ioctl(fd, UI_ABS_SETUP, axis as *const AbsSetup) })?;
+            }
+        }
+        if !self.buttons.is_empty() {
+            set_uinput_bit(fd, UI_SET_EVBIT, EV_KEY)?;
+            for &code in &self.buttons {
+                set_uinput_bit(fd, UI_SET_KEYBIT, code)?;
             }
         }
         for prop in bit_codes(self.props) {
@@ -444,7 +485,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::discovery::tests::FIXTURE;
 
-    pub(crate) fn fixture_caps(node: &str) -> PassthroughCaps {
+    pub(crate) fn fixture_config(node: &str) -> Option<PassthroughConfig> {
         let handler = node.rsplit('/').next().unwrap();
         let block = FIXTURE
             .split("\n\n")
@@ -455,35 +496,43 @@ pub(crate) mod tests {
                 })
             })
             .unwrap();
-        let bits = |prefix| {
-            block
-                .lines()
-                .find_map(|line| line.strip_prefix(prefix))
-                .map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap())
-        };
-        PassthroughCaps::from_bits(
+        let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
+        let bits = |prefix| field(prefix).map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap());
+        let mut keys = KeyState::NONE;
+        let words = field("B: KEY=").unwrap_or_default().split_whitespace().rev();
+        for (word, bytes) in words.zip(keys.0.chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&u64::from_str_radix(word, 16).unwrap().to_le_bytes());
+        }
+        PassthroughConfig::build(
+            field("N: Name=").unwrap().trim_matches('"'),
             bits("B: REL="),
-            bits("B: ABS="),
+            bit_codes(bits("B: ABS=")).map(|code| (code, AbsInfo {
+                value: 3,
+                minimum: -5,
+                maximum: 127,
+                fuzz: 2,
+                flat: 1,
+                resolution: i32::from(code),
+            })).collect(),
             bits("B: MSC="),
             bits("B: PROP="),
-            |code| {
-                Ok(AbsInfo {
-                    value: 3,
-                    minimum: -5,
-                    maximum: 127,
-                    fuzz: 2,
-                    flat: 1,
-                    resolution: i32::from(code),
-                })
-            },
+            keys,
         )
-        .unwrap()
     }
 
     #[test]
-    fn passthrough_caps_keep_all_absolute_axes_and_absinfo() {
-        let mouse = fixture_caps("/dev/input/event15");
-        let flow = fixture_caps("/dev/input/event5");
+    fn passthrough_config_mirrors_the_desk4_composite_capabilities() {
+        let mouse = fixture_config("/dev/input/event15").unwrap();
+        let flow = fixture_config("/dev/input/event5").unwrap();
+        assert_eq!(mouse.name, "inputd passthrough USB OPTICAL MOUSE  Keyboard");
+        assert_eq!(flow.name, "inputd passthrough Compx Flow84@Lofree");
+        for config in [&mouse, &flow] {
+            assert_eq!(config.rel, 1 << 6 | 1 << 12);
+            assert_eq!(config.msc, 1 << 4);
+            assert_eq!(config.props, 0);
+            assert_eq!(config.buttons, [0x100]);
+        }
+        assert_eq!(fixture_config("/dev/input/event7").unwrap().buttons, [0x110, 0x111, 0x112, 0x113, 0x114]);
         assert_eq!(
             mouse.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
             [32]
@@ -503,10 +552,15 @@ pub(crate) mod tests {
                 resolution: 32
             }
         );
-        let caps =
-            PassthroughCaps::from_bits(0, 0, 1 << 4, (1 << 2) | (1 << 4), |_| unreachable!())
-                .unwrap();
+        let caps = PassthroughConfig::build("relative pointer", 1, vec![], 0, (1 << 2) | (1 << 4), KeyState::NONE).unwrap();
         assert_eq!(bit_codes(caps.props).collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn desk4_keyboards_with_only_scan_codes_need_no_companion() {
+        for node in ["/dev/input/event1", "/dev/input/event4"] {
+            assert!(fixture_config(node).is_none(), "{node}");
+        }
     }
 
     #[test]

@@ -18,9 +18,10 @@ Use `--grab-name NAME` to select the first available keyboard-capable node
 with an exact name, or `--grab DEVICE` to select a specific event node.
 Both accept keyd's virtual keyboard. Explicit selections
 log missing or refused devices and wait for them to become available.
-The grab re-emits keys on a shared virtual keyboard. A grabbed node with
-relative, absolute or miscellaneous events gets a companion device with
-matching capabilities. It forwards those reports until the grab ends.
+The grab re-emits keyboard keys on a shared virtual keyboard. A grabbed node
+with relative or absolute axes gets a companion with matching axis, button
+and miscellaneous capabilities. It forwards complete reports until the grab
+ends. Keyboard-only scan codes are discarded.
 
 Each reader tracks its own modifiers, so a binding chord must be played
 on one device. Unbound pass-through keys use one virtual keyboard.

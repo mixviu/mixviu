@@ -200,13 +200,18 @@ pub fn candidates(
                     Some(SkipReason::NotSelected)
                 }
                 _ if owns_output(&device.name) => Some(SkipReason::OwnOutput),
-                Some(Selection::Keyboards | Selection::Name(_)) if !device.keyboard(inventory) => {
+                Some(Selection::Keyboards) if !device.keyboard(inventory) => {
                     Some(if device.pointer {
                         SkipReason::Pointer
                     } else {
                         SkipReason::NotKeyboard
                     })
                 }
+                Some(Selection::Name(_)) if !device.has_keys => Some(if device.pointer {
+                    SkipReason::Pointer
+                } else {
+                    SkipReason::NotKeyboard
+                }),
                 Some(Selection::Keyboards) if device.virtual_device() => Some(SkipReason::Virtual),
                 Some(Selection::Name(_)) if matched_name => Some(SkipReason::EarlierName),
                 _ => match &identity {
@@ -450,23 +455,24 @@ pub mod tests {
     }
 
     #[test]
-    fn passthrough_is_refused_for_all_selectors_even_with_keyboard_capabilities() {
-        let name = format!("{PASSTHROUGH_PREFIX}Keyboard");
+    fn virtual_pointer_and_passthrough_are_refused_for_all_selectors() {
         let mut devices = parse(FIXTURE);
         let mut output = devices[1].clone();
-        output.name = name.clone();
         output.node = "/dev/input/event42".into();
         devices.push(output);
-        for selection in [
-            Selection::Keyboards,
-            Selection::Name(name),
-            Selection::Path("/dev/input/event42".into()),
-        ] {
-            let roster = candidates(&devices, Some(&selection), fake_node);
-            assert!(matches!(
-                roster.last().unwrap().skipped,
-                Some(SkipReason::OwnOutput)
-            ));
+        for name in ["inputd virtual pointer".to_owned(), format!("{PASSTHROUGH_PREFIX}Keyboard")] {
+            devices.last_mut().unwrap().name = name.clone();
+            for selection in [
+                Selection::Keyboards,
+                Selection::Name(name),
+                Selection::Path("/dev/input/event42".into()),
+            ] {
+                let roster = candidates(&devices, Some(&selection), fake_node);
+                assert!(matches!(
+                    roster.last().unwrap().skipped,
+                    Some(SkipReason::OwnOutput)
+                ));
+            }
         }
     }
 
@@ -477,5 +483,18 @@ pub mod tests {
         assert!(
             selected(&devices, Selection::Keyboards).contains(&"/dev/input/event15".to_owned())
         );
+    }
+
+    #[test]
+    fn exact_name_selects_a_virtual_kbd_with_no_letter_keys() {
+        let inventory = parse(concat!(
+            "N: Name=\"Virtual macros\"\n",
+            "S: Sysfs=/devices/virtual/input/input41\n",
+            "H: Handlers=kbd event41\n",
+            "B: EV=3\n",
+            "B: KEY=4000000000000000\n"
+        ));
+        assert!(!inventory[0].keyboard(&inventory));
+        assert_eq!(selected(&inventory, Selection::Name("Virtual macros".into())), ["/dev/input/event41"]);
     }
 }

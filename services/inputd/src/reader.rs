@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn desk4_composites_keep_wheel_frames_and_drop_companions_on_vt_switch() {
-        use crate::devices::tests::fixture_caps;
+        use crate::devices::tests::fixture_config;
         use crate::grab::{EV_ABS, EV_MSC, EV_REL, EV_SYN, SYN_DROPPED, SYN_REPORT};
         use PassthroughAction::{Closed, Event, Opened};
 
@@ -794,19 +794,19 @@ mod tests {
         let resolver = inputd_core::Resolver::new(inputd_core::default_keymap());
         let mouse = Rc::new(RefCell::new(Vec::new()));
         let flow = Rc::new(RefCell::new(Vec::new()));
+        // The captured mixed interfaces advertise BTN_0 alongside ordinary keys.
+        const BTN_0: u16 = 0x100;
         let nodes = discovery::candidates(&inventory, Some(&Selection::Keyboards), fake_node);
         readers
             .update(nodes, now, |node| {
-                let passthrough = match node {
-                    "/dev/input/event15" => Some(Rc::clone(&mouse)),
-                    "/dev/input/event5" => Some(Rc::clone(&flow)),
-                    _ => None,
-                };
-                if passthrough.is_some() {
-                    let caps = fixture_caps(node);
-                    assert_eq!(caps.rel, 1 << 6 | 1 << 12);
-                    assert_eq!(caps.msc, 1 << 4);
-                }
+                let passthrough = fixture_config(node).map(|config| {
+                    assert!(config.buttons.contains(&BTN_0));
+                    match node {
+                        "/dev/input/event15" => Rc::clone(&mouse),
+                        "/dev/input/event5" => Rc::clone(&flow),
+                        _ => panic!("{node} should not get a companion"),
+                    }
+                });
                 Ok(FakeDevice {
                     passthrough,
                     ..FakeDevice::default()
@@ -822,12 +822,16 @@ mod tests {
                     &[
                         (EV_MSC, 4, 0x70004),
                         (EV_KEY, 30, 1),
+                        (EV_KEY, BTN_0, 1),
                         (EV_REL, 6, 1),
                         (EV_REL, 12, 120),
                         (EV_ABS, 32, 2),
                         (EV_SYN, SYN_REPORT, 0),
                         (EV_REL, 6, 7),
                         (EV_SYN, SYN_DROPPED, 0),
+                        (EV_REL, 6, 70),
+                        (EV_ABS, 32, 70),
+                        (EV_KEY, BTN_0, 1),
                         (EV_SYN, SYN_REPORT, 0),
                     ],
                 )
@@ -846,9 +850,12 @@ mod tests {
                 [
                     Opened,
                     Event(EV_MSC, 4, 0x70004),
+                    Event(EV_KEY, BTN_0, 1),
                     Event(EV_REL, 6, 1),
                     Event(EV_REL, 12, 120),
                     Event(EV_ABS, 32, 2),
+                    Event(EV_SYN, SYN_REPORT, 0),
+                    Event(EV_KEY, BTN_0, 0),
                     Event(EV_SYN, SYN_REPORT, 0),
                     Closed,
                 ]

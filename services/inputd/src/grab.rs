@@ -43,6 +43,12 @@ pub const EV_ABS: u16 = 3;
 pub const EV_MSC: u16 = 4;
 pub const SYN_REPORT: u16 = 0;
 const SYN_MT_REPORT: u16 = 2;
+const COMPANION_FRAME_LIMIT: usize = 64;
+
+/// Linux EV_KEY also carries BTN_* codes, interspersed with KEY_* codes.
+pub fn is_button(code: u16) -> bool {
+    matches!(code, 0x100..=0x15f | 0x220..=0x223 | 0x2c0..=0x2e7)
+}
 
 /// The first wait after a busy grab; each further wait doubles.
 pub const GRAB_RETRY_FIRST: Duration = Duration::from_millis(50);
@@ -63,19 +69,23 @@ pub const KEY_BITS_LEN: usize = 0x2ff / 8 + 1;
 pub struct KeyState(pub [u8; KEY_BITS_LEN]);
 
 impl KeyState {
-    #[cfg(test)]
     pub const NONE: Self = Self([0; KEY_BITS_LEN]);
 
     /// The state with exactly `codes` down.
     #[cfg(test)]
     pub fn of(codes: &[u16]) -> Self {
-        let mut bits = [0; KEY_BITS_LEN];
+        let mut state = Self::NONE;
         for &code in codes {
-            if let Some(byte) = bits.get_mut(usize::from(code / 8)) {
-                *byte |= 1 << (code % 8);
-            }
+            state.set(code, true);
         }
-        Self(bits)
+        state
+    }
+
+    fn set(&mut self, code: u16, down: bool) {
+        if let Some(byte) = self.0.get_mut(usize::from(code / 8)) {
+            let mask = 1 << (code % 8);
+            *byte = if down { *byte | mask } else { *byte & !mask };
+        }
     }
 
     /// Every key down, ascending.
@@ -114,13 +124,16 @@ impl KeyState {
 
 /// The keyboard being intercepted.
 pub trait GrabDevice {
+    fn label(&self) -> &str {
+        "input device"
+    }
     /// `EVIOCGRAB` on (`true`) or off.
     fn grab(&mut self, on: bool) -> io::Result<()>;
     /// The keys physically down now (`EVIOCGKEY`).
     fn key_state(&mut self) -> io::Result<KeyState>;
     /// Discard every event already queued on the device.
     fn drain(&mut self) -> io::Result<()>;
-    /// Set up the non-key output for this grab, if the device has any.
+    /// Set up the axis and button output for this grab, if the source has axes.
     fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
         Ok(None)
     }
@@ -129,6 +142,74 @@ pub trait GrabDevice {
 /// The re-emitter.
 pub trait Emit {
     fn emit(&mut self, kind: u16, code: u16, value: i32) -> io::Result<()>;
+}
+
+struct Companion {
+    out: Box<dyn Emit>,
+    source: String,
+    frame: Vec<(u16, u16, i32)>,
+    pressed: KeyState,
+    discard_until_report: bool,
+}
+
+impl Companion {
+    fn new(out: Box<dyn Emit>, source: &str) -> Self {
+        tracing::info!(node = source, "input companion created");
+        Self {
+            out,
+            source: source.to_owned(),
+            frame: Vec::with_capacity(COMPANION_FRAME_LIMIT),
+            pressed: KeyState::NONE,
+            discard_until_report: false,
+        }
+    }
+
+    /// Return true when a frame has overflowed.
+    fn push(&mut self, event: (u16, u16, i32)) -> io::Result<bool> {
+        if self.discard_until_report {
+            return Ok(false);
+        }
+        if self.frame.len() == COMPANION_FRAME_LIMIT {
+            self.discard_until_report = true;
+            self.reset()?;
+            return Ok(true);
+        }
+        self.frame.push(event);
+        Ok(false)
+    }
+
+    fn report(&mut self) -> io::Result<()> {
+        self.discard_until_report = false;
+        if self.frame.is_empty() {
+            return Ok(());
+        }
+        for (kind, code, value) in self.frame.drain(..) {
+            self.out.emit(kind, code, value)?;
+            if kind == EV_KEY && matches!(value, 0 | 1) {
+                self.pressed.set(code, value == 1);
+            }
+        }
+        self.out.emit(EV_SYN, SYN_REPORT, 0)
+    }
+
+    /// Abandon an incomplete frame and release buttons from prior reports.
+    fn reset(&mut self) -> io::Result<()> {
+        self.frame.clear();
+        if self.pressed.any_down() {
+            for code in self.pressed.down_codes() {
+                self.out.emit(EV_KEY, code, 0)?;
+            }
+            self.out.emit(EV_SYN, SYN_REPORT, 0)?;
+            self.pressed = KeyState::NONE;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Companion {
+    fn drop(&mut self) {
+        tracing::info!(node = %self.source, "input companion removed");
+    }
 }
 
 /// The active console.
@@ -155,9 +236,8 @@ pub fn parse_vts(values: &[u16]) -> Result<Vec<u16>, String> {
 pub struct Grabber<D, E> {
     device: D,
     out: E,
-    passthrough: Option<Box<dyn Emit>>,
-    /// Only complete non-key frames are committed to the companion.
-    non_keys: Vec<(u16, u16, i32)>,
+    passthrough: Option<Companion>,
+    overflow_warned: bool,
     /// `None`: grab always.
     vts: Option<Vec<u16>>,
     wanted: bool,
@@ -185,7 +265,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             device,
             out,
             passthrough: None,
-            non_keys: Vec::new(),
+            overflow_warned: false,
             vts,
             grabbed: false,
             retry: None,
@@ -290,23 +370,12 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         // up to and including the next SYN_REPORT, then re-read the state.
         // The marker itself is not forwarded.
         if kind == EV_SYN && code == SYN_DROPPED {
-            self.non_keys.clear();
             self.dropping = true;
-            return Ok(None);
-        }
-        if let Some(out) = &mut self.passthrough {
-            match (kind, code) {
-                (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT) => {
-                    self.non_keys.push((kind, code, value));
-                }
-                (EV_SYN, SYN_REPORT) if !self.non_keys.is_empty() => {
-                    for (kind, code, value) in self.non_keys.drain(..) {
-                        out.emit(kind, code, value)?;
-                    }
-                    out.emit(kind, code, value)?;
-                }
-                _ => {}
+            if let Some(companion) = &mut self.passthrough {
+                companion.reset()?;
+                companion.discard_until_report = false;
             }
+            return Ok(None);
         }
         if self.dropping {
             if kind == EV_SYN && code == SYN_REPORT {
@@ -314,6 +383,20 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
                 self.resync()?;
             }
             return Ok(None);
+        }
+        if let Some(companion) = &mut self.passthrough {
+            if kind == EV_SYN && code == SYN_REPORT {
+                companion.report()?;
+            } else if matches!((kind, code), (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT))
+                || kind == EV_KEY && is_button(code)
+            {
+                if companion.push((kind, code, value))? && !self.overflow_warned {
+                    tracing::warn!(node = %companion.source, limit = COMPANION_FRAME_LIMIT,
+                        "input companion dropped an oversized frame");
+                    self.overflow_warned = true;
+                }
+                return Ok(None);
+            }
         }
         match kind {
             // Report frames keep the re-emitted stream well formed.
@@ -431,7 +514,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
             return Ok(());
         }
         self.passthrough = match self.device.open_passthrough() {
-            Ok(out) => out,
+            Ok(out) => out.map(|out| Companion::new(out, self.device.label())),
             Err(error) => {
                 let _ = self.device.grab(false);
                 return Err(error);
@@ -519,10 +602,9 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         self.grabbed = false;
         self.dropping = false;
         let ungrabbed = self.device.grab(false);
-        self.non_keys.clear();
-        self.passthrough = None;
+        let companion = self.passthrough.take().map_or(Ok(()), |mut out| out.reset());
         tracing::info!(released = held.len(), "keyboard grab dropped");
-        written.and(ungrabbed)
+        written.and(ungrabbed).and(companion)
     }
 }
 
@@ -1059,6 +1141,32 @@ mod tests {
             rig.take_log(),
             ["keys", "grab 1", "drain", "keys", "grab 0"]
         );
+    }
+
+    #[test]
+    fn endless_axis_stream_without_a_report_stays_bounded_and_recovers() {
+        let mut rig = Rig::new(None, 0);
+        let log = Log::default();
+        rig.grabber.start(rig.now).unwrap();
+        rig.grabber.passthrough = Some(Companion::new(Box::new(FakeOut {
+            log: log.clone(),
+            fail: false,
+        }), "fake composite input"));
+        rig.grabber.event(&rig.resolver, EV_KEY, 0x110, 1).unwrap();
+        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
+        for _ in 0..100_000 {
+            rig.grabber.event(&rig.resolver, EV_REL, 6, 120).unwrap();
+            assert!(rig.grabber.passthrough.as_ref().unwrap().frame.len() <= COMPANION_FRAME_LIMIT);
+        }
+        assert!(rig.grabber.overflow_warned);
+        assert!(rig.grabber.passthrough.as_ref().unwrap().frame.is_empty());
+        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
+        rig.grabber.event(&rig.resolver, EV_REL, 6, 1).unwrap();
+        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
+        assert_eq!(*log.borrow(), [
+            "emit 1 272 1", "emit 0 0 0", "emit 1 272 0", "emit 0 0 0",
+            "emit 2 6 1", "emit 0 0 0",
+        ]);
     }
 
     #[test]
