@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$home=env("CHAT_LAB_HOME","chat")
+$agent=serve_name()=="helper"
+$log=env("CHAT_LAB_PEER_LOG")
+$next=0
+$channel=nil
+
+fn note($kind,$payload)
+  append_file($log,json_encode({kind:$kind,at:monotonic(),data:$payload}) .. "\n")
+end
+
+fn call_home($verb,$args)
+  $command="chat." .. $verb
+  send $home $command body=json_encode($args) timeout=3
+  return {rc:$rc,body:$result}
+end
+
+fn home_event($event)
+  $name=$event.headers.broker_origin=="local" ? $event.headers.from : $event.headers.broker_service
+  $node=$event.headers.broker_peer
+  return $home == ($node==nil ? $name : $name .. "." .. $node .. ".bus")
+end
+
+on peer.call
+  $a=json_parse($event.body)
+  $out=call_home($a.verb,$a.args)
+  reply(0,json_encode($out))
+end
+on peer.join
+  $channel=json_parse($event.body).channel
+  $out=call_home("join",{channel:$channel})
+  reply($out.rc,json_encode($out.body))
+end
+on peer.post
+  $a=json_parse($event.body)
+  $sent=monotonic()
+  $out=call_home("post",$a)
+  reply(0,json_encode(merge($out,{sent:$sent,ack:monotonic()})))
+end
+on chat.message
+  if not home_event($event) then return end
+  $m=json_parse($event.body)
+  note("message",$m)
+  if not $agent or $m.channel!=$channel or not re_match($m.text,"(^|[^a-zA-Z0-9_])@helper([^a-zA-Z0-9_]|$)") then return end
+  if monotonic()<$next then
+    note("rate_limited",{id:$m.id})
+    return
+  end
+  $next=monotonic()+2
+  $out=call_home("post",{channel:$channel,text:"Hello " .. $m.from,reply_to:$m.id,key:"helper:" .. $m.id})
+  note("answer",$out)
+end
+on chat.typing
+  if home_event($event) then note("typing",json_parse($event.body)) end
+end
+on chat.presence
+  if home_event($event) then note("presence",json_parse($event.body)) end
+end
+on topic.probe
+  note("topic",json_parse($event.body))
+end
+on peer.subscribe
+  subscribe("chat.probe.private")
+  reply(0,"{}")
+end

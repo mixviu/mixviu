@@ -1,14 +1,16 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Matrix RPCs run on the existing native Jobs facility, off the app interpreter.
+-- Bus RPCs run on the existing native Jobs facility, off the app interpreter.
 $r=require("wire.mix")
+$chat=require("bus-chat.mix")
+$home="chat-home"
 on job.run
   try
     $a=$event.args
     if $a.op=="refresh" then
-      $status=$r.call("matrix","matrix.status",{})
-      $rooms={ok:false}
-      if $status.ok and $status.value.logged_in==true then $rooms=$r.call("matrix","matrix.rooms",{}) end
+      $list=$r.call($home,"chat.list",{})
+      $status={ok:$list.ok,value:{logged_in:$list.ok,user:$list.value.member}}
+      $rooms={ok:$list.ok,value:{rooms:map($list.value.channels ?? [],$chat.room)}}
       $out={ok:true,rc:0,value:{status:$status,rooms:$rooms}}
     elif $a.op=="read" then
       -- Ask the native owner; no inferred click/focus state and no compositor RPC.
@@ -16,11 +18,19 @@ on job.run
       if not $window.ok or $window.value.focused!=true or $window.value.minimized==true then
         $out={ok:true,rc:0,value:{visible:false}}
       else
-        $out=$r.call("matrix","matrix.read",$a.args)
+        $out=$r.call($home,"chat.read",{channel:$a.args.room,id:to_number($a.args.event)})
         $out.value=merge($out.value ?? {},{visible:true})
       end
-    elif contains(["timeline","send","dm","join"],$a.op) then
-      $out=$r.call("matrix","matrix."..$a.op,$a.args)
+    elif $a.op=="timeline" then
+      $out=$r.call($home,"chat.history",{channel:$a.args.room,before:$a.args.before,limit:$a.args.limit})
+      if $out.ok then $out.value.rows=map($out.value.rows,$chat.row) end
+    elif $a.op=="send" then
+      $out=$r.call($home,"chat.post",{channel:$a.args.room,text:$a.args.text})
+      if $out.ok then $out.value.row=$chat.row($out.value.message) end
+    elif $a.op=="create" then
+      $out=$r.call($home,"chat.create",{channel:$a.args.room,open:true})
+    elif $a.op=="join" then
+      $out=$r.call($home,"chat.join",{channel:$a.args.room})
     else $out=$r.failure("invalid_job","Unknown Chat job") end
     reply(0,json_encode($out))
   catch $message

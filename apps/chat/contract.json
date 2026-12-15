@@ -7,20 +7,20 @@
     "frame": "gold",
     "native_ui": true,
     "tick_ms": 250,
-    "commands": ["chat.open", "chat.state", "chat.actions", "chat.execute", "chat.refresh", "chat.pick", "chat.earlier", "chat.edit", "chat.send", "chat.dm", "chat.split", "matrix.message", "matrix.invite", "props.changed", "viu.window.focused", "viu.frame.close", "viu.tick", "viu.job.completed"],
+    "commands": ["chat.open", "chat.state", "chat.actions", "chat.execute", "chat.refresh", "chat.pick", "chat.earlier", "chat.edit", "chat.send", "chat.channel.create", "chat.split", "chat.message", "props.changed", "viu.window.focused", "viu.frame.close", "viu.tick", "viu.job.completed"],
     "bus_surface": {
       "schema": "chat.v1",
       "commands": [
-        {"name":"chat.open","description":"Select a room; target a loaded event, otherwise the newest. apps.activate owns launch and window focus. Unknown keys ignored.","args":{"room":"Matrix room ID","event_id":"optional event ID","thread":"optional event ID (opens the room)","service":"optional source service"},"read_only":false},
+        {"name":"chat.open","description":"Select a room; target a loaded event, otherwise the newest. apps.activate owns launch and window focus. Unknown keys ignored.","args":{"room":"Bus channel name","event_id":"optional event ID","thread":"optional event ID (opens the room)","service":"optional source service"},"read_only":false},
         {"name":"chat.state","description":"Room/timeline model, job count and most recent completed action. Focus and bottom state are after Solstice.","args":{},"read_only":true},
         {"name":"chat.actions","description":"List Chat actions","args":{},"read_only":true},
         {"name":"chat.execute","description":"Execute a Chat action","args":{"id":"open or state","params":"action arguments"},"read_only":false},
-        {"name":"chat.refresh","description":"Refresh rooms from the Matrix citizen","args":{},"read_only":false},
+        {"name":"chat.refresh","description":"Refresh channels from the chat home citizen","args":{},"read_only":false},
         {"name":"chat.pick","description":"Select or join a room","args":{"item":"{id: room ID}"},"read_only":false},
         {"name":"chat.earlier","description":"Load the preceding page","args":{},"read_only":false},
         {"name":"chat.edit","description":"Update the message draft","args":{"value":"text"},"read_only":false},
         {"name":"chat.send","description":"Send the composer text","args":{"value":"text"},"read_only":false},
-        {"name":"chat.dm","description":"Find or create a direct message","args":{"value":"Matrix user ID"},"read_only":false}
+        {"name":"chat.channel.create","description":"Create an open lab channel","args":{"value":"Bus channel name"},"read_only":false}
       ]
     }
   }

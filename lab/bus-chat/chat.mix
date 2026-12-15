@@ -1,0 +1,179 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run as chat (headless) or chat-home (alongside the archived chat scene).
+$store = sqlopen(env("CHAT_LAB_DB"), "rwc")
+for $sql in [
+  "CREATE TABLE IF NOT EXISTS channels (name TEXT PRIMARY KEY, owner TEXT NOT NULL, open INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS members (channel TEXT NOT NULL, peer TEXT NOT NULL, joined INTEGER NOT NULL, seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel,peer))",
+  "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, sender TEXT NOT NULL, at REAL NOT NULL, body TEXT NOT NULL, idem TEXT, UNIQUE(channel,sender,idem))",
+  "CREATE INDEX IF NOT EXISTS channel_history ON messages(channel,id)"
+]
+  sqlexec($store,$sql)
+end
+
+fn refused($code,$hint)
+  return {error_code:$code,hint:$hint}
+end
+
+fn arguments($event)
+  return $event.body != "" ? json_parse($event.body) : $event.args
+end
+
+fn caller($event)
+  -- Only broker-stamped registered routes can own lab state. Route names are
+  -- fixture identities, not durable human identities.
+  $peer = $event.headers.broker_origin=="local" ? $event.headers.from : $event.headers.broker_service
+  if $peer == nil then return nil end
+  $node = $event.headers.broker_peer
+  return $node == nil ? $peer : $peer .. "." .. $node .. ".bus"
+end
+
+fn lookup($channel)
+  return sqlexec($store,"SELECT * FROM channels WHERE name=?",[$channel])[0]
+end
+
+fn member($channel,$peer)
+  return sqlexec($store,"SELECT joined,seen FROM members WHERE channel=? AND peer=?",[$channel,$peer])[0]
+end
+
+fn notify_members($kind,$channel,$payload,$skip)
+  for $row in sqlexec($store,"SELECT peer FROM members WHERE channel=? AND joined=1 AND peer<>? ORDER BY peer",[$channel,$skip])
+    try
+      emit $row.peer $kind type="event" body=json_encode($payload)
+    catch $err
+      eprint($kind .. " delivery: " .. to_string($err))
+    end
+  end
+end
+
+fn unpack_message($row)
+  return merge(json_parse($row.body),{id:$row.id,channel:$row.channel,from:$row.sender,at:$row.at})
+end
+
+fn request($verb,$a,$peer)
+  if $peer == nil then return refused("registered_citizen_required","Connect as a named Bus citizen") end
+  if $verb == "list" then
+    $rows=sqlexec($store,"SELECT c.name AS channel,c.owner,COALESCE(m.joined,0) AS joined,COALESCE(m.seen,0) AS seen, (SELECT count(*) FROM messages x WHERE x.channel=c.name AND m.joined=1 AND x.id>m.seen AND x.sender<>?) AS unread FROM channels c LEFT JOIN members m ON m.channel=c.name AND m.peer=? WHERE c.open=1 OR m.peer IS NOT NULL ORDER BY c.name",[$peer,$peer])
+    return {member:$peer,channels:$rows}
+  end
+  $channel=$a.channel
+  if type($channel)!="string" or not re_match($channel,"^[a-z0-9][a-z0-9-]{0,47}$") then
+    return refused("invalid_channel","Use 1–48 lowercase letters, digits or hyphens")
+  end
+  $c=lookup($channel)
+  if $verb=="create" then
+    if $c!=nil then return refused("channel_exists","Choose another channel or join the existing channel") end
+    sqlexec($store,"BEGIN IMMEDIATE")
+    try
+      sqlexec($store,"INSERT INTO channels VALUES (?,?,?)",[$channel,$peer,$a.open==true ? 1 : 0])
+      sqlexec($store,"INSERT INTO members(channel,peer,joined) VALUES (?,?,1)",[$channel,$peer])
+      sqlexec($store,"COMMIT")
+    catch $err
+      sqlexec($store,"ROLLBACK")
+      raise("CHAT_STORE",$err)
+    end
+    return {channel:$channel}
+  end
+  $m=member($channel,$peer)
+  if $c==nil or ($c.open==0 and $m==nil) then return refused("channel_unavailable","Ask the channel owner for an invitation") end
+  if $verb=="join" then
+    if $a.member!=nil then
+      if $c.owner!=$peer then return refused("owner_required","Ask the channel owner to invite the member") end
+      if type($a.member)!="string" or not re_match($a.member,"^[a-z0-9][a-z0-9-]{0,62}(\\.[a-z0-9][a-z0-9-]{0,62}\\.bus)?$") then
+        return refused("invalid_member","Supply the registered citizen route")
+      end
+      sqlexec($store,"INSERT OR IGNORE INTO members(channel,peer,joined) VALUES (?,?,0)",[$channel,$a.member])
+      return {invited:$a.member}
+    end
+    if $m.joined!=1 then
+      sqlexec($store,"INSERT INTO members(channel,peer,joined) VALUES (?,?,1) ON CONFLICT(channel,peer) DO UPDATE SET joined=1",[$channel,$peer])
+      notify_members("chat.presence",$channel,{channel:$channel,from:$peer,state:"joined"},$peer)
+    end
+    return {channel:$channel}
+  end
+  if $m.joined!=1 then return refused("membership_required","Join the channel before using this action") end
+  if $verb=="leave" then
+    sqlexec($store,"UPDATE members SET joined=0 WHERE channel=? AND peer=?",[$channel,$peer])
+    notify_members("chat.presence",$channel,{channel:$channel,from:$peer,state:"left"},$peer)
+    return {channel:$channel}
+  elif $verb=="members" then
+    return {members:sqlexec($store,"SELECT peer FROM members WHERE channel=? AND joined=1 ORDER BY peer",[$channel])}
+  elif $verb=="history" then
+    $limit=$a.limit ?? 30
+    $before=$a.before
+    if type($limit)!="number" or $limit!=floor($limit) or $limit<1 or $limit>100 or ($before!=nil and (type($before)!="number" or $before!=floor($before) or $before<1)) then
+      return refused("invalid_cursor","Use the returned before cursor and a limit from 1 to 100")
+    end
+    $page=sqlexec($store,"SELECT * FROM messages WHERE channel=? AND (? IS NULL OR id<?) ORDER BY id DESC LIMIT ?",[$channel,$before,$before,$limit+1])
+    $out=[]
+    for $row in reverse(slice($page,0,$limit))
+      push($out,unpack_message($row))
+    end
+    return {rows:$out,before:len($page)>$limit ? $out[0].id : nil,seen:$m.seen}
+  elif $verb=="read" then
+    $id=$a.id
+    if sqlexec($store,"SELECT id FROM messages WHERE channel=? AND id=?",[$channel,$id])[0]==nil then
+      return refused("unknown_message","Use a message ID from this channel's history")
+    end
+    sqlexec($store,"UPDATE members SET seen=max(seen,?) WHERE channel=? AND peer=?",[$id,$channel,$peer])
+    return {seen:member($channel,$peer).seen}
+  elif $verb=="typing" or $verb=="presence" then
+    $states=$verb=="typing" ? ["started","stopped"] : ["online","away","offline"]
+    if not contains($states,$a.state) then return refused("invalid_state","Use " .. join($states,", ")) end
+    notify_members("chat." .. $verb,$channel,{channel:$channel,from:$peer,state:$a.state},$peer)
+    return {ok:true}
+  elif $verb=="post" then
+    $files=$a.attachments ?? []
+    if type($a.text)!="string" or length($a.text)>4096 or type($files)!="list" or len($files)>4 or (trim($a.text)=="" and len($files)==0) then
+      return refused("invalid_message","Enter up to 4096 characters or attach up to four blobd references")
+    end
+    for $file in $files
+      if type($file)!="map" or type($file.blob)!="string" or not re_match($file.blob,"^b3:[0-9a-f]{64}$") or type($file.size)!="number" or $file.size<0 or floor($file.size)!=$file.size or type($file.mime)!="string" or type($file.origin)!="string" or ($file.name!=nil and type($file.name)!="string") then
+        return refused("invalid_attachment","Supply the blobd reference object with blob, size, mime and origin")
+      end
+    end
+    if $a.reply_to!=nil and sqlexec($store,"SELECT id FROM messages WHERE channel=? AND id=?",[$channel,$a.reply_to])[0]==nil then
+      return refused("unknown_parent","Reply to a message in this channel")
+    end
+    if $a.key!=nil and (type($a.key)!="string" or length($a.key)>200 or $a.key=="") then
+      return refused("invalid_key","Supply a nonempty retry key up to 200 characters")
+    end
+    if $a.outside!=nil and $a.outside!="outside@example.test" then
+      return refused("outside_member_unavailable","Use the isolated outside@example.test client")
+    end
+    $old=sqlexec($store,"SELECT * FROM messages WHERE channel=? AND sender=? AND idem=?",[$channel,$peer,$a.key])[0]
+    if $old!=nil then return {message:unpack_message($old),duplicate:true} end
+    -- Serial handlers assign order. Store first. Live delivery is a hint,
+    -- and history recovers a committed message after an interrupted fan-out.
+    $body=json_encode({text:$a.text,reply_to:$a.reply_to,attachments:$files,outside:$a.outside})
+    $row=sqlexec($store,"INSERT INTO messages(channel,sender,at,body,idem) VALUES (?,?,?,?,?) RETURNING *",[$channel,$peer,time(),$body,$a.key])[0]
+    $message=unpack_message($row)
+    notify_members("chat.message",$channel,$message,$peer)
+    return {message:$message}
+  end
+  return refused("unknown_action","Call chat.actions to list chat verbs")
+end
+
+fn dispatch($verb,$event)
+  $out=request($verb,arguments($event),caller($event))
+  reply($out.error_code==nil ? 0 : 10,json_encode($out))
+end
+
+$verbs=["create","list","join","leave","members","post","history","read","typing","presence"]
+on chat.actions
+  reply(0,json_encode({actions:map($verbs,fn($verb)={id:$verb,command:"chat." .. $verb})}))
+end
+on chat.execute
+  $a=arguments($event)
+  $out=request($a.id,$a.params ?? {},caller($event))
+  reply($out.error_code==nil ? 0 : 10,json_encode($out))
+end
+on chat.create dispatch("create",$event) end
+on chat.list dispatch("list",$event) end
+on chat.join dispatch("join",$event) end
+on chat.leave dispatch("leave",$event) end
+on chat.members dispatch("members",$event) end
+on chat.post dispatch("post",$event) end
+on chat.history dispatch("history",$event) end
+on chat.read dispatch("read",$event) end
+on chat.typing dispatch("typing",$event) end
+on chat.presence dispatch("presence",$event) end

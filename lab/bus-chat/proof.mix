@@ -1,0 +1,161 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$root=trim(run_argv_must(["mktemp","-d","/tmp/chat-lab-XXXXXXXX"]))
+print("Evidence: " .. $root)
+$nodes=$f.nodes($root)
+$a=$nodes.alpha
+$b=$nodes.beta
+$db=$a.dir .. "/chat.db"
+$chat=$f.citizen($a,"chat.mix","chat",{CHAT_LAB_DB:$db})
+$owner=$f.peer($a,"owner","chat")
+$reader=$f.peer($a,"reader","chat")
+$outsider=$f.peer($a,"outsider","chat")
+$helper=$f.peer($a,"helper","chat")
+$remote=$f.peer($b,"reader","chat.alpha.bus")
+for $target in ["chat","owner","reader","outsider","helper"]
+  $f.ready($a,$target,"INFO")
+end
+$f.ready($b,"reader","INFO")
+
+fn chat_rpc($node,$peer,$verb,$args={})
+  $r=$f.rpc($node,$peer,"peer.call",{verb:$verb,args:$args})
+  $f.require_ok($r.rc==0,$peer .. ": " .. json_encode($r))
+  return $r.body
+end
+fn chat_ok($node,$peer,$verb,$args={})
+  $r=chat_rpc($node,$peer,$verb,$args)
+  $f.require_ok($r.rc==0,$peer .. "/" .. $verb .. ": " .. json_encode($r))
+  return $r.body
+end
+fn rows($path)
+  return exists($path) ? map(filter(lines(read_file($path)),fn($line)=trim($line)!=""),fn($line)=json_parse($line)) : []
+end
+fn received($path,$kind,$id=nil)
+  $deadline=monotonic()+5
+  loop
+    $row=filter(rows($path),fn($v)=$v.kind==$kind and ($id==nil or $v.data.id==$id))[0]
+    if $row!=nil then return $row end
+    $f.require_ok(monotonic()<$deadline,$kind .. " missing in " .. $path)
+    sleep(0.01)
+  end
+end
+
+chat_ok($a,"owner","create",{channel:"private"})
+$denied=chat_rpc($a,"outsider","history",{channel:"private"})
+$f.require_ok($denied.rc==10 and $denied.body.error_code=="channel_unavailable","nonmember history was exposed")
+$sub=$f.rpc($a,"outsider","peer.subscribe")
+$f.require_ok($sub.rc==0,"ordinary topic subscribe was refused")
+$probe='send noded "topic.publish" name="chat.probe.private" body="---\ncommand: topic.probe\ntype: event\n---\n{\"synthetic\":true}"
+print(json_encode({rc:$rc,out:$result}))'
+$publication=run_argv(["/usr/local/bin/mix","-"],{stdin:$probe,env:$a.env,clear_env:true,timeout:4})
+$f.require_ok($publication.ok and json_parse(trim($publication.stdout)).rc==0,json_encode($publication))
+received($outsider.log,"topic")
+print("PASS ordinary topic accepted a chat nonmember and delivered synthetic data")
+
+for $member in ["reader","helper","reader.beta.bus"]
+  chat_ok($a,"owner","join",{channel:"private",member:$member})
+end
+chat_ok($a,"reader","join",{channel:"private"})
+$f.require_ok($f.rpc($a,"helper","peer.join",{channel:"private"}).rc==0,"helper join")
+$deadline=monotonic()+15
+loop
+  $r=chat_rpc($b,"reader","join",{channel:"private"})
+  if $r.rc==0 then break end
+  $f.require_ok(monotonic()<$deadline,"mesh join: " .. json_encode($r))
+  sleep(0.1)
+end
+print(json_encode(chat_ok($a,"owner","members",{channel:"private"})))
+
+$wa=$a.dir .. "/wire.jsonl"
+$wb=$b.dir .. "/wire.jsonl"
+for $node in [$a,$b]
+  $path=$node.dir .. "/wire.jsonl"
+  $f.citizen($node,"wire-watch.mix","wire-watch",{CHAT_LAB_WIRE_LOG:$path})
+  $deadline=monotonic()+6
+  while not exists($path .. ".ready")
+    $f.require_ok(monotonic()<$deadline,"noded observation did not start")
+    sleep(0.02)
+  end
+  $f.require_ok(json_parse(read_file($path .. ".ready")).rc==0,"noded observation refused")
+end
+
+$lat=[]
+for $i=1 to 30
+  $post=$f.rpc($a,"owner","peer.post",{channel:"private",text:"sample " .. $i})
+  $f.require_ok($post.rc==0 and $post.body.rc==0,json_encode($post))
+  $id=$post.body.body.message.id
+  $sent=$post.body.sent
+  $local=received($reader.log,"message",$id)
+  $agent=received($helper.log,"message",$id)
+  $across=received($remote.log,"message",$id)
+  push($lat,{id:$id,local_ms:1000*($local.at-$sent),mesh_ms:1000*($across.at-$sent),
+    helper_ms:1000*($agent.at-$sent),ack_ms:1000*($post.body.ack-$sent)})
+end
+write_file($root .. "/latency.json",json_encode($lat))
+fn stats($name)
+  $xs=sort(map($lat,fn($row)=$row[$name]))
+  return {min:$xs[0],p50:($xs[14]+$xs[15])/2,p95:$xs[28],max:$xs[29]}
+end
+print(json_encode({samples:len($lat),same_node_ms:stats("local_ms"),helper_ms:stats("helper_ms"),two_nodes_ms:stats("mesh_ms"),ack_ms:stats("ack_ms")}))
+$deadline=monotonic()+5
+while len(filter(rows($wb),fn($v)=$v.command=="chat.message" and $v.message_type=="event"))<30 or len(filter(rows($wa),fn($v)=$v.command=="chat.post" or $v.command=="chat.message"))<120
+  $f.require_ok(monotonic()<$deadline,"missing noded wire records")
+  sleep(0.01)
+end
+fn wire_totals($path)
+  $totals={}
+  for $entry in rows($path)
+    $f.require_ok($entry.dropped_count==0,"observer dropped a frame")
+    $key=join([$entry.command,$entry.direction,$entry.message_type,$entry.to ?? ""],"/")
+    $bucket=$totals[$key] ?? {count:0,bytes:0}
+    $totals[$key]={count:$bucket.count+1,bytes:$bucket.bytes+$entry.size}
+  end
+  return $totals
+end
+print(json_encode({alpha_wire:wire_totals($wa),beta_wire:wire_totals($wb)}))
+$f.require_ok(len(filter(rows($outsider.log),fn($v)=$v.kind=="message"))==0,"direct feed reached nonmember")
+
+chat_ok($a,"owner","typing",{channel:"private",state:"started"})
+received($reader.log,"typing")
+chat_ok($a,"owner","presence",{channel:"private",state:"online"})
+received($reader.log,"presence")
+$one=chat_ok($a,"owner","post",{channel:"private",text:"Hi @helper"}).message
+received($helper.log,"answer")
+$two=chat_ok($a,"owner","post",{channel:"private",text:"Again @helper"}).message
+received($helper.log,"rate_limited",$two.id)
+$recent=chat_ok($a,"reader","history",{channel:"private",limit:4})
+$reply=filter($recent.rows,fn($m)=$m.from=="helper")
+$f.require_ok(len($reply)==1 and $reply[0].reply_to==$one.id,"agent reply or rate limit failed")
+print("PASS helper joined, received and answered an @mention, then rate-limited a second mention")
+
+$f.require_ok(len($recent.rows)==4 and $recent.before==$recent.rows[0].id,"no older cursor")
+$older=chat_ok($a,"reader","history",{channel:"private",before:$recent.before,limit:5})
+$f.require_ok(len($older.rows)==5 and $older.rows[4].id<$recent.before,"page order or overlap")
+$read=chat_ok($a,"reader","read",{channel:"private",id:$one.id})
+chat_ok($a,"reader","read",{channel:"private",id:$older.rows[0].id})
+$f.require_ok(kill($reader.pid,15),"stop reader")
+$f.require_ok(kill($chat,15),"stop chat")
+$deadline=monotonic()+8
+while process_alive($chat) or process_alive($reader.pid)
+  $f.require_ok(monotonic()<$deadline,"restart shutdown exceeded 8s")
+  sleep(0.02)
+end
+$chat=$f.citizen($a,"chat.mix","chat",{CHAT_LAB_DB:$db})
+$reader=$f.peer($a,"reader","chat")
+$f.ready($a,"chat","INFO")
+$f.ready($a,"reader","INFO")
+$after=chat_ok($a,"reader","history",{channel:"private",limit:4})
+$f.require_ok(deep_eq($recent.rows,$after.rows) and $after.seen==$read.seen,"restart changed history or marker")
+$unread=chat_ok($a,"reader","list").channels[0].unread
+$f.require_ok($unread==2,"restart unread count: " .. to_string($unread))
+$new=chat_ok($a,"owner","post",{channel:"private",text:"after restart",key:"retry-1",attachments:[{blob:"b3:" .. repeat("a",64),size:4,mime:"text/plain",origin:"alpha"}]})
+$f.require_ok($new.message.id>$two.id and len($new.message.attachments)==1,"post-restart order or attachment reference")
+received($reader.log,"message",$new.message.id)
+$dup=chat_ok($a,"owner","post",{channel:"private",text:"after restart",key:"retry-1"})
+$f.require_ok($dup.duplicate and $dup.message.id==$new.message.id,"duplicate retry")
+chat_ok($a,"reader","leave",{channel:"private"})
+$left=chat_ok($a,"owner","post",{channel:"private",text:"after leave"}).message
+received($remote.log,"message",$left.id)
+$f.require_ok(chat_rpc($a,"reader","history",{channel:"private"}).rc==10,"left member still reads")
+$f.require_ok(len(filter(rows($reader.log),fn($v)=$v.kind=="message" and $v.data.id==$left.id))==0,"left member still receives")
+print(json_encode({restart:"PASS",seen:$after.seen,unread:$unread,first_new_id:$new.message.id,leave:"PASS"}))

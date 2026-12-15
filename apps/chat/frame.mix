@@ -3,8 +3,8 @@ $frame = require("../../libraries/viu/mix/gold-frame.mix")
 $actions = json_parse(read_file(path_join(dirname(script_path()), "actions.json")))
 fn target($args)
   if type($args) != "map" then raise("INVALID_ARGUMENT", "Expected a notification target") end
-  if type($args.room) != "string" or len($args.room) > 255 or not re_match($args.room, "^![^\\s:]+(:[^\\s]+)?$") then
-    raise("INVALID_ARGUMENT", "room must be a Matrix room ID (at most 255 characters)")
+  if type($args.room) != "string" or not re_match($args.room, "^[a-z0-9][a-z0-9-]{0,47}$") then
+    raise("INVALID_ARGUMENT", "room must be a Bus channel name")
   end
   $out = {room: $args.room}
   for $key in ["event_id", "thread", "service"]
@@ -14,7 +14,7 @@ fn target($args)
       raise("INVALID_ARGUMENT", $key .. " must be bounded, non-empty text without whitespace")
     end
     if $key == "service" and not re_match($v, "^[A-Za-z0-9._-]+$") then raise("INVALID_ARGUMENT", "Invalid service") end
-    if $key != "service" and not starts_with($v, "$") then raise("INVALID_ARGUMENT", "Invalid event ID") end
+    if $key != "service" and not re_match($v, "^[1-9][0-9]{0,15}$") then raise("INVALID_ARGUMENT", "Invalid event ID") end
     $out[$key] = $v
   end
   return $out

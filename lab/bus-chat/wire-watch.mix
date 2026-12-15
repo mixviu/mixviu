@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$path=env("CHAT_LAB_WIRE_LOG")
+on bus.connected
+  $filter={commands:["chat.post","chat.message"]}
+  send noded "noded.observe.start" body=json_encode({filter:$filter,body:"none",capacity:256})
+  write_file($path .. ".ready",json_encode({rc:$rc,result:$result}))
+end
+on noded.observe.event
+  append_file($path,$event.body .. "\n")
+end

@@ -1,9 +1,10 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- The reviewed reducer, with Matrix RPC suspension points continued by native Jobs.
+-- The archived scene reducer, with Bus RPCs continued by native Jobs.
 $r=require("wire.mix");$view=require("frame.mix");$ctx=viu_context()
 $room_view=require("rooms.mix")
+$chat=require("bus-chat.mix")
 $job_path=path_join(dirname(script_path()),"job.mix")
 $state={pending:nil,scroll_serial:0,scroll_target:nil,closed:false,sequence:0,selection:0,
   configured:false,user:nil,rooms:[],room:nil,rows:[],before:nil,encrypted:false,
@@ -19,9 +20,9 @@ fn model()
       color: $row.own ? "design.accent_text" : "design.text"})
   end
   $room = filter($state.rooms, fn($v) = $v.room == $state.room)[0] ?? {}
-  return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? (len($state.rooms) == 0 ? "No rooms yet. Start a direct message or join an invitation" : "Select a room") : "") : "Matrix is not configured on this desk",
+  return {configured: $state.configured, empty: $state.configured ? ($state.room == nil ? (len($state.rooms) == 0 ? "Create a channel or refresh for invitations" : "Select a channel") : "") : "Chat home is unavailable",
     rooms: $rooms, rows: $rows, room: $state.room, title: $room.name ?? "Chat", topic: $room.topic ?? "",
-    encrypted: $state.encrypted, encryption_note: "This encrypted room needs Element (chat.mixviu.ai) for now",
+    encrypted: $state.encrypted,
     can_send: $state.configured and $state.room != nil and not $state.encrypted and not $state.loading and not $state.sending,
     earlier: $state.before != nil and len($state.rows) < 500 and not $state.encrypted, draft: $state.draft, dm: $state.dm, note: $state.note}
 end
@@ -31,7 +32,7 @@ fn merged_rows($rows)
     if contains($ids, $row.event_id) then continue end
     push($ids, $row.event_id); push($out, $row)
   end
-  return sort_by($out, fn($row) = $row.ts)
+  return sort_by($out, fn($row) = $row.order)
 end
 fn display()
   $state.publications=$state.publications+1
@@ -235,18 +236,17 @@ fn complete($work,$out)
   if $kind=="send" then
     $state.sending=false
     if $out.ok and $m.selection==$state.selection then
-      $state.rows=slice(merged_rows(concat($state.rows,[{event_id:$out.value.event_id,sender:$state.user,text:$m.text,ts:time()*1000,own:true}])), -500)
+      $state.rows=slice(merged_rows(concat($state.rows,[merge($out.value.row,{own:true})])), -500)
       if $state.draft==$m.text then $state.draft="" end
       $state.note=""
       mark_read()
     elif not $out.ok then $state.note="Message was not sent" end
-  elif $kind=="join" or $kind=="dm" then
+  elif $kind=="join" or $kind=="create" then
     if $out.ok and $m.selection==$state.selection then
-      if $kind=="dm" then $state.dm="" end
       $state.sequence=$state.sequence+1
-      refresh($work.token,{room:if $kind=="dm" then $out.value.room else $m.room end,selection:$state.selection});return
+      refresh($work.token,{room:$m.room,selection:$state.selection});return
     elif $out.ok then $out=$r.failure("superseded","A newer room selection replaced this request")
-    else $state.note=if $kind=="join" then "Could not join room" else "Could not start a direct message" end end
+    else $state.note=if $kind=="join" then "Could not join channel" else "Could not create channel" end end
   end
   $_=display();finish($work.token,$out)
 end
@@ -287,15 +287,14 @@ on chat.send
   start_job("send",{room:$state.room,text:$value},{selection:$state.selection,text:$value},receipt($event,"chat.send"))
   reply(0,"{}")
 end
-on chat.dm
-  $user=$event.args.value
-  if type($user)!="string" or trim($user)=="" then $r.respond($r.failure("no_user","Enter a Matrix user ID"));return end
+on "chat.channel.create"
+  $room=$event.args.value
+  if type($room)!="string" or not re_match($room,"^[a-z0-9][a-z0-9-]{0,47}$") then $r.respond($r.failure("invalid_channel","Use lowercase letters, digits and hyphens"));return end
   $state.pending=nil
   $state.selection=$state.selection+1
   $state.loading=false
-  start_job("dm",{user:$user},{selection:$state.selection},receipt($event,"chat.dm"));reply(0,"{}")
+  start_job("create",{room:$room},{room:$room,selection:$state.selection},receipt($event,"chat.channel.create"));reply(0,"{}")
 end
-on matrix.invite schedule() end
 on viu.window.focused mark_read() end
 on viu.frame.close $state.closed=true;$_=display() end
 on chat.state
@@ -317,7 +316,7 @@ on chat.split $state.ratio=$event.args.value.ratio;$_=display() end
 on bus.connected schedule() end
 on props.changed
   $a=$r.event_args($event)
-  if $event.headers.from==env("MIX_NODED_SERVICE","noded") and $a.path=="services.registered" and (not $state.configured or not contains($a.new ?? [],"matrix")) then schedule() end
+  if $event.headers.from==env("MIX_NODED_SERVICE","noded") and $a.path=="services.registered" and (not $state.configured or not contains($a.new ?? [],"chat-home")) then schedule() end
 end
 on viu.job.completed
   $id=$event.args.tag.owner.id;$work=$state.jobs[$id]
@@ -327,11 +326,11 @@ on viu.job.completed
   complete($work,$out);pump_jobs()
 end
 on viu.tick pump_jobs() end
-subscribe("matrix.message");subscribe("matrix.invite")
 subscribe(env("MIX_NODED_SERVICE","noded")..".props.changed")
 $_=display();schedule()
-on matrix.message
-  $message = $r.event_args($event)
+on chat.message
+  if $event.headers.broker_origin!="local" or $event.headers.from!="chat-home" then return end
+  $message = $chat.row(json_parse($event.body))
   if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
   $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
   if not $state.configured then schedule(); return end

@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$root=trim(run_argv_must(["mktemp","-d","/tmp/chat-ui-XXXXXXXX"]))
+print("Evidence: " .. $root)
+$a=$f.nodes($root,1).alpha
+$f.citizen($a,"chat.mix","chat-home",{CHAT_LAB_DB:$a.dir .. "/chat.db"})
+$f.peer($a,"owner","chat-home")
+$f.ready($a,"chat-home","INFO")
+$f.ready($a,"owner","INFO")
+$exe=env("MIX_TEST_CHAT_HOST_EXE")
+$f.require_ok($exe!=nil,"Run the native chat_host test on CBC")
+$host_env=merge($a.env,{CHAT_NATIVE_CHILD:"1",CHAT_FIXTURE_DIR:$a.dir,MIX_NODED_URL:"unix://" .. $a.env.MIX_BUS_SOCKET})
+$host=$f.launch([$exe,"--exact","chat_on_real_native_host","--nocapture"],$host_env,$a.dir .. "/host.log")
+
+fn call_ui($cmd,$data={})
+  $r=$f.rpc($a,"chat",$cmd,$data)
+  $f.require_ok($r.rc==0,json_encode($r) .. " " .. read_file($a.dir .. "/host.log"))
+  return $r.body
+end
+fn wait_model($predicate)
+  $deadline=monotonic()+8
+  loop
+    $state=call_ui("chat.state")
+    if $predicate($state) then return $state end
+    $f.require_ok(process_alive($host) and monotonic()<$deadline,"model: " .. json_encode($state))
+    sleep(0.02)
+  end
+end
+fn owner($verb,$args)
+  $r=$f.rpc($a,"owner","peer.call",{verb:$verb,args:$args})
+  $f.require_ok($r.rc==0 and $r.body.rc==0,json_encode($r))
+  return $r.body.body
+end
+$f.ready($a,"chat","chat.state")
+wait_model(fn($state)=$state.configured)
+call_ui("chat.channel.create",{value:"from-ui"})
+wait_model(fn($state)=$state.room=="from-ui" and $state.jobs==0)
+call_ui("chat.send",{value:"From the archived composer"})
+wait_model(fn($state)=len($state.rows)==1 and $state.jobs==0)
+owner("join",{channel:"from-ui"})
+for $i=1 to 31
+  owner("post",{channel:"from-ui",text:"Live row " .. $i})
+end
+wait_model(fn($state)=len($state.rows)==32)
+call_ui("chat.pick",{item:{id:"from-ui"}})
+wait_model(fn($state)=len($state.rows)==30 and $state.earlier)
+call_ui("chat.earlier")
+$m=wait_model(fn($state)=len($state.rows)==32 and not $state.earlier)
+write_file($a.dir .. "/focus.json",json_encode({focused:true}))
+$deadline=monotonic()+5
+while true
+  $p=owner("history",{channel:"from-ui",limit:1}).rows[0].id
+  $view=call_ui("chat.state")
+  if $view.last_result!=nil and $view.rows[31].cells[2]=="Live row 31" and $view.jobs==0 and read_file($a.dir .. "/focus-applied")==read_file($a.dir .. "/focus.json") then break end
+  $f.require_ok(monotonic()<$deadline,"focus or native render did not settle")
+  sleep(0.02)
+end
+$owner_snapshot=json_parse(read_file($a.dir .. "/owner.json"))
+$f.require_ok(len($owner_snapshot.rows)==32 and $owner_snapshot.rows[0].cells[2]=="From the archived composer","owner did not render the timeline")
+write_file($a.dir .. "/stop","stop")
+$deadline=monotonic()+5
+while process_alive($host)
+  $f.require_ok(monotonic()<$deadline,"host did not exit")
+  sleep(0.02)
+end
+print(read_file($a.dir .. "/host.log"))
+print("PASS native Chat host created a channel, posted, received directed events, paged and rendered 32 rows")

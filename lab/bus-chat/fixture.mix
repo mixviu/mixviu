@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Helpers for disposable headless processes. All listeners are loopback-only.
+$mix=env("CHAT_LAB_MIX","/usr/local/bin/mix")
+$mixd=env("CHAT_LAB_MIXD","/opt/mix/bin/mixd")
+$base=dirname(script_path())
+
+fn require_ok($condition,$message)
+  if not $condition then raise("CHAT_LAB",$message) end
+end
+
+fn tcp_port($ip)
+  $s=tcp_listen($ip,0)
+  $address=tcp_local_addr($s)
+  tcp_close($s)
+  return $address.port
+end
+
+fn fixture($root,$socket,$config)
+  return {
+    PATH:"/opt/mix/bin:/usr/local/bin:/usr/bin:/bin",
+    HOME:$root .. "/home", XDG_CONFIG_HOME:$root .. "/etc",
+    XDG_RUNTIME_DIR:$root .. "/run", XDG_STATE_HOME:$root .. "/var",
+    MIX_ETC:$root .. "/etc", MIX_RUN:$root .. "/run", MIX_VAR:$root .. "/var",
+    MIX_NODE_CONFIG:$config, MIX_BUS_SOCKET:$socket, MIX_NODED_URL:"",
+    MIX_BROKER_ACCOUNT:trim(run_argv_must(["id","-un"])), RUST_LOG:"info"
+  }
+end
+
+fn launch($argv,$where,$log)
+  return spawn($argv,{env:$where,clear_env:true,die_with_parent:true,exit_event:true,
+    stdout:{file:$log},stderr:{file:$log .. ".err"}})
+end
+
+fn nodes($root,$count=2)
+  chmod($root,0o711)
+  $mesh="example.test"
+  $secrets=$root .. "/keys.db"
+  $keycmd=[$mix,"mesh","--mesh",$mesh,"--secrets-db",$secrets]
+  run_argv_must(concat($keycmd,["genesis"]))
+  chmod($secrets,0o600)
+  $genesis=trim(run_argv_must(concat($keycmd,["pubkey"])))
+  $members=[]
+  $names=["alpha","beta"]
+  $addresses=["127.0.0.2","127.0.0.3"]
+  for $i=0 to $count-1
+    $name=$names[$i]
+    $ip=$addresses[$i]
+    run_argv_must(concat($keycmd,["d2-gen",$name]))
+    $key=trim(run_argv_must(concat($keycmd,["d2-pubkey",$name])))
+    push($members,{name:$name,mesh_ip:$ip,bus:true,status:"active",noded_port:tcp_port($ip),
+      credentials:[{kind:"d2",pubkey:$key,from_epoch:1}]})
+  end
+  $inventory=$root .. "/inventory.mix"
+  write_file($inventory,data_encode({inventory:{unsigned:true,schema_version:1,mesh:$mesh,
+    subnet:"127.0.0.0/24",epoch:1,hub:["alpha"],members:$members}}))
+  $signed=$root .. "/inventory.signed"
+  run_argv_must(concat($keycmd,["sign",$inventory,"--out",$signed]))
+  $db=sqlopen($secrets)
+  $result={}
+  symlink($mixd,$root .. "/noded")
+  for $node in $members
+    $name=$node.name
+    $dir=$root .. "/" .. $name
+    for $sub in ["etc/noded","var/noded","run","home"]
+      mkdir($dir .. "/" .. $sub,{parents:true})
+    end
+    write_file($dir .. "/etc/noded/genesis.pub",$genesis .. "\n")
+    $key=sqlexec($db,"SELECT password FROM secrets WHERE vnode=? AND service='mesh-d2'",[$name])[0].password
+    write_new($dir .. "/etc/noded/d2.seed",$key,0o600)
+    copy($signed,$dir .. "/var/noded/inventory.signed")
+    $socket=$dir .. "/run/bus.sock"
+    $cfg=$dir .. "/etc/node.conf.mix"
+    $owners={}
+    for $service in ["chat","chat-home","owner","reader","helper","outsider","gateway","wire-watch"]
+      $owners[$service]=trim(run_argv_must(["id","-un"]))
+    end
+    write_new($cfg,data_encode({node:$name,wg_ip:$node.mesh_ip,noded:{port:$node.noded_port,
+      unix_socket:$socket,admission:"enforce",frame_policy:"enforce",name_owners:$owners}}),0o600)
+    write_file($dir .. "/etc/mesh.conf.mix",data_encode({node_name:$name,peers:[]}))
+    $e=fixture($dir,$socket,$cfg)
+    $pid=launch([$root .. "/noded","serve","--no-monitor","--no-log"],$e,$dir .. "/noded.log")
+    $start=monotonic()
+    while not exists($socket)
+      require_ok(process_alive($pid) and monotonic()-$start<8,"noded startup: " .. read_file($dir .. "/noded.log.err"))
+      sleep(0.02)
+    end
+    $result[$name]={env:$e,dir:$dir}
+  end
+  return $result
+end
+
+fn rpc($node,$target,$command,$args={})
+  $source="send " .. json_encode($target) .. " " .. json_encode($command) ..
+    " body=" .. json_encode(json_encode($args)) .. " timeout=2\nprint(json_encode({rc:$rc,body:$result}))"
+  $r=run_argv([$mix,"-"],{env:$node.env,clear_env:true,stdin:$source,timeout:4})
+  require_ok($r.ok,$command .. ": " .. $r.stderr)
+  return json_parse(trim($r.stdout))
+end
+
+fn ready($node,$target,$command,$args={})
+  $deadline=monotonic()+12
+  loop
+    $r=rpc($node,$target,$command,$args)
+    if $r.rc==0 then return $r.body end
+    require_ok(monotonic()<$deadline,$target .. " startup: " .. json_encode($r))
+    sleep(0.03)
+  end
+end
+
+fn citizen($node,$file,$name,$options={})
+  $path=$node.dir .. "/" .. $name
+  $e=merge($node.env,$options)
+  return launch([$mix,"--serve",$base .. "/" .. $file,"--name",$name],$e,$path .. ".log")
+end
+
+fn peer($node,$name,$home)
+  $log=$node.dir .. "/" .. $name .. ".jsonl"
+  return {pid:citizen($node,"peer.mix",$name,{CHAT_LAB_HOME:$home,CHAT_LAB_PEER_LOG:$log}),log:$log}
+end

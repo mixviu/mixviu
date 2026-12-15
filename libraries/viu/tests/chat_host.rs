@@ -15,7 +15,7 @@ fn chat_on_real_native_host() {
             std::env::var("MIX_TEST_MIX_EXE")
                 .unwrap_or_else(|_| root.join("target/debug/mix").to_string_lossy().into_owned()),
         )
-        .arg(root.join("apps/chat/tests/chat_test.mix"))
+        .arg(root.join("lab/bus-chat/ui-proof.mix"))
         .env("CHAT_NATIVE_CHILD", "1")
         .env("MIX_TEST_CHAT_HOST_EXE", std::env::current_exe().unwrap())
         .output()

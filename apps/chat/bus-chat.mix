@@ -1,0 +1,11 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Translate Bus rows at the boundary of the archived scene reducer.
+fn row($m)
+  return {room:$m.channel,event_id:to_string($m.id),order:$m.id,sender:$m.from,
+    text:$m.text,ts:$m.at*1000,reply_to:$m.reply_to,attachments:$m.attachments}
+end
+
+fn room($channel)
+  return {room:$channel.channel,name:$channel.channel,unread:$channel.unread,
+    membership:$channel.joined==1 ? "join" : "invite"}
+end
