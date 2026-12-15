@@ -483,6 +483,7 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         "References: (thread) <one@example.com>\r\n\t<two@example.com>\r\n",
         "X-Repeat: first\r\n",
         "x-repeat: last\r\n",
+        "X-Text: prefix=?UTF-8?Q?word?= =?UTF-8?Q?good=00word?=\r\n",
         "X-Bad-Date: yesterday\r\n",
         "X-Bad-Id: missing-brackets@example.com\r\n",
         "List-Archive: unavailable\r\n",
@@ -522,16 +523,17 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         ),
         (
             "header:References:asMessageIds",
-            json!(["one@example.com","two@example.com"]),
+            json!(["one@example.com", "two@example.com"]),
         ),
         ("header:Date:asDate", json!("2024-01-01T10:00:00+10:00")),
         (
             "header:List-Post:asURLs",
-            json!(["mailto:news@example.com","https://example.com/news"]),
+            json!(["mailto:news@example.com", "https://example.com/news"]),
         ),
         ("header:X-Repeat", json!(" last")),
-        ("header:X-Repeat:asRaw:all", json!([" first"," last"])),
-        ("header:X-Repeat:all", json!([" first"," last"])),
+        ("header:X-Repeat:asRaw:all", json!([" first", " last"])),
+        ("header:X-Repeat:all", json!([" first", " last"])),
+        ("header:X-Text:asText", json!("prefix=?UTF-8?Q?word?= goodword")),
         ("header:X-Missing:asText", Value::Null),
         ("header:X-Missing:all", json!([])),
         ("header:X-Bad-Date:asDate", Value::Null),
@@ -561,7 +563,9 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         "header:List-Post:asAddresses",
     ] {
         let got = f
-            .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":[property]},"a"]]))
+            .request(
+                json!([["Email/get",{"accountId":"1","ids":[id],"properties":[property]},"a"]]),
+            )
             .await;
         let call = &got["methodResponses"][0];
         assert_eq!(call[0], "error", "{property}");

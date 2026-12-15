@@ -584,10 +584,11 @@ pub async fn get(
                     .into());
                 };
                 if property.starts_with("header:") {
-                    let header = HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
-                        error_type: "invalidArguments".into(),
-                        description: Some(format!("invalid header property: {property}")),
-                    })?;
+                    let header =
+                        HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
+                            error_type: "invalidArguments".into(),
+                            description: Some(format!("invalid header property: {property}")),
+                        })?;
                     header_properties.push(header);
                 } else if !matches!(
                     property,

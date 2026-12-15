@@ -186,7 +186,10 @@ fn decode_word(word: &str) -> Option<String> {
     let encoded = word.strip_prefix('=')?;
     let (charset, _) = encoded.strip_prefix('?')?.split_once('?')?;
     let charset = charset.split('*').next()?;
-    charset_decoder(charset.as_bytes())?;
+    // mail-parser decodes UTF-8 directly, without a charset table entry.
+    if !charset.eq_ignore_ascii_case("utf-8") && !charset.eq_ignore_ascii_case("utf8") {
+        charset_decoder(charset.as_bytes())?;
+    }
     let mut stream = MessageStream::new(encoded.as_bytes());
     let decoded = stream.decode_rfc2047()?;
     (stream.remaining() == 0).then(|| clean_name(&decoded))
