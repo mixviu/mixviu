@@ -12,6 +12,13 @@ precedence = "closest"
 SPDX-FileCopyrightText = "2026 Mark Constable <mc@mixviu.ai>"
 SPDX-License-Identifier = "MIT OR Apache-2.0"
 
+# Contributor Covenant 2.1, with the enforcement contact set for MixViu.
+[[annotations]]
+path = ["CODE_OF_CONDUCT.md"]
+precedence = "override"
+SPDX-FileCopyrightText = "Coraline Ada Ehmke and Contributor Covenant contributors"
+SPDX-License-Identifier = "CC-BY-4.0"
+
 [[annotations]]
 path = ["share/fonts/LiberationSans-*.ttf", "share/fonts/OFL-Liberation.txt"]
 precedence = "override"

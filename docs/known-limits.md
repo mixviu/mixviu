@@ -1,0 +1,26 @@
+# Alpha known limits and support
+
+## Platform and installation
+
+- Headless builds and tests cover x86-64 Arch Linux. Other distributions are untested. See [platform support](../README.md#platform-support).
+- Live `viud` and `viu` desktop sessions have been exercised in Proxmox containers. Bare-metal desktop installs are untested, and hosted CI does not establish hardware support. See [platform support](../README.md#platform-support).
+- The desktop needs GPU and input access and `seatd`. Stock Ubuntu 24.04 lacks the libinput version needed to build `viud`. See [system packages](development/system-packages.md#libinput-release-limits).
+- Running `viu` nested under another compositor is unverified. See the [documented desktop setup](../README.md#install-from-source).
+- There are no prebuilt distro packages. Build one engine per Cargo invocation. See [install from source](../README.md#install-from-source).
+- The desktop bundle expects `/opt/mix`. A user-owned prefix works for the headless engines. See [install from source](../README.md#install-from-source).
+- The Alpha desktop targets a single-user desk, with a session on its own virtual terminal. See the [desktop and server kind](architecture.md#desktop-and-server-kind).
+- Manual desktop setup is still undocumented for newcomers. The [quickstart](quickstart.md) covers a private, user-only Bus and a service call.
+
+## Services, apps and media
+
+- Live host changes through `hostd` need privileges, and `inputd` hardware modes need access to input devices. See the [service map](services.md).
+- `maild` and normal `webd` hosting need separate configuration and can read private keys or other credentials. Low ports require privileges or, where supported, activated sockets. See the [service map](services.md).
+- Agent-generated UI assembled from the widget catalogue and bound to declared actions is still planned. See [what MixViu is](architecture.md#what-mixviu-is).
+- `av` deliberately leaves HEVC (H.265) unsupported. Convert HEVC video to AV1 in WebM before using `av decode`. Check the tracks with `av probe FILE`. See the [`av` guide](../services/av/README.md).
+
+## Get help
+
+Use the [GitHub issue tracker](https://github.com/mixviu/mixviu/issues) for
+setup questions, bug reports and feature requests. Include your MixViu
+version, distribution, install method and the steps you tried.
+Report vulnerabilities privately using the [security policy](../SECURITY.md).
