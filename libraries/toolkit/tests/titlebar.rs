@@ -426,7 +426,7 @@ fn double_clicking_the_free_bar_maximizes() {
 }
 
 #[test]
-fn mark_and_empty_bar_request_the_wayland_window_menu() {
+fn only_primary_mark_click_requests_the_wayland_window_menu() {
     for wayland in [false, true] {
         design::decorations::with_resolver(
             std::sync::Arc::new(design::decorations::Resolver::new(
@@ -473,7 +473,7 @@ fn mark_and_empty_bar_request_the_wayland_window_menu() {
                     let key = egui::Id::unique(("eframe.window-menu", ViewportId::ROOT));
                     assert_eq!(
                         h.ctx.data(|d| d.get_temp::<egui::Pos2>(key)),
-                        wayland.then_some(at)
+                        (wayland && mark).then_some(at)
                     );
                     assert_eq!(
                         h.ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique((
