@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixviu.ai>
-//! The `comp.*` catalogue: 63 commands in three families and 14 base topics.
+//! The `comp.*` catalogue: 65 commands in three families and 14 base topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -110,6 +110,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.restore"
         | "comp.window.focus"
         | "comp.window.raise"
+        | "comp.window.lower"
         | "comp.window.placement_menu"
         | "comp.window.keep_above"
         | "comp.window.all_workspaces"
@@ -199,6 +200,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.restore",
     "comp.window.focus",
     "comp.window.raise",
+    "comp.window.lower",
     "comp.window.placement_menu",
     "comp.window.keep_above",
     "comp.window.all_workspaces",
@@ -248,7 +250,7 @@ pub fn actions() -> serde_json::Value {
         } else if name == "comp.window.placement_menu" {
             json!({"type":"object","additionalProperties":false,"required":["id"],
                 "properties":{"id":{"type":"integer","minimum":1}},
-                "description":"Request the Mix placement menu for this window through window.placement_requested."})
+                "description":"Request the Mix window menu through window.menu.changed."})
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }
@@ -295,7 +297,6 @@ mod tests {
                 command_class(command).unwrap_or_else(|| panic!("missing class: {command}"));
             *counts.entry(class.as_str()).or_insert(0) += 1;
         }
-        // Original 47 plus the read-only audit command itself.
         assert_eq!(
             counts,
             std::collections::BTreeMap::from([
@@ -310,12 +311,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_64_commands_and_14_base_topics() {
+    fn the_surface_is_65_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 28);
-        assert_eq!(WINDOW_COMMANDS.len(), 30);
+        assert_eq!(WINDOW_COMMANDS.len(), 31);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 64, "no command is in two families");
+        assert_eq!(commands.len(), 65, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
