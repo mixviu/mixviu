@@ -9,9 +9,11 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::path::Path;
 
-use crate::grab::{Console, EV_KEY, EV_SYN, Emit, GrabDevice, KEY_BITS_LEN, KeyState};
+use crate::grab::{
+    Console, EV_ABS, EV_KEY, EV_MSC, EV_REL, EV_SYN, Emit, GrabDevice, KEY_BITS_LEN, KeyState,
+    is_button,
+};
 
-pub const EV_REL: u16 = 2;
 /// The highest key code (`KEY_MAX`).
 pub const KEY_MAX: u16 = 0x2ff;
 
@@ -32,11 +34,25 @@ const EVIOCGKEY: libc::c_ulong = 0x8000_4518 | ((KEY_BITS_LEN as libc::c_ulong) 
 const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
 const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
 const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
+const UI_SET_MSCBIT: libc::c_ulong = 0x4004_5568;
+const UI_SET_PROPBIT: libc::c_ulong = 0x4004_556e;
 const UI_DEV_SETUP: libc::c_ulong = 0x405c_5503;
+const UI_ABS_SETUP: libc::c_ulong = 0x401c_5504;
 const UI_DEV_CREATE: libc::c_ulong = 0x5501;
 const UI_DEV_DESTROY: libc::c_ulong = 0x5502;
 
 const BUS_USB: u16 = 0x03;
+pub const VIRTUAL_KEYBOARD: &str = "inputd virtual keyboard";
+const VIRTUAL_POINTER: &str = "inputd virtual pointer";
+pub const PASSTHROUGH_PREFIX: &str = "inputd passthrough ";
+
+pub fn owns_output(name: &str) -> bool {
+    matches!(name, VIRTUAL_KEYBOARD | VIRTUAL_POINTER) || name.starts_with(PASSTHROUGH_PREFIX)
+}
+
+fn evdev_read_ioctl(number: u16, size: usize) -> libc::c_ulong {
+    0x8000_4500 | libc::c_ulong::from(number) | ((size as libc::c_ulong) << 16)
+}
 
 fn check(ret: libc::c_int) -> io::Result<()> {
     if ret < 0 {
@@ -68,6 +84,8 @@ pub fn encode(kind: u16, code: u16, value: i32) -> [u8; EVENT_SIZE] {
 /// An evdev keyboard node, opened non-blocking.
 pub struct EvdevDevice {
     file: File,
+    name: String,
+    path: String,
 }
 
 impl EvdevDevice {
@@ -76,11 +94,64 @@ impl EvdevDevice {
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(path)?;
-        Ok(Self { file })
+        let mut name = [0u8; 256];
+        // SAFETY: EVIOCGNAME writes at most the encoded length into this buffer.
+        check(unsafe {
+            libc::ioctl(
+                file.as_raw_fd(),
+                evdev_read_ioctl(0x06, name.len()),
+                name.as_mut_ptr(),
+            )
+        })?;
+        let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        Ok(Self {
+            file,
+            name: String::from_utf8_lossy(&name[..len]).into_owned(),
+            path: path.to_owned(),
+        })
     }
 
     pub fn fd(&self) -> RawFd {
         self.file.as_raw_fd()
+    }
+
+    fn bits(&self, number: u16) -> io::Result<u64> {
+        let mut bits = 0u64;
+        // SAFETY: EVIOCGBIT and EVIOCGPROP write at most the encoded length.
+        check(unsafe {
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(number, size_of::<u64>()),
+                &mut bits as *mut u64,
+            )
+        })?;
+        Ok(bits)
+    }
+
+    fn abs_info(&self, code: u16) -> io::Result<AbsInfo> {
+        let mut info = AbsInfo::default();
+        // SAFETY: EVIOCGABS writes a struct input_absinfo into this buffer.
+        check(unsafe {
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(0x40 + code, size_of::<AbsInfo>()),
+                &mut info as *mut AbsInfo,
+            )
+        })?;
+        Ok(info)
+    }
+
+    fn key_capabilities(&self) -> io::Result<KeyState> {
+        let mut keys = KeyState::NONE;
+        // SAFETY: EVIOCGBIT(EV_KEY) writes at most the encoded length.
+        check(unsafe {
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(0x20 + EV_KEY, keys.0.len()),
+                keys.0.as_mut_ptr(),
+            )
+        })?;
+        Ok(keys)
     }
 
     /// Every event readable now (empty when none is).
@@ -104,7 +175,18 @@ impl EvdevDevice {
 }
 
 impl GrabDevice for EvdevDevice {
+    fn label(&self) -> &str {
+        &self.path
+    }
+
     fn grab(&mut self, on: bool) -> io::Result<()> {
+        // Confirm against the open fd as eventN can be reused after a scan.
+        if on && owns_output(&self.name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "inputd re-emitter",
+            ));
+        }
         // SAFETY: an int argument to an ioctl on an fd this struct owns.
         check(unsafe { libc::ioctl(self.fd(), EVIOCGRAB, libc::c_int::from(on)) })
     }
@@ -120,6 +202,142 @@ impl GrabDevice for EvdevDevice {
     fn drain(&mut self) -> io::Result<()> {
         self.read_events().map(drop)
     }
+
+    fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+        let rel = self.bits(0x20 + EV_REL)?;
+        let abs = self.bits(0x20 + EV_ABS)?;
+        if rel | abs == 0 {
+            return Ok(None);
+        }
+        let create = || -> io::Result<Option<Box<dyn Emit>>> {
+            let abs = bit_codes(abs)
+                .map(|code| self.abs_info(code).map(|info| (code, info)))
+                .collect::<io::Result<Vec<_>>>()?;
+            PassthroughConfig::build(
+                &self.name,
+                rel,
+                abs,
+                self.bits(0x20 + EV_MSC)?,
+                self.bits(0x09)?,
+                self.key_capabilities()?,
+            )
+            .map(|config| {
+                UinputDevice::create(&config.name, 3, |fd| config.configure(fd))
+                    .map(|device| Box::new(device) as Box<dyn Emit>)
+            })
+            .transpose()
+        };
+        create().map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot set up companion for {} with axes: {error}",
+                    self.name
+                ),
+            )
+        })
+    }
+}
+
+#[repr(C)]
+#[derive(Default, Debug, PartialEq, Eq)]
+struct AbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+#[repr(C)]
+struct AbsSetup {
+    code: u16,
+    padding: u16,
+    info: AbsInfo,
+}
+
+pub(crate) struct PassthroughConfig {
+    name: String,
+    rel: u64,
+    msc: u64,
+    props: u64,
+    abs: Vec<AbsSetup>,
+    pub(crate) buttons: Vec<u16>,
+}
+
+fn bit_codes(bits: u64) -> impl Iterator<Item = u16> {
+    (0..64).filter(move |&code| bits & (1 << code) != 0)
+}
+
+impl PassthroughConfig {
+    fn build(
+        original_name: &str,
+        rel: u64,
+        abs: Vec<(u16, AbsInfo)>,
+        msc: u64,
+        props: u64,
+        keys: KeyState,
+    ) -> Option<Self> {
+        if rel == 0 && abs.is_empty() {
+            return None;
+        }
+        Some(Self {
+            name: format!("{PASSTHROUGH_PREFIX}{original_name}"),
+            rel,
+            msc,
+            props,
+            abs: abs
+                .into_iter()
+                .map(|(code, info)| AbsSetup {
+                    code,
+                    padding: 0,
+                    info,
+                })
+                .collect(),
+            buttons: keys
+                .down_codes()
+                .into_iter()
+                .filter(|&code| is_button(code))
+                .collect(),
+        })
+    }
+
+    fn configure(&self, fd: RawFd) -> io::Result<()> {
+        for (kind, request, bits) in [
+            (EV_REL, UI_SET_RELBIT, self.rel),
+            (EV_MSC, UI_SET_MSCBIT, self.msc),
+        ] {
+            if bits != 0 {
+                set_uinput_bit(fd, UI_SET_EVBIT, kind)?;
+                for code in bit_codes(bits) {
+                    set_uinput_bit(fd, request, code)?;
+                }
+            }
+        }
+        if !self.abs.is_empty() {
+            set_uinput_bit(fd, UI_SET_EVBIT, EV_ABS)?;
+            for axis in &self.abs {
+                // SAFETY: UI_ABS_SETUP reads this struct uinput_abs_setup.
+                check(unsafe { libc::ioctl(fd, UI_ABS_SETUP, axis as *const AbsSetup) })?;
+            }
+        }
+        if !self.buttons.is_empty() {
+            set_uinput_bit(fd, UI_SET_EVBIT, EV_KEY)?;
+            for &code in &self.buttons {
+                set_uinput_bit(fd, UI_SET_KEYBIT, code)?;
+            }
+        }
+        for prop in bit_codes(self.props) {
+            set_uinput_bit(fd, UI_SET_PROPBIT, prop)?;
+        }
+        Ok(())
+    }
+}
+
+fn set_uinput_bit(fd: RawFd, request: libc::c_ulong, code: u16) -> io::Result<()> {
+    // SAFETY: all UI_SET_*BIT requests take an int on a live uinput fd.
+    check(unsafe { libc::ioctl(fd, request, libc::c_int::from(code)) })
 }
 
 /// An owned uinput device, destroyed on drop (and by the kernel when the
@@ -131,7 +349,7 @@ pub struct UinputDevice {
 impl UinputDevice {
     /// The re-emitter for the grab path: every key code.
     pub fn keyboard() -> io::Result<Self> {
-        Self::create(b"inputd virtual keyboard", 1, &[])
+        Self::key_output(VIRTUAL_KEYBOARD, 1, &[])
     }
 
     /// The injector for `input.key` and `input.pointer.*`: keys, buttons
@@ -141,14 +359,30 @@ impl UinputDevice {
         const REL_Y: u16 = 0x01;
         const REL_HWHEEL: u16 = 0x06;
         const REL_WHEEL: u16 = 0x08;
-        Self::create(
-            b"inputd virtual pointer",
-            2,
-            &[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],
-        )
+        Self::key_output(VIRTUAL_POINTER, 2, &[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL])
     }
 
-    fn create(name: &[u8], product: u16, axes: &[u16]) -> io::Result<Self> {
+    fn key_output(name: &str, product: u16, axes: &[u16]) -> io::Result<Self> {
+        Self::create(name, product, |fd| {
+            set_uinput_bit(fd, UI_SET_EVBIT, EV_KEY)?;
+            for code in 0..=KEY_MAX {
+                set_uinput_bit(fd, UI_SET_KEYBIT, code)?;
+            }
+            if !axes.is_empty() {
+                set_uinput_bit(fd, UI_SET_EVBIT, EV_REL)?;
+                for &code in axes {
+                    set_uinput_bit(fd, UI_SET_RELBIT, code)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn create(
+        name: &str,
+        product: u16,
+        configure: impl FnOnce(RawFd) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_CLOEXEC)
@@ -164,21 +398,12 @@ impl UinputDevice {
             name: [0u8; 80],
             ff_effects_max: 0,
         };
-        setup.name[..name.len()].copy_from_slice(name);
-        // SAFETY: int arguments, and a pointer to a correctly laid out
-        // uinput_setup that lives across the call, on an fd we own.
+        let len = name.floor_char_boundary(setup.name.len() - 1);
+        setup.name[..len].copy_from_slice(&name.as_bytes()[..len]);
+        set_uinput_bit(fd, UI_SET_EVBIT, EV_SYN)?;
+        configure(fd)?;
+        // SAFETY: a live uinput fd and a pointer to struct uinput_setup.
         unsafe {
-            check(libc::ioctl(fd, UI_SET_EVBIT, libc::c_int::from(EV_SYN)))?;
-            check(libc::ioctl(fd, UI_SET_EVBIT, libc::c_int::from(EV_KEY)))?;
-            for code in 0..=KEY_MAX {
-                check(libc::ioctl(fd, UI_SET_KEYBIT, libc::c_int::from(code)))?;
-            }
-            if !axes.is_empty() {
-                check(libc::ioctl(fd, UI_SET_EVBIT, libc::c_int::from(EV_REL)))?;
-                for &code in axes {
-                    check(libc::ioctl(fd, UI_SET_RELBIT, libc::c_int::from(code)))?;
-                }
-            }
             check(libc::ioctl(
                 fd,
                 UI_DEV_SETUP,
@@ -269,36 +494,109 @@ pub fn parse_active(text: &str) -> Option<u16> {
     number.parse().ok().filter(|&vt| vt > 0)
 }
 
-/// The first `/dev/input/eventN` whose device Name in
-/// `/proc/bus/input/devices` is `name`, so a unit can name keyd's virtual
-/// keyboard without a fixed node (which shifts across restarts).
-pub fn device_by_name(devices: &str, name: &str) -> Option<String> {
-    for block in devices.split("\n\n") {
-        let matches = block.lines().any(|line| {
-            line.strip_prefix("N: Name=")
-                .is_some_and(|rest| rest.trim().trim_matches('"') == name)
-        });
-        if !matches {
-            continue;
-        }
-        for line in block.lines() {
-            if let Some(rest) = line.strip_prefix("H: Handlers=")
-                && let Some(node) = rest.split_whitespace().find(|token| {
-                    token
-                        .strip_prefix("event")
-                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::discovery::tests::FIXTURE;
+
+    pub(crate) fn fixture_config(node: &str) -> Option<PassthroughConfig> {
+        let handler = node.rsplit('/').next().unwrap();
+        let block = FIXTURE
+            .split("\n\n")
+            .find(|block| {
+                block.lines().any(|line| {
+                    line.starts_with("H: Handlers=")
+                        && line.split_whitespace().any(|word| word == handler)
                 })
-            {
-                return Some(format!("/dev/input/{node}"));
+            })
+            .unwrap();
+        let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
+        let bits = |prefix| field(prefix).map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap());
+        let mut keys = KeyState::NONE;
+        let words = field("B: KEY=")
+            .unwrap_or_default()
+            .split_whitespace()
+            .rev();
+        for (word, bytes) in words.zip(keys.0.chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&u64::from_str_radix(word, 16).unwrap().to_le_bytes());
+        }
+        PassthroughConfig::build(
+            field("N: Name=").unwrap().trim_matches('"'),
+            bits("B: REL="),
+            bit_codes(bits("B: ABS="))
+                .map(|code| {
+                    (
+                        code,
+                        AbsInfo {
+                            value: 3,
+                            minimum: -5,
+                            maximum: 127,
+                            fuzz: 2,
+                            flat: 1,
+                            resolution: i32::from(code),
+                        },
+                    )
+                })
+                .collect(),
+            bits("B: MSC="),
+            bits("B: PROP="),
+            keys,
+        )
+    }
+
+    #[test]
+    fn passthrough_config_mirrors_the_desk4_composite_capabilities() {
+        let mouse = fixture_config("/dev/input/event15").unwrap();
+        let flow = fixture_config("/dev/input/event5").unwrap();
+        assert_eq!(mouse.name, "inputd passthrough USB OPTICAL MOUSE  Keyboard");
+        assert_eq!(flow.name, "inputd passthrough Compx Flow84@Lofree");
+        for config in [&mouse, &flow] {
+            assert_eq!(config.rel, 1 << 6 | 1 << 12);
+            assert_eq!(config.msc, 1 << 4);
+            assert_eq!(config.props, 0);
+            assert_eq!(config.buttons, [0x100]);
+        }
+        assert_eq!(
+            fixture_config("/dev/input/event7").unwrap().buttons,
+            [0x110, 0x111, 0x112, 0x113, 0x114]
+        );
+        assert_eq!(
+            mouse.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
+            [32]
+        );
+        assert_eq!(
+            flow.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
+            [32, 40]
+        );
+        assert_eq!(
+            mouse.abs[0].info,
+            AbsInfo {
+                value: 3,
+                minimum: -5,
+                maximum: 127,
+                fuzz: 2,
+                flat: 1,
+                resolution: 32
             }
+        );
+        let caps = PassthroughConfig::build(
+            "relative pointer",
+            1,
+            vec![],
+            0,
+            (1 << 2) | (1 << 4),
+            KeyState::NONE,
+        )
+        .unwrap();
+        assert_eq!(bit_codes(caps.props).collect::<Vec<_>>(), [2, 4]);
+    }
+
+    #[test]
+    fn desk4_keyboards_with_only_scan_codes_need_no_companion() {
+        for node in ["/dev/input/event1", "/dev/input/event4"] {
+            assert!(fixture_config(node).is_none(), "{node}");
         }
     }
-    None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn events_encode_and_decode() {
@@ -322,6 +620,14 @@ mod tests {
         assert_eq!(UI_SET_EVBIT, ioc(1, b'U', 100, 4));
         assert_eq!(UI_SET_KEYBIT, ioc(1, b'U', 101, 4));
         assert_eq!(UI_SET_RELBIT, ioc(1, b'U', 102, 4));
+        assert_eq!(UI_SET_MSCBIT, ioc(1, b'U', 104, 4));
+        assert_eq!(UI_SET_PROPBIT, ioc(1, b'U', 110, 4));
+        assert_eq!(UI_ABS_SETUP, ioc(1, b'U', 4, size_of::<AbsSetup>() as u64));
+        assert_eq!(
+            evdev_read_ioctl(0x40 + 32, size_of::<AbsInfo>()),
+            ioc(2, b'E', 0x40 + 32, 24)
+        );
+        assert_eq!(evdev_read_ioctl(0x20 + EV_REL, 8), ioc(2, b'E', 0x22, 8));
     }
 
     #[test]
@@ -344,22 +650,5 @@ mod tests {
         std::fs::write(&path, "tty4\n").unwrap();
         assert_eq!(console.active().unwrap(), Some(4));
         assert_eq!(console.active().unwrap(), Some(4));
-    }
-
-    #[test]
-    fn devices_are_found_by_name() {
-        let devices = "I: Bus=0011 Vendor=0001 Product=0001 Version=ab41\n\
-N: Name=\"AT Translated Set 2 keyboard\"\n\
-H: Handlers=sysrq kbd leds event3\n\
-\n\
-I: Bus=0019 Vendor=0fac Product=0ade Version=0001\n\
-N: Name=\"keyd virtual keyboard\"\n\
-H: Handlers=sysrq kbd leds event19\n";
-        assert_eq!(
-            device_by_name(devices, "keyd virtual keyboard").as_deref(),
-            Some("/dev/input/event19")
-        );
-        assert_eq!(device_by_name(devices, "keyd virtual").as_deref(), None);
-        assert_eq!(device_by_name(devices, "inputd virtual keyboard"), None);
     }
 }

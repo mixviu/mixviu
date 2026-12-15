@@ -91,6 +91,34 @@ pub fn input_received<I: InputBackend>(
 ) {
     let serial = SERIAL_COUNTER.next_serial();
     let button = event.button_code();
+    if !grabbed
+        && button == super::super::touch::backend::BTN_RIGHT
+        && !crate::pointer::input::constraint::constraint_active(_loop)
+        && let Some(window) = match &hit {
+            SurfaceHit::Window {
+                window,
+                surface,
+                position,
+            } if in_title_band(window, surface, pointer.current_location() - *position) => {
+                Some(window)
+            }
+            SurfaceHit::WindowChrome {
+                window,
+                chrome: Some(chrome),
+            } if chrome.part == decor::layout::ChromePart::TitlebarDrag => Some(window),
+            _ => None,
+        }
+        // Refused (fullscreen, keep-above, locked) falls through so the
+        // client gets its right-click; AlreadyBottom is still the lower
+        // gesture and must not reach apply_focus_on, which would raise.
+        && world::state::lower_window(_loop, window) != world::state::LowerOutcome::Refused
+    {
+        _loop.state.title_lower_pressed = true;
+        crate::pointer::input::retarget_stationary(_loop);
+        _loop.state.hover.clear();
+        super::super::hover::motion(_loop);
+        return;
+    }
 
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a
     // tap focuses a window exactly like a click does. Never mid-grab.
@@ -105,6 +133,9 @@ pub fn input_received<I: InputBackend>(
         );
     }
 
+    if !grabbed && let Some(surface) = pointer.current_focus() {
+        _loop.state.note_window_menu_press(surface, serial, button);
+    }
     pointer.button(
         &mut _loop.state,
         &ButtonEvent {
@@ -174,9 +205,10 @@ pub fn apply_focus_on(
     serial: Serial,
     press_position: Option<smithay::utils::Point<f64, smithay::utils::Logical>>,
 ) {
-    // Pointer-only OSD input leaves the person's keyboard focus untouched.
+    // Pointer-only furniture keeps the application's keyboard focus.
     if let SurfaceHit::Layer { surface, .. } = hit
-        && protocols::layershell::osd::marked(surface)
+        && (protocols::layershell::osd::marked(surface)
+            || world::comp::placement_menu::is_menu_surface(_loop, surface))
     {
         return;
     }
