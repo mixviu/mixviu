@@ -767,8 +767,9 @@ mod tests {
         );
         assert_eq!(offset_before, offset_after);
 
+        frame(1.05, slider.center(), Some((Start, vertical)), false, false);
         let (value, _, disabled_offset, _) =
-            frame(1.05, slider.center(), Some((Start, vertical)), false, false);
+            frame(1.06, slider.center(), Some((Move, vertical)), false, false);
         assert_eq!(value, 48.0, "a disabled slider leaves the value alone");
         assert!(
             disabled_offset > offset_after,
