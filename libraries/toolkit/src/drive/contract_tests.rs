@@ -57,12 +57,18 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
         let Job::Click { target, .. } = click(&json!({"label":"OK","index":2})).unwrap() else {
             panic!()
         };
-        assert_eq!(node_id(drive.find(&target).unwrap().0), oks[2]["id"].as_str().unwrap());
+        assert_eq!(
+            node_id(drive.find(&target).unwrap().0),
+            oks[2]["id"].as_str().unwrap()
+        );
         assert_eq!(oks.len(), 8);
         let Job::Click { target, .. } = click(&json!({"label":"OK","index":8})).unwrap() else {
             panic!()
         };
-        assert_eq!(drive.find(&target).err().as_deref(), Some("index 8 of 8 matches"));
+        assert_eq!(
+            drive.find(&target).err().as_deref(),
+            Some("index 8 of 8 matches")
+        );
 
         let Job::Click { target, .. } =
             click(&json!({"label":"OK","within":"Save controls","index":1})).unwrap()

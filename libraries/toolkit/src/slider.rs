@@ -773,41 +773,72 @@ mod tests {
         let mouse_wheel = Some((Wheel, Move, vertical));
         let (_, slider, _, _) = frame(0.0, Pos2::ZERO, None, false, true);
         frame(0.01, slider.center(), None, false, true);
-        let (value, _, offset, _) =
-            frame(0.02, slider.center(), mouse_wheel, false, true);
+        let (value, _, offset, _) = frame(0.02, slider.center(), mouse_wheel, false, true);
         assert_eq!(value, 50.0);
         assert!(offset > 0.0, "unfocused slider lets the list scroll");
         let (_, slider, _, _) = frame(1.0, slider.center(), None, true, true);
         let (_, _, before_wheel, _) = frame(1.01, slider.center(), None, true, true);
         let (value, _, wheel_offset, _) = frame(1.02, slider.center(), mouse_wheel, true, true);
-        assert_eq!(value, 49.0, "a focused slider takes a phaseless mouse wheel");
+        assert_eq!(
+            value, 49.0,
+            "a focused slider takes a phaseless mouse wheel"
+        );
         assert_eq!(wheel_offset, before_wheel);
 
-        let (value, _, offset_before, _) =
-            frame(1.03, slider.center(), trackpad(Start, Vec2::ZERO), true, true);
+        let (value, _, offset_before, _) = frame(
+            1.03,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            true,
+            true,
+        );
         assert_eq!(value, 49.0, "a phase marker does not adjust the slider");
         let (value, _, trackpad_offset, _) =
             frame(1.04, slider.center(), trackpad(Move, vertical), true, true);
-        assert_eq!(value, 48.0, "the first vertical motion latches the trackpad");
+        assert_eq!(
+            value, 48.0,
+            "the first vertical motion latches the trackpad"
+        );
         assert_eq!(trackpad_offset, offset_before);
-        let (value, _, _, horizontal_passed) =
-            frame(1.05, slider.center(), trackpad(Move, horizontal), true, true);
+        let (value, _, _, horizontal_passed) = frame(
+            1.05,
+            slider.center(),
+            trackpad(Move, horizontal),
+            true,
+            true,
+        );
         assert_eq!(value, 48.0);
         assert!(
             horizontal_passed,
             "a slider-owned gesture passes horizontal input through"
         );
-        let (value, _, offset_after, _) =
-            frame(1.06, pos2(200.0, 150.0), trackpad(Move, vertical), true, true);
+        let (value, _, offset_after, _) = frame(
+            1.06,
+            pos2(200.0, 150.0),
+            trackpad(Move, vertical),
+            true,
+            true,
+        );
         assert_eq!(
             value, 47.0,
             "the wheel stays with the slider outside its bounds"
         );
         assert_eq!(offset_before, offset_after);
 
-        frame(1.07, slider.center(), trackpad(Start, Vec2::ZERO), false, false);
-        let (value, _, disabled_offset, _) =
-            frame(1.08, slider.center(), trackpad(Move, vertical), false, false);
+        frame(
+            1.07,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            false,
+            false,
+        );
+        let (value, _, disabled_offset, _) = frame(
+            1.08,
+            slider.center(),
+            trackpad(Move, vertical),
+            false,
+            false,
+        );
         assert_eq!(value, 47.0, "a disabled slider leaves the value alone");
         assert!(
             disabled_offset > offset_after,
@@ -816,9 +847,20 @@ mod tests {
 
         let (_, slider, _, _) = frame(2.0, slider.center(), None, true, true);
         frame(2.01, slider.center(), None, true, true);
-        frame(2.02, slider.center(), trackpad(Start, Vec2::ZERO), true, true);
-        let (value, _, before_vertical, _) =
-            frame(2.03, slider.center(), trackpad(Move, horizontal), true, true);
+        frame(
+            2.02,
+            slider.center(),
+            trackpad(Start, Vec2::ZERO),
+            true,
+            true,
+        );
+        let (value, _, before_vertical, _) = frame(
+            2.03,
+            slider.center(),
+            trackpad(Move, horizontal),
+            true,
+            true,
+        );
         let (value_after_vertical, _, after_vertical, _) =
             frame(2.04, slider.center(), trackpad(Move, vertical), true, true);
         assert_eq!(
