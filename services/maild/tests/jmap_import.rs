@@ -410,7 +410,10 @@ async fn email_get_header_contract() {
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
     assert!(email.get("headers").is_none(), "headers are opt-in");
-    assert!(email.get("bodyStructure").is_none(), "bodyStructure is opt-in");
+    assert!(
+        email.get("bodyStructure").is_none(),
+        "bodyStructure is opt-in"
+    );
     let selected = f
         .call("Email/get", json!({"ids":[id],"properties":["headers"]}))
         .await;
@@ -462,7 +465,10 @@ async fn email_get_header_contract() {
             json!({"ids":[id],"properties":["bogus","subject"]}),
         )
         .await;
-    assert_eq!(subset["list"][0], json!({"id":id,"subject":"Header contract"}));
+    assert_eq!(
+        subset["list"][0],
+        json!({"id":id,"subject":"Header contract"})
+    );
 }
 
 #[tokio::test]
@@ -614,34 +620,31 @@ impl Fixture {
             value::PropValue,
         };
         for email in ["alice@example.com", "bob@example.com"] {
-        let value = PropValue::Object(BTreeMap::from([
-            ("email".into(), PropValue::String(email.into())),
-            (
-                "password".into(),
-                PropValue::String(bcrypt::hash("password", 4).unwrap()),
-            ),
-            ("name".into(), PropValue::String("Sender".into())),
-            ("quota".into(), PropValue::Int(0)),
-            ("spam_enabled".into(), PropValue::Bool(false)),
-        ]));
-        built
-            .accounts_runtime()
-            .set(
-                RecordKey::collection(
-                    maild::props::accounts::namespace_name(),
-                    email,
+            let value = PropValue::Object(BTreeMap::from([
+                ("email".into(), PropValue::String(email.into())),
+                (
+                    "password".into(),
+                    PropValue::String(bcrypt::hash("password", 4).unwrap()),
                 ),
-                value,
-                SetOpts {
-                    expected_version: Some(Version::zero()),
-                    merge: MergeMode::Replace,
-                    actor: Actor::operator("jmap-test").unwrap(),
-                    cause: None,
-                    ts_ms: 0,
-                },
-            )
-            .await
-            .unwrap();
+                ("name".into(), PropValue::String("Sender".into())),
+                ("quota".into(), PropValue::Int(0)),
+                ("spam_enabled".into(), PropValue::Bool(false)),
+            ]));
+            built
+                .accounts_runtime()
+                .set(
+                    RecordKey::collection(maild::props::accounts::namespace_name(), email),
+                    value,
+                    SetOpts {
+                        expected_version: Some(Version::zero()),
+                        merge: MergeMode::Replace,
+                        actor: Actor::operator("jmap-test").unwrap(),
+                        cause: None,
+                        ts_ms: 0,
+                    },
+                )
+                .await
+                .unwrap();
         }
         let mailboxes = built.app_state.mailstore.list_mailboxes(1).unwrap();
         let inbox = mailboxes
