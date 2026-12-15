@@ -459,16 +459,14 @@ async fn email_get_header_contract() {
             "{key}"
         );
     }
-    let subset = f
-        .call(
-            "Email/get",
-            json!({"ids":[id],"properties":["bogus","subject"]}),
-        )
+    let bad = f
+        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus","subject"]},"a"]]))
         .await;
-    assert_eq!(
-        subset["list"][0],
-        json!({"id":id,"subject":"Header contract"})
-    );
+    let call = &bad["methodResponses"][0];
+    assert_eq!(call[0], "error");
+    assert_eq!(call[1]["type"], "invalidArguments");
+    assert_eq!(call[1]["description"], "unknown properties entry: bogus");
+    assert_eq!(call[2], "a");
 }
 
 #[tokio::test]
