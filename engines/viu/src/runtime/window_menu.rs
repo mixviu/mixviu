@@ -173,6 +173,7 @@ struct Paint {
     opened: bool,
     submenu_started: Option<Instant>,
     look_revision: u64,
+    top_inset: i32,
 }
 
 impl State {
@@ -213,11 +214,18 @@ impl LayerProgram for Program {
             appearance::install(ctx, &look.theme, look.text_scale, false);
             paint.look_revision = shared.look_revision;
         }
+        let visible = shared
+            .window_menu
+            .as_ref()
+            .is_some_and(|popup| popup.output == key);
+        if visible {
+            let output = info.output.as_deref().unwrap_or("default");
+            // This overlay ignores layer-shell reservations, including a docked bar.
+            paint.top_inset = shared.bar_inset(output, edges::Edge::Top, false);
+        }
         LayerPresentation {
-            visible: shared
-                .window_menu
-                .as_ref()
-                .is_some_and(|popup| popup.output == key),
+            visible,
+            margin: Some((paint.top_inset, 0, 0, 0)),
             ..Default::default()
         }
     }
@@ -238,7 +246,8 @@ impl LayerProgram for Program {
             paint.submenu_started = None;
         }
         let before = menu::painted_levels(ui.ctx());
-        let anchor = (popup.anchor.to_vec2() / ui.ctx().zoom_factor()).to_pos2();
+        let local_anchor = popup.anchor - egui::vec2(0.0, paint.top_inset as f32);
+        let anchor = (local_anchor.to_vec2() / ui.ctx().zoom_factor()).to_pos2();
         let picked = menu::anchored_picked(ui, &popup.menu, anchor, opening);
         if menu::painted_levels(ui.ctx()) > 1 && before < 2 {
             paint.submenu_started = Some(started);
