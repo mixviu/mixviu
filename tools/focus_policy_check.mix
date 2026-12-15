@@ -71,14 +71,17 @@ if $exe==nil then raise("CAPTURE_BUILD","missing capture executable") end
 -- root. Exercise that same CI path here, including its protected socket caller.
 $proofs=[]
 for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"]))
-  if starts_with($line,"focus_policy::placement_focus_") and ends_with($line,": test") then
+  if ends_with($line,": test") and (starts_with($line,"focus_policy::placement_focus_") or
+      ($options.opts.proof!=nil and starts_with($line,"focus_policy::window_"))) then
     push($proofs,substr($line,0,length($line)-6))
   end
 end
 if $options.opts.proof!=nil then
-  $selected="focus_policy::"..$options.opts.proof
-  if not contains($proofs,$selected) then raise("FOCUS_PROOFS","missing proof "..$selected) end
-  $proofs=[$selected]
+  $selected=map(split($options.opts.proof,","),fn($name)="focus_policy::"..$name)
+  for $name in $selected
+    if not contains($proofs,$name) then raise("FOCUS_PROOFS","missing proof "..$name) end
+  end
+  $proofs=$selected
 elif length($proofs)!=14 then raise("FOCUS_PROOFS","expected all fourteen proofs in the capture target")
 end
 $failed=[]
