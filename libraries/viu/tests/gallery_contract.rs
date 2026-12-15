@@ -277,6 +277,52 @@ fn colours_page_accepts_resolved_rows_and_renders_swatches() {
     );
 }
 #[test]
+fn colours_tint_controls_fit_the_gallery_window() {
+    let (mut runtime, wakes) = gallery();
+    let mut model = call(&mut runtime, &wakes, "gallery.state", json!({}))
+        .reply
+        .unwrap()
+        .body;
+    model["values"]["motion-pages"] = json!("Colours");
+
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/gallery");
+    let [width, height] = Bundle::load(&root, &[]).unwrap().manifest.size;
+    let source = include_str!("../../../apps/gallery/scene.mix");
+    for size in [egui::vec2(width, height), egui::vec2(740., 720.)] {
+        let mut view = viu::view::SceneView::with_model(source, model.clone()).unwrap();
+        let ctx = egui::Context::default();
+        toolkit::install(&ctx, &toolkit::Theme::embedded());
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for frame in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(window),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        for id in [
+            "colours-ink-wrap",
+            "colours-border-wrap",
+            "colours-ink",
+            "colours-border",
+            "colours-reset",
+        ] {
+            let rect = view.geometry[id];
+            assert!(
+                rect.is_positive() && window.contains_rect(rect),
+                "{id} must fit in {window:?}, got {rect:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn colours_page_uses_the_viewport_and_scrolls_all_33_mixed_height_roles() {
     use viu::runtime::Program;
 
