@@ -1,10 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
 -- Run at the verified release commit, from the repository root.
-$g = getopt(args(), {version:{arg:true}, bin:{arg:true}, apps:{arg:true}, out:{arg:true}, "sign-cmd":{arg:true}})
+$g = getopt(args(), {version:{arg:true}, bin:{arg:true}, apps:{arg:true}, out:{arg:true}, "sign-cmd":{arg:true}, "lab-allowed-signers":{arg:true}})
 if len($g.errors) != 0 or len($g.rest) != 0 or $g.opts.version == nil or $g.opts.bin == nil or $g.opts.apps == nil or $g.opts.out == nil then
-  raise("USAGE", "release_stage.mix --version V --bin DIR --apps TARBALL --out DIR [--sign-cmd EXECUTABLE]")
+  raise("USAGE", "release_stage.mix --version V --bin DIR --apps TARBALL --out DIR [--sign-cmd EXECUTABLE [--lab-allowed-signers FILE]]")
 end
+if $g.opts["lab-allowed-signers"] != nil and $g.opts["sign-cmd"] == nil then raise("SIGNATURE","Lab trust requires --sign-cmd EXECUTABLE") end
+$allowed = $g.opts["lab-allowed-signers"] ?? "etc/release/allowed_signers"
 $v = $g.opts.version
 if not re_match($v, '^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
 mkdir($g.opts.out, {parents:true})
@@ -65,7 +67,8 @@ try
   place($out, $desktop .. "/" .. $notices, "THIRD-PARTY-LICENSES")
   if is_file("share/wallpapers/ATTRIBUTION.md") then place($out, "share/wallpapers/ATTRIBUTION.md", "ATTRIBUTION.md") end
   place($out, "tools/install.mix", "install.mix")
-  for $name in ["allowed_signers", "revoked_signers"] place($out, "etc/release/" .. $name, $name) end
+  place($out, $allowed, "allowed_signers")
+  place($out, "etc/release/revoked_signers", "revoked_signers")
   place($out, $bin .. "/mix", "mix-" .. $v .. "-x86_64-linux")
   chmod($out .. "/mix-" .. $v .. "-x86_64-linux", 0o755)
   -- Standalone host bootstrap; never put musl binaries in the Arch profiles.
@@ -77,8 +80,9 @@ try
     $root = $work .. "/" .. $profile
     place($root, "tools/install.mix", "install.mix")
     for $name in ["allowed_signers", "revoked_signers"]
-      place($root, "etc/release/" .. $name, $name)
-      place($root, "etc/release/" .. $name, "etc/release/" .. $name)
+      $trust = if $name == "allowed_signers" then $allowed else "etc/release/" .. $name end
+      place($root, $trust, $name)
+      place($root, $trust, "etc/release/" .. $name)
     end
     place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
     $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"

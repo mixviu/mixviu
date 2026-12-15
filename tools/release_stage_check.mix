@@ -1,18 +1,38 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- CBC-only release rehearsal: builds the release set, bundles and stages it.
-print(run_argv_must(["mix","tools/ci/unrun_tests.mix","--check"], {timeout:300, stdout:"inherit", stderr:"inherit"}))
+$g = getopt(args(),{"lab-key-dir":{arg:true}})
+if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE","Run mix tools/release_stage_check.mix [--lab-key-dir DIR] on CBC") end
+$key = $g.opts["lab-key-dir"]
+$profile = if $key == nil then "release" else "release-fast" end
+$bin = "target/" .. $profile
+if $key == nil then
+  print(run_argv_must(["mix","tools/ci/unrun_tests.mix","--check"], {timeout:300, stdout:"inherit", stderr:"inherit"}))
+end
 $release = load_data("tools/release-set.conf.mix")
 for $b in $release.binaries
-  print(run_argv_must(["cargo","build","--release","--locked","-p",$b.package,"--bin",$b.name], {timeout:7200, stdout:"inherit", stderr:"inherit", env:{CARGO_BUILD_JOBS:"2"}}))
+  print(run_argv_must(["cargo","build","--profile",$profile,"--locked","-p",$b.package,"--bin",$b.name], {timeout:7200, stdout:"inherit", stderr:"inherit", env:{CARGO_BUILD_JOBS:"2"}}))
 end
-print(run_argv_must(["mix","tools/release_static.mix"], {timeout:7200, stdout:"inherit", stderr:"inherit"}))
+if $key == nil then
+  print(run_argv_must(["mix","tools/release_static.mix"], {timeout:7200, stdout:"inherit", stderr:"inherit"}))
+else
+  copy("target/release/mix-static",$bin .. "/mix-static")
+end
 $deps = require("release_deps.mix")
-$derived = $deps.check("target/release", load_data("etc/release/deps.conf.mix"))
+$derived = $deps.check($bin, load_data("etc/release/deps.conf.mix"))
 print("DERIVED etc/release/deps.conf.mix\n" .. data_encode($derived, true))
 if not contains(read_file("docs/install.md"), $deps.docs(load_data("etc/release/deps.conf.mix"))) then raise("RELEASE_DEPS", "regenerate the System packages section from deps.conf.mix") end
 $sha = trim(run_argv_must(["git","rev-parse","HEAD"]))
-$dest = "/build/release-stage/" .. $sha
+$dest = if $key == nil then "/build/release-stage/" .. $sha else trim(run_argv_must(["mktemp","-d","/build/try-mixviu-" .. $sha .. ".XXXXXX"])) end
 mkdir($dest,{parents:true})
 $store = if is_dir("/build") then "/build/mixviu-assets" else "/tmp/mixviu-assets" end
-print(run_argv_must(["target/release/mix","tools/apps_bundle.mix",$dest .. "/apps.tar","--mix","target/release/mix","--assets",$store], {timeout:1800, stdout:"inherit", stderr:"inherit"}))
-print(run_argv_must(["target/release/mix","tools/release_stage.mix","--version","1.0.0-preview.1","--bin","target/release","--apps",$dest .. "/apps.tar","--out",$dest .. "/assets"], {timeout:600, stdout:"inherit", stderr:"inherit"}))
+print(run_argv_must([$bin .. "/mix","tools/apps_bundle.mix",$dest .. "/apps.tar","--mix",$bin .. "/mix","--assets",$store], {timeout:1800, stdout:"inherit", stderr:"inherit"}))
+$out = $dest .. "/assets"
+$stage = [$bin .. "/mix","tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$bin,"--apps",$dest .. "/apps.tar","--out",$out]
+if $key != nil then $stage = concat($stage,["--sign-cmd",$key .. "/sign.mix","--lab-allowed-signers",$key .. "/allowed_signers"]) end
+print(run_argv_must($stage, {timeout:600, stdout:"inherit", stderr:"inherit"}))
+if $key != nil then
+  print(run_argv_must(["ssh-keygen","-Y","verify","-f","allowed_signers","-r","revoked_signers","-I","release@mixviu","-n","mixviu-release","-s","SHA256SUMS.sig"],
+    {cwd:$out,stdin:read_file($out .. "/SHA256SUMS"),timeout:10}))
+  print(run_argv_must(["sha256sum","-c","SHA256SUMS"],{cwd:$out,timeout:120}))
+  print("LAB_BUNDLE " .. $out)
+end

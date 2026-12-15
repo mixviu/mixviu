@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+$key_out = env("MIX_TRY_LAB_KEY_DIR","")
 if uid() == 0 then
-  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:30,env:{MIX_TEST_MIX_EXE:$mix,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
+  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:60,env:{MIX_TEST_MIX_EXE:$mix,MIX_TRY_LAB_KEY_DIR:$key_out,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
   exit(0)
 end
 if which("ssh-keygen") == nil then
@@ -32,7 +33,8 @@ try
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
-  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. trim(read_file($tmp .. "/key.pub")) .. "\n")
+  $pub = join(slice(split(trim(read_file($tmp .. "/key.pub"))," "),0,2)," ")
+  write_file($tmp .. "/allowed_signers", "release@mixviu namespaces=\"mixviu-release\" " .. $pub .. "\n")
   write_file($tmp .. "/sign.mix", "#!" .. $mix .. "\nprint(run_argv_must([\"ssh-keygen\",\"-Y\",\"sign\",\"-f\"," .. json_encode($tmp .. "/key") .. ",\"-n\",\"mixviu-release\",args()[0]]))\n")
   chmod($tmp .. "/sign.mix",0o755)
   mkdir($tmp .. "/bundle/share/mixviu/licenses",{parents:true})
@@ -69,6 +71,24 @@ try
   $r = run_argv(concat([$mix],$install))
   if $r.ok or not contains($r.stderr,"SIGNATURE") or exists($tmp .. "/prefix.versions") then raise("TEST","wrong namespace accepted") end
   write_file($tmp .. "/assets/SHA256SUMS.sig", $sig)
+  $quickstart = ["share/quickstart/try-mixviu.mix","--dry-run","--test-root",$tmp .. "/host","--headless-host","--release-dir",$tmp .. "/assets","--trust-file",$tmp .. "/allowed_signers"]
+  mkdir($tmp .. "/host/etc",{parents:true})
+  mkdir($tmp .. "/host/sys/class/tty/tty0",{parents:true})
+  write_file($tmp .. "/host/etc/os-release","ID=debian\n")
+  write_file($tmp .. "/host/sys/class/tty/tty0/active","tty1\n")
+  $plan = invoke($mix,$quickstart)
+  if not contains($plan,"WARNING: LOCAL RELEASE TEST") or not contains($plan,"Headless host:") or exists($tmp .. "/host/var") then
+    raise("TEST","local release dry run missed its warning, headless mode or read-only guarantee")
+  end
+  $half = run_argv(concat([$mix],slice($quickstart,0,len($quickstart)-2)))
+  if $half.ok or not contains($half.stderr,"Supply both") then raise("TEST","unpaired local override accepted") end
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[$tmp .. "/assets/allowed_signers"])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"SIGNATURE") then raise("TEST","local release accepted the wrong signer") end
+  write_file($tmp .. "/foreign-signers",replace(read_file($tmp .. "/allowed_signers"),"release@mixviu","someone@example.com"))
+  $wrong = concat(slice($quickstart,0,len($quickstart)-1),[$tmp .. "/foreign-signers"])
+  $r = run_argv(concat([$mix],$wrong))
+  if $r.ok or not contains($r.stderr,"TRUST") then raise("TEST","local release accepted the wrong principal") end
   -- Default trust is adjacent to the script, independent of cwd or --from.
   mkdir($tmp .. "/pinned")
   copy($tmp .. "/assets/install.mix",$tmp .. "/pinned/install.mix")
@@ -99,6 +119,13 @@ try
   if $r.ok or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","corrupt archive changed install") end
   invoke($mix,concat($install,["--remove"]))
   if exists($tmp .. "/prefix",{follow_symlinks:false}) or is_dir($tmp .. "/prefix.versions") then raise("TEST","remove left installation") end
+  if $key_out != "" then
+    copy($tmp .. "/key",$key_out .. "/key")
+    chmod($key_out .. "/key",0o600)
+    copy($tmp .. "/allowed_signers",$key_out .. "/allowed_signers")
+    write_file($key_out .. "/sign.mix",replace(read_file($tmp .. "/sign.mix"),$tmp .. "/key",$key_out .. "/key"))
+    chmod($key_out .. "/sign.mix",0o755)
+  end
 catch $message, $error
   remove_dir($tmp); raise($error.code,$message)
 end

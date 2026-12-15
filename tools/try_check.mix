@@ -7,4 +7,13 @@ for $file in ["share/quickstart/try-mixviu.mix","apps/quickstart/policy-test.mix
   print(run_argv_must([$static,"lint",$file],{timeout:10}))
 end
 print(run_argv_must([$static,"apps/quickstart/policy-test.mix"],{timeout:30,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
-print(run_argv_must([$static,"tools/release_stage_test.mix"],{timeout:60,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static}}))
+$lab = deep_eq(args(),["--stage-lab"])
+if len(args()) != 0 and not $lab then raise("USAGE","Run mix tools/try_check.mix [--stage-lab] on CBC") end
+$key = if $lab then trim(run_argv_must(["mktemp","-d","/tmp/mixviu-lab-key.XXXXXX"])) else "" end
+try
+  if $lab and uid() == 0 then run_argv_must(["chown","nobody",$key]) end
+  print(run_argv_must([$static,"tools/release_stage_test.mix"],{timeout:90,stdout:"inherit",stderr:"inherit",env:{MIX_TEST_MIX_EXE:$static,MIX_TRY_LAB_KEY_DIR:$key}}))
+  if $lab then print(run_argv_must([$static,"tools/release_stage_check.mix","--lab-key-dir",$key],{timeout:14400,stdout:"inherit",stderr:"inherit"})) end
+finally
+  if $lab then remove_dir($key) end
+end

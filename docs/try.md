@@ -60,9 +60,10 @@ sudo ./mix-static try-mixviu.mix start
 sudo ./mix-static try-mixviu.mix remove
 ```
 
-Removal stops the machine and removes its root, state, nspawn configuration
-and unit drop-in. It keeps your downloaded bootstrap, script and trust files.
-Nothing is enabled at host boot. Use `journalctl -u
+The trial masks the host getty and autovt units on its VT at runtime. Stop
+releases those masks. Removal also deletes the trial root, state, nspawn
+configuration and unit drop-in, plus any empty parent directories it created.
+It keeps your downloaded bootstrap, script and trust files. Use `journalctl -u
 systemd-nspawn@mixviu-try.service` and `journalctl -M mixviu-try` for diagnostics.
 
 The machine shares the host network namespace, with no veth, bridge, DHCP or
@@ -71,7 +72,34 @@ It binds DRM, input, the selected VT, udev metadata and optional sound devices.
 Seatd handles the seat; PipeWire and WirePlumber run in the machine. Device
 sharing requires privileges: this is for trusted software, not hostile apps.
 
-ARM, X11-only hosts, missing VTs, nested/headless desktops and proprietary GPU
+ARM, X11-only hosts, missing VTs, nested desktops and proprietary GPU
 driver compatibility are not covered. Audio, hotplug, suspend and switching
 back still require the physical test matrix. Recent distro versions are the
 target, not a guarantee from the host distro's name alone.
+
+## Testing an unpublished build
+
+Use a lab release set and its independently trusted `allowed_signers`. From
+the directory containing both, check the signature and the stamped files
+before running either download:
+
+```text
+ssh-keygen -Y verify -f allowed_signers -r revoked_signers -I release@mixviu -n mixviu-release -s SHA256SUMS.sig < SHA256SUMS &&
+  sha256sum -c SHA256SUMS
+```
+
+After both checks succeed:
+
+```text
+chmod +x mix-static-1.0.0-preview.1-x86_64-linux
+sudo ./mix-static-1.0.0-preview.1-x86_64-linux try-mixviu.mix --release-dir . --trust-file ./allowed_signers --dry-run
+sudo ./mix-static-1.0.0-preview.1-x86_64-linux try-mixviu.mix --release-dir . --trust-file ./allowed_signers start
+```
+
+Both release options are required. The plan warns that it uses a lab key, and
+the installer still verifies all signed assets. Arch bootstrap and package
+downloads still need internet access. On a console-only host, add
+`--headless-host` to both commands. The compositor drives the physical GPU
+and VT directly, so a host graphical login is unnecessary. You still need a
+working DRM card and render node, an input device, and a connected display
+to see the desk. The return key goes to the host text console.
