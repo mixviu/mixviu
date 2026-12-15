@@ -345,9 +345,9 @@ fn modal_field_selection_replaces_the_selected_characters_on_first_edit() {
 
     let events = draw(&ctx, &mut view, vec![Event::Text("report".into())]);
     assert!(
-        events.iter().any(|event| {
-            event.body["action"] == "edit" && event.body["value"] == "report.txt"
-        }),
+        events
+            .iter()
+            .any(|event| { event.body["action"] == "edit" && event.body["value"] == "report.txt" }),
         "{events:?}"
     );
 }
