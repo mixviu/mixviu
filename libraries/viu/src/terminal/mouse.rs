@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Mouse encoding and mode gates ported from rio librio (932c1a7).
 // MIT License
 // Copyright (c) 2022-present Raphael Amorim
@@ -22,7 +22,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-use super::{Listener, Terminal};
+use super::{Listener, Terminal, WriteSource};
 use rio_vt::crosswords::{Mode, grid::Scroll};
 use std::time::Instant;
 
@@ -64,10 +64,13 @@ impl Terminal {
         let mut writes = self.listener.writes.lock().unwrap();
         // Mouse input has the same human-input authority as keyboard input.
         Listener::revoke_writer(&mut writes);
-        match self
-            .listener
-            .enqueue(&mut writes, bytes, Some(Instant::now()), None, false)
-        {
+        match self.listener.enqueue(
+            &mut writes,
+            bytes,
+            WriteSource::TimedInput(Instant::now()),
+            None,
+            false,
+        ) {
             Ok(()) => {
                 drop(writes);
                 if follow_input {
@@ -461,7 +464,7 @@ mod tests {
         term.key(Key::Char('\u{85}'), Instant::now()).unwrap();
         assert_eq!(term.grid.lock().display_offset(), 57);
         assert!(rx.try_recv().is_err());
-        term.listener.write(b"reply".to_vec(), None).unwrap();
+        term.listener.write_reply(b"reply".to_vec()).unwrap();
         assert_eq!(input(&rx), b"reply");
         assert_eq!(term.grid.lock().display_offset(), 57);
     }

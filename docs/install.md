@@ -115,6 +115,14 @@ Preferences › Software. `--extra photocraft --remove` removes the app and its
 links. Releasesd keeps the previous version for a one-step rollback. These
 apps have no typed MixViu Bus actions yet.
 
+Firefox is one click away under Applications, Other: click its download icon
+to install and open it. Thunderbird uses the same path. No browser is installed
+by default. The Mozilla kind uses the desktop-role edge tools `gpg` (signed
+hash verification), `xz` (decompression) and `ldd` (runtime library checks).
+Missing system libraries block activation and name the required sonames and
+known Arch packages. Install those packages yourself, then retry; automatic
+system package installation through hostd is planned after Solstice.
+
 To let AI agents use an app, each user opts in from a terminal inside their
 desktop session:
 

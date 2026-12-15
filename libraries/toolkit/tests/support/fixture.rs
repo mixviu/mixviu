@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The shared fixture of the title-bar, menu and chrome tests: a desktop
 //! editor's menu bar (ten menus; File with a disabled row, a submenu and
 //! groups), drawn by the real title bar, with every chosen command recorded.
@@ -174,11 +174,11 @@ pub fn theme(scheme: Scheme, mode: Mode) -> Theme {
 
 /// The five chrome themes of the chrome specification, by its theme id.
 pub const CHROME_THEMES: [(&str, Scheme, Mode); 5] = [
-    ("pro", Scheme::Pro, Mode::Dark),
-    ("proMedium", Scheme::Pro, Mode::Light),
-    ("studio", Scheme::Studio, Mode::Dark),
-    ("studioLight", Scheme::Studio, Mode::Light),
-    ("classic", Scheme::Classic, Mode::Light),
+    ("ocean", Scheme::Ocean, Mode::Dark),
+    ("oceanLight", Scheme::Ocean, Mode::Light),
+    ("forest", Scheme::Forest, Mode::Dark),
+    ("forestLight", Scheme::Forest, Mode::Light),
+    ("mono", Scheme::Mono, Mode::Light),
 ];
 
 /// A window of the fixture: global shortcuts, then the title bar with its

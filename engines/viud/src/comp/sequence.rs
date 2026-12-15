@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `comp.input.sequence` on the viud host.
 //!
 //! policy's `SequenceRun` is the run model (steps, delays, replies); this

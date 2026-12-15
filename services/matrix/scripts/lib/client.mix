@@ -2,7 +2,7 @@
 -- Matrix v3 client. HTTP and sleeping are injectable; no inbound server.
 $e2ee = require("e2ee.mix")
 fn initial()
-  return {schema: 1, since: nil, direct: {}, pending_direct: {}, rooms: {}, seen: [], last_sync: nil, last_error: nil, sync_state: "starting"}
+  return {schema: 1, since: nil, recovery: nil, direct: {}, pending_direct: {}, rooms: {}, seen: [], last_sync: nil, last_error: nil, sync_state: "starting"}
 end
 
 fn restore($path)
@@ -126,21 +126,75 @@ fn poll($c, $since)
   return response($c, "GET", sync_path($since), {})
 end
 
+-- Retain the exact sync and its old cursor before fetching any missing pages.
+-- Initial sync is intentionally only a recent snapshot, not a history import.
+fn recovery($s, $b, $direct_before)
+  if $s.since == nil then return nil end
+  $gaps = {}
+  for $id in keys(($b.rooms ?? {}).join ?? {})
+    $t = $b.rooms.join[$id].timeline ?? {}
+    if $t.limited == true then
+      if type($t.prev_batch) != "string" or $t.prev_batch == "" then raise("INVALID_RESPONSE", "limited sync needs prev_batch") end
+      $gaps[$id] = $t.prev_batch
+    end
+  end
+  if len(keys($gaps)) == 0 then return nil end
+  return {since: $s.since, batch: $b, direct_before: $direct_before, gaps: $gaps, rooms: keys($gaps)}
+end
+
+-- At most four HTTP pages per continuation. Even empty chunks can have an
+-- end cursor. Persist progress on bounds/errors; never sync beyond this gap.
+fn recover($c, $pending)
+  for $page_number = 1 to 4
+    if len(keys($pending.gaps)) == 0 then break end
+    $id = keys($pending.gaps)[0]
+    $from = $pending.gaps[$id]
+    $r = response($c, "GET", "/rooms/" .. url_encode($id) .. "/messages?dir=b&limit=100&from=" .. url_encode($from) .. "&to=" .. url_encode($pending.since), {})
+    if $r.status != 200 then return merge($r, {recovery: $pending}) end
+    $p = $r.data
+    if type($p.chunk) != "list" or ($p.end != nil and (type($p.end) != "string" or $p.end == "" or $p.end == $from)) then
+      return {status: 0, error: "INVALID_RESPONSE", recovery: $pending}
+    end
+    $pending.batch.rooms.join[$id].timeline.events = concat(reverse($p.chunk), $pending.batch.rooms.join[$id].timeline.events ?? [])
+    if $p.end == nil or $p.end == $pending.since then
+      $pending.gaps = delete($pending.gaps, $id)
+      $pending.batch.rooms.join[$id].timeline.limited = false
+    else
+      $pending.gaps[$id] = $p.end
+    end
+  end
+  return {status: 200, recovery: $pending}
+end
+
+fn direct_merge($remote, $current, $before, $pending)
+  -- Remote removals still apply, except for room additions made locally
+  -- during this poll or not yet confirmed by an account-data PUT.
+  for $u in keys($current)
+    $added = filter($current[$u], fn($r) = not contains(($before ?? $current)[$u] ?? [], $r))
+    if len($added) > 0 then $remote[$u] = unique(concat($remote[$u] ?? [], $added)) end
+  end
+  for $u in keys($pending)
+    $remote[$u] = unique(concat($remote[$u] ?? [], $pending[$u]))
+  end
+  return $remote
+end
+
+fn account_data($s, $b, $direct_before)
+  for $e in ($b.account_data ?? {}).events ?? []
+    if $e.type == "m.direct" and type($e.content) == "map" then
+      $s.direct = direct_merge($e.content, $s.direct, $direct_before, $s.pending_direct)
+    end
+  end
+  return $s
+end
+
 -- Reduce only after the async HTTP wait has ended, against current state.
 -- Publishing happens before the caller saves next_batch (at-least-once on a
 -- crash between publish and save). The same process suppresses duplicate IDs.
-fn batch($s, $b, $user, $announce)
+fn batch($s, $b, $user, $announce, $direct_before = nil)
   if type($b.next_batch) != "string" or $b.next_batch == "" then raise("INVALID_RESPONSE", "sync needs next_batch") end
-  for $e in ($b.account_data ?? {}).events ?? []
-    if $e.type == "m.direct" and type($e.content) == "map" then
-      $s.direct = $e.content
-      -- A room created locally remains reusable while its account-data PUT
-      -- is pending, including across a restart and an older sync response.
-      for $direct_user in keys($s.pending_direct)
-        $s.direct[$direct_user] = unique(concat($s.direct[$direct_user] ?? [], $s.pending_direct[$direct_user]))
-      end
-    end
-  end
+  if recovery($s, $b, $direct_before) != nil then raise("SYNC_GAP", "Matrix sync gap needs recovery") end
+  $s = account_data($s, $b, $direct_before)
   for $id in keys(($b.rooms ?? {}).join ?? {})
     $r = $b.rooms.join[$id]
     $meta = merge({name: $id, membership: "join", encrypted: false}, $s.rooms[$id] ?? {})
@@ -172,8 +226,8 @@ fn batch($s, $b, $user, $announce)
           if $rel.rel_type == "m.thread" then $v.thread = $rel.event_id end
           if $rel["m.in_reply_to"] != nil then $v.reply_to = $rel["m.in_reply_to"].event_id end
         end
-        $announce("matrix.message", $v)
-        $s.seen = slice(concat($s.seen, [$e.event_id]), -512)
+        if $announce("matrix.message", $v) != 0 then raise("BUS_PUBLISH", "Matrix event publication failed") end
+        $s.seen = concat($s.seen, [$e.event_id])
       end
     end
   end
@@ -186,7 +240,7 @@ fn batch($s, $b, $user, $announce)
       if not $was_invited and $e.type == "m.room.member" and $e.state_key == $user and ($e.content ?? {}).membership == "invite" then
         -- Stripped invite state has no event_id. Membership transitions let
         -- a leave followed by a new invite from the same sender publish again.
-        $announce("matrix.invite", {room: $id, sender: $e.sender})
+        if $announce("matrix.invite", {room: $id, sender: $e.sender}) != 0 then raise("BUS_PUBLISH", "Matrix event publication failed") end
       end
     end
   end
@@ -194,6 +248,8 @@ fn batch($s, $b, $user, $announce)
     $s.rooms = delete($s.rooms, $id)
   end
   $s.since = $b.next_batch
+  $s.recovery = nil
+  $s.seen = slice($s.seen, -512)
   $s.last_sync = now_iso()
   $s.last_error = nil
   $s.sync_state = "syncing"
@@ -257,6 +313,7 @@ fn perform($c, $s, $id, $p)
     $content = if $id == "send" then message($p) else {"m.relates_to": {rel_type: "m.annotation", event_id: $p.event, key: $p.key}} end
     if check_encryption($c, $s, $rid) then
       if not $e2ee.up($c) then raise("ENCRYPTED", "encrypted room requires olm") end
+      if $e2ee.recovering_room($s, $rid) then raise("SYNC_GAP", "waiting for current encrypted room membership") end
       $s.rooms[$rid] = merge($s.rooms[$rid] ?? {}, {encrypted: true})
       if $s.rooms[$rid].members_loaded != true then
         $joined = api($c, "GET", "/rooms/" .. url_encode($rid) .. "/joined_members", {})
@@ -320,7 +377,10 @@ fn timeline($c, $s, $rid, $p)
       push($rows, $e2ee.project({event_id: $e.event_id, sender: $e.sender, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}, $decrypted[$e.event_id] ?? {}))
       continue
     end
-    if $e.type == "m.room.encryption" then continue end
+    if $e.type == "m.room.encryption" then
+      if not $e2ee.up($c) then return {encrypted: true, rows: []} end
+      continue
+    end
     if $e.type != "m.room.message" or type(($e.content ?? {}).body) != "string" or type($e.event_id) != "string" or type($e.sender) != "string" or type($e.origin_server_ts) != "number" then continue end
     $row = {event_id: $e.event_id, sender: $e.sender, text: $e.content.body, ts: $e.origin_server_ts, own: $e.sender == $c.user_id}
     $rel = $e.content["m.relates_to"] ?? {}

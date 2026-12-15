@@ -48,8 +48,7 @@ Timeline is a local-operator-only display query for joined rooms. It returns
 cursor goes back as `before` on the next call. With olm, encrypted history is
 decrypted in a batch and rows include `encrypted` and `trust`, or an error code
 without text. Without olm, encrypted rooms return `{encrypted: true, rows: []}`.
-The read
-action is also local-only: it posts an `m.read` receipt and returns `{}`.
+The read action is also local-only: it posts an `m.read` receipt and returns `{}`.
 `matrix.rooms` includes `unread`, `last_ts` and `topic` when supplied by sync;
 these fields cause no extra requests.
 
@@ -76,6 +75,17 @@ repeated timeline events. The service keeps one poll in flight and retries
 with 1–30 second exponential backoff; 429 honours `retry_after_ms` (or numeric
 `Retry-After`). Action requests make at most three attempts, retaining the
 same transaction ID. Ambiguous POST failures are not replayed.
+
+A failed Bus publication leaves the delivery cursor unchanged for retry.
+Limited incremental timelines are recovered backwards through `/messages`
+to the previous sync cursor before publication, then delivered oldest first.
+Recovery fetches at most four pages of 100 events per continuation. The exact
+batch and recovery cursors are checkpointed between continuations and on HTTP
+errors; a restart resumes recovery before fetching another sync. Buffered
+events, including their bodies, stay in the protected state file until delivery
+completes. Initial sync still imports only its recent snapshot.
+Returned `m.direct` entries are reconciled before later actions can write the
+map, preserving room additions made locally during the poll or pending a PUT.
 
 `mix services/matrix/tests/service_test.mix` uses checkout-built `mix` and
 `noded` (or existing `MIX_TEST_MIX_EXE` / `MIX_TEST_NODED_EXE` overrides).

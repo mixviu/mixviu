@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! SIGTERM must end a non-interactive mix even when evaluation is stuck in a
 //! synchronous syscall. tokio's handler replaces the default disposition and
 //! only wakes a `select!` arm, which a builtin blocked on the single runtime
@@ -19,9 +19,8 @@ use std::time::{Duration, Instant};
 
 #[test]
 fn sigterm_backstop_ends_a_script_blocked_in_a_syscall() {
-    let dir = std::env::temp_dir().join(format!("sigterm-blocked-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let fifo = dir.join("f");
     let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
@@ -58,13 +57,11 @@ fn sigterm_backstop_ends_a_script_blocked_in_a_syscall() {
         }
         if started.elapsed() > Duration::from_secs(10) {
             let _ = child.kill();
-            let _ = std::fs::remove_dir_all(&dir);
             panic!("mix ignored SIGTERM while blocked in a syscall");
         }
         std::thread::sleep(Duration::from_millis(50));
     };
     let out = child.wait_with_output().unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 
     assert_eq!(
         status.code(),
@@ -87,9 +84,8 @@ fn sigterm_is_graceful_while_a_file_builtin_waits_on_a_fifo() {
         ("write", "write_file(\"{}\", \"hi\\n\")"),
         ("read", "read_file(\"{}\")"),
     ] {
-        let dir = std::env::temp_dir().join(format!("sigterm-fifo-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let fifo = dir.join("f");
         let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
@@ -123,13 +119,11 @@ fn sigterm_is_graceful_while_a_file_builtin_waits_on_a_fifo() {
             }
             if started.elapsed() > Duration::from_secs(5) {
                 let _ = child.kill();
-                let _ = std::fs::remove_dir_all(&dir);
                 panic!("{tag}: SIGTERM was not graceful while waiting on a FIFO");
             }
             std::thread::sleep(Duration::from_millis(20));
         };
         let out = child.wait_with_output().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             status.code(),
             Some(128 + libc::SIGTERM),
@@ -148,9 +142,8 @@ fn sigterm_is_graceful_while_a_file_builtin_waits_on_a_fifo() {
 /// separate process.
 #[test]
 fn file_builtins_still_read_and_write_a_fifo() {
-    let dir = std::env::temp_dir().join(format!("fifo-roundtrip-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let fifo = dir.join("f");
     let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0, "mkfifo");
@@ -167,6 +160,5 @@ fn file_builtins_still_read_and_write_a_fifo() {
         .output()
         .unwrap();
     let _ = writer.wait_with_output();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "got=ping");
 }

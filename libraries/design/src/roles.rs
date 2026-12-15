@@ -6,6 +6,10 @@ use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+#[path = "roles_contrast_tests.rs"]
+mod contrast_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Role {
     pub colour: LinearRgba,
@@ -27,6 +31,110 @@ pub fn ratio(a: LinearRgba, b: LinearRgba) -> f64 {
     contrast_ratio(a.rendered(), b.rendered())
 }
 
+/// A read-side requirement, measured on the quantised colours we draw.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairKind {
+    Contrast,
+    LightnessDelta,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct ContrastPair {
+    pub foreground: &'static str,
+    pub background: &'static str,
+    pub floor: f64,
+    pub high_floor: f64,
+    pub kind: PairKind,
+}
+
+impl ContrastPair {
+    pub const fn contrast(
+        foreground: &'static str,
+        background: &'static str,
+        floor: f64,
+        high_floor: f64,
+    ) -> Self {
+        Self {
+            foreground,
+            background,
+            floor,
+            high_floor,
+            kind: PairKind::Contrast,
+        }
+    }
+
+    pub const fn delta(foreground: &'static str, background: &'static str, floor: f64) -> Self {
+        Self {
+            foreground,
+            background,
+            floor,
+            high_floor: floor,
+            kind: PairKind::LightnessDelta,
+        }
+    }
+
+    pub fn floor_at(self, contrast: Contrast) -> f64 {
+        if contrast == Contrast::High {
+            self.high_floor
+        } else {
+            self.floor
+        }
+    }
+
+    pub fn measure(self, foreground: LinearRgba, background: LinearRgba) -> f64 {
+        match self.kind {
+            PairKind::Contrast => ratio(foreground, background),
+            PairKind::LightnessDelta => {
+                use crate::colour_model::derivation::linear_srgb_to_oklch;
+                (linear_srgb_to_oklch(foreground.rendered()).0
+                    - linear_srgb_to_oklch(background.rendered()).0)
+                    .abs()
+            }
+        }
+    }
+}
+
+/// Shared by the repair pass, desktop floor tests and Colours inspector.
+/// Fill steps use two OKLCH L
+/// points (0..1), not a WCAG ratio near black. S7 round 3 status inks are
+/// checked on surface and hover; muted hover has its own repaired role.
+pub const PAIRS: &[ContrastPair] = &[
+    ContrastPair::contrast("ink", "surface", 7.0, 7.0),
+    ContrastPair::contrast("ink.muted", "surface", 4.5, 7.0),
+    ContrastPair::contrast("ink.faint", "surface", 4.5, 4.5),
+    ContrastPair::contrast("border.strong", "surface", 3.0, 3.0),
+    ContrastPair::contrast("hover.ink.muted", "hover", 4.5, 4.5),
+    ContrastPair::contrast("selected.ink", "selected", 4.5, 7.0),
+    ContrastPair::contrast("danger", "surface", 4.5, 7.0),
+    ContrastPair::contrast("danger", "hover", 4.5, 7.0),
+    ContrastPair::contrast("warning", "surface", 4.5, 7.0),
+    ContrastPair::contrast("warning", "hover", 4.5, 7.0),
+    ContrastPair::contrast("success", "surface", 4.5, 7.0),
+    ContrastPair::contrast("success", "hover", 4.5, 7.0),
+    ContrastPair::contrast("accent", "surface", 3.0, 3.0),
+    ContrastPair::contrast("accent.hover", "surface", 3.0, 3.0),
+    ContrastPair::contrast("focus", "surface", 3.0, 3.0),
+    ContrastPair::contrast("accent.ink", "surface", 4.5, 7.0),
+    ContrastPair::contrast("accent.ink", "hover", 4.5, 7.0),
+    ContrastPair::contrast("link", "surface", 4.5, 7.0),
+    ContrastPair::contrast("link", "hover", 4.5, 7.0),
+    ContrastPair::contrast("on.accent", "accent", 4.5, 4.5),
+    ContrastPair::contrast("icon", "surface", 4.5, 7.0),
+    ContrastPair::contrast("icon", "hover", 3.0, 3.0),
+    ContrastPair::contrast("highlight.ink", "highlight", 4.5, 7.0),
+    // Muted menu ink owes the same floor as other readable muted text.
+    ContrastPair::contrast("ink.muted", "highlight", 4.5, 4.5),
+    ContrastPair::contrast("ink", "control", 4.5, 7.0),
+    ContrastPair::delta("hover", "surface", 0.02),
+    ContrastPair::delta("raised", "surface", 0.02),
+    ContrastPair::delta("selected", "surface", 0.02),
+];
+
+#[path = "roles_detail.rs"]
+mod detail;
+pub use detail::{PairResult, PaletteDetail, RoleDetail};
+
 fn terminal(mode: Mode) -> Role {
     Role {
         colour: if mode == Mode::Dark {
@@ -47,6 +155,16 @@ fn ink_walk(scale: &Scale, mode: Mode, contrast: Contrast, fills: &[LinearRgba])
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct SelectionDiagnostic {
+    pub code: &'static str,
+    pub mode: Mode,
+    pub contrast: Contrast,
+    pub surface_fill_ratio: f64,
+    pub hover_step_ratio: f64,
+    pub ink_ratio: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Selection {
     pub fill: Role,
     pub hover: Role,
@@ -56,6 +174,8 @@ pub struct Selection {
     pub hover_border: Role,
     pub fallback: bool,
     pub relation: &'static str,
+    /// Only custom sources without a style family may miss selection floors.
+    pub diagnostic: Option<SelectionDiagnostic>,
 }
 
 fn fill_floors(surface: LinearRgba, selected: LinearRgba) -> bool {
@@ -211,7 +331,159 @@ fn walk(
         .map(|i| Role::at(ramp, i))
         .chain(end)
         .find(|r| backgrounds.iter().all(|bg| ratio(r.colour, *bg) >= floor))
+        .or_else(|| {
+            let colour = ensure_contrast(ramp[start], backgrounds, floor);
+            backgrounds
+                .iter()
+                .all(|bg| ratio(colour, *bg) >= floor)
+                .then(|| fixed(colour))
+        })
         .ok_or("role exhausted its ramp before meeting its floor")
+}
+
+/// Safety net after the authored ramp is exhausted. Preserve OKLCH hue and
+/// chroma subject to gamut mapping, measuring every candidate as drawn bytes.
+/// Adapted from craft-libs; see provenance/craft-contrast.md.
+// Adapted from craft-libs crates/theme/src/contrast.rs @2d21b372f
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+fn ensure_contrast(source: LinearRgba, backgrounds: &[LinearRgba], floor: f64) -> LinearRgba {
+    repair_lightness(source, |colour| {
+        backgrounds
+            .iter()
+            .map(|bg| ratio(colour, *bg) / floor)
+            .fold(f64::INFINITY, f64::min)
+    })
+}
+
+/// Normalised score: every required floor passes at one or above.
+pub(crate) fn repair_lightness(
+    source: LinearRgba,
+    score: impl Fn(LinearRgba) -> f64,
+) -> LinearRgba {
+    use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
+    if score(source) >= 1.0 {
+        return source;
+    }
+    let (lightness, chroma, hue) = linear_srgb_to_oklch(source);
+    let at = |l| oklch_to_linear_srgb(l, chroma, hue, 1.0).expect("finite ramp colour");
+    let mut best: Option<(f64, LinearRgba)> = None;
+    for target in [0.0, 1.0] {
+        // Keep a passing endpoint despite sRGB8 quantisation at the boundary.
+        let (mut failing, mut passing) = (lightness, target);
+        if score(at(target)) < 1.0 {
+            // Opposing constraints can leave a legal interior band while
+            // both extremes fail. Find a passing bracket before bisection.
+            let Some(step) = (1..=256).find(|step| {
+                score(at(
+                    lightness + (target - lightness) * f64::from(*step) / 256.0
+                )) >= 1.0
+            }) else {
+                continue;
+            };
+            failing = lightness + (target - lightness) * f64::from(step - 1) / 256.0;
+            passing = lightness + (target - lightness) * f64::from(step) / 256.0;
+        }
+        for _ in 0..40 {
+            let mid = (failing + passing) * 0.5;
+            if score(at(mid)) >= 1.0 {
+                passing = mid;
+            } else {
+                failing = mid;
+            }
+        }
+        let distance = (passing - lightness).abs();
+        if best.is_none_or(|(old_distance, _)| distance < old_distance) {
+            best = Some((distance, at(passing)));
+        }
+    }
+    best.map(|(_, colour)| colour).unwrap_or_else(|| {
+        if score(LinearRgba::WHITE) >= score(LinearRgba::BLACK) {
+            LinearRgba::WHITE
+        } else {
+            LinearRgba::BLACK
+        }
+    })
+}
+
+/// Complete post-walk floor pass.
+/// Group all constraints for a foreground so one fix honours every background.
+fn repair_pairs(
+    values: &mut BTreeMap<&'static str, Role>,
+    contrast: Contrast,
+) -> Result<(), &'static str> {
+    let mut seen = std::collections::BTreeSet::new();
+    for pair in PAIRS {
+        if !seen.insert(pair.foreground) {
+            continue;
+        }
+        let requirements: Vec<_> = PAIRS
+            .iter()
+            .filter(|p| p.foreground == pair.foreground)
+            .collect();
+        let source = values[pair.foreground].colour;
+        let repaired = repair_lightness(source, |colour| {
+            requirements
+                .iter()
+                .map(|p| p.measure(colour, values[p.background].colour) / p.floor_at(contrast))
+                .fold(f64::INFINITY, f64::min)
+        });
+        if repaired != source {
+            values.insert(pair.foreground, fixed(repaired));
+        }
+    }
+    // Some fills cannot support the requested ink floor even at black/white.
+    // Move that fill only after foreground repair, checking every incoming
+    // and outgoing requirement so a later repair cannot undo a passing pair.
+    for _ in 0..PAIRS.len() {
+        let mut changed = false;
+        for pair in PAIRS {
+            if pair.measure(
+                values[pair.foreground].colour,
+                values[pair.background].colour,
+            ) >= pair.floor_at(contrast)
+            {
+                continue;
+            }
+            for name in [pair.background, pair.foreground] {
+                let source = values[name].colour;
+                let score = |colour| {
+                    PAIRS
+                        .iter()
+                        .filter(|p| p.foreground == name || p.background == name)
+                        .map(|p| {
+                            let foreground = if p.foreground == name {
+                                colour
+                            } else {
+                                values[p.foreground].colour
+                            };
+                            let background = if p.background == name {
+                                colour
+                            } else {
+                                values[p.background].colour
+                            };
+                            p.measure(foreground, background) / p.floor_at(contrast)
+                        })
+                        .fold(f64::INFINITY, f64::min)
+                };
+                let repaired = repair_lightness(source, score);
+                if score(repaired) >= 1.0 && repaired != source {
+                    values.insert(name, fixed(repaired));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if PAIRS.iter().all(|p| {
+            p.measure(values[p.foreground].colour, values[p.background].colour)
+                >= p.floor_at(contrast)
+        }) {
+            return Ok(());
+        }
+        if !changed {
+            break;
+        }
+    }
+    Err("role pair repair cannot meet every floor")
 }
 
 /// The complete S2 projection. Shipped normal-contrast panel values that
@@ -220,29 +492,13 @@ fn walk(
 /// contrast: repairing body ink must not change these transient fills.
 #[derive(Clone, Debug)]
 pub struct Roles {
+    pub tint_controls: crate::role_tint::Controls,
+    pub tint_held: std::collections::BTreeSet<&'static str>,
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
     /// Status projections whose shared-hue ramp could not clear all surfaces.
     pub status_fallbacks: Vec<&'static str>,
-}
-
-/// Window outlines must survive identical window/backdrop surfaces on dim
-/// displays. Resolve an opaque neutral role at 2.5:1, after sRGB quantisation.
-pub fn window_border(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
-    let (_, surface, ink) = crate::surface::shared(&d.colours, mode);
-    (0..=1000)
-        .map(|i| gamma(surface, ink, i as f32 / 1000.0))
-        .find(|c| ratio(*c, surface) >= 2.5)
-        .unwrap_or(ink)
-}
-
-/// Inactive outlines retain one quarter of the active outline's sRGB step.
-/// The active outline remains unchanged; no inactive 1.5:1 floor applies.
-pub fn window_border_inactive(d: &crate::ResolvedDictionary, mode: Mode) -> LinearRgba {
-    let (_, surface, _) = crate::surface::shared(&d.colours, mode);
-    let active = window_border(d, mode);
-    gamma(surface, active, 0.25)
 }
 
 impl Roles {
@@ -430,7 +686,7 @@ impl Roles {
         } else {
             fixed(LinearRgba::WHITE)
         };
-        let selected = selection(&scale, mode, contrast, over)?;
+        let selected = selection_with_policy(&scale, mode, contrast, over, d.style.is_none())?;
         // The resting desktop selection is the retained wash on the shared
         // surface. Keep S2's paired hover/ink/border solve for panel states.
         let selected_fill = if projected {
@@ -452,23 +708,75 @@ impl Roles {
         } else {
             selected.fill
         };
+        // The house selection keeps today's accent-tinted ink wherever it
+        // clears the drawn fill. Repair towards the existing solved accent
+        // ink, taking the first quantised 1/100 gamma step that passes.
+        let selected_ink = if projected {
+            let today = chrome_colour("accent_text")?;
+            let anchor = selected.ink.colour;
+            let floor = if high { 7.0 } else { 4.5 };
+            fixed(
+                (0..=100)
+                    .map(|step| gamma(today, anchor, step as f32 / 100.0))
+                    .find(|colour| ratio(*colour, selected_fill.colour) >= floor)
+                    .unwrap_or(anchor),
+            )
+        } else {
+            selected.ink
+        };
+        // Consumer roles retain the house look. Repair icon ink here, once,
+        // using the same ten gamma steps the old paint adapters used.
+        let icon = if projected {
+            let today = chrome_colour("icon")?;
+            fixed(
+                (0..=10)
+                    .map(|step| gamma(today, original_ink, step as f32 / 10.0))
+                    .find(|c| ratio(*c, surface) >= if high { 7.0 } else { 4.5 })
+                    .unwrap_or(original_ink),
+            )
+        } else {
+            ink
+        };
+        let highlight = if projected {
+            fixed(chrome_colour("menu_highlight")?)
+        } else {
+            fixed(over)
+        };
+        let highlight_ink = if projected {
+            fixed(chrome_colour("menu_highlight_text")?)
+        } else {
+            ink
+        };
+        let highlight_ink =
+            if ratio(highlight_ink.colour, highlight.colour) >= if high { 7.0 } else { 4.5 } {
+                highlight_ink
+            } else {
+                terminal(mode)
+            };
+        let control = fixed(if projected {
+            chrome_colour("field")?
+        } else {
+            d.colours
+                .pairs
+                .get("secondary")
+                .map_or(surface, |p| p.rendered_surface)
+        });
         let mut values = BTreeMap::from([
             ("surface", Role::at(&scale.neutral, 0)),
             ("ink", ink),
             ("ink.muted", muted),
             ("hover.ink.muted", hover_muted),
             ("ink.faint", faint),
+            ("icon", icon),
+            ("highlight", highlight),
+            ("highlight.ink", highlight_ink),
+            ("control", control),
             ("hover", fixed(over)),
             ("pressed", fixed(pressed)),
             ("raised", fixed(raised)),
             ("border", border),
             ("border.strong", strong_border),
             ("separator", separator),
-            ("window.border", fixed(window_border(d, mode))),
-            (
-                "window.border.inactive",
-                fixed(window_border_inactive(d, mode)),
-            ),
             ("accent", primary),
             ("accent.hover", primary_hover),
             ("accent.soft", fixed(soft)),
@@ -478,7 +786,7 @@ impl Roles {
             ("focus", primary),
             ("selected", selected_fill),
             ("selected.hover", selected.hover),
-            ("selected.ink", selected.ink),
+            ("selected.ink", selected_ink),
             ("selected.border", selected.border),
             ("selected.hover.border", selected.hover_border),
             (
@@ -499,6 +807,23 @@ impl Roles {
         ];
         let mut status_fallbacks = Vec::new();
         for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
+            // Keep today's status ink wherever it passes on both shared
+            // surfaces. Otherwise take the first quantised 1/100 gamma step
+            // towards body ink that meets the text floor (S7 round 3).
+            if projected && name != "success" {
+                let today = chrome_colour(name)?;
+                let floor = if high { 7.0 } else { 4.5 };
+                let colour = (0..=100)
+                    .map(|step| gamma(today, ink.colour, step as f32 / 100.0))
+                    .find(|colour| {
+                        [surface, over]
+                            .iter()
+                            .all(|bg| ratio(*colour, *bg) >= floor)
+                    })
+                    .ok_or("retained desktop status ink cannot meet both surface floors")?;
+                values.insert(name, fixed(colour));
+                continue;
+            }
             let floor = if high { 7.0 } else { 4.5 };
             let solved = (0..=1000)
                 .map(|step| fixed(text_hue_at(hue, mode == Mode::Dark, step).to_linear()))
@@ -523,9 +848,26 @@ impl Roles {
             ("shadow", "chrome.shade.shadow"),
             ("scrim", "chrome.shade.scrim"),
         ] {
-            values.insert(name, fixed(d.colours.primitives[key]));
+            values.insert(
+                name,
+                fixed(if projected {
+                    chrome_colour(name)?
+                } else {
+                    d.colours.primitives[key]
+                }),
+            );
         }
+        // Tint starts from the readable canonical roles, then the same pair
+        // contract checks its result. A tint must not repair an unrelated fill.
+        repair_pairs(&mut values, contrast)?;
+        let tint_held = match d.role_tint {
+            Some(recipe) => recipe.apply(&mut values, contrast)?,
+            None => Default::default(),
+        };
+        repair_pairs(&mut values, contrast)?;
         Ok(Self {
+            tint_controls: d.role_tint.map_or(Default::default(), |r| r.controls),
+            tint_held,
             scale,
             values,
             selection: selected,
@@ -535,6 +877,17 @@ impl Roles {
 
     pub fn colour(&self, name: &str) -> Option<LinearRgba> {
         self.values.get(name).map(|r| r.colour)
+    }
+
+    /// Every native window outline shares the panel edge's border role.
+    /// Inactive windows keep one quarter of its sRGB step from the surface.
+    pub fn window_outline(&self, focused: bool) -> Option<LinearRgba> {
+        let border = self.colour("border")?;
+        Some(if focused {
+            border
+        } else {
+            gamma(self.colour("surface")?, border, 0.25)
+        })
     }
 
     /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
@@ -550,6 +903,7 @@ impl Roles {
             "accent-soft" => "accent.soft",
             "selected-hover" => "selected.hover",
             "selected-foreground" => "selected.ink",
+            "highlight-foreground" => "highlight.ink",
             "selected-border" => "selected.border",
             "selected-hover-border" => "selected.hover.border",
             "hover-border" => "hover.border",
@@ -566,6 +920,16 @@ pub fn selection(
     mode: Mode,
     contrast: Contrast,
     hover: LinearRgba,
+) -> Result<Selection, &'static str> {
+    selection_with_policy(scale, mode, contrast, hover, false)
+}
+
+fn selection_with_policy(
+    scale: &Scale,
+    mode: Mode,
+    contrast: Contrast,
+    hover: LinearRgba,
+    custom_source: bool,
 ) -> Result<Selection, &'static str> {
     let surface = scale.neutral[0];
     let mut solution = None;
@@ -595,11 +959,77 @@ pub fn selection(
             }
         }
     }
+    // An unauthored base can exhaust all three fill/ink candidates. Repair
+    // their lightness continuously before rejecting the selection solve.
+    if solution.is_none() {
+        let floor = if contrast == Contrast::High { 7.0 } else { 4.5 };
+        for ink in [
+            terminal(mode),
+            terminal(if mode == Mode::Dark {
+                Mode::Light
+            } else {
+                Mode::Dark
+            }),
+        ] {
+            let score = |fill| (ratio(surface, fill) / 1.2).min(ratio(ink.colour, fill) / floor);
+            let fill = repair_lightness(scale.accent[2], score);
+            if score(fill) < 1.0 {
+                continue;
+            }
+            let over_score = |over| {
+                (ratio(fill, over) / 1.1)
+                    .min(ratio(ink.colour, over) / floor)
+                    .min(ratio(surface, over) / (ratio(surface, fill) + 1e-6))
+            };
+            let over = repair_lightness(scale.accent[3], over_score);
+            if over_score(over) >= 1.0 {
+                solution = Some((fixed(fill), fixed(over), ink, false));
+                break;
+            }
+            if contrast == Contrast::High {
+                solution = Some((fixed(fill), fixed(fill), ink, true));
+                break;
+            }
+        }
+    }
+    // Free-form sources are outside the shipped look contract. Retain the
+    // existing three candidate pairs, choose the greatest fill separation
+    // (then hover separation), and expose the missed floors to the caller.
+    // The public strict solve and every source with a style family still fail.
+    let mut diagnostic = None;
+    if solution.is_none() && custom_source {
+        let index = (0..=2)
+            .max_by(|a, b| {
+                ratio(surface, scale.accent[*a])
+                    .total_cmp(&ratio(surface, scale.accent[*b]))
+                    .then_with(|| {
+                        ratio(scale.accent[*a], scale.accent[*a + 1])
+                            .total_cmp(&ratio(scale.accent[*b], scale.accent[*b + 1]))
+                    })
+            })
+            .expect("three selection candidates");
+        let fill = Role::at(&scale.accent, index);
+        let over = Role::at(&scale.accent, index + 1);
+        let ink = terminal(mode);
+        diagnostic = Some(SelectionDiagnostic {
+            code: "custom-selection-floor-fallback",
+            mode,
+            contrast,
+            surface_fill_ratio: ratio(surface, fill.colour),
+            hover_step_ratio: ratio(fill.colour, over.colour),
+            ink_ratio: ratio(ink.colour, fill.colour).min(ratio(ink.colour, over.colour)),
+        });
+        solution = Some((fill, over, ink, true));
+    }
     let (fill, over, ink, fallback) =
         solution.ok_or("no selection pair meets fill and ink floors")?;
     let border = (5..11)
         .map(|i| Role::at(&scale.accent, i))
         .find(|border| ratio(surface, border.colour) >= 3.0 && ratio(hover, border.colour) >= 3.0)
+        .or_else(|| {
+            let colour = ensure_contrast(scale.accent[5], &[surface, hover], 3.0);
+            (ratio(surface, colour) >= 3.0 && ratio(hover, colour) >= 3.0).then(|| fixed(colour))
+        })
         .ok_or("no selected.border step meets 3:1 against surface and hover")?;
     let relation = if ratio(hover, fill.colour) < 1.1 {
         "border-only"
@@ -616,6 +1046,7 @@ pub fn selection(
         hover_border: if fallback { terminal(mode) } else { border },
         fallback,
         relation,
+        diagnostic,
     })
 }
 
@@ -666,6 +1097,13 @@ mod tests {
                                 panic!("{scheme:?} {mode:?} {contrast:?} {strength}: {e}")
                             });
                         let c = |name| roles.values[name].colour;
+                        assert_eq!(roles.window_outline(true), roles.panel("border"));
+                        assert_eq!(
+                            roles.window_outline(false),
+                            Some(gamma(c("surface"), c("border"), 0.25))
+                        );
+                        assert!(!roles.values.contains_key("window.border"));
+                        assert!(!roles.values.contains_key("window.border.inactive"));
                         let high = contrast == Contrast::High;
                         assert_eq!(c("surface"), roles.scale.neutral[0]);
                         if high {

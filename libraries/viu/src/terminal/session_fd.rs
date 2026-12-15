@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! BROKER-019's private, anonymous launch handoff. Never log these contents.
 //! The issuing socket travels as parent-side metadata, outside the sealed wire payload.
 use ::bus::native_client::session::GrantResult;
@@ -130,7 +130,7 @@ impl LaunchFd {
         // SAFETY: static NUL-terminated name, supported Linux flags.
         let raw = unsafe {
             libc::memfd_create(
-                c"mixos-session".as_ptr(),
+                c"mix-session".as_ptr(),
                 libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
             )
         };
@@ -320,7 +320,7 @@ mod tests {
                 let target = std::fs::read_link(entry.path()).ok()?;
                 target
                     .to_string_lossy()
-                    .contains("memfd:mixos-session")
+                    .contains("memfd:mix-session")
                     .then(|| entry.file_name().to_str().unwrap().parse().unwrap())
             })
             .collect();

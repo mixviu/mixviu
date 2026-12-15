@@ -47,9 +47,12 @@ try
   run_argv_must(["cp", "-a", "share/scenes", $tmp .. "/share/scenes"])
   -- Remove the module itself (not a list entry): the installer derives its set
   -- from catalogue.mix since #603, and a missing file fails either way.
+  -- This proves a missing module is caught by name. The no-source-fallback
+  -- property is proved by share/scenes/catalogue-test.mix step 5, which
+  -- removes a module from the install only.
   remove($tmp .. "/share/scenes/lib/hostd.mix")
   $r = run_argv([$mix, "-c", '$p = require(' .. json_encode($library) .. '); $r = $p.scene_smoke(' .. json_encode($mix) .. '); print($r.stderr); exit($r.ok ? 0 : 1)'], {cwd: $tmp, timeout: 20})
-  verify(not $r.ok and contains($r.stdout, "hostd.mix"), "missing installed module fails without source-tree fallback")
+  verify(not $r.ok and contains($r.stdout, "hostd.mix"), "missing scene module fails preflight by name")
   print("preflight controls: " .. $checks .. " passed")
 finally
   remove_dir($tmp)

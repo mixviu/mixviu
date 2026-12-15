@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Serve-mode Bus error-honesty acceptance: the built `mix --serve`
 //! subprocess (a real `MixServeHandler` over a real `SupervisedClient`)
 //! booted against a real embedded `noded` broker
@@ -45,34 +45,24 @@ async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
 // ── fixture scaffolding ──────────────────────────────────────────────────
 
 /// Test-owned temp dir: node.conf, scripts, trace, citizen stderr.
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let d = std::env::temp_dir().join(format!(
-            "mix-honesty-{tag}-{}-{nanos:x}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("mix-honesty-{tag}-"))
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
     fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.0.path().join(name);
         std::fs::write(&p, contents).unwrap();
         p
     }
     fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
     }
 }
 
@@ -95,17 +85,17 @@ impl Citizen {
         script: &Path,
         load_prelude: bool,
     ) -> Citizen {
-        let stderr = File::create(dir.0.join("citizen.stderr")).unwrap();
-        let stdout = File::create(dir.0.join("citizen.stdout")).unwrap();
+        let stderr = File::create(dir.0.path().join("citizen.stderr")).unwrap();
+        let stdout = File::create(dir.0.path().join("citizen.stdout")).unwrap();
         let mut cmd = Command::new(bin);
         if !load_prelude {
             cmd.arg("--no-prelude");
         }
         cmd.args(["--serve", script.to_str().unwrap(), "--name", SVC])
-            .env("HOME", &dir.0)
+            .env("HOME", dir.0.path())
             .env("MIX_NODE_CONFIG", node_conf)
-            .env("MIX_ETC", &dir.0)
-            .env("HONEST_TRACE", dir.0.join("trace"))
+            .env("MIX_ETC", dir.0.path())
+            .env("HONEST_TRACE", dir.0.path().join("trace"))
             .env("MIX_STATS", "off")
             .env_remove("MIX_SESSION_FD")
             .env_remove("MIX_NODED_URL")
@@ -598,7 +588,7 @@ async fn sigint_ends_a_citizen_whose_catch_keeps_computing() {
 async fn a_handler_waiting_on_a_fifo_does_not_stop_quit() {
     let _g = lock().await;
     let dir = Dir::new("fifo-quit");
-    let fifo = dir.0.join("pipe");
+    let fifo = dir.0.path().join("pipe");
     let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0, "mkfifo");
     let broker = Broker::start();
@@ -758,7 +748,7 @@ end
             "probe.stream",
         ] {
             let peer = connect(&broker).await;
-            let stderr = dir.0.join("citizen.stderr");
+            let stderr = dir.0.path().join("citizen.stderr");
             calls.spawn(async move {
                 let result = call(&peer, cmd, json!({})).await.unwrap_or_else(|e| {
                     panic!(

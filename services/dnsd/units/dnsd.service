@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 [Unit]
 RequiresMountsFor=@{var}/dnsd @{run}/dnsd
 Description=MixViu authoritative WireGuard mesh DNS service
-Documentation=https://mixos.dev/dnsd/
+Documentation=https://mixviu.ai/dnsd/
 After=network-online.target noded.service
 Wants=network-online.target noded.service
 # Broker availability never gates DNS. The daemon retries unavailable WG

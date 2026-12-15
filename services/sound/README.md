@@ -27,11 +27,11 @@ and a five-second retry read the current settings owner before applying.
 Once applied, the preference leaves later live output picks alone until the
 preference changes or the device reappears.
 
-Prefs embeds the panel's native nodes through a bounded `scene-fragment`
+prefs embeds the panel's native nodes through a bounded `scene-fragment`
 browser row. `share/scenes/lib/volume-nodes.mix` is the sole node definition;
 `volume-view.mix` supplies its scene and delegates to `models.volume`.
 Regenerate the panel document with `mix tools/volume-view-generate.mix`.
-Panel and Prefs use the same scene/model; their write transports stay separate.
+Panel and prefs use the same scene/model; their write transports stay separate.
 
 The original generated chime is covered by this repository's MIT/Apache-2.0
 licences. Regenerate with `mix services/sound/generate.mix`; for the alternate,

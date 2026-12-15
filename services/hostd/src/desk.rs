@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Desk power: restart or stop one desk instance, a systemd-nspawn machine on
 //! this host. A typed request names the desk. Every local caller may act on
 //! any desk; the host itself is never powered.
@@ -144,6 +144,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let origin = Origin::LocalBus {
             from: "arbitrary".into(),
+            uid: None,
+            gid: None,
         };
         let out = act_with("true", dir.path(), dir.path(), RESTART, "desk-2", &origin)
             .await
@@ -168,6 +170,8 @@ mod tests {
         std::fs::create_dir_all(&state).unwrap();
         let origin = Origin::LocalBus {
             from: "agent".into(),
+            uid: None,
+            gid: None,
         };
         let err = act_with("false", dir.path(), &state, STOP, "desk-2", &origin)
             .await
@@ -184,6 +188,8 @@ mod tests {
         std::fs::write(dir.path().join("run/systemd/container"), "systemd-nspawn\n").unwrap();
         let origin = Origin::LocalBus {
             from: "agent".into(),
+            uid: None,
+            gid: None,
         };
         let err = act_with("false", dir.path(), dir.path(), RESTART, "desk-2", &origin)
             .await

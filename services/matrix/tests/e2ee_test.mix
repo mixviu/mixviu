@@ -43,7 +43,7 @@ fn announce($command, $value)
   global $published
   check(any($calls, fn($c) = $c.verb == "olm.sync"), "sync before publish")
   push($published, $value)
-  return true
+  return 0
 end
 $c = {homeserver: "https://matrix.example.test", token: "synthetic", user_id: "@fixture:example.test", device_id: "FIXTURE", rooms: {}, http: fn($method,$url,$body,$headers,$opts) = http($method,$url,$body,$headers,$opts), wait: fn($n) = nil, olm: fn($verb,$value) = olm($verb,$value), crypto_ready: true}
 check($crypto.open($c), "open scripted crypto")
@@ -83,6 +83,42 @@ $_ = $client.perform($c, $client.initial(), "dm", {user: "@new:example.test"})
 check(filter($http, fn($r) = contains($r.url, "/createRoom"))[-1].body.initial_state == nil, "new room encryption configurable")
 $history = $client.perform($c, $state, "timeline", {room: "!secret:example.test"}).result
 check($history.rows[0].text == "history text" and $history.rows[0].trust == "verified", "history decrypts only supplied ciphertext")
+-- Recover real /messages pages. Their membership rows must never reach the
+-- current crypto roster, even after loading an older recovery checkpoint.
+$rid = "!secret:example.test"
+$gap = {next_batch: "after-gap", rooms: {join: {}}}
+$gap.rooms.join[$rid] = {timeline: {limited: true, prev_batch: "before-gap", events: []}}
+$gap_state = $state
+$gap_state.recovery = $client.recovery($gap_state, $gap, {})
+$blocked = false
+try
+  $_ = $client.perform($c, $gap_state, "send", {room: $rid, text: "wait for recovery"})
+catch $message, $err
+  $blocked = $err.code == "SYNC_GAP"
+end
+check($blocked, "encrypted sends wait for a gapped room's refreshed roster")
+fn gap_http($method, $url, $body, $headers, $opts)
+  if contains($url, "/messages?") then
+    return {status: 200, body: json_encode({chunk: [
+      {type: "m.room.member", state_key: "@former:example.test", content: {membership: "join"}},
+      {type: "m.room.member", state_key: "@peer:example.test", content: {membership: "leave"}},
+      {type: "m.room.encrypted", event_id: '$recovered', sender: "@peer:example.test", origin_server_ts: 9, content: {}}
+    ]})}
+  end
+  return http($method, $url, $body, $headers, $opts)
+end
+$gap_client = $c
+$gap_client.http = fn($m,$u,$b,$h,$o) = gap_http($m,$u,$b,$h,$o)
+$recovered = $client.recover($gap_client, $gap_state.recovery)
+check($recovered.status == 200 and len(keys($recovered.recovery.gaps)) == 0, "fill the Matrix gap from history")
+for $checkpoint in [$recovered.recovery, delete($recovered.recovery, "rooms")]
+  $gap_state.recovery = $checkpoint
+  $prepared = $crypto.prepare($gap_client, $gap_state, $checkpoint.batch, $client.api)
+  $payload = $calls[-1].value.rooms[$rid]
+  $expected = ["@fixture:example.test", "@peer:example.test"]
+  check(deep_eq(sort($payload.members), $expected) and deep_eq(sort($prepared.state.rooms[$rid].members), $expected), "historical members cannot change crypto recipients")
+  check($payload.membership_changed and len($payload.events) == 1 and $payload.events[0].event_id == '$recovered', "rotate for the gap and still decrypt recovered messages")
+end
 $wire_calls = []
 $bad_http = $c
 $bad_http.http = fn($method,$url,$body,$headers,$opts) = {status: 503, body: "{}"}

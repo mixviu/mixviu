@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! JSONL `StatsSink` implementation (plan §4.1).
 //!
 //! Writes one JSON line per (metric, label-set) per roll-up period
@@ -42,7 +42,7 @@
 //!   appending until the next UTC midnight and surfaces a
 //!   `level=error` event. Subsequent `record_period` calls return
 //!   `Ok(())` without writing — the in-memory recorder remains
-//!   correct, only the disk path pauses. The `mixos_stats_budget_exceeded_total`
+//!   correct, only the disk path pauses. The `mix_stats_budget_exceeded_total`
 //!   counter wiring lives on the roll-up task (slice 4); this sink
 //!   surfaces the budget-exceeded condition via the warn/error log
 //!   stream so slice-3 standalone tests can validate it.
@@ -475,7 +475,7 @@ fn value_to_json(v: &PeriodValue, kind: MetricKind) -> std::io::Result<Value> {
 }
 
 /// JSON-safe f64 → Number. NaN / inf serialise as `null` per RFC 8259
-/// (which the rest of the mixos-mds pillar already enforces).
+/// (which the rest of the mix-mds pillar already enforces).
 fn num_or_null(x: f64) -> Value {
     Number::from_f64(x)
         .map(Value::Number)

@@ -967,7 +967,7 @@ spawn(["worker"], {cwd: "/srv/app", env: {ROLE: "bg"},
   `spawn`, and the ownership registry is process-wide. So the option works
   only on a thread whose host owns it. The `mix` binary evaluates on one
   thread that lives until exit and sweeps before it ends. Elsewhere, for
-  example webd, mixos-mcp or mixos-claud evaluating on pooled `spawn_blocking`
+  example webd, mix-mcp or mix-claud evaluating on pooled `spawn_blocking`
   threads, `die_with_parent` raises `OPTION_INVALID`. An embedder that does
   own a long-lived evaluation thread opts in by calling
   `builtins::owned_spawns::enable()` on it. That call returns `false`, and

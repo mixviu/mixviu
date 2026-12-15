@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Scoped HTTP response reads. Dropping the future drops the response/socket;
 //! asynchronous reads and Class C buffered exchanges alike. Ordinary buffered workers own
 //! Rust records only and retain the ureq timeout (30 seconds by default), even

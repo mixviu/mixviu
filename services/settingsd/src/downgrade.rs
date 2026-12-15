@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settingsd downgrade --to 4` (design §4.4; theming ADR §5): format 5
 //! back to a format-4 record the previous settingsd serves, data first and
 //! then the binary. With settingsd stopped:
@@ -263,10 +263,13 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
     // form to the older spelling. Project only our shipped pin; an authored
     // appearance.source remains opaque.
     let embedded_source = if source.embedded_source == settings::EMBEDDED_DEFAULT_SOURCE {
-        let mut embedded: Value = strict::from_str(&source.embedded_source)?;
-        embedded["design"]["v1"]["families"]["style"] =
-            strict::from_str(design::compat::RETIRED_STYLE_SOURCE)?;
-        strict::to_string_pretty(&embedded)?.replace("\"mixviu\"", "\"adwaita\"")
+        let mut document: serde_json::Value = strict::from_str(&source.embedded_source)?;
+        let family = &mut document["design"]["v1"]["families"]["style"];
+        for binding in family["schemes"].as_object_mut().unwrap().values_mut() {
+            *binding = "adwaita".into();
+        }
+        family["styles"]["adwaita"] = serde_json::to_value(design::form::Form::Mixviu.tokens())?;
+        strict::to_string_pretty(&document)?
     } else {
         source.embedded_source.clone()
     };
@@ -402,6 +405,8 @@ mod tests {
         };
         let mut before = Accepted::initial(binding.clone(), registry::Values::new()).unwrap();
         before.registry_version = 6;
+        before.embedded_source =
+            include_str!("../tests/fixtures/2026-12-11-before-610-scroll.theme.conf.mix").into();
         before.values = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         before.effective_map = before.resolve().unwrap().0;
         before.effective_digest = settings::digest(&before.effective_map).unwrap();
