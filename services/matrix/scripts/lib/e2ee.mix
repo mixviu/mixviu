@@ -71,6 +71,10 @@ fn encrypt($c, $room, $kind, $content, $members)
   end
   raise("OLM_BUSY", "crypto requests did not converge")
 end
+-- Old recovery checkpoints did not record which rooms had a gap.
+fn recovering_room($s, $room)
+  return $s.recovery != nil and contains($s.recovery.rooms ?? keys(($s.recovery.batch.rooms ?? {}).join ?? {}), $room)
+end
 fn prepare($c, $s, $batch, $api)
   $rooms = {}
   $input = []
@@ -82,16 +86,21 @@ fn prepare($c, $s, $batch, $api)
     $encrypted = $meta.encrypted == true or any($events, fn($e) = contains(["m.room.encryption", "m.room.encrypted"], $e.type))
     if not $encrypted then continue end
     $meta.encrypted = true
-    $changed = false
+    -- Backfilled membership describes the past. Refresh the current roster
+    -- and rotate once for the gap, even if the final roster is unchanged.
+    $recovered = recovering_room($s, $room)
+    $changed = $recovered
+    if $recovered then $meta.members_loaded = false end
     if up($c) and $meta.members_loaded != true then
       $joined = $api($c, "GET", "/rooms/" .. url_encode($room) .. "/joined_members", {})
-      $meta.members = map(keys($joined.joined ?? {}), fn($u) = $u)
+      if type($joined.joined) != "map" then raise("INVALID_RESPONSE", "joined_members needs joined") end
+      $meta.members = keys($joined.joined)
       $meta.members_loaded = true
     end
     $members = $meta.members ?? []
     for $e in $events
       if $e.type == "m.room.encryption" then $meta.encryption = $e.content end
-      if $e.type == "m.room.member" and type($e.state_key) == "string" then
+      if not $recovered and $e.type == "m.room.member" and type($e.state_key) == "string" then
         $changed = true
         $members = filter($members, fn($u) = $u != $e.state_key)
         if ($e.content ?? {}).membership == "join" then $members = concat($members, [$e.state_key]) end
