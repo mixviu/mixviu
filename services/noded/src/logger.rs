@@ -1975,7 +1975,10 @@ mod tests {
             1
         );
         assert!(r.iter().all(|r| r.get("payload").is_none()));
-        assert_eq!(r.iter().find(|row| routed_forgery(row)).unwrap()["from"], "svc-1");
+        assert_eq!(
+            r.iter().find(|row| routed_forgery(row)).unwrap()["from"],
+            "svc-1"
+        );
         assert!(
             !serde_json::to_string(&r)
                 .unwrap()
