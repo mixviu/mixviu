@@ -21,8 +21,7 @@ try $app.dp_answer($state,"ok") catch $message $refused=true end
 forms_test_check($refused,"second acceptance cannot execute")
 $state.busy=false
 $state=$app.dp_form($state,"rename","Rename","","original",{kind:"rename",source:"/original"})
-$state.form.field="../bad"
-$state=$app.dp_answer($state,"ok")
+$state=$app.dp_intent($state,{}, {id:"form",action:"answer",value:{choice:"ok",field:"../bad"}})
 forms_test_check($state.form.open and $state.form.error!="" and $state.reservation.operation.source=="/original","bad name retains the pinned reservation")
 $refused=false
 try $app.dp_form($state,"mkdir","Another","","new",{}) catch $message $refused=true end

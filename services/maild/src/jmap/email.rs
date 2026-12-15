@@ -3,7 +3,9 @@
 
 //! JMAP Email methods (RFC 8621).
 
-use std::sync::Arc;
+mod header_property;
+
+use std::{collections::HashSet, sync::Arc};
 
 use anyhow::Result;
 use mail_parser::HeaderValue;
@@ -15,7 +17,9 @@ use maild_rules::AccountId;
 use mds::{BlobHash, ContainerId, Flags, ItemId, Mds, Tags};
 use uuid::Uuid;
 
+use self::header_property::{HeaderProperty, clean_name, project_headers};
 use super::types::*;
+use crate::attachments::{MAX_HEADER_PROJECTION_BYTES, MAX_HEADER_PROPERTIES};
 use crate::db::{self, Db};
 use crate::mailstore::{
     EmailEnvelope, EmailQueryFilter, EmailRecord, EmailSort, ListOpts, MailStore, MailboxRole,
@@ -178,8 +182,7 @@ fn apply_email_properties(
         if p == "id" {
             continue;
         }
-        // A valid RFC property may be unavailable for this message (e.g.
-        // unreadable MIME); retain the requested key with a null value.
+        // The MIME projection can be unavailable. Retain validated keys.
         out.insert(
             p.clone(),
             map.get(p).cloned().unwrap_or(serde_json::Value::Null),
@@ -368,28 +371,33 @@ fn collect_envelope_addresses(addr: Option<&mail_parser::Address<'_>>) -> Vec<St
 }
 
 fn email_addresses(addr: Option<&mail_parser::Address<'_>>) -> serde_json::Value {
-    let addresses: Vec<_> = match addr {
-        Some(mail_parser::Address::List(list)) => list.iter().collect(),
+    let addresses = match addr {
+        Some(mail_parser::Address::List(list)) => email_address_objects(list.iter()),
         Some(mail_parser::Address::Group(groups)) => {
-            groups.iter().flat_map(|g| g.addresses.iter()).collect()
+            email_address_objects(groups.iter().flat_map(|g| g.addresses.iter()))
         }
         None => Vec::new(),
     };
-    serde_json::json!(
-        addresses
-            .into_iter()
-            .filter_map(|a| a
-                .address
-                .as_ref()
-                .map(|email| { serde_json::json!({"name": a.name, "email": email}) }))
-            .collect::<Vec<_>>()
-    )
+    serde_json::Value::Array(addresses)
+}
+
+fn email_address_objects<'a, 'x: 'a>(
+    addresses: impl Iterator<Item = &'a mail_parser::Addr<'x>>,
+) -> Vec<serde_json::Value> {
+    addresses
+        .filter_map(|addr| {
+            let email = addr.address.as_ref()?;
+            let name = addr.name.as_deref().map(clean_name);
+            Some(serde_json::json!({"name": name, "email": email}))
+        })
+        .collect()
 }
 
 fn header_projection(
     data: &[u8],
     message: &mail_parser::Message<'_>,
     include_headers: bool,
+    include_preview: bool,
 ) -> serde_json::Value {
     let mut projection = serde_json::json!({});
     if include_headers {
@@ -403,7 +411,10 @@ fn header_projection(
     }).collect();
         projection["headers"] = serde_json::json!(headers);
     }
-    let preview = preview_text(&message.body_text(0).unwrap_or_default());
+    if include_preview {
+        let preview = preview_text(&message.body_text(0).unwrap_or_default());
+        projection["preview"] = serde_json::json!(preview);
+    }
     projection
         .as_object_mut()
         .expect("projection object")
@@ -416,7 +427,6 @@ fn header_projection(
                 "replyTo": email_addresses(message.reply_to()),
                 "sender": email_addresses(message.sender()),
                 "sentAt": message.date().map(|d| utc_seconds_to_jmap(d.to_timestamp())),
-                "preview": preview,
             })
             .as_object()
             .expect("header object")
@@ -426,9 +436,12 @@ fn header_projection(
 }
 
 fn preview_text(text: &str) -> String {
-    text.split_whitespace()
-        .enumerate()
-        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()))
+    let mut words = text.split_whitespace();
+    words
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .chain(words.flat_map(|word| std::iter::once(' ').chain(word.chars())))
         .take(256)
         .collect()
 }
@@ -513,7 +526,11 @@ fn body_structure(
     let mut value = serde_json::json!({
         "partId": if multipart { None } else { Some(path) },
         "blobId": if multipart { None } else { blob },
-        "size": inspected.map_or(0, |p| p.size),
+        "size": if multipart {
+            part.offset_end.saturating_sub(part.offset_body) as usize
+        } else {
+            inspected.map_or(0, |p| p.size)
+        },
         "headers": headers,
         "name": part.attachment_name(),
         "type": mime,
@@ -552,30 +569,83 @@ pub async fn get(
         .get("ids")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
-    // RFC 8620 §5.1 `properties` filter. `None` = full projection;
-    // `Some(empty)` = id-only; otherwise the named subset (plus id,
-    // which is always returned per RFC). Parse strictly: a non-array
-    // value surfaces `invalidArguments` rather than being silently
-    // treated as full projection (legacy handler swallowed shape
-    // errors via `serde_json::from_value(...).ok()`).
+    // RFC 8620 §5.1 requires invalidArguments for invalid property names.
+    // A null or omitted argument selects the default projection.
+    let mut header_properties = Vec::new();
     let properties: Option<Vec<String>> = match args.get("properties") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Array(arr)) => {
-            let mut v = Vec::with_capacity(arr.len());
+            let mut v = Vec::new();
+            let mut seen = HashSet::new();
             for item in arr {
-                match item {
-                    serde_json::Value::String(s) => v.push(s.clone()),
-                    other => {
+                let Some(property) = item.as_str() else {
+                    return Err(JmapMethodError {
+                        error_type: "invalidArguments".into(),
+                        description: Some(format!(
+                            "properties[] entry not a string: {}",
+                            type_name_of_json(item)
+                        )),
+                    }
+                    .into());
+                };
+                if !seen.insert(property) {
+                    continue;
+                }
+                if property.starts_with("header:") {
+                    if header_properties.len() == MAX_HEADER_PROPERTIES {
                         return Err(JmapMethodError {
-                            error_type: "invalidArguments".into(),
+                            error_type: "requestTooLarge".into(),
                             description: Some(format!(
-                                "properties[] entry not a string: {}",
-                                type_name_of_json(other)
+                                "Email/get accepts at most {MAX_HEADER_PROPERTIES} distinct header properties; request fewer header properties per call"
                             )),
                         }
                         .into());
                     }
+                    let header =
+                        HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
+                            error_type: "invalidArguments".into(),
+                            description: Some(format!("invalid header property: {property}")),
+                        })?;
+                    header_properties.push(header);
+                } else if !matches!(
+                    property,
+                    "id" | "blobId"
+                        | "threadId"
+                        | "mailboxIds"
+                        | "keywords"
+                        | "size"
+                        | "receivedAt"
+                        | "headers"
+                        | "messageId"
+                        | "inReplyTo"
+                        | "references"
+                        | "sender"
+                        | "from"
+                        | "to"
+                        | "cc"
+                        | "bcc"
+                        | "replyTo"
+                        | "subject"
+                        | "sentAt"
+                        | "hasAttachment"
+                        | "preview"
+                        | "bodyStructure"
+                        | "bodyValues"
+                        | "textBody"
+                        | "htmlBody"
+                        | "attachments"
+                        // Legacy maild extensions.
+                        | "date"
+                        | "spamScore"
+                        | "spamVerdict"
+                ) {
+                    return Err(JmapMethodError {
+                        error_type: "invalidArguments".into(),
+                        description: Some(format!("unknown properties entry: {property}")),
+                    }
+                    .into());
                 }
+                v.push(property.to_owned());
             }
             Some(v)
         }
@@ -590,48 +660,7 @@ pub async fn get(
             .into());
         }
     };
-
-    if let Some(properties) = &properties {
-        for property in properties {
-            if !matches!(
-                property.as_str(),
-                "id" | "blobId"
-                    | "threadId"
-                    | "size"
-                    | "receivedAt"
-                    | "mailboxIds"
-                    | "keywords"
-                    | "subject"
-                    | "messageId"
-                    | "inReplyTo"
-                    | "references"
-                    | "headers"
-                    | "from"
-                    | "to"
-                    | "cc"
-                    | "bcc"
-                    | "replyTo"
-                    | "sender"
-                    | "sentAt"
-                    | "date"
-                    | "preview"
-                    | "hasAttachment"
-                    | "spamScore"
-                    | "spamVerdict"
-                    | "bodyStructure"
-                    | "attachments"
-                    | "textBody"
-                    | "htmlBody"
-                    | "bodyValues"
-            ) {
-                return Err(JmapMethodError {
-                    error_type: "invalidArguments".into(),
-                    description: Some(format!("unknown properties entry: {property}")),
-                }
-                .into());
-            }
-        }
-    }
+    let header_properties: Arc<[HeaderProperty]> = header_properties.into();
 
     // Snapshot the mds-side `Email`-type state *before* any reads.
     // JMAP §5.2 says the returned `state` should reflect the data
@@ -751,8 +780,12 @@ pub async fn get(
     let include_structure = properties
         .as_ref()
         .is_some_and(|p| p.iter().any(|p| p == "bodyStructure"));
+    let include_preview = properties
+        .as_ref()
+        .is_none_or(|p| p.iter().any(|p| p == "preview"));
     let inspect_mime = fetch_text
         || fetch_html
+        || !header_properties.is_empty()
         || properties.as_ref().is_none_or(|p| {
             p.iter().any(|p| {
                 matches!(
@@ -788,7 +821,67 @@ pub async fn get(
     } else {
         Default::default()
     };
+    let mut remaining_header_bytes = MAX_HEADER_PROJECTION_BYTES;
     for record in records {
+        let inspection = if inspect_mime {
+            // One message at a time bounds raw-buffer residency even for a
+            // large Email/get. Parsing and file reads stay off the async loop.
+            let ms = mailstore.clone();
+            let hash = record.blob_hash;
+            let item = record.id;
+            let requested_headers = header_properties.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let data = crate::attachments::read_message(&ms, &hash)?;
+                crate::attachments::inspect_projected(
+                    &data,
+                    None,
+                    fetch_text || fetch_html,
+                    |message, inspection| {
+                        let (mut projection, bytes) = project_headers(
+                            message,
+                            &requested_headers,
+                            remaining_header_bytes,
+                            || header_projection(&data, message, include_headers, include_preview),
+                        )?;
+                        if include_structure {
+                            let parts = inspection
+                                .parts
+                                .iter()
+                                .map(|p| (p.path.as_str(), p))
+                                .collect();
+                            projection["bodyStructure"] =
+                                body_structure(message, 0, "1".into(), item, &hash, &parts);
+                        }
+                        Some((projection, bytes))
+                    },
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                Err(crate::attachments::Error::Unreadable(format!(
+                    "MIME task: {e}"
+                )))
+            });
+            match result {
+                Ok((mime, Some((headers, bytes)))) => {
+                    remaining_header_bytes -= bytes;
+                    Some(Ok((mime, headers)))
+                }
+                Ok((_, None)) => {
+                    return Err(JmapMethodError {
+                        error_type: "requestTooLarge".into(),
+                        description: Some(format!(
+                            "header properties would project more than {} MiB of headers; request fewer header properties or ids per call, or download the raw message through the blob download URL",
+                            MAX_HEADER_PROJECTION_BYTES / (1024 * 1024)
+                        )),
+                    }
+                    .into());
+                }
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
         let mut val = record_to_jmap(&record);
         if include_headers {
             val["headers"] = serde_json::json!([]);
@@ -799,39 +892,7 @@ pub async fn get(
         {
             val["threadId"] = serde_json::json!(threads.get(&record.id).map(|t| &t.0));
         }
-        if inspect_mime {
-            // One message at a time bounds raw-buffer residency even for a
-            // large Email/get. Parsing and file reads stay off the async loop.
-            let ms = mailstore.clone();
-            let hash = record.blob_hash;
-            let item = record.id;
-            let result = tokio::task::spawn_blocking(move || {
-                let data = crate::attachments::read_message(&ms, &hash)?;
-                crate::attachments::inspect_projected(
-                    &data,
-                    None,
-                    fetch_text || fetch_html,
-                    |message, inspection| {
-                        let mut projection = header_projection(&data, message, include_headers);
-                        if include_structure {
-                            let parts = inspection
-                                .parts
-                                .iter()
-                                .map(|p| (p.path.as_str(), p))
-                                .collect();
-                            projection["bodyStructure"] =
-                                body_structure(message, 0, "1".into(), item, &hash, &parts);
-                        }
-                        projection
-                    },
-                )
-            })
-            .await
-            .unwrap_or_else(|e| {
-                Err(crate::attachments::Error::Unreadable(format!(
-                    "MIME task: {e}"
-                )))
-            });
+        if let Some(result) = inspection {
             match result {
                 Ok((mime, headers)) => {
                     val.as_object_mut()
@@ -845,7 +906,9 @@ pub async fn get(
                     // Preserve the row and envelope when bounded inspection fails.
                     tracing::warn!(item_id = %record.id.0, error = %e,
                         "MIME inspection failed for Email/get");
-                    val["undecodable"] = serde_json::json!(true);
+                    for header in header_properties.iter() {
+                        val[&header.key] = header.missing();
+                    }
                 }
             }
         }
@@ -2497,12 +2560,13 @@ fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> 
 }
 
 fn dot_atom(value: &str) -> bool {
-    value.split('.').all(|atom| {
-        !atom.is_empty()
-            && atom
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
-    })
+    value
+        .split('.')
+        .all(|atom| !atom.is_empty() && atom.bytes().all(is_atext))
+}
+
+fn is_atext(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
 }
 
 /// Accept the common RFC 5322 dot-atom addr-spec, never a mailbox/list/group.
@@ -3254,7 +3318,6 @@ mod tests {
     //! that the handler layers on top.
 
     use super::*;
-
     #[test]
     fn preview_normalises_whitespace_and_caps_unicode_characters() {
         let text = format!(" \tHello\n{}  tail", "é".repeat(300));
@@ -4011,9 +4074,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_email_properties_unavailable_valid_field_is_null() {
-        // Argument validation rejects unknown names before this projection.
-        // Valid fields unavailable on a row retain their requested keys.
+    fn apply_email_properties_retains_unavailable_fields() {
         let v = record_to_jmap(&sample_record());
         let props = vec!["subject".to_string(), "bodyStructure".to_string()];
         let filtered = apply_email_properties(v, Some(&props));

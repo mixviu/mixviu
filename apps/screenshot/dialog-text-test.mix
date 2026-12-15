@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$src=read_file(path_join(dirname(script_path()),"events.mix"))
+$controller="fn intent("..before(after($src,"fn intent("),"fn key(")
+$setup='
+$op={answer:fn($s,$a)=merge($s,{received:$a})}
+$s={dialog_serial:7,ui:{path:"seed"}}
+'
+$checks='
+$r=intent($s,{id:"dialog",action:"answer",value:{choice:"save",field:"/tmp/typed.png",instance:7}})
+if $r.received.path!="/tmp/typed.png" then raise("DIALOG_TEXT","final text must reach the save boundary") end
+$r=intent($s,{id:"dialog",action:"answer",value:{choice:"cancel",instance:7}})
+if contains(keys($r.received),"path") then raise("DIALOG_TEXT","cancel must not send a path") end
+$r=intent($s,{id:"dialog",action:"answer",value:{choice:"save",field:"stale",instance:6}})
+if $r.received!=nil then raise("DIALOG_TEXT","stale dialog must not submit") end
+print("Screenshot final dialog text: PASS")
+'
+$tmp=path_join(env("TMPDIR","/tmp"),"screenshot-dialog-"..uuid()..".mix")
+try
+  write_file($tmp,$setup..$controller..$checks)
+  require($tmp)
+finally
+  remove($tmp)
+end
