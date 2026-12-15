@@ -135,7 +135,13 @@ fn session_document(account_id: i32, username: String, base_url: &str) -> Sessio
             "submissionExtensions": {},
         }),
     );
-    account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_PIM.into(),
+        serde_json::json!({
+            "maxSizeContactCard": contact_card::MAX_CARD_BYTES,
+            "maxSizeContactMedia": contact_card::MAX_MEDIA_BYTES,
+        }),
+    );
     account_caps.insert(
         CAPABILITY_CONTACTS.into(),
         serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}),

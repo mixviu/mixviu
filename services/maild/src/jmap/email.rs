@@ -403,15 +403,7 @@ fn header_projection(
     }).collect();
         projection["headers"] = serde_json::json!(headers);
     }
-    let preview = message
-        .body_text(0)
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(256)
-        .collect::<String>();
+    let preview = preview_text(&message.body_text(0).unwrap_or_default());
     projection
         .as_object_mut()
         .expect("projection object")
@@ -431,6 +423,14 @@ fn header_projection(
             .clone(),
         );
     projection
+}
+
+fn preview_text(text: &str) -> String {
+    text.split_whitespace()
+        .enumerate()
+        .flat_map(|(index, word)| (index > 0).then_some(' ').into_iter().chain(word.chars()))
+        .take(256)
+        .collect()
 }
 
 /// Build the outer MIME tree from the already parsed message and the existing
@@ -3248,6 +3248,11 @@ pub async fn changes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_normalises_whitespace_and_caps_unicode_characters() {
+        let text = format!(" \tHello\n{}  tail", "é".repeat(300));
+        assert_eq!(super::preview_text(&text), format!("Hello {}", "é".repeat(250)));
+    }
     //! Projection tests for `record_to_jmap` and `flags_to_keywords`.
     //! The async `get` handler exercises full MailStore plumbing in
     //! `mailstore::tests`; these tests cover the JSON-shape mapping

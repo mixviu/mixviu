@@ -52,6 +52,33 @@ async fn photo_upload_rejects_non_images_and_unknown_blobs() {
 }
 
 #[tokio::test]
+async fn contact_size_limits_reject_oversized_photos_and_cards() {
+    use base64::Engine;
+    let f = Fixture::new().await;
+    let session: Value = f.client.get(format!("{}/.well-known/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password")).send().await.unwrap().json().await.unwrap();
+    let limits = &session["accounts"]["1"]["accountCapabilities"]["https://mixviu.ai/jmap/pim"];
+    let media_limit = limits["maxSizeContactMedia"].as_u64().unwrap() as usize;
+    let card_limit = limits["maxSizeContactCard"].as_u64().unwrap() as usize;
+    let mut image = vec![0; media_limit + 1];
+    image[..6].copy_from_slice(b"GIF89a");
+    let upload: Value = f.client.post(format!("{}/jmap/upload/1", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .header("content-type", "image/gif").body(image.clone()).send().await.unwrap().json().await.unwrap();
+    let uri = format!("data:image/gif;base64,{}", base64::engine::general_purpose::STANDARD.encode(image));
+    let books = f.call("AddressBook/get", json!({})).await;
+    let book = books["list"][0]["id"].as_str().unwrap();
+    let result = f.call("ContactCard/set", json!({"create":{
+        "uploaded":{"addressBookIds":{book:true},"media":{"p":{"kind":"photo","blobId":upload["blobId"]}}},
+        "inline":{"addressBookIds":{book:true},"media":{"p":{"kind":"photo","uri":uri}}},
+        "card":{"addressBookIds":{book:true},"notes":{"n":{"note":"a".repeat(card_limit)}}}
+    }})).await;
+    assert_eq!(result["notCreated"]["uploaded"]["properties"], json!(["media/p"]));
+    assert_eq!(result["notCreated"]["inline"]["properties"], json!(["media/p"]));
+    assert_eq!(result["notCreated"]["card"]["type"], "invalidProperties");
+}
+
+#[tokio::test]
 async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
     let f = Fixture::new().await;
     let initial = f.call("AddressBook/get", json!({})).await;
@@ -71,6 +98,9 @@ async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
         .as_array()
         .unwrap();
     assert_eq!(list.len(), initial.len() + 2);
+    for id in [personal, auto] {
+        assert_eq!(list.iter().filter(|book| book["id"] == id).count(), 1);
+    }
     assert_eq!(list.iter().filter(|v| v["isDefault"] == true).count(), 1);
     for v in list {
         assert!(v["isSubscribed"].is_boolean());
@@ -170,10 +200,14 @@ async fn set_reports_invalid_arguments_and_destroys_a_card_once() {
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
     let created = f.call("ContactCard/set", json!({
-        "create":{"card":{"addressBookIds":{book:true}}}
+        "create":{"card":{"addressBookIds":{book:true},"name":{"components":[{"kind":"given","value":"Alice"}]}}}
     })).await;
     let card = &created["created"]["card"]["id"];
     let before = &created["newState"];
+    let invalid = f.call("ContactCard/set", json!({
+        "update": {card.as_str().unwrap():{"name/components/0/value":"Bob"}}
+    })).await;
+    assert_eq!(invalid["notUpdated"][card.as_str().unwrap()]["type"], "invalidPatch");
     for mut args in [
         json!({"create":[]}),
         json!({"update": {card.as_str().unwrap():null}}),
