@@ -3,6 +3,75 @@
 {
   "fallback": [
     {
+      "crate": "craft-audio",
+      "version": "0.1.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "provenance/licences/craft-libs/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "provenance/licences/craft-libs/LICENSE-APACHE"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.",
+      "upstream": "https://github.com/storytold/craft-libs commit 1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "evidence": "Repository-root LICENSE-MIT, LICENSE-APACHE and NOTICE at the pinned revision",
+      "reason": "git crate has no licence files at its root; use the checked-in upstream licence texts",
+      "attribution": {
+        "kind": "file",
+        "path": "provenance/licences/craft-libs/NOTICE"
+      }
+    },
+    {
+      "crate": "craft-media",
+      "version": "0.1.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "provenance/licences/craft-libs/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "provenance/licences/craft-libs/LICENSE-APACHE"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.",
+      "upstream": "https://github.com/storytold/craft-libs commit 1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "evidence": "Repository-root LICENSE-MIT, LICENSE-APACHE and NOTICE at the pinned revision",
+      "reason": "git crate has no licence files at its root; use the checked-in upstream licence texts",
+      "attribution": {
+        "kind": "file",
+        "path": "provenance/licences/craft-libs/NOTICE"
+      }
+    },
+    {
+      "crate": "craft-video",
+      "version": "0.1.0",
+      "spdx": "MIT OR Apache-2.0",
+      "texts": [
+        {
+          "id": "MIT",
+          "path": "provenance/licences/craft-libs/LICENSE-MIT"
+        },
+        {
+          "id": "Apache-2.0",
+          "path": "provenance/licences/craft-libs/LICENSE-APACHE"
+        }
+      ],
+      "copyright": "Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.",
+      "upstream": "https://github.com/storytold/craft-libs commit 1076f1a27c8b07c367d4f53dac715e18b1a8203a",
+      "evidence": "Repository-root LICENSE-MIT, LICENSE-APACHE and NOTICE at the pinned revision",
+      "reason": "git crate has no licence files at its root; use the checked-in upstream licence texts",
+      "attribution": {
+        "kind": "file",
+        "path": "provenance/licences/craft-libs/NOTICE"
+      }
+    },
+    {
       "crate": "rio-graphics",
       "version": "0.5.27",
       "spdx": "MIT",

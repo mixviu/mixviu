@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Dialog contract tests address fields and choices by accessible name.
+use egui::{Event, Key, Modifiers};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use serde_json::{Value, json};
+use viu::widgets::{Intent, Widget, Widgets};
+
+struct Fixture {
+    widgets: Widgets,
+    widget: Widget,
+    visible: bool,
+    events: Vec<Intent>,
+}
+
+fn fixture(
+    style: &str,
+    presentation: &str,
+    field: Value,
+    choices: Value,
+) -> Harness<'static, Fixture> {
+    let mut widget = Widget::new(
+        "dialog",
+        "dialog-form",
+        "",
+        json!({
+            "open":false,"instance":1,"title":"Edit item","body":"","field_label":"Name","field":field,"choices":choices
+        }),
+    );
+    widget.properties = json!({"style":style,"presentation":presentation});
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(800.0, 600.0))
+        .with_context_setup(viu::appearance::install)
+        .build_ui_state(
+            |ui, s: &mut Fixture| {
+                ui.add(toolkit::button::PushButton::secondary("Open dialog"));
+                s.widgets.begin_frame();
+                if s.visible {
+                    s.events.extend(s.widgets.widget(ui, &s.widget, &json!({})));
+                }
+                s.widgets.finish_frame().unwrap();
+            },
+            Fixture {
+                widgets: Widgets::default(),
+                widget,
+                visible: true,
+                events: Vec::new(),
+            },
+        );
+    h.run_steps(3);
+    h.get_by_label("Open dialog").focus();
+    h.run_steps(2);
+    h.state_mut().widget.initial["open"] = json!(true);
+    h.run_steps(3);
+    h
+}
+
+fn choices() -> Value {
+    json!([{ "id":"save","label":"Save","default":true,"enabled":true },
+        {"id":"cancel","label":"Cancel","cancel":true,"enabled":true}])
+}
+
+#[test]
+fn selectable_items_answer_with_only_the_chosen_id_and_instance() {
+    let mut h = fixture("gold", "", json!("seed"), json!([]));
+    h.state_mut().widget.initial["row_layout"] = json!("selectable");
+    h.state_mut().widget.initial["items"] = json!([
+        {"label":"Archive","choices":[{"id":"archive","label":"Archive","enabled":true}]},
+        {"label":"Inbox","choices":[{"id":"inbox","label":"Inbox","enabled":true}]}
+    ]);
+    h.run_steps(3);
+    let at = h.state().widgets.geometry["dialog.choice.inbox"].center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(2);
+    assert_eq!(h.state().events.len(), 1);
+    let answer = &h.state().events[0];
+    assert_eq!(answer.action, "answer");
+    assert_eq!(answer.value, json!({"choice":"inbox","instance":1}));
+}
+
+#[test]
+fn inline_and_grid_items_answer_with_the_local_field() {
+    for layout in [Some("inline"), None] {
+        let mut h = fixture("gold", "", json!("seed"), json!([]));
+        if let Some(layout) = layout {
+            h.state_mut().widget.initial["row_layout"] = json!(layout);
+        }
+        h.state_mut().widget.initial["items"] = json!([
+            {"label":"Document","choices":[{"id":"open","label":"Open","enabled":true}]}
+        ]);
+        h.event(Event::Text("typed".into()));
+        h.run_steps(3);
+        h.get_by_label("Open").click();
+        h.run_steps(2);
+        let [answer] = h.state().events.as_slice() else {
+            panic!("expected one answer");
+        };
+        assert_eq!(answer.action, "answer");
+        assert_eq!(
+            answer.value,
+            json!({"choice":"open","field":"typed","instance":1})
+        );
+    }
+}
+
+#[test]
+fn default_item_grid_formats_shortcuts_and_keeps_unknown_text() {
+    let mut h = fixture("gold", "", Value::Null, json!([]));
+    h.state_mut().widget.initial["items"] = json!([
+        {"label":"Save","shortcut":"ctrl+s","choices":[]},
+        {"label":"Unknown","shortcut":"custom chord","choices":[]}
+    ]);
+    h.run_steps(3);
+    let formatted = h
+        .ctx
+        .format_shortcut(&toolkit::keymap::parse_chord("ctrl+s").unwrap());
+    assert_ne!(formatted, "ctrl+s");
+    h.get_by_label(&formatted);
+    h.get_by_label("custom chord");
+}
+
+#[test]
+fn warning_errors_use_the_warning_colour() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    let message = "Identity could not be saved";
+    h.state_mut().widget.initial["error"] = json!(message);
+    for warning in [false, true] {
+        h.state_mut().widget.initial["error_warning"] = json!(warning);
+        h.run_steps(3);
+        let style = h.ctx.global_style();
+        let expected = if warning {
+            style.visuals.warn_fg_color
+        } else {
+            style.visuals.error_fg_color
+        };
+        let shape = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape) if shape.galley.job.text == message => Some(shape),
+                _ => None,
+            })
+            .expect("dialog error label should be painted");
+        assert!(
+            shape
+                .galley
+                .job
+                .sections
+                .iter()
+                .all(|s| s.format.color == expected)
+        );
+    }
+}
+
+#[test]
+fn every_layout_names_the_field_keeps_local_edits_and_restores_the_opener() {
+    for (style, presentation) in [("gold", ""), ("gold", "form"), ("", "")] {
+        let mut h = fixture(style, presentation, json!("seed"), choices());
+        assert!(
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+                .is_focused()
+        );
+        h.event(Event::Text("typed".into()));
+        h.run_steps(2);
+        assert!(h.state().events.is_empty());
+        h.state_mut().widget.initial["field"] = json!("stale echo");
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().events.len(), 1);
+        assert_eq!(h.state().events[0].value["value"], "typed");
+        h.state_mut().widget.initial["open"] = json!(false);
+        h.run_steps(2);
+        assert!(h.get_by_label("Open dialog").is_focused());
+    }
+}
+
+#[test]
+fn initial_focus_is_once_per_instance_and_disappeared_overlays_restore_focus() {
+    let mut h = fixture("gold", "", json!("seed"), choices());
+    let field = h.ctx.memory(|m| m.focused()).unwrap();
+    h.ctx.memory_mut(|m| m.surrender_focus(field));
+    h.run_steps(3);
+    assert!(
+        !h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused(),
+        "empty focus is not an opening"
+    );
+    h.state_mut().widget.initial["instance"] = json!(2);
+    h.state_mut().widget.initial["field"] = json!("new seed");
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
+    h.state_mut().visible = false;
+    h.run_steps(2);
+    assert!(h.get_by_label("Open dialog").is_focused());
+}
+
+#[test]
+fn focus_ladder_prefers_default_then_first_safe_control() {
+    let h = fixture("gold", "", Value::Null, choices());
+    assert!(h.get_by_label("Save").is_focused());
+    let h = fixture(
+        "gold",
+        "",
+        Value::Null,
+        json!([{ "id":"other","label":"Other","enabled":true }]),
+    );
+    assert!(h.get_by_label("Other").is_focused());
+}
+
+#[test]
+fn a_suspended_dialog_defers_its_opening_focus_until_enabled() {
+    let mut h = fixture("gold", "", json!("seed"), choices());
+    h.state_mut().widget.initial["open"] = json!(false);
+    h.run_steps(2);
+    h.state_mut().widget.properties["enabled"] = json!(false);
+    h.state_mut().widget.initial["instance"] = json!(2);
+    h.state_mut().widget.initial["open"] = json!(true);
+    h.run_steps(3);
+    assert!(
+        !h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
+    h.state_mut().widget.properties["enabled"] = json!(true);
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name")
+            .is_focused()
+    );
+}
+
+#[test]
+fn local_and_app_refusals_disable_default_with_an_accessible_reason() {
+    let mut h = fixture("gold", "form", json!(""), choices());
+    h.state_mut().widget.properties["required"] = json!(true);
+    h.run_steps(2);
+    assert!(h.get_by_label("Save").accesskit_node().is_disabled());
+    assert_eq!(
+        h.get_by_label("Save")
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some("A value is required.")
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().events.is_empty());
+    h.state_mut().widget.properties["max_len"] = json!(2);
+    h.event(Event::Text("éλx".into()));
+    h.run_steps(2);
+    assert!(h.get_by_label("Save").accesskit_node().is_disabled());
+    assert_eq!(
+        h.get_by_label("Save")
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some("Use at most 2 characters.")
+    );
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("éλ".into()));
+    h.run_steps(2);
+    assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
+    h.state_mut().widget.initial["field_error"] = json!("Already in use");
+    h.run_steps(2);
+    h.get_by_label("Already in use");
+    assert_eq!(
+        h.get_by_label("Save")
+            .accesskit_node()
+            .description()
+            .as_deref(),
+        Some("Already in use")
+    );
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.state().events.is_empty());
+    h.state_mut().widget.initial["field_error"] = json!("");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert_eq!(h.state().events[0].value["value"], "éλ");
+}
+
+#[test]
+fn destructive_choices_never_accept_enter_but_can_be_clicked() {
+    for list in [false, true] {
+        let mut h = fixture(
+            "gold",
+            "",
+            json!("seed"),
+            json!([{ "id":"delete","label":"Delete","enabled":true,"default":true,"destructive":true }]),
+        );
+        if list {
+            h.state_mut().widget.initial["choice_layout"] = json!("list");
+            h.run_steps(2);
+        }
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().events.is_empty());
+        h.get_by_label("Delete").focus();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert!(
+            h.state().events.is_empty(),
+            "even an explicitly focused destructive choice ignores Enter"
+        );
+        h.get_by_label("Delete").click();
+        h.run_steps(2);
+        assert_eq!(h.state().events[0].value["choice"], "delete");
+        assert_eq!(h.state().events[0].value["value"], "seed");
+    }
+}
+
+#[test]
+fn cancel_escape_and_close_omit_all_draft_values() {
+    for cancel in ["button", "escape", "close"] {
+        let mut h = fixture(
+            "gold",
+            "",
+            json!("seed"),
+            if cancel == "close" {
+                json!([])
+            } else {
+                choices()
+            },
+        );
+        h.event(Event::Text("private edit".into()));
+        h.run_steps(2);
+        if cancel == "button" {
+            h.get_by_label("Cancel").click();
+        } else {
+            h.key_press(Key::Escape);
+        }
+        h.run_steps(2);
+        let value = &h.state().events[0].value;
+        assert!(
+            value.get("field").is_none()
+                && value.get("value").is_none()
+                && value.get("fields").is_none()
+        );
+        assert_eq!(
+            value["choice"],
+            if cancel == "close" { "close" } else { "cancel" }
+        );
+    }
+}
+
+#[test]
+fn multi_field_drafts_are_local_and_live_edits_require_opt_in() {
+    let mut h = fixture("gold", "", Value::Null, choices());
+    h.state_mut().widget.initial["instance"] = json!(2);
+    h.state_mut().widget.initial["fields"] = json!([
+        {"id":"name","label":"Full name","value":"","hint":"","enabled":true,"required":true},
+        {"id":"email","label":"Email address","value":"seed@example.test","hint":"","enabled":true}
+    ]);
+    h.run_steps(3);
+    assert!(
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Full name")
+            .is_focused()
+    );
+    assert!(h.get_by_label("Save").accesskit_node().is_disabled());
+    h.event(Event::Text("Typed".into()));
+    h.run_steps(2);
+    assert!(h.state().events.is_empty());
+    assert!(!h.get_by_label("Save").accesskit_node().is_disabled());
+    h.get_by_label("Save").click();
+    h.run_steps(2);
+    assert_eq!(h.state().events[0].value["fields"]["name"], "Typed");
+    let mut h = fixture("gold", "", json!("seed"), choices());
+    h.state_mut().widget.properties["live"] = json!(true);
+    h.event(Event::Text("filter".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().events[0].action, "edit");
+    assert_eq!(h.state().events[0].value, "filter");
+}

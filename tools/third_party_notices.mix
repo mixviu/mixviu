@@ -37,7 +37,7 @@ for $s in load_data($root .. "/share/licenses/sources.conf.mix").sources
 end
 fn checked_text($t, $key)
   if $sources[$t.path] == nil then raise("UNPINNED_TEXT", $t.path) end
-  return item($root .. "/" .. safe($t.path), "licenses/" .. $key .. "/" .. safe(slice($t.path, len("share/licenses/"))),$root,$key)
+  return item($root .. "/" .. safe($t.path), "licenses/" .. $key .. "/" .. safe(strip_prefix($t.path, "share/licenses/")),$root,$key)
 end
 -- Required even when a bundled package is absent on this release target.
 $foreign = load_data($root .. "/tools/foreign.conf.mix").foreign

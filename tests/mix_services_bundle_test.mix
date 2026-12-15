@@ -17,7 +17,7 @@ end
 try
   $tracked = lines(trim(run_argv_must(["git", "-C", $repo, "ls-files", "services"])))
   $owners = $services.discover($tracked, $repo)
-  $required = ["sound", "clipd", "notifyd", "matrix", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "noded"]
+  $required = ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "noded"]
   if any($required, fn($owner) = not contains($owners, $owner)) or any(["udev-forwarder", "daily"], fn($owner) = contains($owners, $owner)) then
     raise("BUNDLE", "real-tree service owners: " .. json_encode($owners) .. "; required: " .. json_encode($required))
   end

@@ -251,13 +251,11 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx)
-        && design::decorations::is_wayland()
-        && let Some(position) = position
-    {
-        let vp = ctx.viewport_id();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
+    if !client_of(ctx) {
+        eprintln!("INFO window menu refused: window uses server decorations");
+        return;
     }
+    toolkit::titlebar::request_window_menu(ctx, position);
 }
 
 #[cfg(test)]
@@ -568,11 +566,9 @@ impl WindowFrame {
             egui::Sense::click_and_drag(),
         );
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-        if response.secondary_clicked() {
-            request_menu(ui.ctx(), response.interact_pointer_pos());
-        } else if response.double_clicked() {
+        if response.double_clicked_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::Maximized(!maximized));
-        } else if response.drag_started() {
+        } else if response.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(Command::StartDrag);
         }
         let font = crate::fonts::emphasis(
@@ -616,14 +612,26 @@ impl WindowFrame {
             self.geometry.extend(geometry);
         }
     }
-    pub fn edges(&mut self, ui: &mut Ui) {
-        // Resize hit zones only. toolkit's native frame hook paints the whole
-        // outline using design::roles::Roles::window_outline, as viud does.
-        if !self.client
-            || ui.input(|i| {
+    fn resizable(&self, ui: &Ui) -> bool {
+        self.client
+            && !ui.input(|i| {
                 i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
             })
-        {
+    }
+
+    /// Register these before the body so a scrollbar takes a direct hit over a resize zone.
+    pub fn content_edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, true);
+    }
+
+    pub fn edges(&mut self, ui: &mut Ui) {
+        self.edge_zones(ui, false);
+    }
+
+    fn edge_zones(&mut self, ui: &mut Ui, content: bool) {
+        // Resize hit zones only. toolkit's native frame hook paints the whole
+        // outline using design::roles::Roles::window_outline, as viud does.
+        if !self.resizable(ui) {
             return;
         }
         let metrics = Metrics::of(ui.ctx());
@@ -636,24 +644,29 @@ impl WindowFrame {
             (
                 "ne",
                 D::NorthEast,
-                Rect::from_min_size(pos2(r.right() - c, r.top()), vec2(c, c)),
+                Rect::from_min_size(pos2(r.right() - e, r.top()), vec2(e, c)),
             ),
             (
                 "sw",
                 D::SouthWest,
-                Rect::from_min_size(pos2(r.left(), r.bottom() - c), vec2(c, c)),
+                Rect::from_min_size(pos2(r.left(), r.bottom() - e), vec2(c, e)),
             ),
             (
                 "se",
                 D::SouthEast,
-                Rect::from_min_size(r.max - vec2(c, c), vec2(c, c)),
+                Rect::from_min_size(r.max - vec2(e, c), vec2(e, c)),
+            ),
+            (
+                "se-bottom",
+                D::SouthEast,
+                Rect::from_min_size(r.max - vec2(c, e), vec2(c - e, e)),
             ),
             (
                 "n",
                 D::North,
                 Rect::from_min_max(
                     pos2(r.left() + c, r.top()),
-                    pos2(r.right() - c, r.top() + e),
+                    pos2(r.right() - e, r.top() + e),
                 ),
             ),
             (
@@ -669,7 +682,7 @@ impl WindowFrame {
                 D::West,
                 Rect::from_min_max(
                     pos2(r.left(), r.top() + c),
-                    pos2(r.left() + e, r.bottom() - c),
+                    pos2(r.left() + e, r.bottom() - e),
                 ),
             ),
             (
@@ -681,14 +694,120 @@ impl WindowFrame {
                 ),
             ),
         ] {
+            let beside_content = !matches!(direction, D::NorthWest | D::North | D::West);
+            if content != beside_content {
+                continue;
+            }
             self.geometry.insert(format!("window.resize.{name}"), rect);
             let response = ui.interact(
                 rect,
                 ui.scope_id().with(("viu-resize", name)),
                 egui::Sense::drag(),
             );
-            if response.drag_started() {
+            // Same cursors as toolkit's resize zones, so an edge is findable.
+            let cursor = match direction {
+                D::NorthWest => egui::CursorIcon::ResizeNorthWest,
+                D::NorthEast => egui::CursorIcon::ResizeNorthEast,
+                D::SouthWest => egui::CursorIcon::ResizeSouthWest,
+                D::SouthEast => egui::CursorIcon::ResizeSouthEast,
+                D::North => egui::CursorIcon::ResizeNorth,
+                D::South => egui::CursorIcon::ResizeSouth,
+                D::West => egui::CursorIcon::ResizeWest,
+                D::East => egui::CursorIcon::ResizeEast,
+            };
+            let response = response.on_hover_cursor(cursor);
+            if response.drag_started_by(egui::PointerButton::Primary) {
                 ui.ctx().send_viewport_cmd(Command::BeginResize(direction));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+    use egui::{CursorIcon, Event, PointerButton, RawInput, ResizeDirection, ScrollArea};
+
+    #[test]
+    fn scrollbar_in_east_zone_drags_and_clear_edge_resizes_at_full_content_size() {
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
+        for scrollable in [true, false] {
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| {
+                style.spacing.scroll = egui::style::ScrollStyle::solid();
+                style.spacing.scroll.bar_width = 12.0;
+                style.spacing.scroll.bar_inner_margin = 0.0;
+                style.spacing.scroll.bar_outer_margin = 0.0;
+            });
+            let mut frame = WindowFrame {
+                client: true,
+                ..Default::default()
+            };
+            let mut offset = 0.0;
+            let mut draw = |events| {
+                ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(rect),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        frame.content_edges(ui);
+                        assert_eq!(ui.available_rect_before_wrap(), rect);
+                        assert_eq!(ui.clip_rect(), rect);
+                        if scrollable {
+                            let scroll = ScrollArea::vertical()
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                )
+                                .auto_shrink(false)
+                                .show(ui, |ui| ui.set_min_height(900.0));
+                            offset = scroll.state.clamped_offset().y;
+                        }
+                        frame.edges(ui);
+                    },
+                )
+            };
+            let press = pos2(rect.right() - 2.0, if scrollable { 26.0 } else { 80.0 });
+            let moved = press + vec2(0.0, 36.0);
+            let mut resized = false;
+            for (index, events) in [
+                vec![],
+                vec![Event::PointerMoved(press)],
+                vec![Event::PointerButton {
+                    pos: press,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                }],
+                vec![Event::PointerMoved(moved)],
+                vec![Event::PointerButton {
+                    pos: moved,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                }],
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let out = draw(events);
+                if !scrollable && index == 1 {
+                    assert_eq!(out.platform_output.cursor_icon, CursorIcon::ResizeEast);
+                }
+                resized |= out.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, Command::BeginResize(ResizeDirection::East)));
+                out.drop_without_applying_deltas();
+            }
+            assert!(frame.geometry["window.resize.e"].contains(press));
+            assert_eq!(resized, !scrollable);
+            if scrollable {
+                assert!(
+                    offset > 0.0,
+                    "the scrollbar must drag from inside the resize zone"
+                );
             }
         }
     }

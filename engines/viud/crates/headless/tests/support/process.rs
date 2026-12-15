@@ -236,6 +236,7 @@ struct Options<'a> {
     osd: bool,
     native_root: Option<&'a std::path::Path>,
     keymap: Option<&'a std::path::Path>,
+    xwayland: bool,
 }
 
 impl Default for Options<'_> {
@@ -255,6 +256,7 @@ impl Default for Options<'_> {
             osd: false,
             native_root: None,
             keymap: None,
+            xwayland: false,
         }
     }
 }
@@ -275,6 +277,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         osd,
         native_root,
         keymap,
+        xwayland,
     } = options;
     assert!(
         !label.is_empty(),
@@ -445,7 +448,7 @@ fn spawn_options(options: Options<'_>) -> Process {
             .args(["--kms", "--kms-confirm", "--bus-service", "comp-headless"])
             .env("MIX_TEST_VIUD_SEAT_INACTIVE", seat.unwrap_or("1"))
             .env("MIX_VIUD_OFFSCREEN_SIZE", size)
-            .env("MIX_VIUD_XWAYLAND", "0");
+            .env("MIX_VIUD_XWAYLAND", if xwayland { "1" } else { "0" });
     } else {
         command.args(["--headless", "--size", size]);
     }
@@ -668,6 +671,7 @@ pub fn spawn_focus_policy(
     keymap: &std::path::Path,
     size: &str,
     scale: f64,
+    xwayland: bool,
 ) -> Process {
     spawn_options(Options {
         label,
@@ -678,6 +682,7 @@ pub fn spawn_focus_policy(
         osd: label == "focus_background",
         size,
         scale,
+        xwayland,
         ..Options::default()
     })
 }

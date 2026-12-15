@@ -1,5 +1,16 @@
 # Mix gallery bundle
 
+The shared `dialog-form` text contract is exercised by
+`libraries/viu/tests/dialog_text.rs`: text stays in the widget until a choice,
+the field opens focused with its prefill selected, and `required:true`
+disables the default choice for blank text. A new `initial.instance` seeds a
+new edit. Cancellation returns no text; acceptance returns `value` with a
+`field` compatibility alias. See the dialog ports in `docs/scene-documents.md`.
+
+`dialog_contract.rs` drives the same layouts by accessible field names and
+checks focus restoration, `max_len`, app-supplied `field_error`, disabled
+choice reasons and `destructive:true` Enter protection.
+
 Run `viu run apps/gallery`. The generic engine loads scene.mix and gallery.mix;
 there is no per-app Rust host in this bundle. Contract metadata supplies only
 launch data and Bus command names. The historical paired comparator and its
