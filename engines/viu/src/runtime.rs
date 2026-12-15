@@ -50,101 +50,6 @@ mod sizing_tests {
     use super::*;
 
     #[test]
-    fn placement_menu_rows_clear_the_top_bar() {
-        let mut state = State::new();
-        state.outputs = json!({"o":{"name":"o","width":1536,"height":864}});
-        state.look = Some(appearance::fixture("dark", 1.0));
-        for source in [
-            include_str!("../../../share/scenes/topbar/scene.mix"),
-            include_str!("../../../share/scenes/placement/scene.mix"),
-        ] {
-            state
-                .store
-                .request_mounted(
-                    SceneCommand::Load,
-                    "",
-                    &json!({"source":source}),
-                    Some(&SceneMount {
-                        output: "o",
-                        owner: "scenes",
-                        accepted_at: 1,
-                    }),
-                )
-                .unwrap();
-        }
-        state.holds.insert(
-            ("o".into(), "left".into()),
-            ("scenes".into(), Some("scene-placement".into())),
-        );
-        state.input("o", "left", PanelInput::Hold(true));
-        let bar = state.panel("o", "top");
-        bar.restore_thickness(40.0).unwrap();
-        let state = Arc::new(Mutex::new(state));
-        let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
-        let mut program = Program {
-            edge: "left".into(),
-            state: state.clone(),
-            send,
-            views: BTreeMap::new(),
-            last: BTreeMap::new(),
-            cold: false,
-            cold_frame: false,
-        };
-        let ctx = egui::Context::default();
-        let mut info = SurfaceInfo {
-            output: Some("o".into()),
-            width: 440,
-            height: 864,
-            scale: 2.5,
-        };
-        for mode in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
-            state
-                .lock()
-                .unwrap()
-                .input("o", "top", PanelInput::SetMode(mode));
-            let presentation = program.presentation(&ctx, &info);
-            assert!(presentation.visible);
-            let (top, _, bottom, _) = presentation.margin.unwrap();
-            let reserved = if mode == PanelMode::Docked { 40 } else { 0 };
-            let screen_y = top + reserved;
-            info.height = (864 - screen_y - bottom) as u32;
-            let mut raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(info.width as f32, info.height as f32),
-                )),
-                ..Default::default()
-            };
-            raw.viewports
-                .get_mut(&egui::ViewportId::ROOT)
-                .unwrap()
-                .native_pixels_per_point = Some(info.scale);
-            let mut frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
-            frame.textures_delta.clear();
-            let rows = &program.views["o"].1.layout().nodes;
-            let above = rows["above"];
-            let all = rows["all"];
-            assert!(
-                above.height() > 0.0 && all.height() > 0.0 && above.bottom() <= all.top(),
-                "{mode:?}: above={above:?}, all={all:?}"
-            );
-            let visible_from = if mode == PanelMode::Hidden { 0.0 } else { 40.0 };
-            assert_eq!(screen_y as f32, visible_from, "{mode:?}: popup origin");
-            for (label, row) in [("Keep above", above), ("On all workspaces", all)] {
-                assert!(
-                    frame.shapes.iter().any(|shape| {
-                        matches!(&shape.shape, egui::Shape::Text(text)
-                            if text.galley.text().ends_with(label)
-                                && row.contains(text.pos + text.galley.size() * 0.5)
-                                && shape.clip_rect.contains(text.pos + text.galley.size() * 0.5))
-                    }),
-                    "{mode:?}: missing visible label {label}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn fixed_bars_keep_live_thickness_across_frames() {
         for edge in ["top", "bottom"] {
             let mut state = State::new();
@@ -567,30 +472,6 @@ impl State {
             .min_by_key(|(accepted, name, _)| (*accepted, name.to_string()))
             .map(|(_, name, content)| (name, content))
     }
-
-    fn overlay_bar_inset(&self, output: &str, edge: edges::Edge) -> i32 {
-        let name = edge.as_str();
-        let Some(panel) = self.panels.get(&(output.into(), name.into())) else {
-            return 0;
-        };
-        let snap = panel.snapshot();
-        if !snap.mapped
-            || snap.exclusive_zone_px > 0.0
-            || self.effective_page(output, name).is_none()
-        {
-            return 0;
-        }
-        let outer_gap = if edge == edges::Edge::Top {
-            0
-        } else {
-            self.preferences
-                .record(edge)
-                .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32)
-        };
-        // Keep the popup clear of the whole bar through its opening and
-        // closing motion. The compositor already accounts for docked bars.
-        (snap.thickness_px as i32).saturating_add(outer_gap)
-    }
 }
 enum Outgoing {
     #[cfg(test)]
@@ -679,13 +560,6 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
-        let edge = shell_edge(&self.edge).expect("panel edge");
-        let side = matches!(edge, edges::Edge::Left | edges::Edge::Right);
-        let before_inset = if side {
-            0
-        } else {
-            state.overlay_bar_inset(output, edge)
-        };
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, content.map(|(name, _)| name), minimum);
         let model = state.panel(output, &self.edge);
@@ -696,28 +570,12 @@ impl LayerProgram for Program {
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+        let edge = shell_edge(&self.edge).expect("panel edge");
         let gap = state
             .preferences
             .record(edge)
             .map_or(0, |r| r.preference.gap());
-        let mut layout = edges::panel_layout(edge, &snap, gap, has_content);
-        if side
-            && state
-                .holds
-                .get(&(output.into(), self.edge.clone()))
-                .is_some_and(|(_, page)| page.is_some())
-        {
-            layout.margin.0 = layout
-                .margin
-                .0
-                .saturating_add(state.overlay_bar_inset(output, edges::Edge::Top));
-            layout.margin.2 = layout
-                .margin
-                .2
-                .saturating_add(state.overlay_bar_inset(output, edges::Edge::Bottom));
-        } else if !side && before_inset != state.overlay_bar_inset(output, edge) {
-            state.wake();
-        }
+        let layout = edges::panel_layout(edge, &snap, gap, has_content);
         state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
@@ -747,7 +605,7 @@ impl LayerProgram for Program {
             input_regions: None,
             visible: has_content && snap.mapped,
             exclusive_zone: Some(layout.exclusive_zone),
-            size: Some(if side {
+            size: Some(if self.edge == "left" || self.edge == "right" {
                 (snap.thickness_px as u32, 0)
             } else {
                 (0, snap.thickness_px as u32)

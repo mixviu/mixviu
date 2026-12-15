@@ -344,13 +344,125 @@ pub(super) fn start(
 mod tests {
     use super::*;
 
-    fn label(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+    fn label(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
         match shape {
             egui::Shape::Text(shape) if shape.galley.text() == text => {
-                Some(shape.pos + shape.galley.size() / 2.0)
+                Some(egui::Rect::from_min_size(shape.pos, shape.galley.size()))
             }
             egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| label(shape, text)),
             _ => None,
+        }
+    }
+
+    fn open_event(topic: &str, y: i32) -> bus::IncomingCommand {
+        bus::IncomingCommand {
+            generation: 1,
+            from: "comp".into(),
+            command: PLACEMENT_REQUESTED_TOPIC_SUFFIX.into(),
+            id: None,
+            args: Value::Null,
+            body: json!({
+                "open":true,"id":7,"generation":3,"event_seq":1,"requested_ms":0.0,
+                "keep_above":true,"all_workspaces":false,"maximized":true,
+                "workspaces":["", "Work", "Mail"],"window_workspace":2,"current_workspace":1,
+                "anchor":{"x":45,"y":y,"output":"o_test"}
+            })
+            .to_string(),
+            headers: BTreeMap::from([
+                ("topic".into(), topic.into()),
+                ("broker_origin".into(), "local".into()),
+                ("broker_service".into(), "comp".into()),
+            ]),
+        }
+    }
+
+    #[test]
+    fn window_menu_rows_clear_the_top_bar() {
+        for mode in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
+            let mut shared = State::new();
+            shared.outputs = json!({"o_test":{"name":"test","width":1280,"height":720}});
+            shared
+                .store
+                .request_mounted(
+                    SceneCommand::Load,
+                    "",
+                    &json!({"source": include_str!("../../../../share/scenes/topbar/scene.mix")}),
+                    Some(&SceneMount {
+                        output: "o_test",
+                        owner: "scenes",
+                        accepted_at: 1,
+                    }),
+                )
+                .unwrap();
+            shared.input("test", "top", PanelInput::SetMode(mode));
+            shared.started -= Duration::from_secs(1);
+            let state = Arc::new(Mutex::new(shared));
+            let (send, _) = tokio::sync::mpsc::unbounded_channel();
+            let mut bar = super::super::Program {
+                edge: "top".into(),
+                state: state.clone(),
+                send: send.clone(),
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
+            };
+            let mut info = SurfaceInfo {
+                output: Some("test".into()),
+                width: 1280,
+                height: 720,
+                scale: 2.5,
+            };
+            let bar = bar.presentation(&egui::Context::default(), &info);
+            assert_eq!(bar.visible, mode != PanelMode::Hidden);
+            let bar_bottom = if bar.visible {
+                let height = bar.size.unwrap().1;
+                assert!(height >= 36);
+                bar.margin.unwrap().0 + height as i32
+            } else {
+                0
+            };
+
+            let mut program = Program {
+                state: state.clone(),
+                comp: "comp".into(),
+                send,
+                paint: BTreeMap::new(),
+            };
+            let ctx = egui::Context::default();
+            program.setup(&ctx);
+            let topic = topic("comp");
+            assert!(delivery(&state, "comp", &topic, &open_event(&topic, 0)));
+            let presentation = program.presentation(&ctx, &info);
+            assert!(presentation.visible);
+            // The menu layer ignores exclusive zones. Apply its own margins
+            // to the full output as the layer-shell configure would.
+            let (top, _, bottom, _) = presentation.margin.unwrap_or_default();
+            info.height -= (top + bottom) as u32;
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(info.width as f32, info.height as f32),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(info.scale);
+            let frame = ctx.run_ui(raw, |ui| program.show(ui, &info));
+            for text in ["Keep above", "On all workspaces"] {
+                let (bounds, clip) = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| label(&shape.shape, text).map(|r| (r, shape.clip_rect)))
+                    .unwrap_or_else(|| panic!("{mode:?}: {text} missing from paint"));
+                assert!(clip.contains_rect(bounds), "{mode:?}: {text} clipped");
+                let y = bounds.top() * ctx.zoom_factor() + top as f32;
+                assert!(y >= bar_bottom as f32, "{mode:?}: {text} at {y}, bar ends at {bar_bottom}");
+            }
+            assert_eq!(top, bar_bottom, "{mode:?}: menu surface origin");
+            frame.drop_without_applying_deltas();
         }
     }
 
@@ -385,25 +497,7 @@ mod tests {
         ctx.run_ui(input(0., vec![]), |_| {})
             .drop_without_applying_deltas();
         let topic = topic("comp");
-        let mut event = bus::IncomingCommand {
-            generation: 1,
-            from: "comp".into(),
-            command: PLACEMENT_REQUESTED_TOPIC_SUFFIX.into(),
-            id: None,
-            args: Value::Null,
-            body: json!({
-                "open":true,"id":7,"generation":3,"event_seq":1,"requested_ms":0.0,
-                "keep_above":true,"all_workspaces":false,"maximized":true,
-                "workspaces":["", "Work", "Mail"],"window_workspace":2,"current_workspace":1,
-                "anchor":{"x":45,"y":80,"output":"o_test"}
-            })
-            .to_string(),
-            headers: BTreeMap::from([
-                ("topic".into(), topic.clone()),
-                ("broker_origin".into(), "local".into()),
-                ("broker_service".into(), "comp".into()),
-            ]),
-        };
+        let mut event = open_event(&topic, 80);
         let _ = policy();
         let start = Instant::now();
         assert!(delivery(&state, "comp", &topic, &event));
@@ -438,6 +532,7 @@ mod tests {
                 .iter()
                 .find_map(|shape| label(&shape.shape, text))
                 .unwrap_or_else(|| panic!("{text} missing from paint"))
+                .center()
         };
         let move_to = position(&first, "Move to workspace");
         position(&first, "Restore");
