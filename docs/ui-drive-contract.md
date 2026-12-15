@@ -76,16 +76,21 @@ same fields except `depth` is absent.
 
 ## Click targets
 
-`ui.click` accepts exactly one of `id`, `label` or `key`. A `key` matches
-the scene id exactly, including repeated-row instance prefixes. Keys identify
+`ui.click` accepts exactly one of `id`, `label` or `key`. Pass the decimal id
+string from `ui.tree` or an exact unsigned 64-bit integer. A `key` matches the
+scene id exactly, including repeated-row instance prefixes. Keys identify
 scene scopes whose children keep their native accessibility roles and actions.
+
+`label` compares labels and placeholders exactly and case-sensitively. When
+neither `within` nor `index` is set, placeholders are considered only if no
+label matches.
 
 `within` limits the search to a scope and its descendants. It resolves a
 scene key first and tries a label only when no key matches. An ambiguous key
-is an error. When using `within` or `index`, a click's `label` selector
-matches labels and placeholders exactly and case-sensitively.
+or label is an error.
 
-`index` selects a zero-based match in tree reading order. If any label
+`index` selects a zero-based match in tree reading order, with or without
+`within`. If any label
 matches are actionable, only actionable matches count. An out-of-range
 index reports `index N of M matches`. Without an index, multiple matches
 are an error. Use `ui.pointer` for coordinate-level move, press and release.

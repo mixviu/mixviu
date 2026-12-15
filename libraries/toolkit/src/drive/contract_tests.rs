@@ -8,6 +8,7 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
     install(&ctx, "fixture");
     for _ in 0..3 {
         ctx.run_ui(RawInput::default(), |ui| {
+            ui.label("OK");
             for (i, key) in ["save", "export", "repeated", "repeated"]
                 .into_iter()
                 .enumerate()
@@ -43,8 +44,26 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
         };
         let (id, _) = drive.find(&target).unwrap();
         let all = answer.body["nodes"].as_array().unwrap();
-        let oks: Vec<_> = all.iter().filter(|n| n["label"] == "OK").collect();
+        let oks: Vec<_> = all
+            .iter()
+            .filter(|n| n["label"] == "OK" && n["role"] == "Button")
+            .collect();
         assert_eq!(node_id(id), oks[1]["id"].as_str().unwrap());
+        let Job::Click { target, .. } = click(&json!({"id":id.0})).unwrap() else {
+            panic!()
+        };
+        assert_eq!(drive.find(&target).unwrap().0, id);
+
+        let Job::Click { target, .. } = click(&json!({"label":"OK","index":2})).unwrap() else {
+            panic!()
+        };
+        assert_eq!(node_id(drive.find(&target).unwrap().0), oks[2]["id"].as_str().unwrap());
+        assert_eq!(oks.len(), 8);
+        let Job::Click { target, .. } = click(&json!({"label":"OK","index":8})).unwrap() else {
+            panic!()
+        };
+        assert_eq!(drive.find(&target).err().as_deref(), Some("index 8 of 8 matches"));
+
         let Job::Click { target, .. } =
             click(&json!({"label":"OK","within":"Save controls","index":1})).unwrap()
         else {
@@ -64,6 +83,10 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
             assert!(error.starts_with(expected), "{error}");
         }
         assert!(drive.find(&Target::Label("OK".into())).is_err());
+        assert_eq!(
+            drive.find(&Target::Label("ok".into())).err().as_deref(),
+            Some("no node matches Label(\"ok\")")
+        );
         assert!(click(&json!({"key":"save", "index":-1})).is_err());
     });
 }

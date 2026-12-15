@@ -30,7 +30,7 @@ use egui::accesskit::{Action, ActionData};
 use egui::emath::GuiRounding;
 use egui::{
     Color32, Event, EventFilter, Key, Mesh, Pos2, Rect, Response, Sense, Shape, Stroke, TextStyle,
-    Ui, Widget, WidgetInfo, pos2, vec2,
+    Ui, Vec2, Widget, WidgetInfo, pos2, vec2,
 };
 use std::ops::RangeInclusive;
 
@@ -161,29 +161,56 @@ pub struct Gesture {
 
 const WHEEL_GESTURE_GAP: f64 = 0.3;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WheelOwner {
+    #[default]
+    ScrollArea,
+    AwaitingDirection,
+    Slider,
+}
+
 /// Each slider observes wheel events even outside its bounds. A gesture
 /// beginning in the surrounding scroll area cannot be taken over on hover.
 #[derive(Clone, Copy, Default)]
 struct WheelLatch {
     last: Option<f64>,
-    owns: bool,
+    owner: WheelOwner,
     active: bool,
 }
 
 impl WheelLatch {
-    fn feed(&mut self, time: f64, phase: egui::TouchPhase, eligible: bool) -> bool {
+    fn feed(&mut self, time: f64, phase: egui::TouchPhase, delta: Vec2, eligible: bool) -> bool {
+        let directional_owner = if delta.y != 0.0 {
+            WheelOwner::Slider
+        } else {
+            WheelOwner::ScrollArea
+        };
         if phase == egui::TouchPhase::Start
             || (!self.active && self.last.is_none_or(|last| time - last > WHEEL_GESTURE_GAP))
         {
-            self.owns = eligible;
+            self.owner = if !eligible {
+                WheelOwner::ScrollArea
+            } else if phase == egui::TouchPhase::Start && delta == Vec2::ZERO {
+                // A trackpad can begin with a phase marker before reporting motion.
+                WheelOwner::AwaitingDirection
+            } else {
+                directional_owner
+            };
+        } else if self.owner == WheelOwner::AwaitingDirection && delta != Vec2::ZERO {
+            self.owner = directional_owner;
         }
         match phase {
             egui::TouchPhase::Start => self.active = true,
-            egui::TouchPhase::End | egui::TouchPhase::Cancel => self.active = false,
+            egui::TouchPhase::End | egui::TouchPhase::Cancel => {
+                self.active = false;
+                if self.owner == WheelOwner::AwaitingDirection {
+                    self.owner = WheelOwner::ScrollArea;
+                }
+            }
             egui::TouchPhase::Move => {}
         }
         self.last = Some(time);
-        self.owns
+        self.owner == WheelOwner::Slider
     }
 }
 
@@ -384,8 +411,8 @@ impl Widget for Slider<'_> {
                             &Chrome::of(ui.ctx()).style,
                         );
                     }
-                    let eligible = delta.y != 0.0 && hovered && focused && wheel.is_some();
-                    if !latch.feed(time, *phase, eligible) || !focused || delta.y == 0.0 {
+                    let eligible = hovered && focused && wheel.is_some();
+                    if !latch.feed(time, *phase, *delta, eligible) || !focused || delta.y == 0.0 {
                         continue;
                     }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
@@ -451,7 +478,7 @@ impl Widget for Slider<'_> {
         ui.data_mut(|d| d.insert_temp(wheel_id, latch));
         // Keep the vertical tail of egui's smoothed scroll with its owner.
         if stepped_wheel
-            || (latch.owns
+            || (latch.owner == WheelOwner::Slider
                 && focused
                 && latch
                     .last
@@ -691,6 +718,7 @@ mod tests {
 
     #[test]
     fn wheel_in_a_prefs_style_scrolling_list_requires_focus_and_keeps_its_owner() {
+        use egui::MouseWheelSource::{Trackpad, Wheel};
         use egui::TouchPhase::{Move, Start};
 
         let ctx = egui::Context::default();
@@ -700,9 +728,9 @@ mod tests {
             let mut offset = 0.0;
             let mut horizontal_passed = false;
             let mut events = vec![Event::PointerMoved(pointer)];
-            if let Some((phase, delta)) = wheel {
+            if let Some((source, phase, delta)) = wheel {
                 events.push(Event::MouseWheel {
-                    source: egui::MouseWheelSource::Unknown,
+                    source,
                     phase,
                     unit: egui::MouseWheelUnit::Point,
                     delta,
@@ -741,36 +769,46 @@ mod tests {
         };
         let vertical = vec2(0.0, -12.0);
         let horizontal = vec2(-12.0, 0.0);
+        let trackpad = |phase, delta| Some((Trackpad, phase, delta));
+        let mouse_wheel = Some((Wheel, Move, vertical));
         let (_, slider, _, _) = frame(0.0, Pos2::ZERO, None, false, true);
         frame(0.01, slider.center(), None, false, true);
         let (value, _, offset, _) =
-            frame(0.02, slider.center(), Some((Move, vertical)), false, true);
+            frame(0.02, slider.center(), mouse_wheel, false, true);
         assert_eq!(value, 50.0);
         assert!(offset > 0.0, "unfocused slider lets the list scroll");
         let (_, slider, _, _) = frame(1.0, slider.center(), None, true, true);
-        frame(1.01, slider.center(), None, true, true);
+        let (_, _, before_wheel, _) = frame(1.01, slider.center(), None, true, true);
+        let (value, _, wheel_offset, _) = frame(1.02, slider.center(), mouse_wheel, true, true);
+        assert_eq!(value, 49.0, "a focused slider takes a phaseless mouse wheel");
+        assert_eq!(wheel_offset, before_wheel);
+
         let (value, _, offset_before, _) =
-            frame(1.02, slider.center(), Some((Start, vertical)), true, true);
-        assert_eq!(value, 49.0, "a focused slider takes a fresh gesture");
+            frame(1.03, slider.center(), trackpad(Start, Vec2::ZERO), true, true);
+        assert_eq!(value, 49.0, "a phase marker does not adjust the slider");
+        let (value, _, trackpad_offset, _) =
+            frame(1.04, slider.center(), trackpad(Move, vertical), true, true);
+        assert_eq!(value, 48.0, "the first vertical motion latches the trackpad");
+        assert_eq!(trackpad_offset, offset_before);
         let (value, _, _, horizontal_passed) =
-            frame(1.03, slider.center(), Some((Move, horizontal)), true, true);
-        assert_eq!(value, 49.0);
+            frame(1.05, slider.center(), trackpad(Move, horizontal), true, true);
+        assert_eq!(value, 48.0);
         assert!(
             horizontal_passed,
             "a slider-owned gesture passes horizontal input through"
         );
         let (value, _, offset_after, _) =
-            frame(1.04, pos2(200.0, 150.0), Some((Move, vertical)), true, true);
+            frame(1.06, pos2(200.0, 150.0), trackpad(Move, vertical), true, true);
         assert_eq!(
-            value, 48.0,
+            value, 47.0,
             "the wheel stays with the slider outside its bounds"
         );
         assert_eq!(offset_before, offset_after);
 
-        frame(1.05, slider.center(), Some((Start, vertical)), false, false);
+        frame(1.07, slider.center(), trackpad(Start, Vec2::ZERO), false, false);
         let (value, _, disabled_offset, _) =
-            frame(1.06, slider.center(), Some((Move, vertical)), false, false);
-        assert_eq!(value, 48.0, "a disabled slider leaves the value alone");
+            frame(1.08, slider.center(), trackpad(Move, vertical), false, false);
+        assert_eq!(value, 47.0, "a disabled slider leaves the value alone");
         assert!(
             disabled_offset > offset_after,
             "a disabled slider lets the list scroll"
@@ -778,13 +816,14 @@ mod tests {
 
         let (_, slider, _, _) = frame(2.0, slider.center(), None, true, true);
         frame(2.01, slider.center(), None, true, true);
+        frame(2.02, slider.center(), trackpad(Start, Vec2::ZERO), true, true);
         let (value, _, before_vertical, _) =
-            frame(2.02, slider.center(), Some((Start, horizontal)), true, true);
-        let (after_horizontal_start, _, after_vertical, _) =
-            frame(2.03, slider.center(), Some((Move, vertical)), true, true);
+            frame(2.03, slider.center(), trackpad(Move, horizontal), true, true);
+        let (value_after_vertical, _, after_vertical, _) =
+            frame(2.04, slider.center(), trackpad(Move, vertical), true, true);
         assert_eq!(
-            after_horizontal_start, value,
-            "a horizontal start cannot latch"
+            value_after_vertical, value,
+            "a trackpad gesture that first moves horizontally cannot latch"
         );
         assert!(
             after_vertical > before_vertical,
@@ -792,18 +831,23 @@ mod tests {
         );
 
         let mut latch = WheelLatch::default();
-        assert!(!latch.feed(1.0, egui::TouchPhase::Move, false));
+        assert!(!latch.feed(1.0, Move, vertical, false));
         assert!(
-            !latch.feed(1.1, egui::TouchPhase::Move, true),
+            !latch.feed(1.1, Move, vertical, true),
             "focus acquired mid-scroll cannot steal it"
         );
-        assert!(latch.feed(1.5, egui::TouchPhase::Start, true));
+        assert!(latch.feed(1.5, Start, vertical, true));
         assert!(
-            latch.feed(2.6, egui::TouchPhase::Move, false),
+            latch.feed(2.6, Move, vertical, false),
             "device phases survive a pause"
         );
-        assert!(latch.feed(2.7, egui::TouchPhase::End, false));
-        assert!(!latch.feed(3.1, egui::TouchPhase::Move, false));
+        assert!(latch.feed(2.7, egui::TouchPhase::End, Vec2::ZERO, false));
+        assert!(!latch.feed(3.1, Move, vertical, false));
+        assert!(!latch.feed(3.2, Start, horizontal, true));
+        assert!(!latch.feed(3.3, Move, vertical, true));
+        assert!(!latch.feed(4.0, Start, Vec2::ZERO, true));
+        assert!(!latch.feed(4.1, egui::TouchPhase::End, Vec2::ZERO, true));
+        assert!(!latch.feed(4.2, Move, vertical, true));
     }
 
     #[test]

@@ -127,7 +127,7 @@ pub fn describe(app: &str) -> Vec<Value> {
         ),
         (
             "ui.click",
-            json!({"label":"exact, case-sensitive label or placeholder","id":"node id as decimal text or unsigned integer","key":"exact stable scene id","within":"optional scope, matched by key first, then by label if no key matches","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
+            json!({"label":"exact, case-sensitive label or placeholder (label first without within or index)","id":"node id as decimal text or unsigned integer","key":"exact stable scene id","within":"optional scope, matched by key first, then by label if no key matches","index":"optional zero-based match in reading order","button":"optional primary|secondary|middle","double":"optional bool","trace":"optional bool: also answer passes, each pass's input events and hit test"}),
             "Give exactly one of label, id and key. Move to the node's centre, then press and release there in one pass. When a label matches a control, only controls count. Answers with the resulting menu and focus.",
             false,
         ),
