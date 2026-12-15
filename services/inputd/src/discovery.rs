@@ -198,7 +198,9 @@ pub fn candidates(
             let explicit = match selection {
                 Some(Selection::Name(name)) => *name == device.name,
                 Some(Selection::Path(path)) => {
-                    *path == device.node || path_identity.is_some() && identity.as_ref().ok() == path_identity.as_ref()
+                    *path == device.node
+                        || path_identity.is_some()
+                            && identity.as_ref().ok() == path_identity.as_ref()
                 }
                 _ => false,
             };
@@ -222,7 +224,9 @@ pub fn candidates(
                         matched_name |= matches!(selection, Some(Selection::Name(_)));
                         None
                     }
-                    Err(error) => Some(SkipReason::Unavailable(format!("node unavailable: {error}"))),
+                    Err(error) => Some(SkipReason::Unavailable(format!(
+                        "node unavailable: {error}"
+                    ))),
                 },
             };
             Candidate {
@@ -368,7 +372,10 @@ pub mod tests {
     }
 
     pub fn replacement_node(node: &str) -> io::Result<NodeIdentity> {
-        fake_node(node).map(|old| NodeIdentity { inode: old.inode + 100, ..old })
+        fake_node(node).map(|old| NodeIdentity {
+            inode: old.inode + 100,
+            ..old
+        })
     }
 
     fn selected(inventory: &[Device], selection: Selection) -> Vec<String> {
@@ -386,13 +393,25 @@ pub mod tests {
         assert!(devices[0].pointer);
         assert_eq!(devices[2].vendor, "05ac");
         assert_eq!(devices[2].product, "024f");
-        assert_eq!(selected(&devices, Selection::Keyboards), [
-            "/dev/input/event4", "/dev/input/event3", "/dev/input/event22", "/dev/input/event23"
-        ]);
+        assert_eq!(
+            selected(&devices, Selection::Keyboards),
+            [
+                "/dev/input/event4",
+                "/dev/input/event3",
+                "/dev/input/event22",
+                "/dev/input/event23"
+            ]
+        );
         let automatic = candidates(&devices, Some(&Selection::Keyboards), fake_node);
         for node in ["/dev/input/event15", "/dev/input/event5"] {
-            let item = automatic.iter().find(|item| item.device.node == node).unwrap();
-            assert_eq!(item.skipped.as_ref().map(SkipReason::text), Some("has pointer axes"));
+            let item = automatic
+                .iter()
+                .find(|item| item.device.node == node)
+                .unwrap();
+            assert_eq!(
+                item.skipped.as_ref().map(SkipReason::text),
+                Some("has pointer axes")
+            );
         }
 
         // Exact names use kernel order even when the first node is a pointer.
@@ -409,11 +428,19 @@ pub mod tests {
         );
         assert!(selected(&devices, Selection::Name(VIRTUAL_KEYBOARD.into())).is_empty());
         assert!(selected(&devices, Selection::Path("/dev/input/event20".into())).is_empty());
-        for node in ["/dev/input/event3", "/dev/input/event19", "/dev/input/event21"] {
+        for node in [
+            "/dev/input/event3",
+            "/dev/input/event19",
+            "/dev/input/event21",
+        ] {
             assert_eq!(selected(&devices, Selection::Path(node.into())), [node]);
         }
-        assert_eq!(selected(&devices, Selection::Name("USB OPTICAL MOUSE  Keyboard".into())), [
-            "/dev/input/event15"
-        ]);
+        assert_eq!(
+            selected(
+                &devices,
+                Selection::Name("USB OPTICAL MOUSE  Keyboard".into())
+            ),
+            ["/dev/input/event15"]
+        );
     }
 }

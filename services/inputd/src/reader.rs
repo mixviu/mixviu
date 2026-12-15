@@ -26,7 +26,9 @@ use inputd_schema::SideModifiers;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::devices::{CONSOLE_ACTIVE, EvdevDevice, SysfsConsole, UinputDevice};
-use crate::discovery::{self, Candidate, InputWatch, NodeIdentity, Report, Selection, SkipReason, Skipped};
+use crate::discovery::{
+    self, Candidate, InputWatch, NodeIdentity, Report, Selection, SkipReason, Skipped,
+};
 use crate::grab::{Console, EV_KEY, Emit, GrabDevice, Grabber};
 use crate::service::{Shared, SharedReport};
 
@@ -158,7 +160,10 @@ impl Retry {
         let delay = previous.map_or(Duration::from_millis(500), |retry| {
             (retry.delay * 2).min(Duration::from_secs(5))
         });
-        Self { at: now + delay, delay }
+        Self {
+            at: now + delay,
+            delay,
+        }
     }
 }
 
@@ -229,19 +234,23 @@ impl<D: GrabDevice, E: Emit> Readers<D, E> {
             if let Some(identity) = item.identity
                 && item.skipped.is_none()
                 && !self.live.contains_key(node)
-                && self.failures.get(node).is_none_or(|failure| now >= failure.retry.at)
+                && self
+                    .failures
+                    .get(node)
+                    .is_none_or(|failure| now >= failure.retry.at)
             {
-                let result = open(node).map_err(|error| {
-                    io::Error::new(error.kind(), format!("open failed: {error}"))
-                }).and_then(|device| {
-                    let mut grabber = Grabber::new(device, self.out.clone(), self.vts.clone());
-                    grabber.console(self.vt, now)?;
-                    Ok(grabber)
-                });
+                let result = open(node)
+                    .map_err(|error| io::Error::new(error.kind(), format!("open failed: {error}")))
+                    .and_then(|device| {
+                        let mut grabber = Grabber::new(device, self.out.clone(), self.vts.clone());
+                        grabber.console(self.vt, now)?;
+                        Ok(grabber)
+                    });
                 match result {
                     Ok(grabber) => {
                         self.failures.remove(node);
-                        self.live.insert(node.clone(), LiveReader { identity, grabber });
+                        self.live
+                            .insert(node.clone(), LiveReader { identity, grabber });
                     }
                     Err(error) if self.out.failed() => return Err(error),
                     Err(error) => {
@@ -337,7 +346,14 @@ fn record_failure(
     now: Instant,
 ) {
     let retry = Retry::next(failures.get(&node).map(|failure| failure.retry), now);
-    failures.insert(node, FailedReader { identity, reason: error.to_string(), retry });
+    failures.insert(
+        node,
+        FailedReader {
+            identity,
+            reason: error.to_string(),
+            retry,
+        },
+    );
 }
 
 const MISSING_GRAB_DELAY: Duration = Duration::from_secs(10);
@@ -407,7 +423,11 @@ pub fn run_grab(
     let mut changed = true;
     loop {
         let now = Instant::now();
-        let reader_retry = if scan_error.is_none() { readers.retry_deadline() } else { None };
+        let reader_retry = if scan_error.is_none() {
+            readers.retry_deadline()
+        } else {
+            None
+        };
         refresh |= scan_retry.is_some_and(|retry| now >= retry.at)
             || reader_retry.is_some_and(|at| now >= at);
         if refresh {
@@ -423,9 +443,12 @@ pub fn run_grab(
                     scan_error = Some(error.to_string());
                 }
             }
-            if scan_error.is_some() || readers.devices.iter().any(|item| {
-                matches!(item.skipped, Some(SkipReason::Unavailable(_)))
-            }) {
+            if scan_error.is_some()
+                || readers
+                    .devices
+                    .iter()
+                    .any(|item| matches!(item.skipped, Some(SkipReason::Unavailable(_))))
+            {
                 if scan_retry.is_none_or(|retry| now >= retry.at) {
                     scan_retry = Some(Retry::next(scan_retry, now));
                 }
@@ -437,7 +460,12 @@ pub fn run_grab(
             let mut report = readers.report();
             report.error = scan_error.clone();
             grabbed = !report.grabbed.is_empty();
-            let issue = explicit_issue(&options.selection, &readers.devices, &report, NodeIdentity::read);
+            let issue = explicit_issue(
+                &options.selection,
+                &readers.devices,
+                &report,
+                NodeIdentity::read,
+            );
             if issue != last_explicit_issue {
                 if let Some(reason) = &issue {
                     tracing::error!(selection = ?options.selection, %reason,
@@ -453,7 +481,10 @@ pub fn run_grab(
             }
         }
         if missing.update(now, readers.active(), grabbed) {
-            tracing::warn!(seconds = MISSING_GRAB_DELAY.as_secs(), "no keyboard grabbed while the grab VT is active");
+            tracing::warn!(
+                seconds = MISSING_GRAB_DELAY.as_secs(),
+                "no keyboard grabbed while the grab VT is active"
+            );
             let _ = fire_tx.send(FiredCommand {
                 command: "notify.send".into(),
                 service: Some("notify".into()),
@@ -481,7 +512,12 @@ pub fn run_grab(
             .values()
             .filter_map(|r| r.grabber.deadline())
             .chain(scan_retry.map(|retry| retry.at))
-            .chain(scan_error.is_none().then(|| readers.retry_deadline()).flatten())
+            .chain(
+                scan_error
+                    .is_none()
+                    .then(|| readers.retry_deadline())
+                    .flatten(),
+            )
             .chain(missing.deadline())
             .min();
         let timeout = deadline.map_or(-1, |at| {
@@ -574,10 +610,16 @@ fn explicit_issue(
     if let Some(error) = &report.error {
         return Some(format!("could not scan input devices: {error}"));
     }
-    let mut matched = devices.iter().zip(&report.skipped).filter(|(item, _)| item.explicit);
+    let mut matched = devices
+        .iter()
+        .zip(&report.skipped)
+        .filter(|(item, _)| item.explicit);
     if let Some((_, skipped)) = matched.clone().find(|(item, _)| item.skipped.is_none()) {
-        return (!matches!(skipped.reason.as_str(), "VT inactive" | "waiting for keys to be released"))
-            .then(|| format!("{}: {}", skipped.device.node, skipped.reason));
+        return (!matches!(
+            skipped.reason.as_str(),
+            "VT inactive" | "waiting for keys to be released"
+        ))
+        .then(|| format!("{}: {}", skipped.device.node, skipped.reason));
     }
     if let Some((_, skipped)) = matched.next() {
         return Some(format!("{}: {}", skipped.device.node, skipped.reason));
@@ -615,11 +657,18 @@ fn log_devices(report: &Report, previous: Option<&Report>, devices: &[Candidate]
         if previous.is_some_and(|old| old.skipped.contains(skipped)) {
             continue;
         }
-        if devices.iter().any(|item| item.device.node == device.node
-            && (item.explicit || !matches!(item.skipped, Some(
-                SkipReason::NotKeyboard | SkipReason::NotSelected | SkipReason::OwnKeyboard
-            ))))
-        {
+        if devices.iter().any(|item| {
+            item.device.node == device.node
+                && (item.explicit
+                    || !matches!(
+                        item.skipped,
+                        Some(
+                            SkipReason::NotKeyboard
+                                | SkipReason::NotSelected
+                                | SkipReason::OwnKeyboard
+                        )
+                    ))
+        }) {
             tracing::info!(name = %device.name, node = %device.node, reason = %skipped.reason,
                 id = %format_args!("{}:{}", device.vendor, device.product), "skipped input device");
         }
@@ -693,13 +742,31 @@ mod tests {
         let now = Instant::now();
         let mut readers = Readers::new(FakeOutput::default(), None, None);
         let inventory = discovery::parse(FIXTURE);
-        let devices = || discovery::candidates(&inventory, Some(&Selection::Path("/dev/input/event3".into())), fake_node);
-        readers.update(devices(), now, |_| Ok(FakeDevice::default())).unwrap();
+        let devices = || {
+            discovery::candidates(
+                &inventory,
+                Some(&Selection::Path("/dev/input/event3".into())),
+                fake_node,
+            )
+        };
+        readers
+            .update(devices(), now, |_| Ok(FakeDevice::default()))
+            .unwrap();
         readers.console(Some(5), now).unwrap();
         readers.console(None, now).unwrap();
-        readers.update(devices(), now, |_| panic!("already open")).unwrap();
+        readers
+            .update(devices(), now, |_| panic!("already open"))
+            .unwrap();
         assert_eq!(readers.report().grabbed[0].node, "/dev/input/event3");
-        assert!(readers.live.get_mut("/dev/input/event3").unwrap().grabber.device_mut().grabbed);
+        assert!(
+            readers
+                .live
+                .get_mut("/dev/input/event3")
+                .unwrap()
+                .grabber
+                .device_mut()
+                .grabbed
+        );
     }
 
     #[test]
@@ -709,20 +776,38 @@ mod tests {
         let selection = Selection::Path("/dev/input/event3".into());
         let devices = || discovery::candidates(&inventory, Some(&selection), fake_node);
         let mut readers = Readers::new(FakeOutput::default(), None, None);
-        readers.update(devices(), now, |_| Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap();
+        readers
+            .update(devices(), now, |_| {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            })
+            .unwrap();
         let mut at = now;
-        assert!(explicit_issue(&selection, &readers.devices, &readers.report(), fake_node)
-            .unwrap().contains("open failed"));
+        assert!(
+            explicit_issue(&selection, &readers.devices, &readers.report(), fake_node)
+                .unwrap()
+                .contains("open failed")
+        );
         for ms in [500, 1000, 2000, 4000, 5000, 5000] {
             let deadline = at + Duration::from_millis(ms);
             assert_eq!(readers.retry_deadline(), Some(deadline));
-            readers.update(devices(), at, |_| panic!("retry is not due")).unwrap();
+            readers
+                .update(devices(), at, |_| panic!("retry is not due"))
+                .unwrap();
             at = deadline;
-            readers.update(devices(), at, |_| Ok(FakeDevice {
-                refuse_grab: true, ..FakeDevice::default()
-            })).unwrap();
+            readers
+                .update(devices(), at, |_| {
+                    Ok(FakeDevice {
+                        refuse_grab: true,
+                        ..FakeDevice::default()
+                    })
+                })
+                .unwrap();
         }
-        readers.update(devices(), at + Duration::from_secs(5), |_| Ok(FakeDevice::default())).unwrap();
+        readers
+            .update(devices(), at + Duration::from_secs(5), |_| {
+                Ok(FakeDevice::default())
+            })
+            .unwrap();
         assert_eq!(readers.retry_deadline(), None);
         assert_eq!(readers.report().grabbed.len(), 1);
     }
@@ -735,15 +820,24 @@ mod tests {
         let selection = Selection::Path("/dev/input/event3".into());
         let resolver = inputd_core::Resolver::new(inputd_core::default_keymap());
         let devices = discovery::candidates(&inventory, Some(&selection), fake_node);
-        readers.update(devices, now, |_| Ok(FakeDevice::default())).unwrap();
-        readers.live.get_mut("/dev/input/event3").unwrap().grabber
-            .event(&resolver, EV_KEY, 30, 1).unwrap();
+        readers
+            .update(devices, now, |_| Ok(FakeDevice::default()))
+            .unwrap();
+        readers
+            .live
+            .get_mut("/dev/input/event3")
+            .unwrap()
+            .grabber
+            .event(&resolver, EV_KEY, 30, 1)
+            .unwrap();
         let devices = discovery::candidates(&inventory, Some(&selection), replacement_node);
         let mut reopened = false;
-        readers.update(devices, now, |_| {
-            reopened = true;
-            Ok(FakeDevice::default())
-        }).unwrap();
+        readers
+            .update(devices, now, |_| {
+                reopened = true;
+                Ok(FakeDevice::default())
+            })
+            .unwrap();
         assert!(reopened);
         assert_eq!(readers.report().grabbed.len(), 1);
         assert!(readers.out.0.borrow().device.0.contains(&(EV_KEY, 30, 0)));
@@ -754,17 +848,29 @@ mod tests {
         let mut readers = Readers::new(FakeOutput::default(), None, None);
         let inventory = discovery::parse(FIXTURE);
         for (selection, reason) in [
-            (Selection::Path("/dev/input/event99".into()), "/dev/input/event99:"),
-            (Selection::Name("Absent keyboard".into()), "no event node named"),
-            (Selection::Path("/dev/input/event20".into()), "inputd re-emitter"),
+            (
+                Selection::Path("/dev/input/event99".into()),
+                "/dev/input/event99:",
+            ),
+            (
+                Selection::Name("Absent keyboard".into()),
+                "no event node named",
+            ),
+            (
+                Selection::Path("/dev/input/event20".into()),
+                "inputd re-emitter",
+            ),
         ] {
             let devices = discovery::candidates(&inventory, Some(&selection), fake_node);
-            readers.update(devices, Instant::now(), |_| -> io::Result<FakeDevice> {
-                panic!("missing or refused device must not be opened")
-            }).unwrap();
+            readers
+                .update(devices, Instant::now(), |_| -> io::Result<FakeDevice> {
+                    panic!("missing or refused device must not be opened")
+                })
+                .unwrap();
             let issue = explicit_issue(&selection, &readers.devices, &readers.report(), |_| {
                 Err(io::Error::from(io::ErrorKind::NotFound))
-            }).unwrap();
+            })
+            .unwrap();
             assert!(issue.contains(reason), "{issue}");
         }
     }
