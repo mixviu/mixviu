@@ -240,6 +240,7 @@ async fn contact_operations_respect_account_ownership() {
         conn.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,2,?2,'bob','{}')", [&card,&book]).unwrap();
     }
     let store = &f.built.app_state.mailstore;
+    store.ensure_account_set(2).unwrap();
     let bytes = b"GIF89a";
     let hash = store.mds().put_blob(bytes).unwrap();
     store.create_blob_ref(2, hash, bytes.len() as u64, i64::MAX).unwrap();

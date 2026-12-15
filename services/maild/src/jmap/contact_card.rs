@@ -702,7 +702,20 @@ fn set(
         return Err(error("stateMismatch", "ifInState"));
     }
     let mut r = json!({"accountId":a.to_string(),"oldState":old,"created":{},"updated":{},"destroyed":[],"notCreated":{},"notUpdated":{},"notDestroyed":{}});
-    let mut all = rows(c, a, books, true)?;
+    let ids = args["update"]
+        .as_object()
+        .into_iter()
+        .flat_map(|entries| entries.keys().cloned())
+        .chain(
+            args["destroy"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        )
+        .collect::<Vec<_>>();
+    let mut all = selected_rows(c, a, books, true, (!books).then_some(ids.as_slice()))?;
     for (op, bucket, errors) in [
         ("create", "created", "notCreated"),
         ("update", "updated", "notUpdated"),
@@ -780,7 +793,10 @@ fn set(
                     if bytes > MAX_CARD_BYTES
                         && current.map(serde_json::to_string).transpose()?.is_none_or(|old| bytes > old.len())
                     {
-                        fail(&mut r, errors, key, "invalidProperties", "ContactCard exceeds maxSizeContactCard");
+                        r[errors][key] = json!({
+                            "type": "invalidProperties",
+                            "description": "ContactCard exceeds maxSizeContactCard"
+                        });
                         continue;
                     }
                 }
@@ -814,7 +830,11 @@ fn set(
                     let invalid_uid = if let Some(current) = current.filter(|_| op == "update") {
                         current["uid"] != v["uid"]
                     } else {
-                        all.iter().any(|card| card["uid"] == uid)
+                        c.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
+                            params![a, uid],
+                            |row| row.get::<_, bool>(0),
+                        )?
                     };
                     if invalid_uid {
                         fail(&mut r, errors, key, "invalidProperties", "uid");
@@ -1080,8 +1100,12 @@ fn copy(
     }
     let mut creates = json!({});
     let mut errors = json!({});
-    let all = rows(c, a, false, true)?;
     if let Some(entries) = args["create"].as_object() {
+        let ids = entries
+            .values()
+            .filter_map(|entry| entry["id"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let all = selected_rows(c, a, false, true, Some(&ids))?;
         for (key, p) in entries {
             if let Some(v) = all.iter().find(|v| v["id"] == p["id"]) {
                 if p.get("uid").is_none() || p["uid"] == v["uid"] {

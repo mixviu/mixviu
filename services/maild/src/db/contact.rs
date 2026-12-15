@@ -504,7 +504,7 @@ pub async fn conditional_upsert_contact_by_uid(
                     params![id_str, account_id],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?;
-                let mut stored: serde_json::Value = serde_json::from_str(&old)?;
+                let mut stored: serde_json::Value = serde_json::from_str(&old).unwrap_or_default();
                 merge_dav_contact(&mut stored, &data, (old_email.as_deref(), email.as_deref()), (old_company.as_deref(), company.as_deref()))?;
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
