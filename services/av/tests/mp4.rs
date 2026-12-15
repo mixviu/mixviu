@@ -447,7 +447,10 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert_eq!(refusal.status.code(), Some(2));
     let refused: Value = serde_json::from_slice(&refusal.stdout).unwrap();
     assert_eq!(refused["published"], false);
-    assert_eq!(refused["hint"]["reason"], "audio input accepts only WAV output");
+    assert_eq!(
+        refused["hint"]["reason"],
+        "audio input accepts only WAV output"
+    );
     let command = refused["hint"]["command"].as_str().unwrap();
     assert_eq!(command, "av decode master.M4A --wav master.wav");
     let video_refusal = run(root, &["decode", "master.M4A", "--y4m", "out.y4m"]);

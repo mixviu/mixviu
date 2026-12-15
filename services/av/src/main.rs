@@ -186,7 +186,9 @@ fn main() -> ExitCode {
                     };
                     (
                         option_ext.unwrap_or("mp3"),
-                        format!("{flag} is an audio option. av render {action}. The alternative requires an audio timeline."),
+                        format!(
+                            "{flag} is an audio option. av render {action}. The alternative requires an audio timeline."
+                        ),
                     )
                 }
                 Some(needed) if ext != Some(needed) => {

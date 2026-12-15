@@ -432,12 +432,11 @@ fn render_audio_options_offer_a_working_audio_command() {
         ],
     );
     let diagnostic = String::from_utf8_lossy(&refused.stderr);
-    assert!(diagnostic.contains("--title is an audio option. av render does not write audio tags."));
-    assert!(diagnostic.contains("The alternative requires an audio timeline."));
-    refusal_hint(
-        refused,
-        "av audio audio.json --out mix.mp3 --title Coast",
+    assert!(
+        diagnostic.contains("--title is an audio option. av render does not write audio tags.")
     );
+    assert!(diagnostic.contains("The alternative requires an audio timeline."));
+    refusal_hint(refused, "av audio audio.json --out mix.mp3 --title Coast");
     receipt(run(
         root.path(),
         &[
