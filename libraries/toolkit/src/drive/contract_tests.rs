@@ -8,7 +8,10 @@ fn scene_keys_and_scoped_labels_round_trip_in_reading_order() {
     install(&ctx, "fixture");
     for _ in 0..3 {
         ctx.run_ui(RawInput::default(), |ui| {
-            for (i, key) in ["save", "export", "repeated", "repeated"].into_iter().enumerate() {
+            for (i, key) in ["save", "export", "repeated", "repeated"]
+                .into_iter()
+                .enumerate()
+            {
                 ui.push_id(i, |ui| {
                     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                         n.set_author_id(key);

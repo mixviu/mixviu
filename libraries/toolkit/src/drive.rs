@@ -1775,9 +1775,11 @@ impl Drive {
                     ordered.retain(|(_, n)| actionable(n.role()));
                 }
                 if let Some(index) = index {
-                    return ordered.get(*index).copied().map(Some).ok_or_else(|| {
-                        format!("index {index} of {} matches", ordered.len())
-                    });
+                    return ordered
+                        .get(*index)
+                        .copied()
+                        .map(Some)
+                        .ok_or_else(|| format!("index {index} of {} matches", ordered.len()));
                 } else {
                     ordered
                 }

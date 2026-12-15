@@ -173,8 +173,7 @@ struct WheelLatch {
 impl WheelLatch {
     fn feed(&mut self, time: f64, phase: egui::TouchPhase, eligible: bool) -> bool {
         if phase == egui::TouchPhase::Start
-            || (!self.active
-                && self.last.is_none_or(|last| time - last > WHEEL_GESTURE_GAP))
+            || (!self.active && self.last.is_none_or(|last| time - last > WHEEL_GESTURE_GAP))
         {
             self.owns = eligible;
         }
@@ -386,10 +385,7 @@ impl Widget for Slider<'_> {
                         );
                     }
                     let eligible = delta.y != 0.0 && hovered && focused && wheel.is_some();
-                    if !latch.feed(time, *phase, eligible)
-                        || !focused
-                        || delta.y == 0.0
-                    {
+                    if !latch.feed(time, *phase, eligible) || !focused || delta.y == 0.0 {
                         continue;
                     }
                     let notch = f64::from(delta.y.signum()) * if shift { 10.0 } else { 1.0 };
@@ -457,7 +453,9 @@ impl Widget for Slider<'_> {
         if stepped_wheel
             || (latch.owns
                 && focused
-                && latch.last.is_some_and(|last| time - last <= WHEEL_GESTURE_GAP))
+                && latch
+                    .last
+                    .is_some_and(|last| time - last <= WHEEL_GESTURE_GAP))
         {
             // The slider took the wheel: the area around it does not scroll.
             ui.input_mut(|i| {
@@ -745,7 +743,8 @@ mod tests {
         let horizontal = vec2(-12.0, 0.0);
         let (_, slider, _, _) = frame(0.0, Pos2::ZERO, None, false, true);
         frame(0.01, slider.center(), None, false, true);
-        let (value, _, offset, _) = frame(0.02, slider.center(), Some((Move, vertical)), false, true);
+        let (value, _, offset, _) =
+            frame(0.02, slider.center(), Some((Move, vertical)), false, true);
         assert_eq!(value, 50.0);
         assert!(offset > 0.0, "unfocused slider lets the list scroll");
         let (_, slider, _, _) = frame(1.0, slider.center(), None, true, true);
@@ -756,7 +755,10 @@ mod tests {
         let (value, _, _, horizontal_passed) =
             frame(1.03, slider.center(), Some((Move, horizontal)), true, true);
         assert_eq!(value, 49.0);
-        assert!(horizontal_passed, "a slider-owned gesture passes horizontal input through");
+        assert!(
+            horizontal_passed,
+            "a slider-owned gesture passes horizontal input through"
+        );
         let (value, _, offset_after, _) =
             frame(1.04, pos2(200.0, 150.0), Some((Move, vertical)), true, true);
         assert_eq!(
@@ -768,7 +770,10 @@ mod tests {
         let (value, _, disabled_offset, _) =
             frame(1.05, slider.center(), Some((Start, vertical)), false, false);
         assert_eq!(value, 48.0, "a disabled slider leaves the value alone");
-        assert!(disabled_offset > offset_after, "a disabled slider lets the list scroll");
+        assert!(
+            disabled_offset > offset_after,
+            "a disabled slider lets the list scroll"
+        );
 
         let (_, slider, _, _) = frame(2.0, slider.center(), None, true, true);
         frame(2.01, slider.center(), None, true, true);
@@ -776,8 +781,14 @@ mod tests {
             frame(2.02, slider.center(), Some((Start, horizontal)), true, true);
         let (after_horizontal_start, _, after_vertical, _) =
             frame(2.03, slider.center(), Some((Move, vertical)), true, true);
-        assert_eq!(after_horizontal_start, value, "a horizontal start cannot latch");
-        assert!(after_vertical > before_vertical, "vertical input stays with the list");
+        assert_eq!(
+            after_horizontal_start, value,
+            "a horizontal start cannot latch"
+        );
+        assert!(
+            after_vertical > before_vertical,
+            "vertical input stays with the list"
+        );
 
         let mut latch = WheelLatch::default();
         assert!(!latch.feed(1.0, egui::TouchPhase::Move, false));
