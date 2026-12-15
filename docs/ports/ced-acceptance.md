@@ -36,7 +36,7 @@ existing style/dead-code warnings; this is not a warnings-as-errors result.
 The scoped native app integration below ran on that exact artifact and the
 committed Mix bundle. No whole-workspace or release-gold gate is claimed.
 
-## Behaviour, Bus and live Prefs
+## Behaviour, Bus and live prefs
 
 Mix owns tabs, menus, actions, dialogs, recovery choices, sessions, editd
 requests and mail policy. The reusable editor and Mirror retain drafts in
@@ -54,7 +54,7 @@ does not travel over the Bus.
 | Editor | Multiline editing, Unicode/grapheme selection, native clipboard, IME preedit/commit, undo/redo including other origins, line operations, find/regex/replacement, syntax, diagnostics, Problems/Output and Markdown modes are exercised. Preedit does not change document text. |
 | Mail | Optional header rows, thread metadata, native attachment chooser/chips, header undo/redo, Save/Save As and crash recovery pass. Explicit Send reaches an isolated Email fixture once; an uncertain outcome is never retried. No external message is sent. |
 | Large files | Real editd-backed 16/64 MiB opening, paging, editing, undo and save pass. Scene models contain metadata, not full text. Gold's 64 MiB/two-million-line refusals, 4 MiB inline-read bound and transactional replacement limits remain. Timings are retained in the native receipt rather than represented as a benchmark guarantee. |
-| Live Prefs | One candidate PID follows nine paired states: dark; Ocean light/compact with 18 px, weight 700 and 1.5× text; independent light editor at small size/spacious density; Pro, Inter/JetBrains Mono, blue accent, icon stroke, high contrast/app overrides and `tune.style.title_control_spacing`; auto night; client frame; left captions; authority loss; authority recovery with a new accent. Text survives, and the non-monospace editor-family setting is refused as gold requires. |
+| Live prefs | One candidate PID follows nine paired states: dark; Ocean light/compact with 18 px, weight 700 and 1.5× text; independent light editor at small size/spacious density; Pro, Inter/JetBrains Mono, blue accent, icon stroke, high contrast/app overrides and `tune.style.title_control_spacing`; auto night; client frame; left captions; authority loss; authority recovery with a new accent. Text survives, and the non-monospace editor-family setting is refused as gold requires. |
 | Shutdown | The native shadow-plugin exit owner releases its retained window before shutdown. Native Quit/Exit completes within the five-second witness and leaves no process behind. Gold Quit also exits cleanly. This is **gold-behaviour restoration**, not a design deviation or a claim that gold Quit is broken. |
 
 The native witnesses use private Bus, headless compositor, editd, settingsd,
@@ -84,7 +84,7 @@ No arbitrary score threshold is used. Originals and figures were inspected.
 Each state has a `comparison.json`; `metrics.json` indexes them. Baseline
 regions are header `[0,0,860,38]`, actions `[860,0,140,38]`, tabs/search
 `[0,38,1000,40]`, gutter `[8,78,47,604]`, content `[55,78,937,604]` and status
-`[0,682,1000,38]`. Prefs crops cover the entire enlarged header and status;
+`[0,682,1000,38]`. prefs crops cover the entire enlarged header and status;
 modal states also retain the overlay `[250,130,500,500]`. Rectangles and
 decoded dimensions are retained per comparison, including the overlaps.
 
@@ -134,7 +134,7 @@ deferred and no Fable question remains.
 | Mail fields, attachment, Save/Send, uncertain result, crash restore | native.PmZSyG |
 | Baseline, panels, menus, dialogs and empty window | native.TY9hi2 |
 | Goto with matched selected 2:2 input | native.o5BuKY |
-| Nine live Prefs variants, authority loss/recovery, same PID | native.daN9kD |
+| Nine live prefs variants, authority loss/recovery, same PID | native.daN9kD |
 | Open/Goto/deferred saves, prompt choices, recovered Open/Discard/Close | native.upHvZp |
 | Recovered Open/Discard/Close through native mouse clicks; gold Close | native.4f6HDT |
 | Paired close/overwrite prompts and another editd holder | native.zvhcmi |
@@ -216,7 +216,7 @@ Verdict: **PASS** at `4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0` on `lab/gold-par
 
 CI gate returned BUILD_RC=0 with no worker diff: full-tree fmt check, normal Viu all-target Clippy, 36 scoped Viu tests, 23 maildoc tests, all four Monitor Mix contract tests, then four separate locked release-engine builds. All 59 Rust tests passed with no ignores. Existing Clippy/style warnings remain; this is not a warnings-as-errors gate. The complete 2,243-line saved log was read and archived (SHA256 `7941819c6ea040ee7aea40de520c9e08a2f6eafc453d3226c65b9d57b8727e33`). The previous whole-workspace gate belongs to the preceding integration source, not this editor merge.
 
-Eleven isolated native release-byte suites pass: 61/61 actions across text/mail, the 53-command surface and macros, native input/clipboard/IME and shutdown, deferred dialogs and saves, native recovery buttons, conflict/copy choices, sessions, mail/attachments/uncertain Send, 16/64 MiB files and refusals, and nine paired live Prefs states including authority recovery on the same app PID. The selected Goto check is incorporated in the visual suite; its overlay was also measured separately at zero. Every native result checks the frozen source and release hash, and all owned PIDs/brokers are stopped.
+Eleven isolated native release-byte suites pass: 61/61 actions across text/mail, the 53-command surface and macros, native input/clipboard/IME and shutdown, deferred dialogs and saves, native recovery buttons, conflict/copy choices, sessions, mail/attachments/uncertain Send, 16/64 MiB files and refusals, and nine paired live prefs states including authority recovery on the same app PID. The selected Goto check is incorporated in the visual suite; its overlay was also measured separately at zero. Every native result checks the frozen source and release hash, and all owned PIDs/brokers are stopped.
 
 The fresh 35 matched 1000×720 pairs were inspected with whole/region figures: **31 exact**, three reproduce precisely the original accepted raster metrics, and Replace retains C1. All regions except those already listed in this record are zero. Replace's current figures are:
 
@@ -227,7 +227,7 @@ The fresh 35 matched 1000×720 pairs were inspected with whole/region figures: *
 | Gutter | 0.027558 | 0.0410017 |
 | Tabs/search | 0.0138192 | 0.0083526 |
 
-The candidate Replace PNG is byte-identical to the prior accepted candidate. Comparing the two gold captures isolates the changed score to 22 pixels of the gold caret blink; both originals and that amplified difference are retained. This introduces no new design deviation. Problems/Output separator and enlarged Prefs Search/status edges remain the same inspected raster differences. C1 is still the sole approved Ced design difference; there are no open items.
+The candidate Replace PNG is byte-identical to the prior accepted candidate. Comparing the two gold captures isolates the changed score to 22 pixels of the gold caret blink; both originals and that amplified difference are retained. This introduces no new design deviation. Problems/Output separator and enlarged prefs Search/status edges remain the same inspected raster differences. C1 is still the sole approved Ced design difference; there are no open items.
 
 Private archive: `gold-parity-20261107/editor-integration/4f2c0fd518336e2b2bb74aac9c3305fb9a2be8f0`, containing executed harnesses, native receipts, captures, region metrics, inspection, service/script hashes, exact release bytes and CI log. Four-engine handoff and the Monitor quick recheck are in [desk4-integration.md](desk4-integration.md).
 

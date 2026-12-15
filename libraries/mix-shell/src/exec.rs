@@ -3500,7 +3500,8 @@ mod redirect_tests {
         // End-to-end proof of the dup semantics: a command that writes to BOTH
         // stdout and stderr must have both captured by `&>`.
         use std::io::Read;
-        let path = std::env::temp_dir().join(format!("mix_amp_redir_{}.txt", std::process::id()));
+        let dir = tempfile::TempDir::new().expect("create temporary test directory");
+        let path = dir.path().join("redirect.txt");
         let pstr = path.to_string_lossy().to_string();
         let line = format!("sh -c 'echo OUT; echo ERR 1>&2' &>{pstr}");
         let pipeline = parse_pipeline(&line, &NoVars).unwrap();
@@ -3510,7 +3511,6 @@ mod redirect_tests {
         }
         let mut s = String::new();
         File::open(&path).unwrap().read_to_string(&mut s).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert!(s.contains("OUT"), "stdout missing from &> target: {s:?}");
         assert!(s.contains("ERR"), "stderr missing from &> target: {s:?}");
     }

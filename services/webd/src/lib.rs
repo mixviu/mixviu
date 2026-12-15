@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 mod acme_provisioner;
 mod blob_lane;
 mod blob_reference;
@@ -464,7 +464,7 @@ pub(crate) struct VhostState {
     www_dir: PathBuf,
     redirect: Option<String>,
     headers: HeaderMap,
-    /// Per-vhost JMAP upstream URL. `None` ⇒ `/jmap` routes 404.
+    /// Per-vhost maild upstream URL for JMAP and DAV.
     jmap_upstream: Option<String>,
     /// Per-vhost broker WebSocket URL. `None` ⇒ `/ws` routes 404.
     noded_ws: Option<String>,
@@ -473,7 +473,7 @@ pub(crate) struct VhostState {
     docs_dir: Option<PathBuf>,
     /// DEV-ONLY auto-session identity, from `[[webd.vhost]] dev_session_*`.
     /// `Some` ⇒ on a non-external listener, a request with no valid
-    /// `mixos_session` cookie is treated as this maild identity (Basic auth
+    /// `mix_session` cookie is treated as this maild identity (Basic auth
     /// to maild for `jmap()`). `None` for every non-dev vhost. The HARD gate
     /// is the per-request `!scope.external` check in `serve_static`; as
     /// defense-in-depth `resolve_node_state` additionally refuses at startup
@@ -643,11 +643,11 @@ mod schema_and_path_tests {
         // produce the same key (so the uniqueness check catches the alias) —
         // including a `..` in the non-existent tail.
         let base = std::env::temp_dir();
-        let a = base.join("mixos_dbkey_test/db.sqlite");
-        let b = base.join("mixos_dbkey_test/missing/../db.sqlite");
-        std::fs::create_dir_all(base.join("mixos_dbkey_test")).unwrap();
+        let a = base.join("mix_dbkey_test/db.sqlite");
+        let b = base.join("mix_dbkey_test/missing/../db.sqlite");
+        std::fs::create_dir_all(base.join("mix_dbkey_test")).unwrap();
         assert_eq!(canonical_db_key(&a), canonical_db_key(&b));
-        std::fs::remove_dir_all(base.join("mixos_dbkey_test")).ok();
+        std::fs::remove_dir_all(base.join("mix_dbkey_test")).ok();
     }
 }
 
@@ -907,6 +907,7 @@ struct NodeState {
     /// HTTP client used by the JMAP reverse proxy and the autoconfig
     /// MX probe.
     http_client: reqwest::Client,
+    dav_proxy_client: reqwest::Client,
     /// Cached maild Bearer tokens for the `dev_session` / `public_read`
     /// jmap() SERVICE identities (perf). The cookie-session jmap() path
     /// already sends a Bearer; only these two seams sent HTTP Basic, which
@@ -925,13 +926,13 @@ struct NodeState {
     /// runtime state, shared across runtimes via the `Arc`. See [`login_throttle`].
     login_throttle: Arc<login_throttle::ThrottleMap>,
     /// P3 — email-2FA in-flight second factors, keyed by an opaque pending-id
-    /// (the HttpOnly `mixos_login_pending` cookie). Holds the live maild bearer
+    /// (the HttpOnly `mix_login_pending` cookie). Holds the live maild bearer
     /// and the emitted code's hash until the second factor passes. Ephemeral
     /// runtime state, shared across runtimes via the `Arc`. See [`login_pending`].
     login_pending: Arc<login_pending::PendingMap>,
     /// SSR PIM Phase 2 — per-node AEAD sealer for stateless session
     /// cookies. The `/auth/login` handler seals a maild bearer token into
-    /// the `mixos_session` cookie; `serve_static`'s `jmap()` seam
+    /// the `mix_session` cookie; `serve_static`'s `jmap()` seam
     /// unseals it to authorise SSR page navigations. Loaded (or
     /// generated) from `/var/lib/mix/webd/session.key` on the serving
     /// node; an ephemeral key on the bootstrap / test fixtures (which
@@ -2441,7 +2442,7 @@ fn init_db(path: &std::path::Path) -> Result<()> {
 /// CSRF uses the double-submit pattern: the request must carry an
 /// `X-CSRF-Token` header equal to the session-bound token (the JSON API
 /// has no form field to carry it, unlike `logout_post`). The browser
-/// sends the `mixos_session` cookie automatically, so the header — which
+/// sends the `mix_session` cookie automatically, so the header — which
 /// a cross-origin attacker cannot read or set to the victim's token — is
 /// the CSRF defence. Compared in constant time via `session::csrf_eq`.
 /// CMS role rank from the unified maild session via the per-vhost `users`
@@ -3247,13 +3248,12 @@ async fn delete_post(
 }
 
 // ---------------------------------------------------------------------------
-// JMAP reverse proxy
+// Maild reverse proxy
 // ---------------------------------------------------------------------------
 
-/// Hard cap on a BUFFERED JMAP JSON request (method calls / session). The
-/// blob/eventsource endpoints bypass this — they pass through unbuffered (see
-/// [`proxy_jmap`]).
-const JMAP_JSON_CAP: usize = 10 * 1024 * 1024;
+/// Hard cap on buffered JMAP and DAV requests. JMAP blob uploads stream
+/// under their own cap.
+const MAIL_PROXY_BODY_CAP: usize = 10 * 1024 * 1024;
 /// Hard cap on a STREAMED blob upload — bounded but generous (attachments). The
 /// body is streamed (never fully held in RAM) but still byte-counted, so a
 /// hostile client can't push unbounded bytes through to maild.
@@ -3293,13 +3293,13 @@ fn connection_nominated(headers: &HeaderMap) -> std::collections::HashSet<String
     set
 }
 
-/// Reject a proxied JMAP path that carries dot-segments or percent-encoded
-/// separators/dots. `proxy_jmap` classifies the route by raw-path PREFIX but
+/// Reject a proxied maild path that carries dot-segments or encoded
+/// separators/dots. The proxy classifies the route by raw-path PREFIX but
 /// then joins the raw path into an absolute URL the `url` crate NORMALIZES — so
 /// without this guard `/jmap/blob/../../x` would be classified as a blob route
 /// yet rewritten to a different upstream path (a path-confusion / SSRF-shaped
 /// escape). axum does not normalize the request path, so we must.
-fn jmap_path_is_safe(path: &str) -> bool {
+fn mail_proxy_path_is_safe(path: &str) -> bool {
     if let Some(ids) = path.strip_prefix("/jmap/download/") {
         let segments: Vec<_> = ids.split('/').collect();
         if segments.len() != 2 || segments.iter().any(|s| s.is_empty()) {
@@ -3308,11 +3308,51 @@ fn jmap_path_is_safe(path: &str) -> bool {
     }
     // Deliberately path-only: the download template puts the filename in the
     // query, where encoded slashes/dots are data and must pass through unchanged.
-    if path.contains("%2e") || path.contains("%2E") || path.contains("%2f") || path.contains("%2F")
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || path.contains('\\')
     {
         return false;
     }
     !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+fn is_dav_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/dav" | "/.well-known/caldav" | "/.well-known/carddav"
+    ) || path.starts_with("/dav/")
+}
+
+fn dav_proxy_client(accept_invalid_certs: bool) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+/// Rebase same-origin absolute DAV headers, preserving the original path and
+/// query. Relative references already resolve against the recipient's origin.
+fn rebase_dav_header(
+    value: &axum::http::HeaderValue,
+    from: &reqwest::Url,
+    to: &reqwest::Url,
+) -> Option<axum::http::HeaderValue> {
+    let raw = value.to_str().ok()?;
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    let uri: axum::http::Uri = raw.parse().ok()?;
+    let suffix = uri.path_and_query()?;
+    if parsed.origin() != from.origin()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    format!("{}{suffix}", to.origin().ascii_serialization())
+        .parse()
+        .ok()
 }
 
 async fn jmap_proxy(
@@ -3320,37 +3360,18 @@ async fn jmap_proxy(
     Extension(vhost): Extension<Arc<VhostState>>,
     req: axum::extract::Request,
 ) -> Result<Response, AppError> {
-    let Some(upstream_base) = vhost.jmap_upstream.clone() else {
+    let Some(upstream_base) = vhost.jmap_upstream.as_deref() else {
         let body = serde_json::json!({ "error": "jmap not configured for this host" });
         return Ok((StatusCode::NOT_FOUND, Json(body)).into_response());
     };
-    proxy_jmap(&node.http_client, &upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
+    proxy_maild(&node.http_client, upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
 }
 
-async fn dav_proxy(
-    Extension(vhost): Extension<Arc<VhostState>>,
-    req: axum::extract::Request,
-) -> Result<Response, AppError> {
-    let Some(upstream_base) = &vhost.jmap_upstream else {
-        return Ok((StatusCode::NOT_FOUND, "dav not configured for this host").into_response());
-    };
-    // Discovery redirects belong to the client, never to the proxy. Keep a
-    // pooled client with redirects disabled, including cross-host redirects.
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .expect("building DAV proxy HTTP client")
-    });
-    proxy_maild(client, upstream_base, req, JMAP_BLOB_UPLOAD_CAP, true).await
-}
-
-/// Reverse-proxy a JMAP request to the vhost's maild upstream.
+/// Reverse-proxy a JMAP or DAV request to the vhost's maild upstream.
 ///
-/// JSON method calls (`POST /jmap`, `/.well-known/jmap`) are **buffered** under
-/// [`JMAP_JSON_CAP`] (no evaluator caps apply here, so the byte cap is the only
-/// bound). The blob + eventsource endpoints **pass through unbuffered**:
+/// DAV requests and JMAP JSON requests are buffered under
+/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. The JMAP blob and
+/// eventsource endpoints also pass through unbuffered:
 /// - `POST /jmap/upload/{accountId}` — the REQUEST body STREAMS to maild
 ///   (byte-capped by [`JMAP_BLOB_UPLOAD_CAP`], never fully buffered), so a large
 ///   attachment doesn't sit in webd's heap.
@@ -3367,30 +3388,23 @@ async fn dav_proxy(
 /// hop-by-hop headers are dropped. Client-disconnect cancellation is automatic:
 /// when the browser drops, axum drops the streamed `Body`, the reqwest stream
 /// is dropped, and the upstream connection is cancelled.
-async fn proxy_jmap(
-    client: &reqwest::Client,
-    upstream_base: &str,
-    req: axum::extract::Request,
-    upload_cap: u64,
-) -> Result<Response, AppError> {
-    proxy_maild(client, upstream_base, req, upload_cap, false).await
-}
-
-/// Common maild transport: DAV streams both ways for every method, including
-/// methods maild currently rejects. JMAP retains its JSON buffering contract.
 async fn proxy_maild(
     client: &reqwest::Client,
     upstream_base: &str,
     req: axum::extract::Request,
     upload_cap: u64,
-    dav: bool,
 ) -> Result<Response, AppError> {
     let path = req.uri().path().to_string();
     // Reject dot-segments / encoded separators BEFORE classifying or joining —
     // the URL join normalizes them, which would desync the route classification
     // from the upstream path actually hit.
-    if !jmap_path_is_safe(&path) {
-        let message = if dav { "bad dav path" } else { "bad jmap path" };
+    let is_dav = is_dav_path(&path);
+    if !mail_proxy_path_is_safe(&path) {
+        let message = if is_dav {
+            "bad dav path"
+        } else {
+            "bad jmap path"
+        };
         return Ok((StatusCode::BAD_REQUEST, message).into_response());
     }
     let query = req
@@ -3405,18 +3419,30 @@ async fn proxy_maild(
     // prefix like `/jmap/uploadX` or `/jmap/eventsourceX` must NOT inherit
     // streamed behaviour — it falls through to the buffered JSON path (and
     // maild 404s it), as it did before this change.
-    use axum::http::Method;
-    let is_upload = dav || (method == Method::POST && path.starts_with("/jmap/upload/"));
-    let stream_response = dav
-        || method == Method::GET
+    use axum::http::{Method, header};
+    let is_upload = method == Method::POST && path.starts_with("/jmap/upload/");
+    let stream_response = is_dav
+        || (method == Method::GET
             && (path.starts_with("/jmap/blob/")
                 || path.starts_with("/jmap/download/")
-                || path == "/jmap/eventsource");
+                || path == "/jmap/eventsource"));
 
     // Headers the request itself nominates hop-by-hop via `Connection`.
     let req_conn_skip = connection_nominated(&headers);
 
     let upstream_url = format!("{upstream_base}{path}{query}");
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let dav_origins = if is_dav {
+        host.map(|host| -> Result<_, AppError> {
+            Ok((
+                reqwest::Url::parse(&format!("https://{host}"))?,
+                reqwest::Url::parse(&upstream_url)?,
+            ))
+        })
+        .transpose()?
+    } else {
+        None
+    };
     let mut upstream_req = client.request(method, &upstream_url);
     for (name, value) in &headers {
         if name == axum::http::header::HOST
@@ -3430,14 +3456,15 @@ async fn proxy_maild(
         {
             continue;
         }
-        upstream_req = upstream_req.header(name, value);
+        let destination = dav_origins
+            .as_ref()
+            .filter(|_| name == "destination")
+            .and_then(|(public, upstream)| rebase_dav_header(value, public, upstream));
+        upstream_req = upstream_req.header(name, destination.as_ref().unwrap_or(value));
     }
     // Use the Host that passed vhost dispatch, never forwarding metadata
     // supplied by the client. Set these after Connection filtering as well.
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-    {
+    if let Some(host) = host {
         let host = host
             .strip_suffix(":443")
             .unwrap_or(host)
@@ -3447,24 +3474,22 @@ async fn proxy_maild(
     upstream_req = upstream_req.header("x-forwarded-proto", "https");
 
     // REQUEST body: stream a blob upload (byte-capped); buffer + cap everything
-    // else (JSON method calls / session).
+    // else.
     if is_upload {
-        let protocol = if dav { "dav" } else { "jmap" };
         let mut total: u64 = 0;
         let capped = req.into_body().into_data_stream().map(move |res| {
-            let chunk =
-                res.map_err(|e| std::io::Error::other(format!("{protocol} upload read: {e}")))?;
+            let chunk = res.map_err(|e| std::io::Error::other(format!("jmap upload read: {e}")))?;
             total += chunk.len() as u64;
             if total > upload_cap {
                 return Err(std::io::Error::other(format!(
-                    "{protocol} upload exceeds {upload_cap} bytes"
+                    "jmap upload exceeds {upload_cap} bytes"
                 )));
             }
             Ok::<_, std::io::Error>(chunk)
         });
         upstream_req = upstream_req.body(reqwest::Body::wrap_stream(capped));
     } else {
-        let body = axum::body::to_bytes(req.into_body(), JMAP_JSON_CAP).await?;
+        let body = axum::body::to_bytes(req.into_body(), MAIL_PROXY_BODY_CAP).await?;
         upstream_req = upstream_req.body(body);
     }
 
@@ -3473,17 +3498,13 @@ async fn proxy_maild(
     let resp_headers = resp.headers().clone();
     let resp_conn_skip = connection_nominated(&resp_headers);
 
-    // RESPONSE body: stream blob download + eventsource; buffer JSON.
+    // RESPONSE body: stream DAV, blob downloads and eventsource; buffer JSON.
     let mut response = if stream_response {
         (status, Body::from_stream(resp.bytes_stream())).into_response()
     } else {
         (status, resp.bytes().await?).into_response()
     };
-    // Replace headers generated by IntoResponse, preserving repeated upstream
-    // fields (notably authentication challenges) in the following copy.
-    for name in resp_headers.keys() {
-        response.headers_mut().remove(name);
-    }
+    let mut forwarded_headers = HeaderMap::new();
     for (name, value) in &resp_headers {
         if is_hop_by_hop(name) || resp_conn_skip.contains(name.as_str()) {
             continue;
@@ -3495,8 +3516,13 @@ async fn proxy_maild(
         if stream_response && name == axum::http::header::CONTENT_LENGTH {
             continue;
         }
-        response.headers_mut().append(name, value.clone());
+        let location = dav_origins
+            .as_ref()
+            .filter(|_| name == header::LOCATION)
+            .and_then(|(public, upstream)| rebase_dav_header(value, upstream, public));
+        forwarded_headers.append(name, location.unwrap_or_else(|| value.clone()));
     }
+    response.headers_mut().extend(forwarded_headers);
     Ok(response)
 }
 
@@ -4165,6 +4191,17 @@ async fn serve_static(
     scope: Option<Extension<ListenerScope>>,
     mut req: axum::extract::Request,
 ) -> Response {
+    // DAV takes precedence over Mix handlers and files on maild-backed hosts.
+    // Dispatch directly so extension methods reach maild unchanged.
+    if let Some(upstream) = vhost.jmap_upstream.as_deref()
+        && is_dav_path(req.uri().path())
+    {
+        return match proxy_maild(&node.dav_proxy_client, upstream, req, JMAP_BLOB_UPLOAD_CAP).await
+        {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        };
+    }
     // Slice #3 — consult the `webd.handlers` route table before
     // static-file serving. The hard-coded routes (`/api/posts`, `/jmap`,
     // …) already won via axum's matcher; `webd.handlers` governs the
@@ -4182,7 +4219,7 @@ async fn serve_static(
         // (symlinks from public/ aside; see derive_handler_root).
         let handler_root = mix_handler::derive_handler_root(&vhost.www_dir);
         // CSRF defence for state-changing SSR handler requests (Codex D8 #1,
-        // mixos-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
+        // mix-cloud oneshot WS5; both-absent corrected 2026-07-13 after a live
         // fleet regression). `SameSite=Lax` on the session cookie does NOT block a
         // same-SITE cross-ORIGIN POST — a sibling `*.registrable` vhost (or any
         // co-hosted subdomain) can auto-submit a form to this vhost and ride the
@@ -4305,7 +4342,7 @@ async fn serve_static(
         let db = if m.wants_db { vhost.db.clone() } else { None };
         // `jmap`: the vhost's maild upstream + the bearer token unsealed
         // from the session cookie (Phase 2). The SSR `jmap()` seam
-        // authorises from the sealed `mixos_session` cookie ONLY — never
+        // authorises from the sealed `mix_session` cookie ONLY — never
         // a forwarded `Authorization` header (the `/jmap` reverse-proxy
         // keeps that client-side path; a same-site browser POST must not
         // gain maild authority just by riding the cookie). A page
@@ -4460,7 +4497,7 @@ async fn serve_static(
             .await
         };
         // The double-submit CSRF token to inject as `$CSRF` and mirror into the
-        // readable `mixos_csrf` cookie, so a Mix-rendered form (the login modal, the
+        // readable `mix_csrf` cookie, so a Mix-rendered form (the login modal, the
         // logout form, any future form) can embed a hidden field that matches what Rust
         // will check. CSRF *generation* stays Rust-owned (OsRng); the handler only
         // *consumes* the value, and the double-submit *check* stays in the Rust
@@ -4694,6 +4731,14 @@ fn redirect_with_cookies(location: &str, cookies: &[String]) -> Response {
         .header(axum::http::header::LOCATION, location);
     for c in cookies {
         b = b.header(axum::http::header::SET_COOKIE, c);
+        if let Some(tail) = c.strip_prefix("mix_")
+            && let Some((name, _)) = tail.split_once('=')
+        {
+            b = b.header(
+                axum::http::header::SET_COOKIE,
+                clear_cookie(&format!("mixos_{name}"), name != "csrf"),
+            );
+        }
     }
     b.body(Body::empty())
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
@@ -6278,12 +6323,6 @@ fn build_per_vhost_router(node: Arc<NodeState>) -> Router {
         // still 404s vhosts with no `jmap_upstream`, so this is inert for
         // non-JMAP vhosts.
         .route("/.well-known/jmap", axum::routing::any(jmap_proxy))
-        // DAV shares the configured maild listener and auth boundary.
-        .route("/.well-known/caldav", axum::routing::any(dav_proxy))
-        .route("/.well-known/carddav", axum::routing::any(dav_proxy))
-        .route("/dav", axum::routing::any(dav_proxy))
-        .route("/dav/", axum::routing::any(dav_proxy))
-        .route("/dav/{*rest}", axum::routing::any(dav_proxy))
         // SSR PIM Phase 2 — session login/logout. Under `/auth/` (not a
         // bare `/login`) to avoid shadowing a tenant's own login page, and
         // mirroring maild's `/auth/tokens/*`. 404 on a vhost with no maild
@@ -6338,6 +6377,10 @@ fn build_per_vhost_router(node: Arc<NodeState>) -> Router {
         .route("/assets/{*rest}", axum::routing::get(serve_assets))
         .route(
             "/_mixos/assets/{set_id}/{*path}",
+            axum::routing::get(shared_assets::serve),
+        )
+        .route(
+            "/_mix/assets/{set_id}/{*path}",
             axum::routing::get(shared_assets::serve),
         )
         .fallback(serve_static)
@@ -6746,6 +6789,7 @@ async fn run_static_dev_server(
         http_client: reqwest::Client::builder()
             .build()
             .context("building dev-mode HTTP client")?,
+        dav_proxy_client: dav_proxy_client(false)?,
         session: Arc::new(session::SessionSealer::ephemeral()),
         served_mail_domains: HashSet::new(),
         autoconfig_mail_host: None,
@@ -6885,7 +6929,7 @@ impl QueryRowOptional for Result<Post, rusqlite::Error> {
 /// (`vhosts_namespace.rs::spec`), so `Remove` follows the pre-get +
 /// `if_version` shape the substrate requires:
 /// substrate enforces `if_version` BEFORE row existence
-/// (`mixos-lib-props-store/src/runtime.rs`), so a naive
+/// (`mix-lib-props-store/src/runtime.rs`), so a naive
 /// delete-without-`if_version` fails for both existing AND missing
 /// rows.
 async fn run_vhost_cli(action: VhostAction) -> Result<()> {
@@ -7687,6 +7731,7 @@ async fn async_main(shutdown: shutdown::Shutdown) -> Result<()> {
                         http_client: reqwest::Client::builder()
                             .danger_accept_invalid_certs(true)
                             .build()?,
+                        dav_proxy_client: dav_proxy_client(true)?,
                         // Pre-ACME :80 listener never serves login traffic →
                         // an ephemeral sealer is fine (and avoids touching the
                         // key file before the real node owns it).
@@ -8355,6 +8400,7 @@ async fn async_main(shutdown: shutdown::Shutdown) -> Result<()> {
                 http_client: reqwest::Client::builder()
                     .danger_accept_invalid_certs(true)
                     .build()?,
+                dav_proxy_client: dav_proxy_client(true)?,
                 session,
                 served_mail_domains,
                 autoconfig_mail_host,
@@ -8932,9 +8978,9 @@ mod vhost_tests {
     //! - **E**: Legacy compat + LE-only enforcement on the legacy pair.
     //!
     //! Rejection-class chains are rcgen-synthesised at test time
-    //! (same approach as `mixos-lib-daemon/tests/le_validator.rs`).
+    //! (same approach as `mix-lib-daemon/tests/le_validator.rs`).
     //! The acceptance-class chain is the real LE-issued fixture
-    //! committed under `mixos-lib-daemon/tests/fixtures/` — relative
+    //! committed under `mix-lib-daemon/tests/fixtures/` — relative
     //! `include_bytes!` keeps the fixture in one place.
     use super::*;
 
@@ -8986,7 +9032,7 @@ mod vhost_tests {
         unix(2026, time::Month::May, 15)
     }
 
-    // ── rcgen helpers (mirrors mixos-lib-daemon's helpers) ─────────
+    // ── rcgen helpers (mirrors mix-lib-daemon's helpers) ─────────
 
     fn synth_selfsigned_pem(cn: &str, sans: &[&str]) -> Vec<u8> {
         let key = KeyPair::generate().expect("rcgen keypair");
@@ -9471,6 +9517,7 @@ vhost: [
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
+            dav_proxy_client: dav_proxy_client(true).unwrap(),
             // Test fixture — ephemeral sealer (no login traffic).
             session: Arc::new(session::SessionSealer::ephemeral()),
             // Autoconfig admission opens "example.org" so the
@@ -10224,8 +10271,8 @@ vhost: [
         let td = TempDir::new().unwrap();
         let www = mkdir(&td, "www");
         let pem = synth_chain_pem(
-            "MixOS Internal Root CA",
-            "MixOS Internal Issuing CA",
+            "Mix Internal Root CA",
+            "Mix Internal Issuing CA",
             "internal.example",
             &["internal.example"],
         );
@@ -10762,10 +10809,14 @@ mod session_login_tests {
     /// `err=unavailable` (pinned by
     /// `login_with_indeterminate_mfa_fails_closed`).
     pub(crate) fn synth_jmap_node(td: &TempDir, stub: &str) -> Arc<NodeState> {
-        synth_jmap_node_with(td, stub, true)
+        synth_jmap_node_with(td, Some(stub), true)
     }
 
-    fn synth_jmap_node_with(td: &TempDir, stub: &str, mfa_break_glass: bool) -> Arc<NodeState> {
+    pub(super) fn synth_jmap_node_with(
+        td: &TempDir,
+        stub: Option<&str>,
+        mfa_break_glass: bool,
+    ) -> Arc<NodeState> {
         let www = td.path().join("pim-www");
         std::fs::create_dir_all(&www).unwrap();
         // derive_handler_root(www) == www (not a `public` dir), so the
@@ -10786,7 +10837,7 @@ mod session_login_tests {
             fqdn: VHOST.into(),
             db: Some(Arc::new(tokio::sync::Mutex::new(mem))),
             www_dir: www,
-            jmap_upstream: Some(stub.to_string()),
+            jmap_upstream: stub.map(str::to_owned),
             noded_ws: None,
             docs_dir: None,
             dev_session_email: None,
@@ -10842,6 +10893,7 @@ mod session_login_tests {
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
+            dav_proxy_client: dav_proxy_client(true).unwrap(),
             session: Arc::new(session::SessionSealer::ephemeral()),
             served_mail_domains: HashSet::new(),
             autoconfig_mail_host: None,
@@ -11440,7 +11492,7 @@ mod session_login_tests {
     async fn login_with_indeterminate_mfa_fails_closed() {
         let td = TempDir::new().unwrap();
         let (stub, state) = stub_maild().await;
-        let node = synth_jmap_node_with(&td, &stub, false);
+        let node = synth_jmap_node_with(&td, Some(&stub), false);
 
         let resp = build_router(node.clone())
             .oneshot(get(VHOST, "/auth/login", &[]))
@@ -11587,223 +11639,13 @@ mod session_login_tests {
 }
 
 #[cfg(test)]
-mod dav_proxy_tests {
-    use super::*;
-    use futures_util::StreamExt;
-
-    fn client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap()
-    }
-
-    async fn stub() -> (String, tokio::task::JoinHandle<()>) {
-        let app = axum::Router::new().fallback(|req: axum::extract::Request| async move {
-            let (parts, body) = req.into_parts();
-            if parts.uri.path().starts_with("/.well-known/") {
-                return (StatusCode::MOVED_PERMANENTLY, [("location", "/dav/")]).into_response();
-            }
-            if !parts.headers.contains_key("authorization") {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    [
-                        ("dav", "1, 3, calendar-access, addressbook"),
-                        ("www-authenticate", "Basic realm=\"maild\""),
-                    ],
-                )
-                    .into_response();
-            }
-            assert_eq!(parts.headers["authorization"], "Basic dXNlcjpwYXNz");
-            assert!(!parts.headers.contains_key("cookie"));
-            assert!(!parts.headers.contains_key("x-secret"));
-            assert!(!parts.headers.contains_key("forwarded"));
-            assert_eq!(parts.headers["x-forwarded-host"], "mail.example.com");
-            assert_eq!(parts.headers["x-forwarded-proto"], "https");
-            if parts.method.as_str() == "PROPFIND" {
-                assert_eq!(parts.headers["depth"], "1");
-                assert_eq!(parts.uri.query(), Some("name=a%2Fb"));
-                // Respond after the first request chunk, while its producer
-                // remains open: buffering either direction would hang.
-                let mut incoming = body.into_data_stream();
-                assert_eq!(incoming.next().await.unwrap().unwrap(), "<propfind/>");
-                let stream = futures_util::stream::once(async {
-                    Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"<multistatus/>"))
-                })
-                .chain(futures_util::stream::pending());
-                return (
-                    StatusCode::MULTI_STATUS,
-                    [("content-type", "application/xml"), ("etag", "\"v1\"")],
-                    Body::from_stream(stream),
-                )
-                    .into_response();
-            }
-            if parts.method == axum::http::Method::PUT {
-                assert_eq!(parts.headers["if-match"], "\"old\"");
-                assert_eq!(parts.headers["if-none-match"], "\"other\"");
-                assert_eq!(parts.headers["destination"], "/dav/1/new.ics");
-                assert_eq!(parts.headers["overwrite"], "F");
-                assert_eq!(parts.headers["content-type"], "text/calendar");
-                assert_eq!(axum::body::to_bytes(body, 1024).await.unwrap(), "calendar");
-                return (StatusCode::PRECONDITION_FAILED, "stale etag").into_response();
-            }
-            (
-                StatusCode::METHOD_NOT_ALLOWED,
-                [("allow", "OPTIONS, PROPFIND, REPORT, GET, PUT, DELETE")],
-            )
-                .into_response()
-        });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        (format!("http://{address}"), task)
-    }
-
-    fn request(method: &str, path: &str) -> axum::http::request::Builder {
-        axum::http::Request::builder()
-            .method(method)
-            .uri(path)
-            .header("authorization", "Basic dXNlcjpwYXNz")
-            .header("host", "mail.example.com:443")
-            .header("cookie", "session=private")
-            .header("connection", "x-secret")
-            .header("x-secret", "private")
-            .header("forwarded", "host=attacker.example")
-            .header("x-forwarded-host", "attacker.example")
-    }
-
-    #[tokio::test]
-    async fn propfind_depth_and_bodies_stream_before_eof() {
-        let (base, task) = stub().await;
-        let stream = futures_util::stream::once(async {
-            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"<propfind/>"))
-        })
-        .chain(futures_util::stream::pending());
-        let req = request("PROPFIND", "/dav/1/?name=a%2Fb")
-            .header("depth", "1")
-            .body(Body::from_stream(stream))
-            .unwrap();
-        let response = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::MULTI_STATUS);
-        assert_eq!(response.headers()["etag"], "\"v1\"");
-        assert_eq!(response.headers()["content-type"], "application/xml");
-        let mut body = response.into_body().into_data_stream();
-        let chunk = tokio::time::timeout(std::time::Duration::from_secs(2), body.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(chunk, "<multistatus/>");
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn put_preconditions_and_412_pass_through() {
-        let (base, task) = stub().await;
-        let req = request("PUT", "/dav/1/item.ics")
-            .header("if-match", "\"old\"")
-            .header("if-none-match", "\"other\"")
-            .header("destination", "/dav/1/new.ics")
-            .header("overwrite", "F")
-            .header("content-type", "text/calendar")
-            .body(Body::from("calendar"))
-            .unwrap();
-        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::PRECONDITION_FAILED);
-        assert_eq!(
-            axum::body::to_bytes(response.into_body(), 1024)
-                .await
-                .unwrap(),
-            "stale etag"
-        );
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn challenge_discovery_and_unsupported_methods_pass_through() {
-        let (base, task) = stub().await;
-        let req = axum::http::Request::builder()
-            .method("PROPFIND")
-            .uri("/dav/")
-            .body(Body::empty())
-            .unwrap();
-        let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            response.headers()["dav"],
-            "1, 3, calendar-access, addressbook"
-        );
-        assert_eq!(
-            response.headers()["www-authenticate"],
-            "Basic realm=\"maild\""
-        );
-        for path in ["/.well-known/caldav", "/.well-known/carddav"] {
-            let req = request("GET", path).body(Body::empty()).unwrap();
-            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
-            assert_eq!(response.headers()["location"], "/dav/");
-        }
-        for method in [
-            "OPTIONS",
-            "REPORT",
-            "GET",
-            "DELETE",
-            "PROPPATCH",
-            "MKCALENDAR",
-            "MKCOL",
-        ] {
-            let req = request(method, "/dav/").body(Body::empty()).unwrap();
-            let response = proxy_maild(&client(), &base, req, JMAP_BLOB_UPLOAD_CAP, true)
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
-            assert!(response.headers().contains_key("allow"));
-        }
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn unsafe_paths_rejected_before_contacting_upstream() {
-        for path in [
-            "/dav/1/a%2Fb",
-            "/dav/1/a%2fb",
-            "/dav/../jmap",
-            "/dav/%2E%2E/jmap",
-        ] {
-            let req = request("PROPFIND", path).body(Body::empty()).unwrap();
-            let response = proxy_maild(
-                &client(),
-                "http://127.0.0.1:1",
-                req,
-                JMAP_BLOB_UPLOAD_CAP,
-                true,
-            )
-            .await
-            .unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        }
-    }
-}
+mod dav_proxy_tests;
 
 #[cfg(test)]
 mod jmap_proxy_tests {
     //! Part B — the JMAP reverse proxy's blob/eventsource streaming + JSON
     //! buffering split, auth propagation, and the streamed-upload byte cap.
-    //! Each test drives `proxy_jmap` directly against a stub maild on an
+    //! Each test drives `proxy_maild` directly against a stub maild on an
     //! ephemeral port (no NodeState/VhostState needed).
     use super::*;
     use axum::Router;
@@ -11821,7 +11663,7 @@ mod jmap_proxy_tests {
         saw_x_secret: bool,
     }
 
-    /// Stub maild with the four endpoints `proxy_jmap` routes between. Returns
+    /// Stub maild with the four endpoints `proxy_maild` routes between. Returns
     /// the base URL + a capture handle (auth header seen, cookie presence,
     /// upload body). The blob endpoint returns a 512 KiB body to exercise the
     /// streaming path; the eventsource returns a finite SSE body promptly.
@@ -11952,7 +11794,7 @@ mod jmap_proxy_tests {
                     .header("connection", "x-forwarded-host, x-forwarded-proto")
                     .body(Body::empty())
                     .unwrap();
-                let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+                let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
                     .await
                     .unwrap();
                 assert!(resp.status().is_success(), "{path}");
@@ -11982,11 +11824,11 @@ mod jmap_proxy_tests {
             .method("POST")
             .uri("/jmap")
             .header("authorization", "Bearer tok")
-            .header("cookie", "mixos_session=secret")
+            .header("cookie", "mix_session=secret")
             .header("content-type", "application/json")
             .body(Body::from(r#"{"using":[],"methodCalls":[]}"#))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -12009,7 +11851,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/blob/Gabc")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -12035,7 +11877,7 @@ mod jmap_proxy_tests {
             .unwrap();
         let resp = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP),
+            proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP),
         )
         .await
         .expect("proxy must return before upstream EOF")
@@ -12069,7 +11911,7 @@ mod jmap_proxy_tests {
                 .uri(path)
                 .body(Body::empty())
                 .unwrap();
-            let resp = proxy_jmap(
+            let resp = proxy_maild(
                 &reqwest::Client::new(),
                 "http://127.0.0.1:1",
                 req,
@@ -12091,7 +11933,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/eventsource?types=Email&closeafter=no&ping=30")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -12120,7 +11962,7 @@ mod jmap_proxy_tests {
             .header("content-type", "message/rfc822")
             .body(Body::from(payload.clone()))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::CREATED);
@@ -12143,7 +11985,7 @@ mod jmap_proxy_tests {
             .body(Body::from(vec![b'Z'; 4096]))
             .unwrap();
         // cap = 1 KiB, body = 4 KiB → the capping stream errors, failing the send.
-        let r = proxy_jmap(&reqwest::Client::new(), &base, req, 1024).await;
+        let r = proxy_maild(&reqwest::Client::new(), &base, req, 1024).await;
         assert!(r.is_err(), "an over-cap upload must fail, got {r:?}");
     }
 
@@ -12158,7 +12000,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/blob/../secret")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy returns a response");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -12194,7 +12036,7 @@ mod jmap_proxy_tests {
             if let Some(auth) = auth {
                 req = req.header("authorization", auth);
             }
-            let resp = proxy_jmap(
+            let resp = proxy_maild(
                 &reqwest::Client::new(),
                 &base,
                 req.body(Body::empty()).unwrap(),
@@ -12218,7 +12060,7 @@ mod jmap_proxy_tests {
             .header("x-secret", "leak")
             .body(Body::from("{}"))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);

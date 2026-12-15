@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC-only native focus proofs. No review, ship, merge or deployment.
+$test_env = {}
+$options=getopt(args(),{all:{},"negative-control":{},from:{arg:true},only:{arg:true},proof:{arg:true}})
+if len($options.errors)>0 or len($options.rest)>0 or ($options.opts.from!=nil and $options.opts.only!=nil) then raise("USAGE","focus_policy_check.mix [--all [--from PACKAGE | --only a,b]] [--proof NAME] [--negative-control]") end
+function checked($argv)
+  global $test_env
+  print(join($argv," "))
+  $r=run_argv($argv,{timeout:3600,stdout:"inherit",stderr:"inherit",env:$test_env})
+  if not $r.ok then raise("FOCUS_CHECK",join($argv," ")..": rc="..to_string($r.exit_code ?? 124)) end
+end
+$engines=nil
+try
+checked(["mix","tools/ci/window_motion_format.mix"])
+checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","build","--locked","-p","mix"])
+checked(["cargo","build","--locked","-p","noded","--bins"])
+checked(["cargo","build","--locked","-p","settingsd","--bins"])
+checked(["cargo","build","--locked","-p","viud","--features","test-support"])
+checked(["cargo","build","--locked","-p","viu","--features","test-support","--bin","viu"])
+checked(["cargo","build","--locked","-p","testkit","--bins"])
+-- Later all-target tests may rebuild the default engine at the same Cargo path.
+-- Keep this job's prepared fixture engines stable throughout the dependent suites.
+$engines=realpath(trim(run_argv_must(["mktemp","-d","target/debug/focus-engines.XXXXXXXX"])))
+chmod($engines,0o755)
+$engine_paths=[]
+for $name in ["mix","mixd","noded","settingsd","viud","viu"]
+  -- Cargo replaces built executables. Pin their prepared inodes on the same
+  -- filesystem, avoiding multi-GiB copies into recorder fixtures' TMPDIR.
+  run_argv_must(["ln","--",realpath("target/debug/"..$name),$engines.."/"..$name])
+  push($engine_paths,$engines.."/"..$name)
+  $test_env["MIX_TEST_"..upper($name).."_EXE"]=$engines.."/"..$name
+end
+$engine_seal=run_argv_must(concat(["sha256sum"],$engine_paths))
+$test_env.MIX_TEST_E2E_EXE=$engines.."/mix"
+if contains(args(),"--all") then
+  $metadata=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
+  $changed=["settings","toolkit","lib-viu","viud","seat","decor","dispatcher","policy-host","comp-service","headless","frames","world"]
+  $packages=[]
+  for $p in $metadata.packages
+    if contains($metadata.workspace_members,$p.id) and (contains($changed,$p.name) or any($p.dependencies,function($d) return contains($changed,$d.name) end)) then
+      push($packages,$p.name)
+    end
+  end
+  print({changed_and_direct_dependants:$packages})
+  $selected=if $options.opts.only==nil then $packages else split($options.opts.only,",") end
+  for $name in $selected
+    if not contains($packages,$name) then raise("PACKAGE","not a changed crate/direct dependant: "..$name) end
+  end
+  $started=$options.opts.from==nil
+  for $package in $packages
+    if $package==$options.opts.from then $started=true end
+    if not $started or not contains($selected,$package) then continue end
+    checked(["cargo","clippy","--locked","-p",$package,"--all-targets"])
+    checked(["cargo","test","--locked","-p",$package,"--all-targets"])
+  end
+  if not $started then raise("PACKAGE","unknown starting package: "..$options.opts.from) end
+end
+if run_argv_must(concat(["sha256sum"],$engine_paths))!=$engine_seal then raise("FIXTURE_ENGINES","Cargo changed a pinned engine in place") end
+$test=["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture"]
+$build=run_argv_must(concat($test,["--no-run","--message-format","json"]),{timeout:3600,stderr:"inherit"})
+$exe=nil
+for $line in lines($build)
+  if starts_with($line,"{") then
+    $artifact=json_parse($line)
+    if $artifact.reason=="compiler-artifact" and $artifact.target.name=="capture" and $artifact.executable!=nil then $exe=realpath($artifact.executable) end
+  end
+end
+if $exe==nil then raise("CAPTURE_BUILD","missing capture executable") end
+-- Each proof re-enters as its real session user when CBC/the capture lane is
+-- root. Exercise that same CI path here, including its protected socket caller.
+$proofs=[]
+for $line in lines(run_argv_must([$exe,"--list","--ignored","--format","terse"]))
+  if starts_with($line,"focus_policy::placement_focus_") and ends_with($line,": test") then
+    push($proofs,substr($line,0,length($line)-6))
+  end
+end
+if $options.opts.proof!=nil then
+  $selected="focus_policy::"..$options.opts.proof
+  if not contains($proofs,$selected) then raise("FOCUS_PROOFS","missing proof "..$selected) end
+  $proofs=[$selected]
+elif length($proofs)!=14 then raise("FOCUS_PROOFS","expected all fourteen proofs in the capture target")
+end
+$failed=[]
+for $proof in sort($proofs)
+  print($proof)
+  $result=run_argv([$exe,$proof,"--ignored","--exact","--test-threads=1"],{timeout:180,env:$test_env,stdout:"inherit",stderr:"inherit"})
+  if not $result.ok then push($failed,$proof) end
+end
+if length($failed)>0 then raise("FOCUS_PROOFS","failed: "..join($failed,", ")) end
+print("FOCUS_PROOFS="..to_string(length($proofs)))
+if contains(args(),"--negative-control") then
+  $path="engines/viud/crates/seat/src/pointer/input.rs"
+  $original=read_file($path)
+  $mutated=replace($original,"    true\n}","    crate::pointer::input::hover::motion(lp);\n    true\n}")
+  if $mutated==$original then raise("CONTROL","stationary retarget mutation did not apply") end
+  try
+    write_file($path,$mutated)
+    print(run_argv_must(["cargo","build","--locked","-p","viud","--features","test-support"],{timeout:3600,stderr:"inherit"}))
+    run_argv_must(["rm","--",$engines.."/viud"])
+    run_argv_must(["ln","--","target/debug/viud",$engines.."/viud"])
+    $r=run_argv([$exe,"focus_policy::placement_focus_04_stationary_pointer_cannot_steal_keyboard","--ignored","--exact","--nocapture","--test-threads=1"],{timeout:180,env:$test_env,stderr:"stdout",max_output:16000000})
+    print($r.stdout)
+    if $r.exit_code != 101 or not contains($r.stdout,"placement_focus_04_stationary_pointer_cannot_steal_keyboard") or not contains($r.stdout,"assertion `left == right` failed") then
+      raise("CONTROL","insecure stationary retarget must fail the security assertion")
+    end
+    print("STATIONARY_NEGATIVE_CONTROL=failed_as_required")
+  finally
+    write_file($path,$original)
+  end
+end
+finally
+  if $engines!=nil then remove_dir($engines) end
+end

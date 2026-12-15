@@ -16,11 +16,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn workdir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mix-edit-{}-{}", tag, std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create workdir");
-    dir
+fn workdir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("mix-edit-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 fn seed(dir: &Path, name: &str, body: &str) -> PathBuf {
@@ -48,8 +48,9 @@ fn body(p: &Path) -> String {
 
 #[test]
 fn unique_hit_edits_and_prints_the_diff() {
-    let dir = workdir("unique");
-    let p = seed(&dir, "one.txt", "alpha\nbeta\ngamma\n");
+    let temp = workdir("unique");
+    let dir = temp.path();
+    let p = seed(dir, "one.txt", "alpha\nbeta\ngamma\n");
     let out = edit(&[p.to_str().unwrap(), "beta", "BETA"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "alpha\nBETA\ngamma\n");
@@ -64,7 +65,6 @@ fn unique_hit_edits_and_prints_the_diff() {
         stdout.contains("+ BETA"),
         "must show the new line: {stdout:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `sed -i` reports "0 substitutions" as exit 0 and edits nothing. That
@@ -72,12 +72,12 @@ fn unique_hit_edits_and_prints_the_diff() {
 /// is a hard failure here.
 #[test]
 fn absent_needle_is_rc_1_and_leaves_the_file_alone() {
-    let dir = workdir("absent");
-    let p = seed(&dir, "absent.txt", "alpha\nbeta\n");
+    let temp = workdir("absent");
+    let dir = temp.path();
+    let p = seed(dir, "absent.txt", "alpha\nbeta\n");
     let out = edit(&[p.to_str().unwrap(), "zeta", "ZETA"]);
     assert_eq!(code(&out), 1, "a missed needle must not be exit 0");
     assert_eq!(body(&p), "alpha\nbeta\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `sed -i` edits EVERY match without being asked. An ambiguous needle
@@ -85,8 +85,9 @@ fn absent_needle_is_rc_1_and_leaves_the_file_alone() {
 /// OLD rather than discover the collateral edit later.
 #[test]
 fn two_hits_is_rc_2_untouched_and_names_both_lines() {
-    let dir = workdir("ambig");
-    let p = seed(&dir, "two.txt", "x = 1\ny = 0\nx = 1\n");
+    let temp = workdir("ambig");
+    let dir = temp.path();
+    let p = seed(dir, "two.txt", "x = 1\ny = 0\nx = 1\n");
     let out = edit(&[p.to_str().unwrap(), "x = 1", "x = 2"]);
     assert_eq!(code(&out), 2);
     assert_eq!(body(&p), "x = 1\ny = 0\nx = 1\n", "must not write");
@@ -94,39 +95,38 @@ fn two_hits_is_rc_2_untouched_and_names_both_lines() {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(stderr.contains(":1:"), "must name line 1: {stderr:?}");
     assert!(stderr.contains(":3:"), "must name line 3: {stderr:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn all_is_the_explicit_opt_in_to_every_occurrence() {
-    let dir = workdir("all");
-    let p = seed(&dir, "all.txt", "x = 1\ny = 0\nx = 1\n");
+    let temp = workdir("all");
+    let dir = temp.path();
+    let p = seed(dir, "all.txt", "x = 1\ny = 0\nx = 1\n");
     let out = edit(&["--all", p.to_str().unwrap(), "x = 1", "x = 2"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "x = 2\ny = 0\nx = 2\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn dry_run_matches_but_writes_nothing() {
-    let dir = workdir("dry");
-    let p = seed(&dir, "dry.txt", "alpha\nbeta\n");
+    let temp = workdir("dry");
+    let dir = temp.path();
+    let p = seed(dir, "dry.txt", "alpha\nbeta\n");
     let out = edit(&["--dry-run", p.to_str().unwrap(), "beta", "BETA"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "alpha\nbeta\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// OLD is compared byte-for-byte. `a.c` must NOT match `abc` — the whole
 /// point of not being a regex engine.
 #[test]
 fn old_is_literal_not_a_pattern() {
-    let dir = workdir("literal");
-    let p = seed(&dir, "regex.txt", "abc\n");
+    let temp = workdir("literal");
+    let dir = temp.path();
+    let p = seed(dir, "regex.txt", "abc\n");
     let out = edit(&[p.to_str().unwrap(), "a.c", "X"]);
     assert_eq!(code(&out), 1, "'.' must be a literal dot");
     assert_eq!(body(&p), "abc\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// "aaa" contains "aa" twice by overlap but only once by the
@@ -134,40 +134,41 @@ fn old_is_literal_not_a_pattern() {
 /// refuse an edit that was never ambiguous.
 #[test]
 fn overlapping_candidates_are_not_an_ambiguity() {
-    let dir = workdir("overlap");
-    let p = seed(&dir, "overlap.txt", "aaa\n");
+    let temp = workdir("overlap");
+    let dir = temp.path();
+    let p = seed(dir, "overlap.txt", "aaa\n");
     let out = edit(&[p.to_str().unwrap(), "aa", "b"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "ba\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn old_may_span_lines() {
-    let dir = workdir("multi");
-    let p = seed(&dir, "multi.txt", "one\ntwo\nthree\n");
+    let temp = workdir("multi");
+    let dir = temp.path();
+    let p = seed(dir, "multi.txt", "one\ntwo\nthree\n");
     let out = edit(&[p.to_str().unwrap(), "one\ntwo", "ONE"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "ONE\nthree\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn double_dash_reaches_an_old_that_looks_like_a_flag() {
-    let dir = workdir("dash");
-    let p = seed(&dir, "dash.txt", "flag --old here\n");
+    let temp = workdir("dash");
+    let dir = temp.path();
+    let p = seed(dir, "dash.txt", "flag --old here\n");
     let out = edit(&["--", p.to_str().unwrap(), "--old", "--new"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "flag --new here\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Usage and I/O failures are rc 3, kept OUT of the 1/2 band so a caller
 /// can tell "your needle was wrong" from "I could not read the file".
 #[test]
 fn usage_and_io_failures_are_rc_3() {
-    let dir = workdir("usage");
-    let p = seed(&dir, "u.txt", "alpha\n");
+    let temp = workdir("usage");
+    let dir = temp.path();
+    let p = seed(dir, "u.txt", "alpha\n");
     let path = p.to_str().unwrap();
     let missing = dir.join("nope.txt");
 
@@ -180,12 +181,12 @@ fn usage_and_io_failures_are_rc_3() {
     assert_eq!(code(&edit(&["--nope", path, "a", "b"])), 3, "bad flag");
 
     assert_eq!(body(&p), "alpha\n", "no usage error may write");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn non_utf8_input_is_refused_not_mangled() {
-    let dir = workdir("binary");
+    let temp = workdir("binary");
+    let dir = temp.path();
     let p = dir.join("bin.dat");
     fs::write(&p, [0x68u8, 0x69, 0xff, 0xfe, 0x0a]).expect("seed binary");
     let out = edit(&[p.to_str().unwrap(), "hi", "HI"]);
@@ -195,7 +196,6 @@ fn non_utf8_input_is_refused_not_mangled() {
         vec![0x68u8, 0x69, 0xff, 0xfe, 0x0a],
         "a refused binary file must be byte-identical"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The edit is a temp-file + rename, so it must carry the original mode
@@ -205,8 +205,9 @@ fn non_utf8_input_is_refused_not_mangled() {
 #[test]
 fn the_executable_bit_survives_the_edit() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = workdir("mode");
-    let p = seed(&dir, "s.mix", "print(1)\n");
+    let temp = workdir("mode");
+    let dir = temp.path();
+    let p = seed(dir, "s.mix", "print(1)\n");
     fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod");
 
     let out = edit(&[p.to_str().unwrap(), "print(1)", "print(2)"]);
@@ -214,7 +215,6 @@ fn the_executable_bit_survives_the_edit() {
     assert_eq!(body(&p), "print(2)\n");
     let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o755);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The read follows a symlink, so the write must too. Renaming over the
@@ -224,8 +224,9 @@ fn the_executable_bit_survives_the_edit() {
 #[cfg(unix)]
 #[test]
 fn editing_through_a_symlink_edits_the_target_and_keeps_the_link() {
-    let dir = workdir("symlink");
-    let target = seed(&dir, "real.conf", "port = 8080\n");
+    let temp = workdir("symlink");
+    let dir = temp.path();
+    let target = seed(dir, "real.conf", "port = 8080\n");
     let link = dir.join("link.conf");
     std::os::unix::fs::symlink(&target, &link).expect("symlink");
 
@@ -239,7 +240,6 @@ fn editing_through_a_symlink_edits_the_target_and_keeps_the_link() {
             .is_symlink(),
         "the link must survive as a link"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A multi-line OLD or NEW must report every line it touches. A
@@ -247,8 +247,9 @@ fn editing_through_a_symlink_edits_the_target_and_keeps_the_link() {
 /// whole truth.
 #[test]
 fn a_multi_line_edit_reports_every_line_it_touches() {
-    let dir = workdir("diff");
-    let p = seed(&dir, "d.txt", "one\ntwo\nthree\n");
+    let temp = workdir("diff");
+    let dir = temp.path();
+    let p = seed(dir, "d.txt", "one\ntwo\nthree\n");
     let out = edit(&[p.to_str().unwrap(), "one\ntwo", "A\nB\nC"]);
     assert_eq!(code(&out), 0);
 
@@ -256,22 +257,21 @@ fn a_multi_line_edit_reports_every_line_it_touches() {
     for want in ["- one", "- two", "+ A", "+ B", "+ C"] {
         assert!(stdout.contains(want), "missing {want:?} in {stdout:?}");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A match inside a longer line is reported as the WHOLE line, so the
 /// diff is readable rather than a bare fragment.
 #[test]
 fn a_mid_line_match_reports_the_whole_line() {
-    let dir = workdir("midline");
-    let p = seed(&dir, "m.txt", "let alpha = 1;\n");
+    let temp = workdir("midline");
+    let dir = temp.path();
+    let p = seed(dir, "m.txt", "let alpha = 1;\n");
     let out = edit(&[p.to_str().unwrap(), "alpha", "beta"]);
     assert_eq!(code(&out), 0);
 
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(stdout.contains("- let alpha = 1;"), "{stdout:?}");
     assert!(stdout.contains("+ let beta = 1;"), "{stdout:?}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -285,30 +285,30 @@ fn help_is_a_success() {
 /// byte-offset slicing.
 #[test]
 fn multibyte_text_survives_the_edit() {
-    let dir = workdir("utf8");
-    let p = seed(&dir, "u.txt", "héllo → wörld\n");
+    let temp = workdir("utf8");
+    let dir = temp.path();
+    let p = seed(dir, "u.txt", "héllo → wörld\n");
     let out = edit(&[p.to_str().unwrap(), "→", "->"]);
     assert_eq!(code(&out), 0);
     assert_eq!(body(&p), "héllo -> wörld\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// No temp file may be left behind — not on the happy path, and not
 /// after a refusal.
 #[test]
 fn no_temp_file_is_left_behind() {
-    let dir = workdir("tmp");
-    let p = seed(&dir, "t.txt", "a\nb\nb\n");
+    let temp = workdir("tmp");
+    let dir = temp.path();
+    let p = seed(dir, "t.txt", "a\nb\nb\n");
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "a", "A"])), 0);
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "b", "B"])), 2);
     assert_eq!(code(&edit(&[p.to_str().unwrap(), "zz", "Z"])), 1);
 
-    let leftovers: Vec<String> = fs::read_dir(&dir)
+    let leftovers: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| n.contains("mix-edit"))
         .collect();
     assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
-    let _ = fs::remove_dir_all(&dir);
 }

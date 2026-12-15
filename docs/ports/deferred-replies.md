@@ -44,7 +44,7 @@ headers remain unchanged when a separate opaque caller handle is attached.
 
 `contract.json.host.reply_timeout_secs` selects the ordinary native response
 deadline, from 1 to 180 seconds. Its default is 180 seconds, preserving the
-generic host and Ced contract. Prefs selects 95 seconds, covering its bounded
+generic host and Ced contract. prefs selects 95 seconds, covering its bounded
 90-second named deferrals. Screenshot selects 10 seconds; `keep` explicitly
 retains its response past that deadline. Callback execution limits and the
 applications' own operation deadlines still apply independently.
