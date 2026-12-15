@@ -65,8 +65,12 @@ fn shapes(kind: RequestKind, body: &[u8], request: Option<&Value>) {
                 let _: wire::QueryResponse = decode(args);
             }
             "AddressBook/get" | "ContactCard/get" => {
-                let request = request.unwrap()["methodCalls"].as_array().unwrap().iter()
-                    .find(|request| request[2] == call[2]).unwrap();
+                let request = request.unwrap()["methodCalls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|request| request[2] == call[2])
+                    .unwrap();
                 contact_shapes::get(call[0].as_str().unwrap(), args, &request[1]["properties"]);
             }
             "AddressBook/set" | "ContactCard/set" => {

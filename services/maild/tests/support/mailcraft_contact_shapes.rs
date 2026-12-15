@@ -21,7 +21,7 @@ struct BookFields {
     id: Option<wire::Id>,
     name: Option<String>,
     description: Option<String>,
-    sort_order: Option<u32>,
+    sort_order: Option<u64>,
     is_default: Option<bool>,
     is_subscribed: Option<bool>,
     share_with: Option<BTreeMap<wire::Id, Rights>>,
@@ -76,7 +76,9 @@ struct CardFields {
 
 pub(super) fn get(method: &str, args: &Value, properties: &Value) {
     let requested = |name: &str| {
-        properties.as_array().is_none_or(|keys| keys.iter().any(|key| key == name))
+        properties
+            .as_array()
+            .is_none_or(|keys| keys.iter().any(|key| key == name))
     };
     if method == "AddressBook/get" {
         let response: wire::GetResponse<BookFields> = decode(args);
@@ -103,7 +105,10 @@ pub(super) fn get(method: &str, args: &Value, properties: &Value) {
             for (name, present) in [
                 ("uid", card.uid.is_some_and(|id| !id.is_empty())),
                 ("@type", card.card_type.is_some()),
-                ("version", card.version.is_some_and(|version| !version.is_empty())),
+                (
+                    "version",
+                    card.version.is_some_and(|version| !version.is_empty()),
+                ),
             ] {
                 assert!(!requested(name) || present, "{method}: missing {name}");
             }
@@ -123,7 +128,10 @@ pub(super) fn set(method: &str, args: &Value) {
         let response: wire::SetResponse<CardFields> = decode(args);
         for card in response.created.into_iter().flat_map(BTreeMap::into_values) {
             assert!(card.id.is_some(), "{method}: created card is missing id");
-            assert!(card.uid.is_some_and(|uid| !uid.is_empty()), "{method}: created card is missing uid");
+            assert!(
+                card.uid.is_some_and(|uid| !uid.is_empty()),
+                "{method}: created card is missing uid"
+            );
         }
     }
 }

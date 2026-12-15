@@ -216,6 +216,15 @@ fn assert_status(response: &DavResponse, expected: u16) {
     );
 }
 
+fn read_vcard(response: &DavResponse) -> Result<&str> {
+    assert_status(response, 200);
+    assert_eq!(
+        response.header("content-type").and_then(|h| h.split(';').next()),
+        Some("text/vcard")
+    );
+    std::str::from_utf8(response.body()).map_err(|err| anyhow!("invalid UTF-8 CardDAV response: {err}"))
+}
+
 async fn multistatus(
     router: &Router,
     endpoint: &Endpoint,
@@ -323,7 +332,11 @@ async fn connect(router: &Router, email: &str) -> Result<Connection<RouterExchan
 }
 
 fn default_book(books: &Value) -> &str {
-    let mut defaults = books["list"].as_array().unwrap().iter().filter(|book| book["isDefault"] == true);
+    let mut defaults = books["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|book| book["isDefault"] == true);
     let book = defaults.next().expect("default book");
     assert!(defaults.next().is_none(), "multiple default books");
     book["id"].as_str().expect("default book id")
@@ -352,7 +365,10 @@ async fn assert_deletion(c: &Connection<RouterExchange>, kind: &str, old_state: 
     assert!(change.created.is_empty() && change.updated.is_empty());
     assert_eq!(change.destroyed.len(), 1);
     assert_eq!(change.destroyed[0].as_str(), id);
-    assert_eq!(call(c, &format!("{kind}/get"), json!({"ids":[id]})).await["notFound"], json!([id]));
+    assert_eq!(
+        call(c, &format!("{kind}/get"), json!({"ids":[id]})).await["notFound"],
+        json!([id])
+    );
 }
 
 #[tokio::test]
@@ -375,16 +391,14 @@ async fn maild_contacts_and_carddav_bridge() -> Result<()> {
     let collection = collection(router, &endpoint, book).await?;
     let url = card_url(&endpoint, &collection, uid)?;
     let response = dav(router, endpoint.get(&url)?).await?;
-    assert_status(&response, 200);
-    let text = std::str::from_utf8(response.body())?;
+    let text = read_vcard(&response)?;
     assert!(
         text.contains("Created here") && text.contains("new@example.com"),
         "{text}"
     );
     operate(&c, SESSION, "change", &id, "Edited here").await;
     let response = dav(router, endpoint.get(&url)?).await?;
-    assert_status(&response, 200);
-    let text = std::str::from_utf8(response.body())?;
+    let text = read_vcard(&response)?;
     assert!(
         text.contains("Edited here") && text.contains("new@example.com"),
         "{text}"
@@ -394,8 +408,15 @@ async fn maild_contacts_and_carddav_bridge() -> Result<()> {
     assert_status(
         &dav(
             router,
-            endpoint.put_change(Kind::AddressBook, &collection, &url, etag, &vcard(uid, "Changed elsewhere"))?,
-        ).await?,
+            endpoint.put_change(
+                Kind::AddressBook,
+                &collection,
+                &url,
+                etag,
+                &vcard(uid, "Changed elsewhere"),
+            )?,
+        )
+        .await?,
         204,
     );
     let before = c.http().calls.borrow().len();
@@ -403,13 +424,30 @@ async fn maild_contacts_and_carddav_bridge() -> Result<()> {
     let calls = c.http().calls.borrow()[before..].to_vec();
     assert!(calls.iter().any(|m| m[0] == "ContactCard/changes"));
     assert!(!calls.iter().any(|m| m[0] == "ContactCard/query"));
-    let initial = multistatus(router, &endpoint, endpoint.sync_collection(&collection, None, None)?).await?;
-    let token = initial.sync_token.as_deref().filter(|s| !s.is_empty()).expect("initial DAV sync token");
+    let initial = multistatus(
+        router,
+        &endpoint,
+        endpoint.sync_collection(&collection, None, None)?,
+    )
+    .await?;
+    let token = initial
+        .sync_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .expect("initial DAV sync token");
     let unicode = card_url(&endpoint, &collection, "unicode")?;
     let channels = card_url(&endpoint, &collection, "channels")?;
     assert_eq!(
-        initial.entries.iter().map(|entry| (entry.href.as_str(), entry.status)).collect::<BTreeMap<_, _>>(),
-        BTreeMap::from([(url.as_str(), 200), (unicode.as_str(), 200), (channels.as_str(), 200)]),
+        initial
+            .entries
+            .iter()
+            .map(|entry| (entry.href.as_str(), entry.status))
+            .collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            (url.as_str(), 200),
+            (unicode.as_str(), 200),
+            (channels.as_str(), 200)
+        ]),
     );
     assert_eq!(initial.entries.len(), 3);
     assert!(initial.entries.iter().all(|entry| entry.etag.is_some()));
@@ -423,12 +461,29 @@ async fn maild_contacts_and_carddav_bridge() -> Result<()> {
     assert_status(&dav(router, create).await?, 201);
     let cards = call(&c, "ContactCard/get", json!({})).await;
     let cards = cards["list"].as_array().unwrap();
-    let created = cards.iter().find(|card| card["uid"] == "dav-created").expect("DAV card in JMAP");
+    let created = cards
+        .iter()
+        .find(|card| card["uid"] == "dav-created")
+        .expect("DAV card in JMAP");
     assert_eq!(created["name"]["full"], "Created over CardDAV");
-    let channels_jmap = cards.iter().find(|card| card["uid"] == "channels").expect("channels seed");
+    let channels_jmap = cards
+        .iter()
+        .find(|card| card["uid"] == "channels")
+        .expect("channels seed");
     let channels_id = channels_jmap["id"].as_str().unwrap();
-    let changed = call(&c, "ContactCard/set", json!({"update":{channels_id:{"name/full":"Updated channels"}}})).await;
-    assert!(changed["updated"].as_object().unwrap().contains_key(channels_id), "{changed}");
+    let changed = call(
+        &c,
+        "ContactCard/set",
+        json!({"update":{channels_id:{"name/full":"Updated channels"}}}),
+    )
+    .await;
+    assert!(
+        changed["updated"]
+            .as_object()
+            .unwrap()
+            .contains_key(channels_id),
+        "{changed}"
+    );
 
     let p = contacts(&c, SESSION, json!([]), json!([])).await;
     let old_state = state(&c, "ContactCard").await;
@@ -442,24 +497,63 @@ async fn maild_contacts_and_carddav_bridge() -> Result<()> {
     assert_deletion(&c, "ContactCard", &old_state, &id).await;
     assert_status(&dav(router, endpoint.get(&url)?).await?, 404);
 
-    let changes = multistatus(router, &endpoint, endpoint.sync_collection(&collection, Some(token), None)?).await?;
-    let new_token = changes.sync_token.as_deref().filter(|s| !s.is_empty()).expect("incremental DAV sync token");
+    let changes = multistatus(
+        router,
+        &endpoint,
+        endpoint.sync_collection(&collection, Some(token), None)?,
+    )
+    .await?;
+    let new_token = changes
+        .sync_token
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .expect("incremental DAV sync token");
     assert_ne!(new_token, token);
     assert_eq!(changes.entries.len(), 3);
     assert_eq!(
-        changes.entries.iter().map(|entry| (entry.href.as_str(), entry.status)).collect::<BTreeMap<_, _>>(),
-        BTreeMap::from([(created_url.as_str(), 200), (channels.as_str(), 200), (url.as_str(), 404)]),
+        changes
+            .entries
+            .iter()
+            .map(|entry| (entry.href.as_str(), entry.status))
+            .collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([
+            (created_url.as_str(), 200),
+            (channels.as_str(), 200),
+            (url.as_str(), 404)
+        ]),
     );
-    assert!(changes.entries.iter().filter(|entry| entry.status == 200).all(|entry| entry.etag.is_some()));
-    let unchanged = multistatus(router, &endpoint, endpoint.sync_collection(&collection, Some(new_token), None)?).await?;
+    assert!(
+        changes
+            .entries
+            .iter()
+            .filter(|entry| entry.status == 200)
+            .all(|entry| entry.etag.is_some())
+    );
+    let unchanged = multistatus(
+        router,
+        &endpoint,
+        endpoint.sync_collection(&collection, Some(new_token), None)?,
+    )
+    .await?;
     assert!(unchanged.entries.is_empty());
     assert_eq!(unchanged.sync_token.as_deref(), Some(new_token));
-    let invalid = dav(router, endpoint.sync_collection(&collection, Some("urn:example:unissued-sync-token"), None)?).await?;
+    let invalid = dav(
+        router,
+        endpoint.sync_collection(&collection, Some("urn:example:unissued-sync-token"), None)?,
+    )
+    .await?;
     assert_status(&invalid, 403);
     assert_eq!(classify(&invalid, 0), Verdict::SyncTokenInvalid);
 
-    let added = call(&c, "AddressBook/set", json!({"create":{"temporary":{"name":"Temporary"}}})).await;
-    let added_id = added["created"]["temporary"]["id"].as_str().expect("temporary book");
+    let added = call(
+        &c,
+        "AddressBook/set",
+        json!({"create":{"temporary":{"name":"Temporary"}}}),
+    )
+    .await;
+    let added_id = added["created"]["temporary"]["id"]
+        .as_str()
+        .expect("temporary book");
     let old_state = state(&c, "AddressBook").await;
     let removed = call(&c, "AddressBook/set", json!({"destroy":[added_id]})).await;
     assert_eq!(removed["destroyed"], json!([added_id]));
@@ -483,18 +577,36 @@ async fn maild_contacts_account_isolation() -> Result<()> {
         json!({"create":{"private":seeds(book)[0]}}),
     )
     .await;
-    let card = created["created"]["private"]["id"].as_str().expect("private card");
+    let card = created["created"]["private"]["id"]
+        .as_str()
+        .expect("private card");
     let book_state = state(&alice, "AddressBook").await;
     let card_state = state(&alice, "ContactCard").await;
 
     let mut request = contact_request();
     let mut attempts = Vec::new();
     for (kind, id, state, patch) in [
-        ("AddressBook", book, &book_state, json!({"name":"Changed by Bob"})),
-        ("ContactCard", card, &card_state, json!({"name/full":"Changed by Bob"})),
+        (
+            "AddressBook",
+            book,
+            &book_state,
+            json!({"name":"Changed by Bob"}),
+        ),
+        (
+            "ContactCard",
+            card,
+            &card_state,
+            json!({"name/full":"Changed by Bob"}),
+        ),
     ] {
         let bob_list = call(&bob, &format!("{kind}/get"), json!({})).await;
-        assert!(bob_list["list"].as_array().unwrap().iter().all(|item| item["id"] != id));
+        assert!(
+            bob_list["list"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["id"] != id)
+        );
         let bob_get = call(&bob, &format!("{kind}/get"), json!({"ids":[id]})).await;
         assert_eq!(bob_get["list"], json!([]));
         assert_eq!(bob_get["notFound"], json!([id]));
@@ -506,7 +618,9 @@ async fn maild_contacts_account_isolation() -> Result<()> {
         ] {
             args["accountId"] = alice_account.into();
             let method = format!("{kind}/{operation}");
-            let call_id = request.add_call(&method, args.as_object().unwrap().clone())?;
+            let call_id = request
+                .add_call(&method, args.as_object().unwrap().clone())
+                .expect("valid fixture JMAP call");
             attempts.push((call_id, method));
         }
     }
@@ -542,7 +656,12 @@ async fn maild_contacts_account_isolation() -> Result<()> {
     let original = dav(router, dav_alice.get(&url)?).await?;
     assert_status(&original, 200);
     let etag = original.header("etag").expect("Alice's ETag");
-    let listing = multistatus(router, &dav_alice, dav_alice.sync_collection(&collection, None, None)?).await?;
+    let listing = multistatus(
+        router,
+        &dav_alice,
+        dav_alice.sync_collection(&collection, None, None)?,
+    )
+    .await?;
     let token = listing.sync_token.as_deref().expect("Alice's sync token");
     for (endpoint, status, verdict) in [
         (endpoint(BOB)?, 403, Verdict::Forbidden),
@@ -559,7 +678,11 @@ async fn maild_contacts_account_isolation() -> Result<()> {
             assert_status(&response, status);
             assert_eq!(classify(&response, 0), verdict);
             if status == 401 {
-                assert!(response.header("www-authenticate").is_some_and(|h| h.starts_with("Basic ")));
+                assert!(
+                    response
+                        .header("www-authenticate")
+                        .is_some_and(|h| h.starts_with("Basic "))
+                );
             }
         }
     }
