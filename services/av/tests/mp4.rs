@@ -62,41 +62,66 @@ fn fixture() -> tempfile::TempDir {
     root
 }
 
-#[cfg(all(feature = "image-jpeg", feature = "image-avif", feature = "image-webp", feature = "image-gif"))]
+#[cfg(all(
+    feature = "image-jpeg",
+    feature = "image-avif",
+    feature = "image-webp",
+    feature = "image-gif"
+))]
 #[test]
 fn readme_examples_run_with_small_media() {
     let root = fixture();
     let path = root.path();
     fs::copy(path.join("timeline.json"), path.join("episode.json")).unwrap();
     fs::copy(path.join("audio.json"), path.join("narration.json")).unwrap();
-    for (name, colour) in [("harbour.png", [90, 120, 180]), ("headland.png", [120, 90, 50])] {
+    for (name, colour) in [
+        ("harbour.png", [90, 120, 180]),
+        ("headland.png", [120, 90, 50]),
+    ] {
         let mut enc = png::Encoder::new(fs::File::create(path.join(name)).unwrap(), 32, 24);
         enc.set_color(png::ColorType::Rgb);
-        enc.write_header().unwrap().write_image_data(&colour.repeat(32 * 24)).unwrap();
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&colour.repeat(32 * 24))
+            .unwrap();
     }
-    for (png, jpg) in [("harbour.png", "holiday.jpg"), ("headland.png", "headland.jpg")] {
+    for (png, jpg) in [
+        ("harbour.png", "holiday.jpg"),
+        ("headland.png", "headland.jpg"),
+    ] {
         receipt(&run(path, &["convert", png, jpg]));
     }
 
     let table = include_str!("../README.md")
-        .split_once("## Everyday examples").unwrap().1
-        .split_once("## Scope").unwrap().0;
+        .split_once("## Everyday examples")
+        .unwrap()
+        .1
+        .split_once("## Scope")
+        .unwrap()
+        .0;
     let mut count = 0;
     for line in table.lines() {
         let Some((_, command)) = line.split_once("| `av ") else {
             continue;
         };
         let (command, _) = command.split_once('`').unwrap();
-        let args: Vec<_> = command.split_ascii_whitespace().map(|arg| match arg {
-            "1920" | "480" => "16",
-            "3s" | "2s" => "0.1s",
-            "1920x1080" => "32x24",
-            "0:03.50" => "0:00.04",
-            "4.5s" => "0.15s",
-            _ => arg,
-        }).collect();
+        let args: Vec<_> = command
+            .split_ascii_whitespace()
+            .map(|arg| match arg {
+                "1920" | "480" => "16",
+                "3s" | "2s" => "0.1s",
+                "1920x1080" => "32x24",
+                "0:03.50" => "0:00.04",
+                "4.5s" => "0.15s",
+                _ => arg,
+            })
+            .collect();
         let output = run(path, &args);
-        assert!(output.status.success(), "av {command}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "av {command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         receipt(&output);
         count += 1;
     }
