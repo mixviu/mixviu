@@ -933,7 +933,10 @@ mod tests {
             rig.grabber.is_grabbed(),
             "grabbed once the keyboard is quiet"
         );
-        assert_eq!(rig.take_log(), ["keys", "keys", "grab 1", "keys", "drain", "keys"]);
+        assert_eq!(
+            rig.take_log(),
+            ["keys", "keys", "grab 1", "keys", "drain", "keys"]
+        );
         rig.key(KEY_A, 1).key(KEY_A, 0);
         assert_eq!(rig.take_log(), ["emit 1 30 1", "emit 1 30 0"]);
     }
@@ -1249,8 +1252,13 @@ mod tests {
         assert_eq!(
             *companion.borrow(),
             [
-                "emit 1 256 1", "emit 0 0 0", "emit 1 272 1", "emit 0 0 0",
-                "emit 1 256 0", "emit 1 272 0", "emit 0 0 0",
+                "emit 1 256 1",
+                "emit 0 0 0",
+                "emit 1 272 1",
+                "emit 0 0 0",
+                "emit 1 256 0",
+                "emit 1 272 0",
+                "emit 0 0 0",
             ]
         );
         assert_eq!(rig.take_log(), ["emit 0 0 0", "grab 0"]);
