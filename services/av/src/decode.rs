@@ -221,6 +221,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     };
     let audio_webm = matches!(&source, Source::Webm(d)
         if d.tracks.iter().all(|t| t.kind != 1) && d.tracks.iter().any(|t| t.codec == "A_OPUS"));
+    let audio_mp4 = matches!(&source, Source::Mp4(d) if d.is_audio_only());
     if probe && let Source::Webm(d) = &source {
         let mut tracks = Vec::new();
         for t in &d.tracks {
@@ -261,7 +262,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(receipt);
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
-    if audio_webm && (wants_video || wav.is_none()) {
+    if (audio_webm || audio_mp4) && (wants_video || wav.is_none()) {
         return wav_only(&input, wav.as_deref(), max_output_bytes, json);
     }
     if !wants_video && (!(is_mp4 || audio_webm) || wav.is_none()) {

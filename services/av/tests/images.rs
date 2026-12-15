@@ -234,9 +234,9 @@ fn render_codec_retry_keeps_the_video_output() {
     let hint: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         hint["hint"]["command"],
-        "av render unused.json --out movie.mp4"
+        "av render unused.json --out movie.mp4 --json"
     );
-    let retry = run(&root, &["render", "unused.json", "--out", "movie.mp4"]);
+    let retry = run(&root, &["render", "unused.json", "--out", "movie.mp4", "--json"]);
     let diagnostic = String::from_utf8_lossy(&retry.stderr);
     assert!(
         diagnostic.contains("No such file") && !diagnostic.contains("missing --out"),

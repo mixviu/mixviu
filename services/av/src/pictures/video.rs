@@ -69,15 +69,22 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
     if y.len() != w * h || u.len() != chroma || v.len() != chroma {
         return Err("video frame is not planar 8-bit YUV 4:2:0".into());
     }
+    // ITU-T H.273 Table 4. YCgCo (8) needs a separate transform.
     let (kr, kb) = match frame.matrix {
         1 | 2 => (0.2126, 0.0722), // Use BT.709 when the stream leaves the matrix unspecified.
         4 => (0.30, 0.11),
-        5 | 6 => (0.299, 0.114),
-        7 => (0.212, 0.087),
+        5 | 6 => (0.299, 0.114), // BT.601, including SMPTE ST 170.
+        7 => (0.212, 0.087),    // SMPTE ST 240.
         9 => (0.2627, 0.0593),
-        12 => {
+        12 if matches!(frame.primaries, 1 | 9 | 12) => {
             let [kr, _, kb] = still::luma_weights(frame.primaries);
             (kr, kb)
+        }
+        12 => {
+            return Err(
+                format!("unsupported primaries {} for video colour matrix 12", frame.primaries)
+                    .into(),
+            );
         }
         matrix => return Err(format!("unsupported video colour matrix {matrix}").into()),
     };
@@ -528,10 +535,35 @@ pub fn webp_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     render(output, None, slides)
 }
 
-#[cfg(all(test, feature = "image-gif"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn video_matrix_codes_follow_h273() {
+        let mut frame = media_av1::DecodedFrame {
+            width: 2,
+            height: 2,
+            timestamp_ns: 0,
+            planes: [vec![100; 4], vec![100], vec![170]],
+            primaries: 6,
+            matrix: 6,
+            full_range: true,
+        };
+        assert_eq!(picture(&frame).unwrap().to_rgba8(), [159, 80, 50, 255].repeat(4));
+        frame.matrix = 7;
+        assert_eq!(picture(&frame).unwrap().to_rgba8(), [166, 86, 49, 255].repeat(4));
+        frame.matrix = 8;
+        assert_eq!(picture(&frame).err().unwrap().to_string(), "unsupported video colour matrix 8");
+        frame.matrix = 12;
+        assert!(picture(&frame).err().unwrap().to_string().contains("unsupported primaries 6"));
+        frame.primaries = 1;
+        let derived = picture(&frame).unwrap().to_rgba8();
+        frame.matrix = 1;
+        assert_eq!(derived, picture(&frame).unwrap().to_rgba8());
+    }
+
+    #[cfg(feature = "image-gif")]
     #[test]
     fn odd_clip_palette_decodes_with_the_gif_reader() {
         let rgb = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];

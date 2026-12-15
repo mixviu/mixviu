@@ -371,7 +371,7 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "--json",
             ],
         ),
-        "av audio audio.json --out out.mp3 --mp3-kbps 160",
+        "av audio audio.json --out out.mp3 --mp3-kbps 160 --json",
     );
     refusal_hint(
         run(
@@ -386,7 +386,7 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "--json",
             ],
         ),
-        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk'",
+        "av audio audio.json --out 'Coast mix.mp3' --title 'Coast at dusk' --json",
     );
     refusal_hint(
         run(
@@ -401,7 +401,7 @@ fn mismatches_print_copyable_commands_and_receipts() {
                 "--json",
             ],
         ),
-        "av audio audio.json --out song.mp4 --aac-kbps 192",
+        "av audio audio.json --out song.mp4 --aac-kbps 192 --json",
     );
     receipt(run(root, &["audio", "audio.json", "--out", "out.flac"]));
     refusal_hint(
@@ -424,20 +424,26 @@ fn mismatches_print_copyable_commands_and_receipts() {
 #[test]
 fn render_audio_options_offer_a_working_audio_command() {
     let root = fixture();
+    let refused = run(
+        root.path(),
+        &[
+            "render",
+            "audio.json",
+            "--out",
+            "mix.mp3",
+            "--title",
+            "Coast",
+            "--json",
+        ],
+    );
+    let diagnostic = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        diagnostic.contains("--title is an audio option. av render does not write audio tags.")
+    );
+    assert!(diagnostic.contains("The alternative requires an audio timeline."));
     refusal_hint(
-        run(
-            root.path(),
-            &[
-                "render",
-                "audio.json",
-                "--out",
-                "mix.mp4",
-                "--title",
-                "Coast",
-                "--json",
-            ],
-        ),
-        "av audio audio.json --out mix.mp3 --title Coast",
+        refused,
+        "av audio audio.json --out mix.mp3 --title Coast --json",
     );
     receipt(run(
         root.path(),
@@ -448,6 +454,7 @@ fn render_audio_options_offer_a_working_audio_command() {
             "mix.mp3",
             "--title",
             "Coast",
+            "--json",
         ],
     ));
 
