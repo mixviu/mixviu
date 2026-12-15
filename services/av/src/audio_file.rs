@@ -210,7 +210,7 @@ impl Options {
     }
 }
 
-fn select<T>(
+fn select<T: std::str::FromStr>(
     flags: &[(String, OsString)],
     name: &str,
     default: T,
@@ -218,7 +218,7 @@ fn select<T>(
     expected: &str,
 ) -> Result<T>
 where
-    T: Copy + std::str::FromStr,
+    T: Copy,
 {
     match flags.iter().find(|(key, _)| key == name) {
         None => Ok(default),
@@ -381,8 +381,12 @@ impl<'a> Source<'a> {
                 .ok_or("Ogg: invalid Vorbis identification")?;
             let timing = ogg::VorbisTiming::of(stream).ok_or("Ogg: invalid Vorbis timing")?;
             let frames = u64::try_from(timing.total)?;
-            let payload: u64 = stream.packets.iter().map(|p| u64::from(p.size)).sum();
-            let bitrate = (payload * 8 * u64::from(id.sample_rate)).checked_div(frames);
+            let bitrate = if frames > 0 {
+                let payload: u64 = stream.packets.iter().map(|p| u64::from(p.size)).sum();
+                Some(payload * 8 * u64::from(id.sample_rate) / frames)
+            } else {
+                None
+            };
             let info = Info {
                 container: "ogg",
                 codec: "A_VORBIS",

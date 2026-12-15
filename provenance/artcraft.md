@@ -17,20 +17,7 @@ Thanks to the ArtCraft team for the H.264, ISO BMFF, Ogg, AAC, MP3, FLAC and
 Vorbis implementations. The audio integration uses the native per-codec
 features and the Ogg container feature, with default features disabled.
 
-The image integration uses the same revision and licence for `craft-cms`,
-`craft-color`, `craft-gif`, `craft-jpeg` and `craft-webp`. It also enables
-`craft-video`'s VP8 key-frame encoder.
-
 ## Code imports
-
-- `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.
-- `crates/image-codecs/src/codecs/avif_decode.rs@1076f1a27` → `services/av/src/still/avif_decode.rs`: AVIF item parsing, grid and alpha composition, and colour reconstruction, using rav1d.
-- `crates/image-codecs/src/image.rs@1076f1a27` → `services/av/src/still/image.rs`: interleaved image layout, sample representations and metadata scaffolding.
-- `crates/image-codecs/src/codecs/png.rs@1076f1a27` → `services/av/src/still/png_image.rs`: IDAT size check and bounded PNG read/write.
-- `crates/image-codecs/src/codecs/jpeg.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JPEG marker, scan budget and metadata handling for craft-jpeg.
-- `crates/image-codecs/src/raw_metadata.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JFIF, EXIF, XMP and ICC APP segment assembly.
-- `crates/image-codecs/src/format.rs@1076f1a27` → `services/av/src/still.rs`: AVIF brand and JPEG-LS marker checks.
-- `crates/metadata/src/edit.rs@1076f1a27` → `services/av/src/still/orientation.rs`: EXIF and XMP orientation only.
 
 - `crates/theme/src/contrast.rs@2d21b372f` → `libraries/design/src/roles.rs`: quantised multi-background lightness repair, searching both directions; extended to score the existing PAIRS constraints together.
 - `UCSLabs/mailcraft@0760c222e23b53719bd7f42e4425f16519ae74f3` (MIT OR Apache-2.0) is maild’s dev-only JMAP and CardDAV test oracle.

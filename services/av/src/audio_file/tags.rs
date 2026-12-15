@@ -95,9 +95,10 @@ pub(super) fn read_id3(bytes: &[u8]) -> Result<(&[u8], Tags)> {
             .or_else(|| (&head[..4] == b"TYER").then_some("date"));
         if let Some(field) = field
             && head[9] == 0
-            && let Some(value) = read_text(body, field == "comment")
         {
-            tags.entry(field.into()).or_insert(value);
+            if let Some(value) = read_text(body, field == "comment") {
+                tags.entry(field.into()).or_insert(value);
+            }
         }
     }
     if !is_padding(frames) {
@@ -246,12 +247,14 @@ pub(super) fn read_comments(mut body: &[u8]) -> Result<Tags> {
         body = rest;
         if let Ok(comment) = std::str::from_utf8(comment)
             && let Some((key, value)) = comment.split_once('=')
-            && let Some((field, _)) = FIELDS
+        {
+            if let Some((field, _)) = FIELDS
                 .iter()
                 .find(|(field, _)| field.eq_ignore_ascii_case(key))
-        {
-            tags.entry((*field).to_owned())
-                .or_insert_with(|| value.to_owned());
+            {
+                tags.entry((*field).to_owned())
+                    .or_insert_with(|| value.to_owned());
+            }
         }
     }
     Ok(tags)

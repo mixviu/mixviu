@@ -7,31 +7,12 @@ use std::{
 };
 mod audio_file;
 mod decode;
-mod hint;
-#[cfg(feature = "image-png")]
-mod pictures;
-#[cfg(feature = "image-png")]
-mod still;
-
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "usage: av render TIMELINE.json --out FILE.webm|FILE.mp4 [--cpu N] [--mem BYTES] [--progress] [MP4 OPTIONS]
        av audio TIMELINE.json --out FILE.webm|FILE.opus|FILE.m4a|FILE.mp4|FILE.mp3|FILE.flac|FILE.ogg [--wav FILE.wav] [--cpu N] [--mem BYTES] [--progress] [FORMAT OPTIONS]
        av decode FILE.webm|FILE.opus|FILE.mp4|FILE.m4a|FILE.mp3|FILE.flac|FILE.ogg [--y4m OUT.y4m] [--framemd5 OUT.txt] [--wav OUT.wav] [--max-output-bytes N]
        av probe FILE.webm|FILE.opus|FILE.mp4|FILE.m4a|FILE.wav|FILE.mp3|FILE.flac|FILE.ogg
-       av convert IN OUT [--quality N | --lossless] [--max-size N | --size WxH] [--strip] [--srgb]
-       av convert FILES... --to png|jpg|avif|webp|gif --out DIR [CONVERT OPTIONS]
-       av frame VIDEO OUT.png|OUT.jpg|OUT.avif|OUT.webp --at TIME
-       av thumbs VIDEO DIR --every 10s [--max-size N]
-       av frames VIDEO DIR [--fps N]
-       av gif VIDEO OUT.gif [--from TIME --to TIME] [--fps 12] [--width 480] [--loop N]
-       av slideshow DIR|FILES... OUT.webm|OUT.mp4 [--each 3s] [--size WxH]
-       av probe IMAGE [--json]
        av help | av --help
-
-Image commands accept --dry-run and --json. Image quality is 0–100 (default 80).
-WebP supports lossy and lossless writes. GIF and video conversions use the image track.
---strip drops EXIF and XMP, and --srgb converts colours to sRGB and drops the ICC profile.
 
 MP4 options (defaults in parentheses):
   --h264-crf N               0–51 (18)
@@ -60,34 +41,55 @@ fn usage_error(message: &str) -> ExitCode {
     ExitCode::from(64)
 }
 
+fn quote_arg(value: &OsStr) -> String {
+    let value = value.to_string_lossy();
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+    {
+        value.into_owned()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn refusal(reason: String, command: String) -> Box<dyn std::error::Error> {
+    let receipt = serde_json::json!({
+        "published": false, "hint": {"command": command, "reason": reason},
+    });
+    let _ = decode::receipt_line(&receipt.to_string());
+    format!("{reason}\n{command}").into()
+}
+
 fn encode_alternative(
     command: &str,
     args: &[OsString],
     ext: &str,
     flags: impl IntoIterator<Item = (String, OsString)>,
-    json: bool,
 ) -> String {
-    let mut argv = vec![OsString::from("av"), OsString::from(command)];
+    let mut command = format!("av {command}");
     let mut args = args.iter();
-    argv.extend(args.next().cloned());
+    if let Some(input) = args.next() {
+        command.push_str(&format!(" {}", quote_arg(input)));
+    }
     while let Some(flag) = args.next() {
-        argv.push(flag.clone());
+        command.push_str(&format!(" {}", quote_arg(flag)));
         if flag != "--progress"
             && let Some(value) = args.next()
         {
             let value = if flag == "--out" {
-                Path::new(value).with_extension(ext).into_os_string()
+                quote_arg(Path::new(value).with_extension(ext).as_os_str())
             } else {
-                value.clone()
+                quote_arg(value)
             };
-            argv.push(value);
+            command.push_str(&format!(" {value}"));
         }
     }
     for (flag, value) in flags {
-        argv.extend([OsString::from(flag), value]);
+        command.push_str(&format!(" {flag} {}", quote_arg(&value)));
     }
-    argv.extend(json.then(|| OsString::from("--json")));
-    hint::command(argv)
+    command
 }
 
 fn main() -> ExitCode {
@@ -96,29 +98,8 @@ fn main() -> ExitCode {
     let Some(command) = command.as_deref().and_then(|s| s.to_str()) else {
         return usage_error("expected a subcommand");
     };
-    let args = args.collect::<Vec<_>>();
-    if args.len() == 1 && args[0] == "--help" {
-        let _ = writeln!(io::stdout().lock(), "{USAGE}");
-        return ExitCode::SUCCESS;
-    }
-    let json = args.iter().skip(1).any(|arg| arg == "--json");
-    if matches!(
-        command,
-        "convert" | "frame" | "frames" | "thumbs" | "gif" | "slideshow"
-    ) {
-        #[cfg(feature = "image-png")]
-        return finish(pictures::run(command, &args), json);
-        #[cfg(not(feature = "image-png"))]
-        return finish(
-            hint::refuse(
-                "image commands require an av build with image-png enabled",
-                "cargo build --release -p av".into(),
-            ),
-            json,
-        );
-    }
     let flags: &[&str] = match command {
-        "--help" | "help" if args.is_empty() => {
+        "--help" | "help" if args.len() == 0 => {
             let _ = writeln!(io::stdout().lock(), "{USAGE}");
             return ExitCode::SUCCESS;
         }
@@ -134,16 +115,8 @@ fn main() -> ExitCode {
     let mut audio_options = Vec::<(String, OsString)>::new();
     let mut output = None;
     // The first argument is a path, including literal names like --progress.
-    let original = args.clone();
-    let mut args = args.into_iter();
     plain.extend(args.next());
     while let Some(arg) = args.next() {
-        if arg == "--json" {
-            if !encoding {
-                plain.push(arg);
-            }
-            continue;
-        }
         if encoding && arg == "--progress" {
             plain.push(arg);
             continue;
@@ -175,19 +148,7 @@ fn main() -> ExitCode {
                 plain.push(value);
             }
         } else {
-            let corrected: Vec<_> = original
-                .into_iter()
-                .enumerate()
-                .filter_map(|(i, value)| (i == 0 || value != arg).then_some(value))
-                .collect();
-            return finish_with_code(
-                hint::refuse(
-                    format!("unknown option: {}", arg.to_string_lossy()),
-                    legacy_command(command, corrected),
-                ),
-                json,
-                64,
-            );
+            return usage_error(&format!("unknown option: {}", arg.to_string_lossy()));
         }
     }
     let result = (|| {
@@ -201,32 +162,17 @@ fn main() -> ExitCode {
             .map(str::to_ascii_lowercase);
         let ext = extension.as_deref();
         let mp4 = ext == Some("mp4") || (command == "audio" && ext == Some("m4a"));
-        let retry = || {
-            legacy_command(
-                command,
-                plain.iter().cloned().chain(json.then(|| "--json".into())),
-            )
-        };
-        let settings = Mp4Options::parse(&options).map_err(|error| {
-            if mp4 {
-                Box::new(hint::Refusal {
-                    reason: error.to_string(),
-                    command: retry(),
-                })
-            } else {
-                error
-            }
-        })?;
+        let settings = Mp4Options::parse(&options)?;
         if !audio_options.is_empty() {
             for family in ["mp3", "flac", "ogg"] {
                 audio_file::Options::parse(Some(family), &audio_options)?;
             }
         }
         if !mp4 && let Some((name, _)) = options.first() {
-            return hint::refuse(
+            return Err(refusal(
                 format!("{name} requires MP4 output"),
-                encode_alternative(command, &plain, "mp4", options, json),
-            );
+                encode_alternative(command, &plain, "mp4", options),
+            ));
         }
         let tagged = matches!(ext, Some("mp3" | "flac" | "ogg"));
         for (flag, _) in &audio_options {
@@ -262,16 +208,13 @@ fn main() -> ExitCode {
                     audio_file::option_extension(option).is_none_or(|e| e == needed)
                 })
                 .cloned();
-            return hint::refuse(
+            return Err(refusal(
                 reason,
-                encode_alternative("audio", &plain, needed, compatible, json),
-            );
+                encode_alternative("audio", &plain, needed, compatible),
+            ));
         }
         let standalone = if command == "audio" {
-            audio_file::Options::parse(ext, &audio_options).map_err(|error| hint::Refusal {
-                reason: error.to_string(),
-                command: retry(),
-            })?
+            audio_file::Options::parse(ext, &audio_options)?
         } else {
             None
         };
@@ -286,40 +229,11 @@ fn main() -> ExitCode {
             _ => decode::run(command == "probe", args),
         }
     })();
-    finish(result, json)
-}
-
-fn legacy_command(command: &str, args: impl IntoIterator<Item = OsString>) -> String {
-    hint::command(
-        [OsString::from("av"), OsString::from(command)]
-            .into_iter()
-            .chain(args),
-    )
-}
-
-fn finish(result: Result<u8>, json: bool) -> ExitCode {
-    finish_with_code(result, json, 2)
-}
-
-fn finish_with_code(result: Result<u8>, json: bool, error_code: u8) -> ExitCode {
     match result {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            if json && let Some(hint) = e.downcast_ref::<hint::Refusal>() {
-                let _ = writeln!(
-                    io::stdout().lock(),
-                    "{}",
-                    serde_json::json!({"published": false, "hint": {
-                        "command": hint.command, "reason": hint.reason
-                    }})
-                );
-            }
-            if error_code == 64 {
-                usage_error(&e.to_string())
-            } else {
-                let _ = media_audio::cli::diagnostic(format_args!("{e}"));
-                ExitCode::from(error_code)
-            }
+            let _ = media_audio::cli::diagnostic(format_args!("{e}"));
+            ExitCode::from(2)
         }
     }
 }

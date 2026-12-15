@@ -352,7 +352,7 @@ pub(super) fn mux(
     spool: &mut impl Read,
     t: &Timeline,
     video: VideoResult,
-    audio: Option<Aac>,
+    audio: Aac,
 ) -> Result<usize> {
     let mut opts = WriterOptions::new(Brand::Mp4);
     opts.movie_timescale = AUDIO_RATE;
@@ -380,25 +380,18 @@ pub(super) fn mux(
         });
     }
     let vid = writer.add_track(track)?;
-    let aid = audio
-        .as_ref()
-        .map(|audio| writer.add_track(audio.track()))
-        .transpose()?;
-    let mut audio_packets = audio
-        .iter()
-        .flat_map(|audio| &audio.packets)
-        .enumerate()
-        .peekable();
+    let aid = writer.add_track(audio.track())?;
+    let mut audio_packets = audio.packets.iter().enumerate().peekable();
     let mut keyframes = 0;
     for dts in 0..video.packets {
-        let max_audio_dts = dts * u64::from(AUDIO_RATE) / u64::from(v.fps)
-            + u64::from(audio.as_ref().map_or(0, |audio| audio.priming));
+        let max_audio_dts =
+            dts * u64::from(AUDIO_RATE) / u64::from(v.fps) + u64::from(audio.priming);
         while audio_packets
             .peek()
             .is_some_and(|(i, _)| (*i as u64) * aac::FRAME_LEN as u64 <= max_audio_dts)
         {
             let (_, data) = audio_packets.next().unwrap();
-            writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
+            writer.write_sample(aid, aac_sample(data.as_slice()))?;
         }
         let packet = read_packet(spool)?;
         // Shift composition times uniformly so older readers get ctts v0.
@@ -417,7 +410,7 @@ pub(super) fn mux(
         keyframes += usize::from(packet.key_frame);
     }
     for (_, data) in audio_packets {
-        writer.write_sample(aid.ok_or("missing AAC track")?, aac_sample(data.as_slice()))?;
+        writer.write_sample(aid, aac_sample(data.as_slice()))?;
     }
     writer.finish_faststart()?.flush()?;
     Ok(keyframes)

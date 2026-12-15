@@ -103,14 +103,6 @@ impl<'a> Source<'a> {
         Ok(Self { file, movie })
     }
 
-    pub(super) fn has_hevc(&self) -> bool {
-        self.movie
-            .tracks
-            .iter()
-            .flat_map(|t| &t.entries)
-            .any(|entry| matches!(&entry.format.0, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe"))
-    }
-
     pub(super) fn is_audio_only(&self) -> bool {
         self.movie.tracks.iter().all(|t| t.kind != TrackKind::Video)
             && self.movie.tracks.iter().any(|t| {
@@ -141,10 +133,11 @@ impl<'a> Source<'a> {
             }
             return Ok((index, track, codec));
         }
-        if kind == TrackKind::Video {
-            return Err(super::VideoInputError::NoAvc.into());
+        Err(match kind {
+            TrackKind::Video => "MP4: no H.264 track",
+            _ => "MP4: no AAC track",
         }
-        Err("MP4: no AAC track".into())
+        .into())
     }
 
     fn avc(&self) -> Result<(usize, &Track, &isobmff::AvcConfig)> {
@@ -205,9 +198,6 @@ impl<'a> Source<'a> {
                         height: picture.height as usize,
                         timestamp_ns: picture.pts,
                         planes: [picture.y, picture.u, picture.v],
-                        primaries: u16::from(picture.color.primaries),
-                        matrix: u16::from(picture.color.matrix),
-                        full_range: picture.color.full_range,
                     },
                     budget,
                 )?;
@@ -371,8 +361,4 @@ pub(super) fn probe(file: &File) -> super::Result<Value> {
         "tracks": tracks, "chapters": chapters, "frames": frames,
         "packets": packets, "keyframes": keyframes, "cues": 0
     }))
-}
-
-pub(super) fn hevc(file: &File) -> Result<bool> {
-    Ok(Source::open(file)?.has_hevc())
 }

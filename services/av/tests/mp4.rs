@@ -443,7 +443,7 @@ fn audio_m4a_masters_probes_and_decodes() {
             .duration(),
         SAMPLES
     );
-    let refused = run(root, &["decode", "master.M4A", "--json"]);
+    let refused = run(root, &["decode", "master.M4A"]);
     assert_eq!(refused.status.code(), Some(2));
     let hint: Value = serde_json::from_slice(&refused.stdout).unwrap();
     assert_eq!(hint["published"], false);
@@ -452,11 +452,8 @@ fn audio_m4a_masters_probes_and_decodes() {
         "audio input accepts only WAV output"
     );
     let command = hint["hint"]["command"].as_str().unwrap();
-    assert_eq!(command, "av decode master.M4A --wav master.wav --json");
-    let video_refusal = run(
-        root,
-        &["decode", "master.M4A", "--y4m", "out.y4m", "--json"],
-    );
+    assert_eq!(command, "av decode master.M4A --wav master.wav");
+    let video_refusal = run(root, &["decode", "master.M4A", "--y4m", "out.y4m"]);
     assert_eq!(video_refusal.status.code(), Some(2));
     assert_eq!(video_refusal.stdout, refused.stdout);
     let args: Vec<_> = command.split_whitespace().skip(1).collect();
@@ -512,7 +509,7 @@ fn audio_m4a_masters_probes_and_decodes() {
     assert!(samples.eq(decoded.into_samples::<f32>().map(|sample| sample.unwrap())));
     let error = refusal(
         root,
-        &["decode", "segments.m4a", "--wav", "segments.wav", "--json"],
+        &["decode", "segments.m4a", "--wav", "segments.wav"],
         "unsupported AAC edit list",
     );
     let hint: Value = serde_json::from_slice(&error.stdout).unwrap();
@@ -528,23 +525,17 @@ fn audio_m4a_masters_probes_and_decodes() {
     fs::rename(root.join("segments.m4a"), nested.join("segments.m4a")).unwrap();
     let error = refusal(
         root,
-        &[
-            "decode",
-            "nested/segments.m4a",
-            "--wav",
-            "segments.wav",
-            "--json",
-        ],
+        &["decode", "nested/segments.m4a", "--wav", "segments.wav"],
         "unsupported AAC edit list",
     );
     let nested_hint: Value = serde_json::from_slice(&error.stdout).unwrap();
     assert!(nested_hint["hint"]["command"].as_str().unwrap().contains(
-        "nested/segments.m4a.rewritten.mp4 && av decode nested/segments.m4a.rewritten.mp4"
+        "'nested/segments.m4a.rewritten.mp4' && av decode 'nested/segments.m4a.rewritten.mp4'"
     ));
     assert!(
         command.contains("segments.m4a")
             && command.contains("&& av decode")
-            && command.contains("--wav segments.wav --json")
+            && command.contains("--wav 'segments.wav'")
     );
     assert!(!root.join("segments.wav").exists());
     // Supply the rewritten media directly so this test needs no ffmpeg binary.
