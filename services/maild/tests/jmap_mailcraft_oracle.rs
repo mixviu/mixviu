@@ -325,9 +325,17 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     request
         .using(mailcraft_jmap::CAPABILITY_MAIL)
         .expect("mail capability");
-    request.add_call("Email/get", json!({
-        "accountId": account_id,
-    }).as_object().unwrap().clone()).expect("default Email/get call");
+    request
+        .add_call(
+            "Email/get",
+            json!({
+                "accountId": account_id,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .expect("default Email/get call");
     client.call(connection.http(), &request).await?;
     let emails = connection.http().emails.take();
     let find = |subject| {
@@ -347,19 +355,29 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     assert!(find("malformed").sent_at.is_none(), "invalid Date");
 
     let mut request = mailcraft_jmap::ApiRequest::new();
-    request.using(mailcraft_jmap::CAPABILITY_MAIL)?;
-    request.add_call("Email/get", json!({
-        "accountId": account_id,
-        "ids": [default.id.as_ref().unwrap()],
-        "properties": [
-            "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
-            "messageId", "inReplyTo", "references", "sender", "from", "to", "cc", "bcc",
-            "replyTo", "subject", "sentAt", "hasAttachment", "preview", "headers",
-            "bodyStructure", "textBody", "htmlBody", "bodyValues", "attachments"
-        ],
-        "fetchTextBodyValues": true,
-        "fetchHTMLBodyValues": true,
-    }).as_object().unwrap().clone()).expect("MIME Email/get call");
+    request
+        .using(mailcraft_jmap::CAPABILITY_MAIL)
+        .expect("mail capability");
+    request
+        .add_call(
+            "Email/get",
+            json!({
+                "accountId": account_id,
+                "ids": [default.id.as_ref().unwrap()],
+                "properties": [
+                    "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
+                    "messageId", "inReplyTo", "references", "sender", "from", "to", "cc", "bcc",
+                    "replyTo", "subject", "sentAt", "hasAttachment", "preview", "headers",
+                    "bodyStructure", "textBody", "htmlBody", "bodyValues", "attachments"
+                ],
+                "fetchTextBodyValues": true,
+                "fetchHTMLBodyValues": true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+        .expect("MIME Email/get call");
     client.call(connection.http(), &request).await?;
     let emails = connection.http().emails.take();
     assert_eq!(emails.len(), 1);
@@ -379,12 +397,18 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
         assert_eq!(part.part_id, display_part.part_id);
         assert_eq!(part.blob_id, display_part.blob_id);
         let values = email.body_values.as_ref().expect("bodyValues");
-        assert_eq!(values[part.part_id.as_ref().unwrap()].value.trim_end(), expected);
+        assert_eq!(
+            values[part.part_id.as_ref().unwrap()].value.trim_end(),
+            expected
+        );
     }
     let embedded = &children[2];
     assert_eq!(embedded.kind.as_deref(), Some("message/rfc822"));
     assert!(embedded.sub_parts.is_none());
-    let part = email.attachments.as_ref().expect("attachments")
+    let part = email
+        .attachments
+        .as_ref()
+        .expect("attachments")
         .iter()
         .find(|part| part.name.as_deref() == Some("sample.bin"))
         .expect("attachment part");
