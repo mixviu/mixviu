@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! RFC 9610 surface over the shared JSContact/CardDAV store.
 use super::types::JmapMethodError;
-use crate::db::{self, Db};
+use crate::db::{self, Db, contact::MAX_CARD_BYTES};
 use crate::mailstore::{BlobId, BlobRefLookup, MailStore, SqliteMailStore};
 use anyhow::Result;
 use base64::Engine;
@@ -12,7 +12,28 @@ use std::io::Read;
 use uuid::Uuid;
 
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
-pub(super) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+const CONTACT_ROWS_SQL: &str =
+    "SELECT id,addressbook_id,uid,
+            CASE WHEN NOT json_valid(data) THEN '{}'
+                 WHEN ?2 THEN json_remove(data,?4,?5)
+                 ELSE json_remove(data,?4,?5,'$.media') END
+     FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
+     ORDER BY id";
+
+fn contact_rows_query<'stmt>(
+    statement: &'stmt mut rusqlite::Statement<'_>,
+    account_id: i32,
+    include_media: bool,
+    ids: Option<&str>,
+) -> rusqlite::Result<rusqlite::Rows<'stmt>> {
+    statement.query(params![
+        account_id,
+        include_media,
+        ids,
+        format!("$.{}", davproto::vcard::RAW_VCARD_KEY),
+        format!("$.{}", davproto::vcard::RETIRED_VCARD_KEY),
+    ])
+}
 
 fn error(kind: &str, field: &str) -> anyhow::Error {
     JmapMethodError {
@@ -96,28 +117,21 @@ fn selected_rows(
         let mut s=c.prepare("SELECT id,name,description,sort_order,is_default,is_subscribed FROM addressbooks WHERE account_id=?1 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2))) ORDER BY sort_order,name,id")?;
         Ok(s.query_map(params![a, ids], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"description":r.get::<_,Option<String>>(2)?,"sortOrder":r.get::<_,i64>(3)?,"isDefault":r.get::<_,bool>(4)?,"isSubscribed":r.get::<_,bool>(5)?,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayShare":false,"mayDelete":true}})))?.collect::<rusqlite::Result<Vec<_>>>()?)
     } else {
-        let mut s = c.prepare(
-            "SELECT id,addressbook_id,uid,
-                    CASE WHEN ?2 OR NOT json_valid(data) THEN data ELSE json_remove(data,'$.media') END
-             FROM contacts WHERE account_id=?1 AND (?3 IS NULL OR id IN (SELECT value FROM json_each(?3)))
-             ORDER BY id",
-        )?;
-        Ok(s.query_map(params![a, include_media, ids], |r| {
+        let mut s = c.prepare(CONTACT_ROWS_SQL)?;
+        let mut rows = contact_rows_query(&mut s, a, include_media, ids.as_deref())?;
+        let mut contacts = Vec::new();
+        while let Some(r) = rows.next()? {
             let raw: String = r.get(3)?;
             let mut v: serde_json::Map<String, Value> =
                 serde_json::from_str(&raw).unwrap_or_default();
-            // Storage-only vCard preservation data must never escape on this surface.
-            v.retain(|k, _| {
-                k != davproto::vcard::RAW_VCARD_KEY
-                    && (CARD.contains(&k.as_str()) || k.contains(':'))
-            });
+            v.retain(|k, _| CARD.contains(&k.as_str()) || k.contains(':'));
             v.insert("id".into(), r.get::<_, String>(0)?.into());
             v.insert("uid".into(), r.get::<_, String>(2)?.into());
             let book: String = r.get(1)?;
             v.insert("addressBookIds".into(), json!({book:true}));
-            Ok(Value::Object(v))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+            contacts.push(Value::Object(v));
+        }
+        Ok(contacts)
     }
 }
 fn string_array(v: &Value, field: &str) -> Result<Vec<String>> {
@@ -558,6 +572,7 @@ fn resolve_media(
     c: &Connection,
     a: i32,
     v: &mut Value,
+    previous: Option<&Value>,
     blob_dir: &std::path::Path,
     ms: &SqliteMailStore,
 ) -> std::result::Result<(), String> {
@@ -566,6 +581,9 @@ fn resolve_media(
     };
     let mut inline_bytes = 0;
     for (key, m) in media {
+        if previous.and_then(|old| old["media"].get(key)) == Some(&*m) {
+            continue;
+        }
         let field = format!("media/{key}");
         if !m.is_object() {
             return Err(field);
@@ -749,7 +767,11 @@ fn set(
                     );
                     continue;
                 };
-                let current = all.iter().find(|v| v["id"] == key.as_str());
+                let current = if op == "update" {
+                    all.iter().find(|v| v["id"] == key.as_str())
+                } else {
+                    None
+                };
                 if op == "update" && current.is_none() {
                     fail(&mut r, errors, key, "notFound", "id");
                     continue;
@@ -811,7 +833,7 @@ fn set(
                     .any(|k| k == "media" || k.starts_with("media/"));
                 if !books
                     && changes_media
-                    && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms)
+                    && let Err(field) = resolve_media(c, a, &mut v, current, blob_dir, ms)
                 {
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
@@ -1222,6 +1244,35 @@ pub async fn changes(db: &Db, a: i32, kind: &str, args: Value) -> Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contact_projection_removes_raw_vcards_before_decoding() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE contacts(id TEXT, addressbook_id TEXT, account_id INT, uid TEXT, data TEXT);",
+        ).unwrap();
+        let data = json!({
+            (davproto::vcard::RAW_VCARD_KEY): "verbatim",
+            (davproto::vcard::RETIRED_VCARD_KEY): "legacy",
+            "media": {"p": {"uri": "https://example.com/photo.png"}},
+            "name": {"full": "Example Contact"}
+        });
+        conn.execute(
+            "INSERT INTO contacts VALUES ('card', 'book', 1, 'uid', ?1)",
+            [data.to_string()],
+        ).unwrap();
+        for include_media in [false, true] {
+            let mut stmt = conn.prepare(CONTACT_ROWS_SQL).unwrap();
+            let mut rows = contact_rows_query(&mut stmt, 1, include_media, None).unwrap();
+            let raw: String = rows.next().unwrap().unwrap().get(3).unwrap();
+            let card: Value = serde_json::from_str(&raw).unwrap();
+            assert!(card.get(davproto::vcard::RAW_VCARD_KEY).is_none());
+            assert!(card.get(davproto::vcard::RETIRED_VCARD_KEY).is_none());
+            assert_eq!(card.get("media").is_some(), include_media);
+            assert_eq!(card["name"], data["name"]);
+        }
+    }
+
     #[test]
     fn rfc_filter_fields_match_values_not_metadata() {
         let card = json!({"name":{"full":"Joe Bloggs","components":[{"kind":"given","value":"Joe"},{"kind":"given","value":"Joseph"},{"kind":"surname","value":"Bloggs"},{"kind":"surname2","value":"Smith"}]},"nicknames":{"n":{"name":"Jo"}},"organizations":{"o":{"name":"Example"}},"emails":{"e":{"@type":"EmailAddress","address":"joe@example.com","label":"Work"}},"phones":{"p":{"number":"123456","label":"Mobile"}},"onlineServices":{"s":{"service":"Chat","uri":"https://example.com/joe","user":"joeb","label":"Personal"}},"addresses":{"a":{"full":"Main Street","components":[{"kind":"locality","value":"Brisbane"}]}},"notes":{"n":{"note":"School friend"}},"created":"2024-01-01T00:00:00.500Z","updated":"2024-01-02T00:00:00Z"});

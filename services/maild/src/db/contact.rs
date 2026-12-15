@@ -10,6 +10,8 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use uuid::Uuid;
 
+pub(crate) const MAX_CARD_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Debug, Serialize)]
 pub struct AddressBook {
     pub id: String,
@@ -515,6 +517,10 @@ pub async fn conditional_upsert_contact_by_uid(
                     (old_email.as_deref(), email.as_deref()),
                     (old_company.as_deref(), company.as_deref()),
                 )?;
+                let stored = stored.to_string();
+                if stored.len() > MAX_CARD_BYTES {
+                    return Ok(UpsertOutcome::PayloadTooLarge);
+                }
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
@@ -522,7 +528,7 @@ pub async fn conditional_upsert_contact_by_uid(
                         account_id,
                         ab,
                         uid,
-                        stored.to_string(),
+                        stored,
                         full_name,
                         email,
                         company,
@@ -533,6 +539,10 @@ pub async fn conditional_upsert_contact_by_uid(
                 UpsertOutcome::Updated(id)
             }
             None => {
+                let stored = data.to_string();
+                if stored.len() > MAX_CARD_BYTES {
+                    return Ok(UpsertOutcome::PayloadTooLarge);
+                }
                 let id = Uuid::new_v4();
                 tx.execute(
                     "INSERT INTO contacts \
@@ -543,7 +553,7 @@ pub async fn conditional_upsert_contact_by_uid(
                         account_id,
                         ab,
                         uid,
-                        data.to_string(),
+                        stored,
                         full_name,
                         email,
                         company
