@@ -15,6 +15,10 @@ pub struct DecodedFrame {
     /// Caller supplied nanoseconds, preserved through frame reordering/repeats.
     pub timestamp_ns: i64,
     pub planes: [Vec<u8>; 3],
+    /// ITU-T H.273 colour description for the decoded samples.
+    pub primaries: u16,
+    pub matrix: u16,
+    pub full_range: bool,
 }
 /// Stateful bounded decoder. Stream output through the callback: a single input
 /// may contain many temporal units without retaining all their decoded pixels.
@@ -207,11 +211,17 @@ fn video_frame(p: &Dav1dPicture) -> Result<DecodedFrame, Error> {
         }
     }
 
+    let seq = p.seq_hdr.ok_or_else(|| Error("missing AV1 sequence header".into()))?;
+    // SAFETY: the live picture holds a reference to this header.
+    let seq = unsafe { seq.as_ref() };
     Ok(DecodedFrame {
         width: w,
         height: h,
         timestamp_ns: p.m.timestamp,
         planes,
+        primaries: seq.pri as u16,
+        matrix: seq.mtrx as u16,
+        full_range: seq.color_range != 0,
     })
 }
 

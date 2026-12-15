@@ -25,6 +25,7 @@ The image integration uses the same revision and licence for `craft-cms`,
 
 - `crates/cms/src/builtin.rs@1076f1a27` → `services/av/src/still/rgb_profiles.rs`: construct av's CICP and sRGB display profiles through the matrix/TRC API without linking the press-profile catalogue.
 - `crates/image-codecs/src/codecs/avif_decode.rs@1076f1a27` → `services/av/src/still/avif_decode.rs`: AVIF item parsing, grid and alpha composition, and colour reconstruction, using rav1d.
+- `crates/image-codecs/src/image.rs@1076f1a27` → `services/av/src/still/image.rs`: interleaved image layout, sample representations and metadata scaffolding.
 - `crates/image-codecs/src/codecs/png.rs@1076f1a27` → `services/av/src/still/png_image.rs`: IDAT size check and bounded PNG read/write.
 - `crates/image-codecs/src/codecs/jpeg.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JPEG marker, scan budget and metadata handling for craft-jpeg.
 - `crates/image-codecs/src/raw_metadata.rs@1076f1a27` → `services/av/src/still/jpeg.rs`: JFIF, EXIF, XMP and ICC APP segment assembly.

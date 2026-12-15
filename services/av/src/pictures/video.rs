@@ -15,6 +15,17 @@ const SECOND: u64 = 1_000_000_000;
 const MAX_OUTPUT_FRAMES: usize = 10_000;
 const MAX_SLIDES: usize = 256;
 
+#[derive(Debug)]
+struct SamplingComplete;
+
+impl std::fmt::Display for SamplingComplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("av image sampling complete")
+    }
+}
+
+impl std::error::Error for SamplingComplete {}
+
 pub fn is_video(path: &Path) -> bool {
     ["mp4", "webm"]
         .iter()
@@ -58,17 +69,37 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
     if y.len() != w * h || u.len() != chroma || v.len() != chroma {
         return Err("video frame is not planar 8-bit YUV 4:2:0".into());
     }
+    let (kr, kb) = match frame.matrix {
+        1 | 2 => (0.2126, 0.0722), // Use BT.709 when the stream leaves the matrix unspecified.
+        4 => (0.30, 0.11),
+        5 | 6 => (0.299, 0.114),
+        7 => (0.212, 0.087),
+        9 => (0.2627, 0.0593),
+        12 => {
+            let [kr, _, kb] = still::luma_weights(frame.primaries);
+            (kr, kb)
+        }
+        matrix => return Err(format!("unsupported video colour matrix {matrix}").into()),
+    };
+    let kg = 1.0 - kr - kb;
+    let (black, y_scale, c_scale) = if frame.full_range {
+        (0.0, 1.0, 1.0)
+    } else {
+        (16.0, 255.0 / 219.0, 255.0 / 224.0)
+    };
     let mut pixels = Vec::with_capacity(w * h * 4);
     for (i, luma) in y.iter().enumerate() {
         let j = (i / w / 2) * cw + i % w / 2;
-        let y = (f32::from(*luma) - 16.0) * (255.0 / 219.0);
-        let cb = (f32::from(u[j]) - 128.0) * (255.0 / 224.0);
-        let cr = (f32::from(v[j]) - 128.0) * (255.0 / 224.0);
+        let y = (f32::from(*luma) - black) * y_scale;
+        let cb = (f32::from(u[j]) - 128.0) * c_scale;
+        let cr = (f32::from(v[j]) - 128.0) * c_scale;
+        let r = 2.0 * (1.0 - kr) * cr;
+        let b = 2.0 * (1.0 - kb) * cb;
         pixels.extend(
             [
-                y + 1.5748 * cr,
-                y - 0.1873 * cb - 0.4681 * cr,
-                y + 1.8556 * cb,
+                y + r,
+                y - (kb * b + kr * r) / kg,
+                y + b,
                 255.0,
             ]
             .map(|c| c.round().clamp(0.0, 255.0) as u8),
@@ -122,10 +153,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         }
     };
     if !format.enabled() {
-        return hint::refuse(
-            format!("{} support is disabled in this build", format.name()),
-            "cargo build --release -p av".into(),
-        );
+        return disabled_family(format);
     }
     let start = if grab {
         time(args.value("--at")?.ok_or("frame requires --at TIME")?)?
@@ -195,7 +223,6 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         Ok(())
     };
 
-    const DONE: &str = "av image sampling complete";
     let result = decode::visit_video(input, |frame| {
         found = true;
         let first = *origin.get_or_insert(frame.timestamp_ns);
@@ -209,7 +236,7 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
         }
         if grab && ts > start {
             output_frame(previous.as_ref().unwrap_or(&frame))?;
-            return Err(DONE.into());
+            return Err(SamplingComplete.into());
         }
         if !grab {
             while next < ts && next < end {
@@ -217,22 +244,19 @@ pub fn extract(command: &str, args: &Args) -> Result<u8> {
                 next = next.saturating_add(step);
             }
             if ts >= end {
-                return Err(DONE.into());
+                return Err(SamplingComplete.into());
             }
         }
         previous = Some(frame);
         Ok(())
     });
     let complete = match result {
-        Err(error) if error.to_string() == DONE => true,
-        Err(error)
-            if !found
-                && (error.to_string().contains("no H.264 track")
-                    || error.to_string().contains("no AV1 track")
-                    || error.to_string() == "unsupported video container"
-                    || error.to_string().starts_with("HEVC")) =>
-        {
-            let message = if error.to_string() == hint::HEVC {
+        Err(error) if error.is::<SamplingComplete>() => true,
+        Err(error) if !found && error.is::<decode::VideoInputError>() => {
+            let message = if matches!(
+                error.downcast_ref::<decode::VideoInputError>(),
+                Some(decode::VideoInputError::Hevc)
+            ) {
                 hint::HEVC.to_owned()
             } else {
                 format!("{error}. av takes AV1 WebM or H.264 MP4 for this job. Use ffmpeg first.")
@@ -310,6 +334,7 @@ fn write_clip(
                 .map_or(0, |(i, _)| i as u8)
         })
         .collect();
+    // gif::Encoder pads the table to the size encoded in the GIF header.
     let colours: Vec<_> = palette.into_iter().flatten().collect();
     let mut writer = gif::Encoder::new(out, (*w).try_into()?, (*h).try_into()?, &colours)?;
     writer.set_repeat(if repeats == 0 {
@@ -387,6 +412,9 @@ pub fn slideshow(args: &Args) -> Result<u8> {
     let slides = paths.iter().map(|path| {
         let format = Format::from_path(path)
             .ok_or_else(|| format!("unsupported image: {}", path.display()))?;
+        if !format.enabled() {
+            return disabled_family(format);
+        }
         let image = still::decode(format, &still::read(path)?)?;
         if image.frames > 1 {
             return hint::refuse(
@@ -404,6 +432,13 @@ pub fn slideshow(args: &Args) -> Result<u8> {
     render(output, size, slides)
 }
 
+fn disabled_family<T>(format: Format) -> Result<T> {
+    hint::refuse(
+        format!("{} support is disabled in this build", format.name()),
+        "cargo build --release -p av".into(),
+    )
+}
+
 #[cfg(feature = "image-gif")]
 pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     if dry {
@@ -411,8 +446,10 @@ pub fn gif_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
     }
     let decoded = still::gif_image::animation(&still::read(input)?, MAX_SLIDES)?;
     let slides = decoded.frames.into_iter().map(|frame| {
+        let mut image = still::rgba(decoded.width, decoded.height, frame.rgba)?;
+        image.icc = decoded.icc.clone();
         Ok((
-            still::rgba(decoded.width, decoded.height, frame.rgba)?,
+            image,
             u64::from(frame.delay_ms.max(20)) * 1_000_000,
         ))
     });
@@ -485,13 +522,37 @@ pub fn webp_to_video(input: &Path, output: &Path, dry: bool) -> Result<u8> {
         return Err("WebP input needs 1–256 animation frames".into());
     }
     let icc = decoder.icc_profile()?;
+    let exif = decoder.exif_metadata()?.map(still::webp_exif);
     let len = decoder.output_buffer_size().ok_or("WebP size overflow")?;
     let slides = (0..count).map(|_| {
         let mut pixels = vec![0; len];
         let delay = decoder.read_frame(&mut pixels)?;
         let mut image = still::from_web_pixels(w, h, pixels, decoder.has_alpha())?;
         image.icc = icc.clone();
+        image.meta.exif = exif.clone();
+        image.upright(true);
         Ok((image, u64::from(delay.max(20)) * 1_000_000))
     });
     render(output, None, slides)
+}
+
+#[cfg(all(test, feature = "image-gif"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn odd_clip_palette_decodes_with_the_gif_reader() {
+        let rgb = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]];
+        let frame = rgb.concat();
+        let mut bytes = Vec::new();
+        write_clip(&mut bytes, &[(3, 1, frame.clone()), (3, 1, frame.clone())], 12, 3).unwrap();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(bytes.as_slice()).unwrap();
+        assert_eq!(decoder.global_palette().unwrap().len(), 12);
+        for _ in 0..2 {
+            assert_eq!(decoder.read_next_frame().unwrap().unwrap().buffer.as_ref(), frame);
+        }
+        assert!(decoder.read_next_frame().unwrap().is_none());
+    }
 }

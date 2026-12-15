@@ -131,11 +131,10 @@ impl<'a> Source<'a> {
             }
             return Ok((index, track, codec));
         }
-        Err(match kind {
-            TrackKind::Video => "MP4: no H.264 track",
-            _ => "MP4: no AAC track",
+        if kind == TrackKind::Video {
+            return Err(super::VideoInputError::NoAvc.into());
         }
-        .into())
+        Err("MP4: no AAC track".into())
     }
 
     fn avc(&self) -> Result<(usize, &Track, &isobmff::AvcConfig)> {
@@ -196,6 +195,9 @@ impl<'a> Source<'a> {
                         height: picture.height as usize,
                         timestamp_ns: picture.pts,
                         planes: [picture.y, picture.u, picture.v],
+                        primaries: u16::from(picture.color.primaries),
+                        matrix: u16::from(picture.color.matrix),
+                        full_range: picture.color.full_range,
                     },
                     budget,
                 )?;

@@ -794,7 +794,8 @@ fn render(
     put: &mut dyn FnMut(&mut Canvas, &Pic, usize, usize) -> Result<()>,
 ) -> Result<(u8, Cicp)> {
     if c.item_type(id) != Some(*b"grid") {
-        let p = decode_av1(c, id)?;
+        let mut p = decode_av1(c, id)?;
+        p.cicp = c.nclx(id).unwrap_or(p.cicp);
         if (p.w, p.h) != (canvas.w, canvas.h) {
             return Err(bad("the AV1 picture's size differs from its item's"));
         }
@@ -806,12 +807,18 @@ fn render(
     if tiles.is_empty() || tiles.len() as u64 != u64::from(rows) * u64::from(cols) {
         return Err(bad("grid tile count doesn't match its rows and columns"));
     }
-    let mut first: Option<(usize, usize, u8, Cicp)> = None;
+    let mut first = None;
+    let grid_cicp = c.nclx(id);
     for (i, &t) in tiles.iter().enumerate() {
-        let p = decode_av1(c, t)?;
-        let (tw, th, ..) = *first.get_or_insert((p.w, p.h, p.bits, p.cicp));
-        if (p.w, p.h) != (tw, th) {
-            return Err(bad("grid tiles differ in size"));
+        let mut p = decode_av1(c, t)?;
+        p.cicp = c.nclx(t).or(grid_cicp).unwrap_or(p.cicp);
+        if grid_cicp.is_some_and(|colour| colour != p.cicp) {
+            return Err(bad("grid tile colour description differs from the grid"));
+        }
+        let description = (p.w, p.h, p.bits, p.mono, p.cicp);
+        let (tw, th, ..) = *first.get_or_insert(description);
+        if first != Some(description) {
+            return Err(bad("grid tiles differ in size, bit depth, monochrome or colour description"));
         }
         if tw.saturating_mul(cols as usize) < canvas.w
             || th.saturating_mul(rows as usize) < canvas.h
@@ -826,7 +833,7 @@ fn render(
         )?;
     }
     first
-        .map(|(_, _, bits, cicp)| (bits, cicp))
+        .map(|(_, _, bits, _, cicp)| (bits, cicp))
         .ok_or_else(|| bad("grid without tiles"))
 }
 
@@ -953,14 +960,15 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
     let c = parse(bytes)?;
     let id = c.primary;
     let (w, h) = item_size(&c, id)?;
-    let alpha = c
-        .alpha_item()
-        .filter(|&a| item_size(&c, a).is_ok_and(|s| s == (w, h)));
+    let alpha = c.alpha_item();
     let transforms = c.transforms(id)?;
     // The alpha plane is composed in stored orientation and turned with the colour, which is right
     // when it has no transforms of its own (what encoders write) or the colour's. Others would put
     // transparency in the wrong place, so they are refused rather than ignored.
     if let Some(a) = alpha {
+        if item_size(&c, a)? != (w, h) {
+            return Err(bad("alpha item size differs from the primary image"));
+        }
         let own = c.transforms(a)?;
         if !own.is_empty() && own != transforms {
             return Err(unsupported(
@@ -975,13 +983,14 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
     };
     // The declared size, before any picture is decoded.
     let mut canvas = Canvas::new(w, h, layout)?;
-    let file_cicp = c.nclx(id);
-    let mut colour = |cv: &mut Canvas, p: &Pic, x: usize, y: usize| {
-        cv.put_colour(p, file_cicp.unwrap_or(p.cicp), x, y)
-    };
-    let (bits, stream_cicp) = render(&c, id, &mut canvas, &mut colour)?;
+    let (bits, mut cicp) = render(&c, id, &mut canvas, &mut |cv, p, x, y| {
+        cv.put_colour(p, p.cicp, x, y)
+    })?;
     if let Some(a) = alpha {
         render(&c, a, &mut canvas, &mut |cv, p, x, y| {
+            if !p.mono {
+                return Err(bad("alpha item is not monochrome"));
+            }
             cv.put_alpha(p, x, y);
             Ok(())
         })?;
@@ -991,7 +1000,6 @@ pub fn decode(bytes: &[u8]) -> Result<(Image, u8)> {
     }
     canvas = apply_transforms(canvas, &transforms);
     let (w, h) = (canvas.w as u32, canvas.h as u32);
-    let mut cicp = file_cicp.unwrap_or(stream_cicp);
     let mut icc = c.icc(id);
     let (sample, pixels) = if cicp.is_hdr() {
         check_buffer(w, h, layout, SampleType::F32)?;

@@ -1,3 +1,7 @@
+// Image layout and sample model adapted from craft-libs crates/image-codecs/src/image.rs
+// at 1076f1a27c8b07c367d4f53dac715e18b1a8203a.
+// Copyright (c) 2026 ArtCraft Team and the craft-libs contributors (MIT OR Apache-2.0)
+
 use craft_cms::{ColorSpace, Profile, TransformOptions, cached};
 
 use super::{MAX_BYTES, Result, check_size, orientation, rgb_profiles};
@@ -63,7 +67,7 @@ impl SampleType {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cicp {
     pub primaries: u16,
     pub transfer: u16,

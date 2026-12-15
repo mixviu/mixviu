@@ -18,6 +18,31 @@ const FRAME_MARGIN: u64 = 2;
 const MAX_PROBE_RATE: i128 = 1000;
 const MAX_PROBE_CANDIDATES: i128 = 64;
 
+#[derive(Debug)]
+pub enum VideoInputError {
+    NoAvc,
+    NoAv1,
+    #[cfg(feature = "image-png")]
+    Container,
+    #[cfg(feature = "image-png")]
+    Hevc,
+}
+
+impl std::fmt::Display for VideoInputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoAvc => "MP4: no H.264 track",
+            Self::NoAv1 => "no AV1 track",
+            #[cfg(feature = "image-png")]
+            Self::Container => "unsupported video container",
+            #[cfg(feature = "image-png")]
+            Self::Hevc => crate::hint::HEVC,
+        })
+    }
+}
+
+impl std::error::Error for VideoInputError {}
+
 struct OutputBudget {
     limit: u64,
     used: u64,
@@ -285,12 +310,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     }
     let (inferred_rate, frame_duration, max_frames) = if wants_video {
         match source.video_info() {
-            Err(error)
-                if matches!(
-                    error.to_string().as_str(),
-                    "no AV1 track" | "MP4: no H.264 track"
-                ) =>
-            {
+            Err(error) if error.is::<VideoInputError>() => {
                 return transcode("av decodes AV1 from WebM and H.264 from MP4. Use ffmpeg first.");
             }
             other => other?,
@@ -510,7 +530,7 @@ impl Source<'_> {
                     .tracks
                     .iter()
                     .find(|t| t.codec == "V_AV1")
-                    .ok_or("no AV1 track")?;
+                    .ok_or(VideoInputError::NoAv1)?;
                 let interval = video_duration(d, track)?;
                 let rate = probe_video_rate(
                     track.default_duration_ns,
@@ -534,18 +554,26 @@ impl Source<'_> {
                     .tracks
                     .iter()
                     .find(|t| t.codec == "V_AV1")
-                    .ok_or("no AV1 track")?;
+                    .ok_or(VideoInputError::NoAv1)?;
                 let mut decoder = media_av1::Decoder::new(4, 500_000)?;
-                let mut emit =
-                    |frame| emit(frame, budget).map_err(|e| media_av1::Error(e.to_string()));
-                for packet in d.packets().iter().filter(|p| p.track == track.number) {
-                    let ns = (packet.timestamp as i128 * d.scale_ns as i128)
-                        .try_into()
-                        .map_err(|_| "TIMESTAMP_OVERFLOW")?;
-                    decoder.submit(packet.data, ns, &mut emit)?;
-                }
-                decoder.finish(&mut emit)?;
-                Ok(())
+                let mut callback_error = None;
+                let decoded = (|| -> Result<()> {
+                    let mut emit = |frame| {
+                        emit(frame, budget).map_err(|error| {
+                            callback_error = Some(error);
+                            media_av1::Error("video output callback stopped".into())
+                        })
+                    };
+                    for packet in d.packets().iter().filter(|p| p.track == track.number) {
+                        let ns = (packet.timestamp as i128 * d.scale_ns as i128)
+                            .try_into()
+                            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
+                        decoder.submit(packet.data, ns, &mut emit)?;
+                    }
+                    decoder.finish(&mut emit)?;
+                    Ok(())
+                })();
+                callback_error.map_or(decoded, Err)
             }
         }
     }
@@ -939,7 +967,7 @@ pub fn visit_video(
         }
         let source = mp4::Source::open(&file)?;
         if source.has_hevc() {
-            return Err(crate::hint::HEVC.into());
+            return Err(VideoInputError::Hevc.into());
         }
         source.video_info()?;
         // Frame grabs write image files, not decode output, so the decoder
@@ -951,7 +979,7 @@ pub fn visit_video(
         return source.video(&mut budget, |frame, _| emit(frame));
     }
     if !prefix.starts_with(b"\x1a\x45\xdf\xa3") {
-        return Err("unsupported video container".into());
+        return Err(VideoInputError::Container.into());
     }
     let mut bytes = prefix.to_vec();
     file.take(INPUT_LIMIT + 1 - prefix.len() as u64)
@@ -961,7 +989,7 @@ pub fn visit_video(
     }
     let demuxer = Demuxer::new(&bytes)?;
     if demuxer.tracks.iter().any(|t| t.codec == "V_MPEGH/ISO/HEVC") {
-        return Err(crate::hint::HEVC.into());
+        return Err(VideoInputError::Hevc.into());
     }
     let source = Source::Webm(demuxer);
     let (_, _, limit) = source.video_info()?;
