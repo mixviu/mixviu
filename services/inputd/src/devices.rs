@@ -230,7 +230,10 @@ impl GrabDevice for EvdevDevice {
         create().map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("cannot set up companion for {} with axes: {error}", self.name),
+                format!(
+                    "cannot set up companion for {} with axes: {error}",
+                    self.name
+                ),
             )
         })
     }
@@ -284,8 +287,19 @@ impl PassthroughConfig {
             rel,
             msc,
             props,
-            abs: abs.into_iter().map(|(code, info)| AbsSetup { code, padding: 0, info }).collect(),
-            buttons: keys.down_codes().into_iter().filter(|&code| is_button(code)).collect(),
+            abs: abs
+                .into_iter()
+                .map(|(code, info)| AbsSetup {
+                    code,
+                    padding: 0,
+                    info,
+                })
+                .collect(),
+            buttons: keys
+                .down_codes()
+                .into_iter()
+                .filter(|&code| is_button(code))
+                .collect(),
         })
     }
 
@@ -499,21 +513,31 @@ pub(crate) mod tests {
         let field = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix));
         let bits = |prefix| field(prefix).map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap());
         let mut keys = KeyState::NONE;
-        let words = field("B: KEY=").unwrap_or_default().split_whitespace().rev();
+        let words = field("B: KEY=")
+            .unwrap_or_default()
+            .split_whitespace()
+            .rev();
         for (word, bytes) in words.zip(keys.0.chunks_exact_mut(8)) {
             bytes.copy_from_slice(&u64::from_str_radix(word, 16).unwrap().to_le_bytes());
         }
         PassthroughConfig::build(
             field("N: Name=").unwrap().trim_matches('"'),
             bits("B: REL="),
-            bit_codes(bits("B: ABS=")).map(|code| (code, AbsInfo {
-                value: 3,
-                minimum: -5,
-                maximum: 127,
-                fuzz: 2,
-                flat: 1,
-                resolution: i32::from(code),
-            })).collect(),
+            bit_codes(bits("B: ABS="))
+                .map(|code| {
+                    (
+                        code,
+                        AbsInfo {
+                            value: 3,
+                            minimum: -5,
+                            maximum: 127,
+                            fuzz: 2,
+                            flat: 1,
+                            resolution: i32::from(code),
+                        },
+                    )
+                })
+                .collect(),
             bits("B: MSC="),
             bits("B: PROP="),
             keys,
@@ -532,7 +556,10 @@ pub(crate) mod tests {
             assert_eq!(config.props, 0);
             assert_eq!(config.buttons, [0x100]);
         }
-        assert_eq!(fixture_config("/dev/input/event7").unwrap().buttons, [0x110, 0x111, 0x112, 0x113, 0x114]);
+        assert_eq!(
+            fixture_config("/dev/input/event7").unwrap().buttons,
+            [0x110, 0x111, 0x112, 0x113, 0x114]
+        );
         assert_eq!(
             mouse.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
             [32]
@@ -552,7 +579,15 @@ pub(crate) mod tests {
                 resolution: 32
             }
         );
-        let caps = PassthroughConfig::build("relative pointer", 1, vec![], 0, (1 << 2) | (1 << 4), KeyState::NONE).unwrap();
+        let caps = PassthroughConfig::build(
+            "relative pointer",
+            1,
+            vec![],
+            0,
+            (1 << 2) | (1 << 4),
+            KeyState::NONE,
+        )
+        .unwrap();
         assert_eq!(bit_codes(caps.props).collect::<Vec<_>>(), [2, 4]);
     }
 

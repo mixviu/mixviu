@@ -387,8 +387,10 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         if let Some(companion) = &mut self.passthrough {
             if kind == EV_SYN && code == SYN_REPORT {
                 companion.report()?;
-            } else if matches!((kind, code), (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT))
-                || kind == EV_KEY && is_button(code)
+            } else if matches!(
+                (kind, code),
+                (EV_REL | EV_ABS | EV_MSC, _) | (EV_SYN, SYN_MT_REPORT)
+            ) || kind == EV_KEY && is_button(code)
             {
                 if companion.push((kind, code, value))? && !self.overflow_warned {
                     tracing::warn!(node = %companion.source, limit = COMPANION_FRAME_LIMIT,
@@ -602,7 +604,10 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         self.grabbed = false;
         self.dropping = false;
         let ungrabbed = self.device.grab(false);
-        let companion = self.passthrough.take().map_or(Ok(()), |mut out| out.reset());
+        let companion = self
+            .passthrough
+            .take()
+            .map_or(Ok(()), |mut out| out.reset());
         tracing::info!(released = held.len(), "keyboard grab dropped");
         written.and(ungrabbed).and(companion)
     }
@@ -1148,25 +1153,41 @@ mod tests {
         let mut rig = Rig::new(None, 0);
         let log = Log::default();
         rig.grabber.start(rig.now).unwrap();
-        rig.grabber.passthrough = Some(Companion::new(Box::new(FakeOut {
-            log: log.clone(),
-            fail: false,
-        }), "fake composite input"));
+        rig.grabber.passthrough = Some(Companion::new(
+            Box::new(FakeOut {
+                log: log.clone(),
+                fail: false,
+            }),
+            "fake composite input",
+        ));
         rig.grabber.event(&rig.resolver, EV_KEY, 0x110, 1).unwrap();
-        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
         for _ in 0..100_000 {
             rig.grabber.event(&rig.resolver, EV_REL, 6, 120).unwrap();
             assert!(rig.grabber.passthrough.as_ref().unwrap().frame.len() <= COMPANION_FRAME_LIMIT);
         }
         assert!(rig.grabber.overflow_warned);
         assert!(rig.grabber.passthrough.as_ref().unwrap().frame.is_empty());
-        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
         rig.grabber.event(&rig.resolver, EV_REL, 6, 1).unwrap();
-        rig.grabber.event(&rig.resolver, EV_SYN, SYN_REPORT, 0).unwrap();
-        assert_eq!(*log.borrow(), [
-            "emit 1 272 1", "emit 0 0 0", "emit 1 272 0", "emit 0 0 0",
-            "emit 2 6 1", "emit 0 0 0",
-        ]);
+        rig.grabber
+            .event(&rig.resolver, EV_SYN, SYN_REPORT, 0)
+            .unwrap();
+        assert_eq!(
+            *log.borrow(),
+            [
+                "emit 1 272 1",
+                "emit 0 0 0",
+                "emit 1 272 0",
+                "emit 0 0 0",
+                "emit 2 6 1",
+                "emit 0 0 0",
+            ]
+        );
     }
 
     #[test]

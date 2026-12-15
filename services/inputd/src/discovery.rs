@@ -460,7 +460,10 @@ pub mod tests {
         let mut output = devices[1].clone();
         output.node = "/dev/input/event42".into();
         devices.push(output);
-        for name in ["inputd virtual pointer".to_owned(), format!("{PASSTHROUGH_PREFIX}Keyboard")] {
+        for name in [
+            "inputd virtual pointer".to_owned(),
+            format!("{PASSTHROUGH_PREFIX}Keyboard"),
+        ] {
             devices.last_mut().unwrap().name = name.clone();
             for selection in [
                 Selection::Keyboards,
@@ -495,6 +498,9 @@ pub mod tests {
             "B: KEY=4000000000000000\n"
         ));
         assert!(!inventory[0].keyboard(&inventory));
-        assert_eq!(selected(&inventory, Selection::Name("Virtual macros".into())), ["/dev/input/event41"]);
+        assert_eq!(
+            selected(&inventory, Selection::Name("Virtual macros".into())),
+            ["/dev/input/event41"]
+        );
     }
 }
