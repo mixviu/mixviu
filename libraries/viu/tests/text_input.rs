@@ -344,13 +344,15 @@ fn modal_field_selection_replaces_the_selected_characters_on_first_edit() {
     let ctx = Context::default();
     viu::appearance::install(&ctx);
     draw(&ctx, &mut view, vec![]);
-
-    let events = draw(&ctx, &mut view, vec![Event::Text("report".into())]);
+    draw(&ctx, &mut view, vec![]);
+    // The dialog drafts edits locally; the field arrives with the answer.
+    draw(&ctx, &mut view, vec![Event::Text("report".into())]);
+    let accepted = draw(&ctx, &mut view, key(Key::Enter));
     assert!(
-        events
+        accepted
             .iter()
-            .any(|event| { event.body["action"] == "edit" && event.body["value"] == "report.txt" }),
-        "{events:?}"
+            .any(|e| e.body["action"] == "answer" && e.body["value"]["value"] == "report.txt"),
+        "{accepted:?}"
     );
 }
 
