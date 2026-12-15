@@ -3,7 +3,12 @@
 fn main() {
     // Read the host's registration sites without linking the widget toolkit
     // into the shell. Conditional services are part of the host vocabulary.
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../viu/src/runtime.rs");
+    // Read the manifest dir at run time: env! is frozen when the build script
+    // is compiled, and a cached build-script binary from another checkout
+    // (shared target dir or sccache) then points at a tree that may be gone,
+    // which silently yields an empty vocabulary.
+    let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let path = std::path::Path::new(&manifest).join("../viu/src/runtime.rs");
     println!("cargo:rerun-if-changed={}", path.display());
     let standalone = !path.is_file();
     let source = if !standalone {
