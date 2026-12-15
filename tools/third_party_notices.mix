@@ -102,12 +102,16 @@ for $p in $ps
   end
   $items = $paths.unique_items($items)
   $source = $p.source ?? replace($base, $root .. "/", "")
+  $source_code = ""
+  if $source == "registry+https://github.com/rust-lang/crates.io-index" and contains(spdx_ids($p.license ?? ""), "MPL-2.0") then
+    $source_code = "Source code: https://crates.io/api/v1/crates/" .. $p.name .. "/" .. $p.version .. "/download\n"
+  end
   if starts_with($source, "/") then raise("SOURCE_PATH", $key) end
   $rows = filter($items, fn($i) = starts_with($i.rel, "licenses/" .. $key .. "/"))
   $by_rel = {}
   for $row in $rows $by_rel[$row.rel] = $row end
   $rows = map(sort(keys($by_rel)),fn($rel) = $by_rel[$rel])
-  $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
+  $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $source_code .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
 end
 for $name in keys($conf.supplemental ?? {})
   if not contains($supplemental_used, $name) then raise("STALE_SUPPLEMENTAL", $name) end
