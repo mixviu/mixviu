@@ -297,7 +297,7 @@ pub fn colour_refusal(image: &Image, format: Format, resizing: bool) -> Option<&
         || image.cicp.is_some_and(|c| {
             (writes_rgb && c.is_hdr())
                 || (format != Format::Png
-                    && image.icc.is_none()
+                    && (format == Format::Avif || image.icc.is_none())
                     && (!matches!(c.primaries, 1 | 2) || !matches!(c.transfer, 2 | 13)))
         })
     {
@@ -311,7 +311,13 @@ pub fn colour_refusal(image: &Image, format: Format, resizing: bool) -> Option<&
 fn cmyk_profile_is_refused_for_every_rgb_output_until_converted() {
     let mut image = Image::from_u8(1, 1, ChannelLayout::Cmyk, vec![20, 110, 200, 5]).unwrap();
     image.icc = Some(craft_cms::builtin::COATED_CMYK_ICC.to_vec());
-    let formats = [Format::Png, Format::Jpeg, Format::Webp, Format::Gif, Format::Avif];
+    let formats = [
+        Format::Png,
+        Format::Jpeg,
+        Format::Webp,
+        Format::Gif,
+        Format::Avif,
+    ];
     for format in formats {
         assert!(colour_refusal(&image, format, false).is_some());
     }

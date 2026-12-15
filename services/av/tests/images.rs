@@ -491,10 +491,13 @@ fn gif_to_video_applies_the_animation_icc_profile() {
     let mut gif = gif::Encoder::new(&mut bytes, 32, 24, &[64, 64, 64]).unwrap();
     for _ in 0..2 {
         gif.write_frame(&gif::Frame {
-            width: 32, height: 24, delay: 10,
+            width: 32,
+            height: 24,
+            delay: 10,
             buffer: vec![0; 32 * 24].into(),
             ..Default::default()
-        }).unwrap();
+        })
+        .unwrap();
     }
     gif.into_inner().unwrap();
     let icc = craft_cms::builtin::Builtin::LinearSrgb.profile().to_bytes();
@@ -510,7 +513,10 @@ fn gif_to_video_applies_the_animation_icc_profile() {
     ok(&root, &["frame", "linear.webm", "srgb.png", "--at", "0"]);
     let actual = pixel(&root.path().join("srgb.png"));
     // A quarter-scale linear sample becomes 137 in sRGB.
-    assert!(actual[..3].iter().all(|p| p.abs_diff(137) <= 5), "{actual:?}");
+    assert!(
+        actual[..3].iter().all(|p| p.abs_diff(137) <= 5),
+        "{actual:?}"
+    );
 }
 
 #[test]
