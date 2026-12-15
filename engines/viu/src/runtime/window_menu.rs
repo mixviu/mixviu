@@ -421,13 +421,14 @@ mod tests {
             "o_test":{"name":"test","width":1280,"height":height},
             "o_other":{"name":"other","width":1280,"height":height},
         });
-        state.preferences = crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
-            ("shell.panels.top.enabled", json!(true)),
-            ("shell.panels.top.autohide", json!(true)),
-            ("shell.panels.top.gap", json!(gap > 0)),
-            ("window.gaps", json!(gap)),
-        ]))
-        .unwrap();
+        state.preferences =
+            crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+                ("shell.panels.top.enabled", json!(true)),
+                ("shell.panels.top.autohide", json!(true)),
+                ("shell.panels.top.gap", json!(gap > 0)),
+                ("window.gaps", json!(gap)),
+            ]))
+            .unwrap();
         mount_scene(
             &mut state,
             output,
@@ -436,7 +437,12 @@ mod tests {
         state.input(output, "top", PanelInput::SetMode(mode));
         state.started -= Duration::from_secs(1);
         let state = Arc::new(Mutex::new(state));
-        let info = SurfaceInfo { output: Some(output.into()), width: 1280, height, scale: 2.5 };
+        let info = SurfaceInfo {
+            output: Some(output.into()),
+            width: 1280,
+            height,
+            scale: 2.5,
+        };
         let bar = panel_program(&state, "top").presentation(&egui::Context::default(), &info);
         assert_eq!(bar.visible, mode != PanelMode::Hidden);
         let top = bar.margin.unwrap().0;
@@ -445,7 +451,11 @@ mod tests {
             assert_eq!(top, gap);
             let height = bar.size.unwrap().1;
             assert!(height >= 36);
-            (state, top + height as i32, if zone > 0 { top + zone } else { 0 })
+            (
+                state,
+                top + height as i32,
+                if zone > 0 { top + zone } else { 0 },
+            )
         } else {
             (state, 0, 0)
         }
@@ -487,17 +497,41 @@ mod tests {
     fn menu_rows(state: Shared, height: u32, anchor_y: i32) -> (i32, [egui::Rect; 3]) {
         let (send, _) = tokio::sync::mpsc::unbounded_channel();
         let topic = topic("comp");
-        assert!(delivery(&state, "comp", &topic, &open_event(&topic, anchor_y)));
-        let mut program = Program { state, comp: "comp".into(), send, paint: BTreeMap::new() };
+        assert!(delivery(
+            &state,
+            "comp",
+            &topic,
+            &open_event(&topic, anchor_y)
+        ));
+        let mut program = Program {
+            state,
+            comp: "comp".into(),
+            send,
+            paint: BTreeMap::new(),
+        };
         let ctx = egui::Context::default();
         program.setup(&ctx);
-        let mut info = SurfaceInfo { output: Some("test".into()), width: 1280, height, scale: 2.5 };
+        let mut info = SurfaceInfo {
+            output: Some("test".into()),
+            width: 1280,
+            height,
+            scale: 2.5,
+        };
         let presentation = program.presentation(&ctx, &info);
         assert!(presentation.visible);
         // The menu overlay ignores exclusive zones. Apply its layer-shell margins.
         let (top, _, bottom, _) = presentation.margin.unwrap();
         info.height -= (top + bottom) as u32;
-        (top, painted_rows(&mut program, &ctx, &info, top, ["Keep above", "On all workspaces", "Close"]))
+        (
+            top,
+            painted_rows(
+                &mut program,
+                &ctx,
+                &info,
+                top,
+                ["Keep above", "On all workspaces", "Close"],
+            ),
+        )
     }
 
     #[test]
@@ -506,7 +540,10 @@ mod tests {
             let (state, bar_bottom, _) = top_bar("test", 720, mode, 16);
             let (top, rows) = menu_rows(state, 720, 0);
             for row in rows {
-                assert!(row.top() >= bar_bottom as f32, "{mode:?}: {row:?}, bar ends at {bar_bottom}");
+                assert!(
+                    row.top() >= bar_bottom as f32,
+                    "{mode:?}: {row:?}, bar ends at {bar_bottom}"
+                );
             }
             assert_eq!(top, bar_bottom, "{mode:?}: menu surface origin");
         }
@@ -518,7 +555,10 @@ mod tests {
         let (state, bar_bottom, _) = top_bar("test", height, PanelMode::Pinned, 16);
         let (_, rows) = menu_rows(state, height, height as i32 - 4);
         for row in rows {
-            assert!(row.top() >= bar_bottom as f32 && row.bottom() <= height as f32, "{row:?}");
+            assert!(
+                row.top() >= bar_bottom as f32 && row.bottom() <= height as f32,
+                "{row:?}"
+            );
         }
     }
 
@@ -537,7 +577,10 @@ mod tests {
         let (pinned, bar_bottom, _) = top_bar("test", 720, PanelMode::Pinned, 16);
         let (hidden, _, _) = top_bar("test", 720, PanelMode::Hidden, 16);
         let anchor = bar_bottom + 30;
-        assert_eq!(menu_rows(pinned, 720, anchor).1, menu_rows(hidden, 720, anchor).1);
+        assert_eq!(
+            menu_rows(pinned, 720, anchor).1,
+            menu_rows(hidden, 720, anchor).1
+        );
     }
 
     #[test]
@@ -566,7 +609,12 @@ mod tests {
             let mut program = panel_program(&state, "left");
             let ctx = egui::Context::default();
             program.setup(&ctx);
-            let mut info = SurfaceInfo { output: Some("test".into()), width: 440, height: 720, scale: 2.5 };
+            let mut info = SurfaceInfo {
+                output: Some("test".into()),
+                width: 440,
+                height: 720,
+                scale: 2.5,
+            };
             let presentation = program.presentation(&ctx, &info);
             assert!(presentation.visible);
             let (top, _, bottom, _) = presentation.margin.unwrap();
@@ -575,7 +623,11 @@ mod tests {
             info.height -= (origin + bottom) as u32;
             let [row] = painted_rows(&mut program, &ctx, &info, origin, ["Applications"]);
             let baseline = *hidden_row.get_or_insert(row.top());
-            assert_eq!(row.top(), baseline + bar_bottom as f32, "{mode:?}: first painted row");
+            assert_eq!(
+                row.top(),
+                baseline + bar_bottom as f32,
+                "{mode:?}: first painted row"
+            );
         }
     }
 
