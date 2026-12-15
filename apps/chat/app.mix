@@ -330,7 +330,7 @@ subscribe(env("MIX_NODED_SERVICE","noded")..".props.changed")
 $_=display();schedule()
 on chat.message
   if $event.headers.broker_origin!="local" or $event.headers.from!="chat-home" then return end
-  $message = $chat.row(json_parse($event.body))
+  $message = $chat.row($r.event_args($event))
   if type($message.event_id) != "string" or contains($state.seen, $message.event_id) then return end
   $state.seen = slice(concat($state.seen, [$message.event_id]), -4096)
   if not $state.configured then schedule(); return end

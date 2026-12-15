@@ -3885,6 +3885,29 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 let response_mode = state.frame_policy;
                 let response_node = state.node_name.clone();
                 let msg_id = bus_msg.get("id").map(|s| s.to_string());
+                if bus_msg.message_type() == Some("event") && msg_id.is_none() {
+                    tokio::spawn(async move {
+                        let result = mesh.send(peer, bus_msg).await;
+                        if let Some(observation) = pending_observation.as_ref() {
+                            let outcome = if result.is_ok() {
+                                ObserveOutcome::Delivered
+                            } else {
+                                ObserveOutcome::Rejected
+                            };
+                            observation.manager.observe(
+                                Observation::from_message(
+                                    ObserveDirection::MeshOut,
+                                    outcome,
+                                    &observation.request,
+                                    &observation.canonical_wire,
+                                    observation.correlation_id.as_deref(),
+                                )
+                                .with_peer(&observation.peer),
+                            );
+                        }
+                    });
+                    continue;
+                }
                 tokio::spawn(async move {
                     match mesh.call(peer, bus_msg).await {
                         Ok(mut resp) => {

@@ -98,7 +98,7 @@ fn stats($name)
 end
 print(json_encode({samples:len($lat),same_node_ms:stats("local_ms"),helper_ms:stats("helper_ms"),two_nodes_ms:stats("mesh_ms"),ack_ms:stats("ack_ms")}))
 $deadline=monotonic()+5
-while len(filter(rows($wb),fn($v)=$v.command=="chat.message" and $v.message_type=="event"))<30 or len(filter(rows($wa),fn($v)=$v.command=="chat.post" or $v.command=="chat.message"))<120
+while len(filter(rows($wb),fn($v)=$v.command=="chat.message" and $v.message_type=="event"))<30 or len(filter(rows($wa),fn($v)=$v.command=="chat.post" or $v.command=="chat.message"))<(env("CHAT_LAB_TRACE","")!="" ? 150 : 120)
   $f.require_ok(monotonic()<$deadline,"missing noded wire records")
   sleep(0.01)
 end

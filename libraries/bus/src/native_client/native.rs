@@ -1373,21 +1373,23 @@ impl NodedClient {
         headers: &std::collections::BTreeMap<String, String>,
         body: &str,
     ) -> Result<()> {
-        // Allocate an id even though we don't await a response — without one,
-        // the broker's response carries no id, and any peer that sees an orphan
-        // `type=response` may misroute it as a fresh command (closed-loop
-        // amplification observed in indexd↔noded, 2026-05-04).
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
-
         let mut msg = BusMessage::new()
             .with_header("command", command)
             .with_header("from", &self.name())
             .with_header("to", to)
-            .with_header("type", "request")
-            .with_header("id", &id);
+            .with_header("type", "request");
 
         for (k, v) in headers {
             msg = msg.with_header(k, v);
+        }
+        // An explicit directed event has no recipient reply. In particular,
+        // Viu dispatches frames carrying IDs through its deferred RPC lane.
+        if msg.message_type() == Some("event") {
+            msg.headers.remove("id");
+        } else if msg.get("id").is_none() {
+            // Preserve correlated handling for legacy fire-and-forget requests.
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+            msg.set("id", &id);
         }
 
         if !body.is_empty() {
