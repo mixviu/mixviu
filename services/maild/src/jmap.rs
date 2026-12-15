@@ -363,7 +363,9 @@ pub async fn api(
                 }
                 // Mail mutations are announced by the committed store transaction.
                 // PIM/submission types still use their legacy changelog.
-                if (method.ends_with("/set") || method.ends_with("/import") || method == "ContactCard/copy")
+                if (method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy")
                     && !matches!(method.split('/').next(), Some("Email" | "Mailbox"))
                 {
                     let object_type = match method.split('/').next().unwrap_or("") {
@@ -495,10 +497,13 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" | "AddressBook/set" | "ContactCard/get" | "ContactCard/query"
-        | "ContactCard/queryChanges" | "ContactCard/set" | "ContactCard/copy" => {
-            contact_card::call(db, mailstore, account_id, method, args).await
-        }
+        "AddressBook/get"
+        | "AddressBook/set"
+        | "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => contact_card::call(db, mailstore, account_id, method, args).await,
         "AddressBook/query" => contact::query(db, account_id, args).await,
         "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
         "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
