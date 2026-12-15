@@ -106,7 +106,7 @@ impl State {
         let pages = self.page_order(output, edge);
         self.holds
             .get(&(output.into(), edge.into()))
-            .and_then(|(_, page)| page.as_ref())
+            .and_then(|hold| hold.page.as_ref())
             .filter(|page| pages.contains(page))
             .cloned()
             .or_else(|| {
@@ -141,7 +141,7 @@ impl State {
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "held":self.holds.contains_key(&(output.clone(), edge.into())),
-            "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|(owner, _)| owner),
+            "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|hold| &hold.owner),
             "width_px":p.settled_thickness_px,
             "requested_px":self.requested_px(&output, edge),"fitted_px":null,
             "presented_px":p.thickness_px,"reserved_px":layout.reserved_px,"gap_px":gap,

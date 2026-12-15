@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Request-scoped creation references, including dependencies within one /set.
-use super::{AppState, StateChange, references, types::JmapMethodError};
+use super::{AppState, references, types::JmapMethodError};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -218,13 +218,6 @@ pub(super) async fn call(
             match invoke(state, account, "Email/set", email_args).await {
                 Ok(mut value) => {
                     merge(&mut value, errors);
-                    if let Some(new_state) = value["newState"].as_str() {
-                        let _ = state.state_tx.send(StateChange {
-                            account_id: account,
-                            object_type: "Email".into(),
-                            new_state: new_state.into(),
-                        });
-                    }
                     Some(("Email/set".into(), value))
                 }
                 Err(error) => Some((

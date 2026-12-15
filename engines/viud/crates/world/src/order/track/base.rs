@@ -110,6 +110,25 @@ impl DrawOrder {
         }
     }
 
+    /// Send a normal window (and its transient family) to the back.
+    pub fn lower(&mut self, id: ComponentId) -> Option<ComponentId> {
+        let root = self.parents.get(&id).copied().unwrap_or(id);
+        let first = self
+            .entries
+            .iter()
+            .filter(|(_, layer, _)| *layer == DrawLayer::CONTENT)
+            .map(|(_, _, key)| *key)
+            .fold(0.0, f64::min);
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|(candidate, layer, _)| *candidate == root && *layer == DrawLayer::CONTENT)?;
+        if entry.2 > first {
+            entry.2 = first - 1.0;
+        }
+        Some(root)
+    }
+
     /// Stacking request within the existing workspace tier; never changes tier.
     pub fn set_z(&mut self, id: ComponentId, z: i32) {
         self.z.insert(id, z);
@@ -153,7 +172,13 @@ impl DrawOrder {
             while end < v.len() && v[end].1 == v[start].1 && self.z.contains_key(&v[end].0) {
                 end += 1;
             }
-            v[start..end].sort_by(|a, b| self.z[&a.0].cmp(&self.z[&b.0]).then(a.2.total_cmp(&b.2)));
+            v[start..end].sort_by(|a, b| {
+                if a.2 <= 0.0 || b.2 <= 0.0 {
+                    a.2.total_cmp(&b.2)
+                } else {
+                    self.z[&a.0].cmp(&self.z[&b.0]).then(a.2.total_cmp(&b.2))
+                }
+            });
             start = end;
         }
         // A transient follows its root above the root's content. Native xdg

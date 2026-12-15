@@ -600,12 +600,7 @@ pub fn version_line(version: &str) -> String {
 /// `build_info!()` must expand in THIS crate so the sha is mix-shell's own
 /// HEAD, captured by its `build.rs`.
 pub fn version_line_build(version: &str) -> String {
-    let bi = buildinfo::build_info!();
-    let dirty = if bi.git_dirty { "-dirty" } else { "" };
-    format!(
-        "mix {version} ({}{dirty}, built {})",
-        bi.git_sha, bi.build_time
-    )
+    buildinfo::build_info!().line_for("mix", version)
 }
 
 /// Answer a version query, or `None` when argv is not one.
@@ -629,21 +624,19 @@ pub fn version_request(args: &[String], version: &str) -> Option<String> {
     // git_sha_full — the short sha can never satisfy an equality check.
     if args.get(2).map(String::as_str) == Some("--json") {
         let bi = buildinfo::build_info!();
-        return Some(
-            serde_json::json!({
-                // The binary's name, matching the text line's first field
-                // (the substrate-wide shape names the component; mix is the
-                // one binary that answers with its binary name, not its
-                // crate name `mix-shell`).
-                "component": "mix",
-                "version": version,
-                "git_sha": bi.git_sha,
-                "git_sha_full": bi.git_sha_full,
-                "git_dirty": bi.git_dirty,
-                "build_time": bi.build_time,
-            })
-            .to_string(),
-        );
+        let mut json = serde_json::json!({
+            // Use the binary's name, matching the text line.
+            "component": "mix",
+            "version": version,
+            "git_sha": bi.git_sha,
+            "git_sha_full": bi.git_sha_full,
+            "git_dirty": bi.git_dirty,
+            "build_time": bi.build_time,
+        });
+        if let Some(release) = bi.release {
+            json["release"] = release.into();
+        }
+        return Some(json.to_string());
     }
     Some(version_line_build(version))
 }
@@ -3829,10 +3822,14 @@ mod version_line_tests {
     #[test]
     fn version_request_reports_version_and_build_hash() {
         let out = version_request(&argv(&["--version"]), "9.9.9").expect("a version request");
-        assert!(out.starts_with("mix 9.9.9 ("), "got {out:?}");
+        let prefix = match buildinfo::build_info!().release {
+            Some(release) => format!("mix {release} (9.9.9, "),
+            None => "mix 9.9.9 (".to_owned(),
+        };
         assert!(out.ends_with(')'), "got {out:?}");
         let (sha, built) = out
-            .trim_start_matches("mix 9.9.9 (")
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("no {prefix:?} in {out:?}"))
             .trim_end_matches(')')
             .split_once(", built ")
             .unwrap_or_else(|| panic!("no `, built <time>` in {out:?}"));
