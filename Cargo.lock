@@ -6829,7 +6829,6 @@ dependencies = [
  "mixtrayd",
  "monitord",
  "noded",
- "olmd",
  "paths",
  "serde_json",
  "settingsd",

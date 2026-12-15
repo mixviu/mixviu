@@ -1706,9 +1706,9 @@
       "fonts/egui-icons.txt"
     ]
   },
+  "optional_extra": {"olmd": ["tools/olmd-NOTICES"]},
   "extra": [
     "provenance/opus-codecs.LICENSE",
-    "tools/olmd-NOTICES",
     "vendor/msedit/LICENSE",
     "vendor/msedit/buffer/LICENSE"
   ]

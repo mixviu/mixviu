@@ -16,7 +16,8 @@ accounts for mixd’s existing C dependencies.
 The tools-only slice reserves admissions until olmd exists. Once it exists,
 `olmd` is the sole member admitted to those dependencies. Shared Zlib and
 Unicode-3.0 dependencies already used by the workspace retain their existing
-policy.
+policy. Use `mix tools/third_party_notices.mix --optional olmd --check` to
+verify the notices and source pointers shipped in the optional overlay.
 
 Each table lists the packages reached by `cargo tree --locked --target all
 -e normal,build` in that closure. SPDX values come from Cargo metadata.

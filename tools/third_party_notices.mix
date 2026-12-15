@@ -120,7 +120,7 @@ end
 for $e in $fallback
   if not contains($used, $e.crate .. "-" .. $e.version) then raise("STALE_FALLBACK", $e.crate .. "-" .. $e.version) end
 end
-$extra_files = if $optional == nil then $conf.extra else [] end
+$extra_files = if $optional == nil then $conf.extra else ($conf.optional_extra ?? {})[$optional] ?? [] end
 for $f in $extra_files
   push($items, item($root .. "/" .. safe($f), "licenses/incorporated/" .. $f,$root,"extra " .. $f))
 end

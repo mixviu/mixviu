@@ -11,8 +11,9 @@ end
 fn derive($bin, $optional)
   $packages = {schema:1, server:[], desktop:[]}
   $owners = {}
+  $optional_names = map($optional, fn($b) = $b.name)
   for $b in concat(load_data("tools/release-set.conf.mix").binaries, $optional)
-    $pr = if contains($optional, $b) then $b.name else profile($b.name) end
+    $pr = if contains($optional_names, $b.name) then $b.name else profile($b.name) end
     $packages[$pr] = $packages[$pr] ?? []
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
     if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
