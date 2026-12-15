@@ -10,17 +10,32 @@ end
 -- A helpful refusal for a file the viewer cannot decode: what, why, and the
 -- exact command (real file names, external tool named) that makes it viewable.
 -- nil for a format the viewer handles, so its own decode error stands.
-fn refusal($path)
+-- A leading dot is part of the name, not an extension (.hidden has none).
+fn extension($path)
+  $name=re_replace(basename($path),"^\\.","")
+  return if contains($name,".") then lower(split($name,".")[-1]) else "" end
+end
+-- Where a conversion lands: the stem plus .png, or stem-converted.png when
+-- $taken says that file already exists (never suggest overwriting it).
+fn png_target($path,$taken)
+  $stem=if extension($path)=="" then $path else re_replace($path,"\\.[^./]*$","") end
+  return $stem..(if $taken then "-converted.png" else ".png" end)
+end
+fn refusal($path,$taken)
   if supported($path) then return nil end
-  $name=basename($path)
-  $ext=if contains($name,".") then lower(split($name,".")[-1]) else "" end
-  $out=re_replace($path,"\\.[^./]*$","")..".png"
-  if contains(["heic","heif"],$ext) then
+  $ext=extension($path)
+  $formats="the viewer opens PNG, JPEG, WebP, GIF and SVG"
+  if $ext=="" then
+    $command="file "..shell_quote($path)
+    return {message:"This file has no extension, and "..$formats..". Check what it is with `"..$command.."`, then rename or convert it.",hint:{command:$command,reason:"no file extension; "..$formats}}
+  end
+  $out=png_target($path,$taken ?? false)
+  if contains(["heic","heif","hif"],$ext) then
     $what=upper($ext);$reason=$what.." is patent-encumbered, so MixViu does not decode it";$tool="heif-convert";$pkg="libheif"
   elif $ext=="avif" then
     $what="AVIF";$reason="AVIF stills are not supported in the viewer yet";$tool="avifdec";$pkg="libavif"
   else
-    $what=if $ext=="" then "This file type" else upper($ext) end;$reason="the viewer opens PNG, JPEG, WebP, GIF and SVG";$tool="magick";$pkg="ImageMagick"
+    $what=upper($ext);$reason=$formats;$tool="magick";$pkg="ImageMagick"
   end
   $command=$tool.." "..shell_quote($path).." "..shell_quote($out)
   return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` ("..$pkg..", not part of MixViu), then open "..basename($out)..".",hint:{command:$command,reason:$reason}}

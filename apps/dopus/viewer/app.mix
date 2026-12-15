@@ -27,7 +27,7 @@ end
 fn open_viewer($path)
   global $state
   if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
-  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.message="Opening…"
+  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.message="Opening…";$state.hint=nil
   if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $job=path_join(dirname(script_path()),"job.mix")
   send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path,paths:$state.explicit_paths ?? nil}}
@@ -83,7 +83,7 @@ on viu.job.completed
     if $a.body.image!=nil then viu_raster("release",$a.body.image.handle) end
     return
   end
-  $state.busy=false
+  $state.busy=false;$state.hint=nil
   if $a.rc==0 then
     for $k in ["path","files","image","message","hint"] $state[$k]=$a.body[$k] end
     $state.index=index_of($state.files,$state.path)
