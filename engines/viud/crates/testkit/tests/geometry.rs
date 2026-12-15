@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Production geometry execution and real xdg ACK/commit semantics. This fixture
 //! has no renderer, scene settings worker or GPU: fitted coordinates are protocol
 //! geometry evidence, not native pixels or a settings-to-frame timing measure.
@@ -840,7 +840,7 @@ fn tiled_title_bands_keep_square_corners_and_action_hit_targets() {
     let mut h = Harness::new();
     let (surface, _, top) = h.mapped_toplevel(640, 480);
     let (id, window) = window(&h, &surface);
-    top.set_app_id("dev.mixos.testkit".into());
+    top.set_app_id("dev.mix.testkit".into());
     let mut theme = decor::ChromeTheme::from_source(decor::ChromeStyle::Mac, None);
     theme.band.place = design::ActionsPlace::Titlebar;
     theme.menu_style = design::MenuStyle::Titlebar;

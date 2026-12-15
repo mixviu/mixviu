@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real `run_serve` hot-reload lifecycle acceptance (SPEC 18 RELOAD /
 //! post-commit handover): the built `mix --serve` subprocess booted
 //! against a real embedded `noded` broker (term-native-test-broker),
@@ -61,32 +61,24 @@ async fn lock() -> tokio::sync::MutexGuard<'static, ()> {
 // ── fixture scaffolding ──────────────────────────────────────────────────
 
 /// Test-owned temp dir: node.conf, scripts, trace, citizen stderr.
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let d =
-            std::env::temp_dir().join(format!("mix-reload-{tag}-{}-{nanos:x}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Self(
+            tempfile::Builder::new()
+                .prefix(&format!("mix-reload-{tag}-"))
+                .tempdir()
+                .expect("create temporary test directory"),
+        )
     }
     fn write(&self, name: &str, contents: &str) -> PathBuf {
-        let p = self.0.join(name);
+        let p = self.0.path().join(name);
         std::fs::write(&p, contents).unwrap();
         p
     }
     fn read(&self, name: &str) -> String {
-        std::fs::read_to_string(self.0.join(name)).unwrap_or_default()
-    }
-}
-
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        std::fs::read_to_string(self.0.path().join(name)).unwrap_or_default()
     }
 }
 
@@ -100,7 +92,7 @@ struct Citizen {
 
 impl Citizen {
     fn spawn(bin: &Path, dir: &Dir, node_conf: &Path, script: &Path) -> Citizen {
-        let stderr = File::create(dir.0.join("citizen.stderr")).unwrap();
+        let stderr = File::create(dir.0.path().join("citizen.stderr")).unwrap();
         let mut cmd = Command::new(bin);
         cmd.args([
             "--no-prelude",
@@ -110,9 +102,9 @@ impl Citizen {
             SVC,
         ])
         .env("MIX_NODE_CONFIG", node_conf)
-        .env("MIX_ETC", &dir.0)
-        .env("REL_TRACE", dir.0.join("trace"))
-        .env("REL_STATE", dir.0.join("state"))
+        .env("MIX_ETC", dir.0.path())
+        .env("REL_TRACE", dir.0.path().join("trace"))
+        .env("REL_STATE", dir.0.path().join("state"))
         .env("MIX_STATS", "off")
         .env_remove("MIX_SESSION_FD")
         .env_remove("MIX_NODED_URL")
@@ -886,7 +878,7 @@ async fn sigterm_shuts_down_the_child_group_from_prep_and_from_the_dispatching_h
     };
     dir.write("svc-b.mix", &script(&slow));
     let node_conf_b = dir.write("node-b.conf.mix", &node_conf_text(&broker));
-    let script_b = dir.0.join("svc-b.mix");
+    let script_b = dir.0.path().join("svc-b.mix");
     let mut citizen_b = Citizen::spawn(
         Path::new(env!("CARGO_BIN_EXE_mix")),
         &dir,

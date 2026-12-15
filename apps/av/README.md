@@ -33,7 +33,7 @@ Set `MIX_AV_CONFIG` to an absolute strict-data config file. Defaults are:
 ```mix
 {
   av: ["/opt/mix/bin/av"],
-  roots: ["/home/user/.viu/media/runs"],
+  roots: ["/home/user/.local/share/mix/av/runs"],
   max_cpu: 1,
   max_mem: "8G",
   max_output_bytes: 68719476736,
@@ -42,8 +42,12 @@ Set `MIX_AV_CONFIG` to an absolute strict-data config file. Defaults are:
 }
 ```
 
-Roots must exist. `av` is an argv prefix, allowing a development binary
-without installing it. `runner` (default `["systemd-run"]`) and `control`
+The default root is `mix_path("var", "av/runs", {tier: "user"})`, which is
+`~/.local/share/mix/av/runs` under the usual XDG layout (a desk session's
+`MIX_VAR` takes precedence); the citizen creates it when it is missing at
+startup. Any other root must already exist.
+
+`av` is an argv prefix, allowing a development binary without installing it. `runner` (default `["systemd-run"]`) and `control`
 (default `["systemctl"]`) are host-only edge configuration, also used by the
 test fixtures. No Bus parameter changes these settings. `max_cpu` is a positive
 integer; `max_mem` accepts positive bytes or uppercase K/M/G (powers of 1024).

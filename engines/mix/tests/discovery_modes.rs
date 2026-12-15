@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The discovery surface an agent meets: bus statements resolve like
 //! builtins (D3), `mix config` reports the modes that gate a run (B14),
 //! `mix status` reports real uptime in one-shot mode, and a discarded
@@ -78,8 +78,8 @@ fn status_reports_uptime_not_a_question_mark() {
 #[test]
 fn discarded_pure_transform_is_a_visible_warning() {
     use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("mix-w2201-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let file = dir.join("discard.mix");
     let mut f = std::fs::File::create(&file).expect("write probe");
     writeln!(f, "upper(\"a\")").unwrap();
@@ -90,14 +90,13 @@ fn discarded_pure_transform_is_a_visible_warning() {
         out.contains("MIX-W2201") && out.contains("pure transform"),
         "a discarded pure transform must warn (D3 must_use half): {out}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn agent_profile_adds_rules_and_promotes() {
     use std::io::Write;
-    let dir = std::env::temp_dir().join(format!("mix-agent-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("tmp dir");
+    let temp = tempfile::TempDir::new().expect("create temporary test directory");
+    let dir = temp.path();
     let file = dir.join("agent.mix");
     let mut f = std::fs::File::create(&file).expect("write probe");
     writeln!(f, "$x = 1").unwrap();
@@ -144,5 +143,4 @@ fn agent_profile_adds_rules_and_promotes() {
         out.contains("MIX-D3015") && out.contains("\"severity\": \"error\""),
         "D3015 must promote to error under --agent: {out}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }

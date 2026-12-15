@@ -94,13 +94,13 @@
       },
       {
         "args": [],
-        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. An untouched default foreground shell may be replaced once after broker recovery with recent user presence, or on first physical key, text, IME commit or pointer press after an absence timeout. Focus and Bus calls never trigger replacement",
         "name": "term.info",
         "read_only": true
       },
       {
         "args": [],
-        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. An untouched default foreground shell may be replaced once after broker recovery with recent user presence, or on first physical key, text, IME commit or pointer press after an absence timeout. Focus and Bus calls never trigger replacement",
         "name": "term.session",
         "read_only": true
       },
@@ -560,7 +560,7 @@
     ],
     "startup": "startup.mix",
     "text_replies": true,
-    "title": "Term",
+    "title": "Terminal",
     "unknown_handler": "term.unknown.request",
     "unknown_reply": "unknown command; use HELP",
     "window_app_id": "mixviu.term"

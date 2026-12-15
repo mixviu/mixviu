@@ -40,6 +40,10 @@ if $state.lost or not deep_eq($before.values,$state.values) then raise("TEST","r
 $appearance=$s.session_appearance($state.values,"dopus")
 if $appearance.mode!="light" or $appearance.contrast!="high" then raise("TEST","appearance overlay") end
 if $appearance.style!="mixviu" then raise("TEST","default house form") end
+for $scheme in ["mix","mixos"]
+  $appearance=$s.session_appearance(merge($state.values,{"appearance.scheme":$scheme}),"dopus")
+  if $appearance.scheme!="mono" then raise("TEST","retired scheme: "..$scheme) end
+end
 $form=$s.session_appearance(merge($state.values,{"appearance.form":"mixviu","appearance.style":"classic"}),"dopus")
 if $form.style!="mixviu" then raise("TEST","house form ignores retired style") end
 $form=$s.session_appearance(merge($state.values,{"appearance.form":"future-form"}),"dopus")
@@ -127,7 +131,7 @@ fn session_notice_reports_mode_axis_instead_of_chrome_luminance() {
 #[test]
 fn settings_authority_loss_keeps_the_accepted_palette_and_geometry() {
     let file = toolkit::Theme::embedded();
-    let mut snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":"light","appearance.scheme":"mixos","appearance.density":"compact","appearance.roundness":"square","appearance.font_size":18}}});
+    let mut snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":"light","appearance.scheme":"mix","appearance.density":"compact","appearance.roundness":"square","appearance.font_size":18}}});
     let (accepted, ui) =
         viu::appearance::session_base(&snapshot, "backdrop", &file, &Default::default()).unwrap();
     let ctx = egui::Context::default();

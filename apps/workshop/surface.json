@@ -1,5 +1,5 @@
 {
-  "app_id": "dev.mixos.workshop",
+  "app_id": "dev.mix.workshop",
   "commands": [
     {
       "description": "List every command",
@@ -208,7 +208,7 @@
         "mode": "optional mode",
         "node": "optional node (default this one)"
       },
-      "description": "Start an agent session through agentd and select it; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Start an agent session through agentd and select it; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.new",
       "read_only": false,
       "version": "0.2.0"
@@ -219,7 +219,7 @@
         "session": "optional session id (default the selected one)",
         "text": "string"
       },
-      "description": "Send a prompt to an agent session; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Send a prompt to an agent session; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.prompt",
       "read_only": false,
       "version": "0.2.0"
@@ -229,7 +229,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Cancel the session's running turn; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Cancel the session's running turn; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.cancel",
       "read_only": false,
       "version": "0.2.0"
@@ -239,7 +239,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "End the session's agent; it stays in agentd's log and can be resumed; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "End the session's agent; it stays in agentd's log and can be resumed; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.close",
       "read_only": false,
       "version": "0.2.0"
@@ -249,7 +249,7 @@
         "node": "optional node (default the session's)",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Bring back an ended session; refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Bring back an ended session; refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.resume",
       "read_only": false,
       "version": "0.2.0"
@@ -262,7 +262,7 @@
         "session": "optional session id (default the selected one)",
         "value": "its value"
       },
-      "description": "Set a session's mode or config option (model, effort, ...); refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp, which calls agent.* directly",
+      "description": "Set a session's mode or config option (model, effort, ...); refused (USE_AGENT, rc 17) to an agent session's own mix-mcp, which calls agent.* directly",
       "name": "workshop.agents.set",
       "read_only": false,
       "version": "0.2.0"
@@ -274,7 +274,7 @@
         "request": "the open request's key",
         "session": "optional session id (default the selected one)"
       },
-      "description": "Answer an open permission question through agentd (agent.permission.respond); refused (USE_AGENT, rc 17) to an agent session's own mixos-mcp. The window's buttons answer only for a person: a ui.click on them is refused (HUMAN_ONLY)",
+      "description": "Answer an open permission question through agentd (agent.permission.respond); refused (USE_AGENT, rc 17) to an agent session's own mix-mcp. The window's buttons answer only for a person: a ui.click on them is refused (HUMAN_ONLY)",
       "name": "workshop.agents.answer",
       "read_only": false,
       "version": "0.2.0"

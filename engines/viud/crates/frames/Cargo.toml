@@ -19,6 +19,7 @@ warnings = "allow"
 mod_module_files = "deny"
 
 [dependencies]
+decor.workspace = true
 comp-model.workspace = true
 screencopy.workspace = true
 ui-surface.workspace = true

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The Bus command registry (`docs/docs/spec/bus/commands.conf.mix`, AGENTS.md §5)
 //! lists exactly the commands monitord serves, every one a query.
 

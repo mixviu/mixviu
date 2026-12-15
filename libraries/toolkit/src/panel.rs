@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Dock panel groups (chrome specification §3.10–3.11, §3.22) as plain
 //! sections, section labels and the drag-drop insertion line.
 //!

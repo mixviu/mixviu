@@ -4,7 +4,7 @@ $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
 $ctx = $r.scene_context("notes")
 $NOTIFY = env("NOTIFY_SERVICE", "notify")
-$state = {notes: [], sequence: 0, queued: false, ready: false, model: $m.notes([])}
+$state = {notes: [], sequence: 0, queued: false, ready: false, model: $m.notes([]), snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0, live: false, panel_visible: false}
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -32,32 +32,119 @@ fn refresh()
   $out = snapshot()
   if not $out.ok then return $out end
   if not $state.ready or $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
+
+  $panel = $r.call($ctx.host, "shell.panel.state", {edge: "right"})
+  if $sequence != $state.sequence then return $r.failure("superseded", "Panel changed during refresh") end
+  $visible = $panel.ok and $panel.value.visible == true and $panel.value.page == "scene-notes"
+  $snapshot = json_encode(filter($out.value, fn($n) = $n.outcome == nil))
+  if $snapshot != $state.snapshot or $visible != $state.panel_visible then disarm() end
+  $state.panel_visible = $visible
   $state.notes = $out.value
-  $state.model = $m.notes($state.notes)
-  return $r.publish_model($ctx, $state.model)
+  $state.model = $m.notes($state.notes, $state.armed)
+  $rendered = json_encode($state.model)
+  $changed = $snapshot != $state.snapshot or $rendered != $state.rendered
+  $state.live = false
+  $published = $r.publish_model($ctx, $state.model)
+  if $sequence != $state.sequence then return $r.failure("superseded", "Cards changed while publishing") end
+  if $published.ok then
+    if $changed then $state.settle_until = time() + 1 end
+    $state.snapshot = $snapshot
+    $state.rendered = $rendered
+    $state.live = $visible
+  end
+  return $published
 end
+
 on refresh async
-  $state.queued = false
-  $r.respond($r.refresh_result(fn() = refresh()))
+  $start = $state.sequence
+  try
+    $out = $r.refresh_result(fn() = refresh())
+  finally
+    $state.queued = false
+    if $state.sequence != $start then schedule() end
+  end
+  $r.respond($out)
+end
+
+fn disarm()
+  $state.armed = nil
+  $state.arm_token = $state.arm_token + 1
+end
+
+fn find_note($id)
+  for each $n in $state.notes
+    if to_string($n.id) == $id then return $n end
+  end
+  return nil
+end
+
+fn press($id, $index, $now = time())
+  $n = find_note($id)
+  if not $state.live or $n == nil or $n.outcome != nil or $index >= length($n.actions ?? []) then return $r.failure("not_shown", "No button showing") end
+  if $now < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
+  if $state.armed != nil and ($state.armed.id != $id or $state.armed.index != $index) then disarm() end
+  $a = $n.actions[$index]
+  if $a.confirm == true and ($state.armed == nil or $now >= $state.armed.until) then
+    disarm()
+    $state.armed = {id: $id, index: $index, until: $now + 5}
+    $state.live = false
+    $state.settle_until = $now + 1
+    task_start("notes.arm_end", json_encode({token: $state.arm_token}))
+    schedule()
+    return {ok: true, rc: 0, value: {armed: $a.id}}
+  end
+  disarm()
+  $state.live = false
+  $out = $r.call($NOTIFY, "notify.action", {id: $n.id, action: $a.id})
+  schedule()
+  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
+  return $out
+end
+
+fn close_note($id, $body = false)
+  $n = find_note($id)
+  if not $state.live or $n == nil then return $r.failure("not_shown", "No card showing") end
+  if time() < $state.settle_until then return {ok: true, rc: 0, value: {ignored: "settling"}} end
+  if $body and $n.outcome == nil and length($n.actions ?? []) > 0 then return {ok: true, rc: 0, value: {}} end
+  disarm()
+  $state.live = false
+  $out = $n.outcome == nil ? $r.call($NOTIFY, "notify.dismiss", {id: $n.id}) : $r.call($NOTIFY, "notify.forget", {ids: [$n.id]})
+  schedule()
+  if $out.rc == 15 then return {ok: true, rc: 0, value: {}} end
+  return $out
+end
+
+on notes.arm_end async
+  sleep($r.event_args($event).delay ?? 5)
+end
+on notes.arm_end
+  $a = $r.event_args($event)
+  if $state.armed != nil and $a.token == $state.arm_token then
+    if time() < $state.armed.until then
+      task_start("notes.arm_end", json_encode({token: $a.token, delay: $state.armed.until - time()}))
+    else
+      disarm()
+      schedule()
+    end
+  end
 end
 on note_close async
-  $id = $r.item_id($event)
-  if $id == nil or not re_match($id, "^[0-9]+$") then
-    $r.respond($r.failure("invalid_args", "item.id must be a notification ID")); return
-  end
-  -- The human closed it here: a dismissal, never an answer to a question.
-  $out = $r.call($NOTIFY, "notify.dismiss", {id: to_number($id)})
-  if $out.ok then schedule() end
-  $r.respond($out)
+  $r.respond(close_note($r.item_id($event)))
 end
-on note_forget async
-  $id = $r.item_id($event)
-  if $id == nil or not re_match($id, "^[0-9]+$") then
-    $r.respond($r.failure("invalid_args", "item.id must be a notification ID")); return
-  end
-  $out = $r.call($NOTIFY, "notify.forget", {ids: [to_number($id)]})
-  if $out.ok then schedule() end
-  $r.respond($out)
+on note_body async
+  $r.respond(close_note($r.item_id($event), true))
+end
+on notes.press0 async
+  $r.respond(press($r.item_id($event), 0))
+end
+on notes.press1 async
+  $r.respond(press($r.item_id($event), 1))
+end
+on notes.press2 async
+  $r.respond(press($r.item_id($event), 2))
+end
+on notes.press3 async
+  $r.respond(press($r.item_id($event), 3))
 end
 -- Clear all closes the notes without buttons; questions stay until answered.
 on notes_clear async
@@ -92,18 +179,28 @@ on props.changed
   schedule()
 end
 on notification.created
+  disarm()
+  $state.live = false
   schedule()
 end
 on notification.closed
+  disarm()
+  $state.live = false
   schedule()
 end
 on notification.answered
+  disarm()
+  $state.live = false
   schedule()
 end
 on notification.forgotten
+  disarm()
+  $state.live = false
   schedule()
 end
 on bus.connected
+  disarm()
+  $state.live = false
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok
@@ -116,3 +213,11 @@ $ready = $r.ready($ctx)
 -- A failed startup handshake waits for the next registration/connection event.
 $state.ready = $ready.ok
 if $state.ready then schedule() end
+
+on shell.panel.changed
+  -- A hint invalidates input immediately; refresh reads the actual state.
+  disarm()
+  $state.live = false
+  schedule()
+end
+subscribe($ctx.host .. ".panel.changed")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `mix edit` at the interactive Mix prompt.
 //!
 //! The subcommand exists for a one-line edit **from a prompt**, and Mix
@@ -32,16 +32,17 @@ fn repl(script: &str) -> Output {
     child.wait_with_output().expect("wait")
 }
 
-fn workdir(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mix-edit-repl-{}-{}", tag, std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("create workdir");
-    dir
+fn workdir(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("mix-edit-repl-{tag}-"))
+        .tempdir()
+        .expect("create temporary test directory")
 }
 
 #[test]
 fn the_repl_dispatches_edit_and_actually_writes() {
-    let dir = workdir("ok");
+    let temp = workdir("ok");
+    let dir = temp.path();
     let p = dir.join("f.txt");
     fs::write(&p, "alpha\n").unwrap();
 
@@ -63,14 +64,14 @@ fn the_repl_dispatches_edit_and_actually_writes() {
         String::from_utf8_lossy(&out.stdout).contains('0'),
         "$status should be 0 after a successful edit"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A refusal at the prompt must land in `$status`, not vanish — the
 /// exit code is the whole reason `edit` bypasses `meta::dispatch`.
 #[test]
 fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
-    let dir = workdir("refuse");
+    let temp = workdir("refuse");
+    let dir = temp.path();
     let p = dir.join("two.txt");
     fs::write(&p, "x = 1\ny = 0\nx = 1\n").unwrap();
 
@@ -88,5 +89,4 @@ fn a_refusal_in_the_repl_sets_status_and_leaves_the_file_alone() {
         stdout.contains('2'),
         "$status should be 2 after an ambiguous refusal; stdout: {stdout:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }

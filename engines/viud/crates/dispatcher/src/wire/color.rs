@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `wp_color_management_v1`: the vocabulary (what the manager advertises), the
 //! conversions between protocol values and `render_gles::color::hdr`
 //! descriptions, and the image-description info events. The request handlers

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Copyright 2026 Mark Constable <mc@mixos.dev>
+# Copyright 2026 Mark Constable <mc@mixviu.ai>
 title = Preferences
 file = File
 view = View
@@ -69,7 +69,7 @@ look-captions = Window buttons
 look-window-style = Window style
 look-window-style-mac = MacOS
 look-window-style-win11 = Win11
-look-window-style-mixos = MixViu
+look-window-style-mix = MixViu
 look-menu-style = Menus
 look-menu-style-bar = Menu bar
 look-menu-style-button = Menu button
@@ -764,6 +764,10 @@ row-window_management-actions_place = Action icons place
 row-window_management-actions_align = Action icons alignment
 row-window_management-title_align = Title alignment
 row-window_management-focus_follows_cursor = Focus follows cursor
+row-window_management-raise_on_click = Raise on click
+settings-window-raise-on-click = Raise on click
+settings-window-raise-on-click-anywhere = Anywhere
+settings-window-raise-on-click-titlebar = Title bar only
 row-window_management-focus_delay = Focus follows cursor delay in ms
 row-window_management-focus_delay-off = Turn on Focus follows cursor to set its delay.
 row-window_management-cursor_follows_focus = Cursor follows focus
@@ -868,7 +872,7 @@ settings-window-caption-side-center = Centre
 settings-window-caption-side-right = Right
 settings-window-style-mac = MacOS
 settings-window-style-win11 = Win11
-settings-window-style-mixos = MixViu
+settings-window-style-mix = MixViu
 settings-window-menu-style-bar = Menu bar
 settings-window-menu-style-button = Menu button
 settings-window-menu-style-titlebar = In the title bar

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Client card renderer and placement, adapted from scene-host/tooltip.rs.
 use crate::view::tip::{self, Tip, TipAt};
 use std::sync::Arc;

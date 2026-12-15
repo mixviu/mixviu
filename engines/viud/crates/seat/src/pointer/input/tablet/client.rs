@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Pen hit-testing — the SAME `surface_under_filtered` the pointer/touch paths use,
 //! so canvas-vs-client classification stays consistent across all input types.
 
@@ -53,5 +53,5 @@ pub fn apply_focus(_loop: &mut Loop, world: Point<f64, Logical>) {
     };
     let serial = SERIAL_COUNTER.next_serial();
     let keyboard: KeyboardHandle<Dispatch> = _loop.state.seat.seat.get_keyboard().unwrap();
-    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial);
+    crate::pointer::input::native_press::press::apply_focus(_loop, &hit, &keyboard, serial, world);
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `run_argv`/`run_argv_must`/`run_parallel` env nil-removal regression.
 //!
 //! Contract: `env: {NAME: nil}` REMOVES an inherited NAME from the child
@@ -17,21 +17,14 @@
 
 use std::io::Write;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SENTINEL: &str = "MIX_TEST_ENV_UNSET_SENTINEL";
 
 #[test]
 fn env_nil_removes_inherited_sentinel_from_run_argv_family() {
     let mix_bin = env!("CARGO_BIN_EXE_mix");
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock before epoch")
-        .as_nanos();
-    let script_path = std::env::temp_dir().join(format!(
-        "mix-env-unset-regression-{}-{nonce}.mix",
-        std::process::id()
-    ));
+    let dir = tempfile::TempDir::new().expect("create temporary test directory");
+    let script_path = dir.path().join("probe.mix");
     let probe = format!("print(env('{SENTINEL}', 'REMOVED'))");
     let source = format!(
         r#"$mix = {mix_bin:?}
@@ -68,7 +61,6 @@ print("clear-set:" .. $s.ok .. ":" .. $s.stdout)
         .env(SENTINEL, "inherited")
         .output()
         .expect("failed to spawn mix binary");
-    let _ = std::fs::remove_file(&script_path);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

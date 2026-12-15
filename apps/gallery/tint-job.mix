@@ -1,0 +1,19 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- One normal settings transaction, fenced by a fresh record identity.
+on job.run
+  try
+    $a=$event.args
+    send "settingsd" "settings.get" body={binding:$a.binding,view:"values"} timeout=8
+    if $rc!=0 and type($reply)=="map" and $reply.status=="wrong_target" and type($reply.binding)=="map" and $reply.binding.profile=="default" then
+      $a.binding=$reply.binding
+      send "settingsd" "settings.get" body={binding:$a.binding,view:"values"} timeout=8
+    end
+    if $rc!=0 then reply(10,json_encode($reply ?? {message:to_string($result)}));return end
+    $a.expected_incarnation=$reply.incarnation;$a.expected_revision=$reply.revision
+    send "settingsd" "settings.apply" body=$a timeout=8
+    -- Never automatically retry a write, including an uncertain outcome.
+    reply(if $rc==0 then 0 elif $rc<0 then 20 else 10 end,json_encode($reply ?? {message:to_string($result)}))
+  catch $message reply(20,json_encode({message:$message})) end
+end
