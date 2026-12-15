@@ -705,7 +705,7 @@ impl LayerProgram for Program {
             && state
                 .holds
                 .get(&(output.into(), self.edge.clone()))
-                .is_some_and(|(_, page)| page.is_some())
+                .is_some_and(|hold| hold.page.is_some())
         {
             layout.margin.0 = layout
                 .margin
