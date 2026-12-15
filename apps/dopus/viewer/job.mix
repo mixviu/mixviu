@@ -2,6 +2,15 @@
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $core=require("core.mix")
+-- Anything already at the path (file, folder, link) makes a target taken.
+fn taken($p)
+  try
+    viu_files("stat",{path:$p})
+    return true
+  catch $ignored
+    return false
+  end
+end
 on job.run
   try
     $path=$event.args.path
@@ -29,13 +38,7 @@ on job.run
       $out.image=viu_raster("load-original",$path)
     catch $message
       $out.message=$message
-      $taken=false
-      try
-        $taken=viu_files("stat",{path:$core.png_target($path,false)}).is_file
-      catch $ignored
-        $taken=false
-      end
-      $refused=$core.refusal($path,$taken)
+      $refused=$core.refusal($path,fn($p)=taken($p))
       if $refused!=nil then $out.message=$refused.message;$out.hint=$refused.hint end
     end
     reply(0,json_encode($out))
