@@ -929,7 +929,10 @@ fn seed_default_personal_collections(conn: &Arc<Mutex<Connection>>, account_id: 
     )?;
     let ab_id = Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT OR IGNORE INTO addressbooks (id, account_id, name) VALUES (?1, ?2, ?3)",
+        "INSERT OR IGNORE INTO addressbooks (id, account_id, name, is_default)
+         VALUES (?1, ?2, ?3, NOT EXISTS(
+             SELECT 1 FROM addressbooks WHERE account_id = ?2 AND is_default = 1
+         ))",
         params![ab_id, account_id, "Contacts"],
     )?;
     Ok(())

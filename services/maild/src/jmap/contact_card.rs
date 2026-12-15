@@ -76,27 +76,29 @@ fn record(c: &Connection, a: i32, kind: &str, id: &str, change: &str) -> Result<
     db::changelog::record_tx(c, a, kind, id.parse()?, change)?;
     Ok(())
 }
-fn rows(c: &Connection, a: i32, books: bool) -> Result<Vec<Value>> {
+fn rows(c: &Connection, a: i32, books: bool, include_media: bool) -> Result<Vec<Value>> {
     if books {
         let mut s=c.prepare("SELECT id,name,description,sort_order,is_default,is_subscribed FROM addressbooks WHERE account_id=?1 ORDER BY sort_order,name,id")?;
         Ok(s.query_map([a], |r| Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"description":r.get::<_,Option<String>>(2)?,"sortOrder":r.get::<_,i64>(3)?,"isDefault":r.get::<_,bool>(4)?,"isSubscribed":r.get::<_,bool>(5)?,"shareWith":null,"myRights":{"mayRead":true,"mayWrite":true,"mayShare":false,"mayDelete":true}})))?.collect::<rusqlite::Result<Vec<_>>>()?)
     } else {
         let mut s = c.prepare(
-            "SELECT id,addressbook_id,uid,data FROM contacts WHERE account_id=?1 ORDER BY id",
+            "SELECT id,addressbook_id,uid,
+                    CASE WHEN ?2 OR NOT json_valid(data) THEN data ELSE json_remove(data,'$.media') END
+             FROM contacts WHERE account_id=?1 ORDER BY id",
         )?;
-        Ok(s.query_map([a], |r| {
+        Ok(s.query_map(params![a, include_media], |r| {
             let raw: String = r.get(3)?;
-            let mut v: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+            let mut v: serde_json::Map<String, Value> = serde_json::from_str(&raw).unwrap_or_default();
             // Storage-only vCard preservation data must never escape on this surface.
-            v.as_object_mut().unwrap().retain(|k, _| {
+            v.retain(|k, _| {
                 k != davproto::vcard::RAW_VCARD_KEY
                     && (CARD.contains(&k.as_str()) || k.contains(':'))
             });
-            v["id"] = r.get::<_, String>(0)?.into();
-            v["uid"] = r.get::<_, String>(2)?.into();
+            v.insert("id".into(), r.get::<_, String>(0)?.into());
+            v.insert("uid".into(), r.get::<_, String>(2)?.into());
             let book: String = r.get(1)?;
-            v["addressBookIds"] = json!({book:true});
-            Ok(v)
+            v.insert("addressBookIds".into(), json!({book:true}));
+            Ok(Value::Object(v))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -116,7 +118,9 @@ fn get(c: &Connection, a: i32, args: &Value, books: bool) -> Result<Value> {
         .transpose()?;
     if let Some(p) = &props {
         for k in p {
-            if !allowed.contains(&k.as_str()) {
+            if !allowed.contains(&k.as_str())
+                && (books || !k.contains(':') || k == davproto::vcard::RAW_VCARD_KEY)
+            {
                 return Err(error("invalidArguments", &format!("properties/{k}")));
             }
         }
@@ -126,7 +130,8 @@ fn get(c: &Connection, a: i32, args: &Value, books: bool) -> Result<Value> {
         .filter(|v| !v.is_null())
         .map(|v| string_array(v, "ids"))
         .transpose()?;
-    let mut list = rows(c, a, books)?;
+    let include_media = props.as_ref().is_none_or(|p| p.iter().any(|k| k == "media"));
+    let mut list = rows(c, a, books, include_media)?;
     let not_found: Vec<_> = ids
         .as_ref()
         .map(|ids| {
@@ -235,7 +240,11 @@ fn component(v: &Value, kind: &str) -> String {
 fn search_values(v: &Value, field: &str) -> Vec<String> {
     let mut out = Vec::new();
     if field == "text" {
-        strings(v, &mut out);
+        for field in [
+            "name", "nickname", "organization", "email", "phone", "onlineService", "address", "note",
+        ] {
+            out.extend(search_values(v, field));
+        }
         return out;
     }
     if field == "name" || field.starts_with("name/") {
@@ -357,7 +366,7 @@ fn query(c: &Connection, a: i32, args: &Value) -> Result<Value> {
             sorts.push((p, asc));
         }
     }
-    let mut list = rows(c, a, false)?;
+    let mut list = rows(c, a, false, false)?;
     if let Some(f) = filter {
         list.retain(|v| matches(v, f));
     }
@@ -611,6 +620,12 @@ fn delete_card(c: &Connection, a: i32, v: &Value) -> Result<()> {
         .keys()
         .next()
         .unwrap();
+    if c.execute(
+        "DELETE FROM contacts WHERE account_id=?1 AND id=?2",
+        params![a, id],
+    )? == 0 {
+        return Ok(());
+    }
     db::tombstone::insert(
         c,
         a,
@@ -618,10 +633,6 @@ fn delete_card(c: &Connection, a: i32, v: &Value) -> Result<()> {
         id.parse()?,
         book,
         v["uid"].as_str().unwrap(),
-    )?;
-    c.execute(
-        "DELETE FROM contacts WHERE account_id=?1 AND id=?2",
-        params![a, id],
     )?;
     record(c, a, "ContactCard", id, "destroyed")
 }
@@ -633,6 +644,18 @@ fn set(
     blob_dir: &std::path::Path,
     ms: &SqliteMailStore,
 ) -> Result<Value> {
+    for op in ["create", "update"] {
+        if let Some(value) = args.get(op).filter(|value| !value.is_null())
+            && !value.is_object()
+        {
+            return Err(error("invalidArguments", op));
+        }
+    }
+    if let Some(value) = args.get("destroy").filter(|value| !value.is_null())
+        && !value.as_array().is_some_and(|ids| ids.iter().all(Value::is_string))
+    {
+        return Err(error("invalidArguments", "destroy"));
+    }
     let kind = if books { "AddressBook" } else { "ContactCard" };
     let old = state(c, a, kind)?;
     if args
@@ -642,13 +665,17 @@ fn set(
         return Err(error("stateMismatch", "ifInState"));
     }
     let mut r = json!({"accountId":a.to_string(),"oldState":old,"created":{},"updated":{},"destroyed":[],"notCreated":{},"notUpdated":{},"notDestroyed":{}});
-    let mut all = rows(c, a, books)?;
+    let mut all = rows(c, a, books, true)?;
     for (op, bucket, errors) in [
         ("create", "created", "notCreated"),
         ("update", "updated", "notUpdated"),
     ] {
         if let Some(entries) = args[op].as_object() {
             for (key, p) in entries {
+                let Some(properties) = p.as_object() else {
+                    fail(&mut r, errors, key, if op == "update" { "invalidPatch" } else { "invalidProperties" }, op);
+                    continue;
+                };
                 let current = all.iter().find(|v| v["id"] == key.as_str());
                 if op == "update" && current.is_none() {
                     fail(&mut r, errors, key, "notFound", "id");
@@ -673,9 +700,7 @@ fn set(
                 } else {
                     &["id"][..]
                 };
-                if let Some(k) = p
-                    .as_object()
-                    .unwrap()
+                if let Some(k) = properties
                     .keys()
                     .find(|k| readonly.contains(&k.split('/').next().unwrap()))
                 {
@@ -692,17 +717,28 @@ fn set(
                     );
                     continue;
                 }
-                if let Err(f) = patch(&mut v, p).and_then(|()| validate(&v, books)) {
+                let applied = if op == "create" {
+                    if let Some(object) = v.as_object_mut() {
+                        object.extend(properties.clone());
+                    }
+                    Ok(())
+                } else {
+                    patch(&mut v, p)
+                };
+                if let Err(f) = applied.and_then(|()| validate(&v, books)) {
                     fail(&mut r, errors, key, "invalidProperties", &f);
                     continue;
                 }
-                if !books && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms) {
+                let changes_media = properties.keys().any(|k| k == "media" || k.starts_with("media/"));
+                if !books && changes_media && let Err(field) = resolve_media(c, a, &mut v, blob_dir, ms) {
                     fail(&mut r, errors, key, "invalidProperties", &field);
                     continue;
                 }
                 let result = if books {
                     if op == "create" {
-                        c.execute("INSERT INTO addressbooks(id,account_id,name,description,sort_order,is_subscribed) VALUES(?1,?2,?3,?4,?5,?6)",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool()])
+                        let default = !all.iter().any(|book| book["isDefault"] == true);
+                        v["isDefault"] = default.into();
+                        c.execute("INSERT INTO addressbooks(id,account_id,name,description,sort_order,is_subscribed,is_default) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool(),default])
                     } else {
                         c.execute("UPDATE addressbooks SET name=?3,description=?4,sort_order=?5,is_subscribed=?6 WHERE id=?1 AND account_id=?2",params![id,a,v["name"].as_str(),v["description"].as_str(),v["sortOrder"].as_i64(),v["isSubscribed"].as_bool()])
                     }
@@ -723,12 +759,14 @@ fn set(
                         continue;
                     }
                     let uid = v["uid"].as_str().unwrap();
-                    let duplicate:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2 AND id!=?3)",params![a,uid,id],|r|r.get(0))?;
-                    if duplicate {
-                        fail(&mut r, errors, key, "invalidProperties", "uid");
-                        continue;
-                    }
-                    if op == "update" && current.unwrap()["uid"] != v["uid"] {
+                    // Existing collection-local copies keep their original UID
+                    // and remain editable. New cards may not add another copy.
+                    let invalid_uid = if let Some(current) = current.filter(|_| op == "update") {
+                        current["uid"] != v["uid"]
+                    } else {
+                        all.iter().any(|card| card["uid"] == uid)
+                    };
+                    if invalid_uid {
                         fail(&mut r, errors, key, "invalidProperties", "uid");
                         continue;
                     }
@@ -767,19 +805,14 @@ fn set(
                         v["id"] = id.clone().into();
                         r[bucket][key] = if op == "create" {
                             if books {
-                                json!({"id":id})
+                                json!({"id":id,"isDefault":v["isDefault"]})
                             } else {
                                 json!({"id":id,"uid":v["uid"]})
                             }
                         } else {
                             Value::Null
                         };
-                        if !books
-                            && p.as_object()
-                                .unwrap()
-                                .keys()
-                                .any(|k| k == "media" || k.starts_with("media/"))
-                        {
+                        if !books && changes_media {
                             if r[bucket][key].is_null() {
                                 r[bucket][key] = json!({});
                             }
@@ -794,14 +827,14 @@ fn set(
         }
     }
     if let Some(ids) = args["destroy"].as_array() {
-        for id in ids {
-            let key = id.as_str().unwrap();
-            let Some(v) = all.iter().find(|v| v["id"] == *id) else {
+        let mut seen = std::collections::HashSet::new();
+        for key in ids.iter().filter_map(Value::as_str).filter(|id| seen.insert(*id)) {
+            let Some(v) = all.iter().find(|v| v["id"] == key) else {
                 fail(&mut r, "notDestroyed", key, "notFound", "id");
                 continue;
             };
             if books {
-                let cards: Vec<_> = rows(c, a, false)?
+                let cards: Vec<_> = rows(c, a, false, false)?
                     .into_iter()
                     .filter(|v| v["addressBookIds"][key] == true)
                     .collect();
@@ -826,20 +859,26 @@ fn set(
             } else {
                 delete_card(c, a, v)?;
             }
-            r["destroyed"].as_array_mut().unwrap().push(id.clone());
+            r["destroyed"].as_array_mut().unwrap().push(key.into());
         }
     }
-    if books
-        && ["notCreated", "notUpdated", "notDestroyed"]
+    if books {
+        let succeeded = ["notCreated", "notUpdated", "notDestroyed"]
             .iter()
-            .all(|k| r[k].as_object().unwrap().is_empty())
-    {
-        let mut target = args["onSuccessSetIsDefault"].as_str().map(str::to_owned);
+            .all(|k| r[k].as_object().is_some_and(|errors| errors.is_empty()));
+        let mut target = args["onSuccessSetIsDefault"].as_str().filter(|_| succeeded).map(str::to_owned);
         if let Some(key) = target.as_ref().and_then(|s| s.strip_prefix('#')) {
             target = r["created"][key]["id"].as_str().map(str::to_owned);
         }
-        let list = rows(c, a, true)?;
-        if let Some(target) = target.filter(|id| list.iter().any(|v| v["id"] == id.as_str())) {
+        let list = rows(c, a, true, false)?;
+        let target = target.filter(|id| list.iter().any(|v| v["id"] == id.as_str())).or_else(|| {
+            if list.iter().any(|book| book["isDefault"] == true) {
+                None
+            } else {
+                list.first()?.get("id")?.as_str().map(str::to_owned)
+            }
+        });
+        if let Some(target) = target {
             for v in list {
                 let id = v["id"].as_str().unwrap();
                 let default = id == target;
@@ -991,7 +1030,7 @@ fn copy(
     }
     let mut creates = json!({});
     let mut errors = json!({});
-    let all = rows(c, a, false)?;
+    let all = rows(c, a, false, true)?;
     if let Some(entries) = args["create"].as_object() {
         for (key, p) in entries {
             if let Some(v) = all.iter().find(|v| v["id"] == p["id"]) {

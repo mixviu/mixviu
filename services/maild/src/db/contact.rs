@@ -159,7 +159,10 @@ pub async fn create_book(
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         conn.execute(
-            "INSERT INTO addressbooks (id, account_id, name, description) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO addressbooks (id, account_id, name, description, is_default)
+             VALUES (?1, ?2, ?3, ?4, NOT EXISTS(
+                 SELECT 1 FROM addressbooks WHERE account_id = ?2 AND is_default = 1
+             ))",
             params![id_str, account_id, name, description],
         )?;
         Ok(id)
@@ -458,7 +461,7 @@ pub async fn conditional_upsert_contact_by_uid(
     let ab = addressbook_id.to_string();
     let uid = uid.to_string();
     davproto::validate_raw_keys(data)?;
-    let data_json = serde_json::to_string(data)?;
+    let data = data.clone();
     let full_name = full_name.map(|s| s.to_string());
     let email = email.map(|s| s.to_string());
     let company = company.map(|s| s.to_string());
@@ -479,11 +482,13 @@ pub async fn conditional_upsert_contact_by_uid(
         }
 
         let existing = read_contact_etag_row(&conn, account_id, &ab, &uid)?;
-        let elsewhere: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2 AND addressbook_id!=?3)",
-            params![account_id, uid, ab], |r| r.get(0),
-        )?;
-        if elsewhere { return Ok(UpsertOutcome::PreconditionFailed); }
+        if existing.is_none() {
+            let elsewhere: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
+                params![account_id, uid], |r| r.get(0),
+            )?;
+            if elsewhere { return Ok(UpsertOutcome::PreconditionFailed); }
+        }
         let current_etag = existing.as_ref().map(|(_, e)| e.clone());
 
         if !precond.allows(current_etag.as_deref(), existing.is_some()) {
@@ -494,11 +499,18 @@ pub async fn conditional_upsert_contact_by_uid(
         let outcome = match existing {
             Some((id_str, _)) => {
                 let id = id_str.parse::<Uuid>()?;
+                let (old, old_email, old_company): (String, Option<String>, Option<String>) = tx.query_row(
+                    "SELECT data,email,company FROM contacts WHERE id=?1 AND account_id=?2",
+                    params![id_str, account_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                let mut stored: serde_json::Value = serde_json::from_str(&old)?;
+                merge_dav_contact(&mut stored, &data, (old_email.as_deref(), email.as_deref()), (old_company.as_deref(), company.as_deref()))?;
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
                     params![
-                        account_id, ab, uid, data_json, full_name, email, company, now
+                        account_id, ab, uid, stored.to_string(), full_name, email, company, now
                     ],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "updated")?;
@@ -515,7 +527,7 @@ pub async fn conditional_upsert_contact_by_uid(
                         account_id,
                         ab,
                         uid,
-                        data_json,
+                        data.to_string(),
                         full_name,
                         email,
                         company
@@ -529,6 +541,61 @@ pub async fn conditional_upsert_contact_by_uid(
         Ok(outcome)
     })
     .await?
+}
+
+// DAV projects one email, phone and organisation, plus the formatted name.
+// Change those slots in place so a DAV save keeps the JMAP-only data.
+fn merge_dav_contact(
+    stored: &mut serde_json::Value,
+    incoming: &serde_json::Value,
+    email: (Option<&str>, Option<&str>),
+    company: (Option<&str>, Option<&str>),
+) -> Result<()> {
+    use serde_json::json;
+    let previous_phone = if let Some(raw) = davproto::vcard::raw_vcard(stored)? {
+        davproto::vcard::parse_vcf(raw).ok().and_then(|parsed| {
+            parsed.data["phones"]["default"]["number"].as_str().map(str::to_owned)
+        })
+    } else {
+        davproto::vcard::primary_phone(stored)?
+    };
+    if !stored.is_object() {
+        *stored = json!({});
+    }
+    if !stored["name"].is_object() {
+        stored["name"] = json!({});
+    }
+    stored["name"]["full"] = incoming["name"]["full"].clone();
+    stored[davproto::vcard::RAW_VCARD_KEY] = incoming[davproto::vcard::RAW_VCARD_KEY].clone();
+    for (property, field, (previous, value)) in [
+        ("emails", "address", email),
+        ("organizations", "name", company),
+        ("phones", "number", (previous_phone.as_deref(), incoming["phones"]["default"]["number"].as_str())),
+    ] {
+        if previous == value {
+            continue;
+        }
+        if !stored[property].is_object() {
+            if let Some(value) = value {
+                stored[property] = json!({"default":{field:value}});
+            }
+            continue;
+        }
+        if let Some(items) = stored[property].as_object_mut() {
+            match (items.keys().next().cloned(), value) {
+                (Some(key), Some(value)) => {
+                    if !items[&key].is_object() {
+                        items.insert(key.clone(), json!({}));
+                    }
+                    items[&key][field] = value.into();
+                }
+                (Some(key), None) => { items.remove(&key); }
+                (None, Some(value)) => { items.insert("default".into(), json!({field:value})); }
+                (None, None) => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Atomically evaluate the precondition and delete a contact by DAV
@@ -631,7 +698,7 @@ pub async fn create_contact(
     uid: &str,
     data: &serde_json::Value,
     meta: ContactMetadata<'_>,
-) -> Result<Uuid> {
+) -> Result<Option<Uuid>> {
     let ContactMetadata {
         full_name,
         email,
@@ -665,13 +732,13 @@ pub async fn create_contact(
             "SELECT EXISTS(SELECT 1 FROM contacts WHERE account_id=?1 AND uid=?2)",
             params![account_id, uid], |r| r.get(0),
         )?;
-        if duplicate { return Err(anyhow::anyhow!("ContactCard uid already exists in account")); }
+        if duplicate { return Ok(None); }
         conn.execute(
             "INSERT INTO contacts (id, account_id, addressbook_id, uid, data, full_name, email, company) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![id_str, account_id, ab_id_str, uid, data_json, full_name, email, company],
         )?;
-        Ok(id)
+        Ok(Some(id))
     }).await?
 }
 

@@ -278,6 +278,7 @@ pub async fn contact_set(
     let old_state = db::changelog::current_state(&db.conn, account_id, "ContactCard").await?;
 
     let mut created_map = std::collections::HashMap::new();
+    let mut not_created = serde_json::Map::new();
     let mut updated_map = std::collections::HashMap::new();
     let mut destroyed_list = Vec::new();
 
@@ -348,12 +349,18 @@ pub async fn contact_set(
             )
             .await
             {
-                Ok(id) => {
+                Ok(Some(id)) => {
                     db::changelog::record(&db.conn, account_id, "ContactCard", id, "created")
                         .await?;
                     created_map.insert(
                         client_id.clone(),
                         serde_json::json!({ "id": id.to_string(), "uid": uid }),
+                    );
+                }
+                Ok(None) => {
+                    not_created.insert(
+                        client_id.clone(),
+                        serde_json::json!({"type":"invalidProperties","properties":["uid"]}),
                     );
                 }
                 Err(e) => tracing::warn!(error = %e, "Contact create failed"),
@@ -474,7 +481,11 @@ pub async fn contact_set(
         not_updated: None,
         not_destroyed: None,
     };
-    Ok(serde_json::to_value(resp)?)
+    let mut response = serde_json::to_value(resp)?;
+    if !not_created.is_empty() {
+        response["notCreated"] = serde_json::Value::Object(not_created);
+    }
+    Ok(response)
 }
 
 /// Contact/changes

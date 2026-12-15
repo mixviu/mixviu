@@ -231,12 +231,27 @@ impl Db {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
-            for column in ["is_default INTEGER NOT NULL DEFAULT 0", "is_subscribed INTEGER NOT NULL DEFAULT 1"] {
-                if let Err(e) = conn.execute(&format!("ALTER TABLE addressbooks ADD COLUMN {column}"), [])
-                    && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            let has_contact_cards = conn
+                .prepare("PRAGMA table_info(addressbooks)")?
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|column| column == "is_default");
+            if !has_contact_cards {
+                let tx = conn.transaction()?;
+                // Preserve changelog and tombstone ids for existing DAV sync tokens.
+                tx.execute_batch(
+                    "ALTER TABLE addressbooks ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+                     ALTER TABLE addressbooks ADD COLUMN is_subscribed INTEGER NOT NULL DEFAULT 1;
+                     UPDATE addressbooks AS book SET is_default = 1 WHERE id = (
+                         SELECT id FROM addressbooks WHERE account_id = book.account_id
+                         ORDER BY sort_order, name, id LIMIT 1
+                     );
+                     UPDATE changelog SET object_type='ContactCard' WHERE object_type='Contact';
+                     UPDATE dav_tombstones SET object_type='ContactCard' WHERE object_type='Contact';",
+                )?;
+                tx.commit()?;
             }
-            // One stream for CardDAV, legacy Contact and RFC ContactCard clients.
-            conn.execute_batch("UPDATE changelog SET object_type='ContactCard' WHERE object_type='Contact'; UPDATE dav_tombstones SET object_type='ContactCard' WHERE object_type='Contact';")?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive
