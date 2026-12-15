@@ -44,13 +44,26 @@ chat_ok($a,"owner","create",{channel:"private"})
 $denied=chat_rpc($a,"outsider","history",{channel:"private"})
 $f.require_ok($denied.rc==10 and $denied.body.error_code=="channel_unavailable","nonmember history was exposed")
 $sub=$f.rpc($a,"outsider","peer.subscribe")
-$f.require_ok($sub.rc==0,"ordinary topic subscribe was refused")
+$f.require_ok($sub.rc==0,"ordinary topic subscribe was refused: " .. json_encode($sub))
 $probe='send noded "topic.publish" name="chat.probe.private" body="---\ncommand: topic.probe\ntype: event\n---\n{\"synthetic\":true}"
 print(json_encode({rc:$rc,out:$result}))'
 $publication=run_argv([env("CHAT_LAB_MIX","/usr/local/bin/mix"),"-"],{stdin:$probe,env:$a.env,clear_env:true,timeout:4})
 $f.require_ok($publication.ok and json_parse(trim($publication.stdout)).rc==0,json_encode($publication))
 received($outsider.log,"topic")
 print("PASS ordinary topic accepted a chat nonmember and delivered synthetic data")
+$reserved="owner.props.records.changed"
+$ordinary=$f.rpc($a,"owner","peer.grant",{topic:"chat.probe.private",peer:"reader",namespace:"private"})
+$direct=$f.rpc($a,"outsider","peer.subscribe",{topic:$reserved})
+$grant=$f.rpc($a,"owner","peer.grant",{topic:$reserved,peer:"reader",namespace:"private"})
+$f.require_ok($ordinary.rc==10 and $direct.rc==10 and $grant.rc==0,"property-subscription boundaries")
+for $namespace in ["other","private"]
+  $r=$f.rpc($a,"owner","peer.publish",{topic:$reserved,namespace:$namespace})
+  $f.require_ok($r.rc==0,json_encode($r))
+end
+$r=received($reader.log,"reserved-topic")
+$f.require_ok($r.data.namespace=="private" and len(filter(rows($reader.log),fn($v)=$v.kind=="reserved-topic"))==1,"property topic delivered another namespace")
+$f.require_ok(len(filter(rows($outsider.log),fn($v)=$v.kind=="reserved-topic"))==0,"ungranted peer received property event")
+print("PASS only the reserved property topic accepted the grant, and only its granted namespace was delivered")
 
 for $member in ["reader","helper","reader.beta.bus"]
   chat_ok($a,"owner","join",{channel:"private",member:$member})

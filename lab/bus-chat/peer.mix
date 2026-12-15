@@ -60,6 +60,21 @@ on topic.probe
   note("topic",json_parse($event.body))
 end
 on peer.subscribe
-  subscribe("chat.probe.private")
-  reply(0,"{}")
+  $name=json_parse($event.body).topic ?? "chat.probe.private"
+  send noded "topic.subscribe" name=$name body=""
+  reply($rc,json_encode($result))
+end
+on "peer.grant"
+  $a=json_parse($event.body)
+  send noded "noded.props.subscribe_grant" topic=$a.topic target_peer=$a.peer namespace=$a.namespace body=""
+  reply($rc,json_encode($result))
+end
+on "peer.publish"
+  $a=json_parse($event.body)
+  $wire="---\ncommand: synthetic\ntype: event\n---\n" .. json_encode({namespace:$a.namespace})
+  send noded "topic.publish" name=$a.topic body=$wire
+  reply($rc,json_encode($result))
+end
+on "owner.props.records.changed"
+  note("reserved-topic",json_parse($event.body))
 end
