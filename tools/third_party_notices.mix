@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Usage: mix tools/third_party_notices.mix [--check] [--dest STAGE]
+-- Usage: mix tools/third_party_notices.mix [--check] [--dest STAGE] [--optional NAME]
 -- Without --dest, --check validates sources and renders into a private temp dir.
 -- --check verifies closure coverage and byte-identical shipped copies, not
 -- upstream authenticity. Source integrity is Cargo.lock (registry) and git
@@ -7,14 +7,15 @@
 -- upstream and attribution evidence files have SHA-256 pins in sources.conf.mix.
 -- --policy FILE is a strict-data policy override, used by the broken-build tests.
 $root = dirname(dirname(realpath($0)))
-$o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}})
-if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE]") end
+$o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}, optional:{arg:true}})
+if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE] [--optional NAME]") end
 $graph = require("third_party_graph.mix")
 $paths = require("third_party_files.mix")
 $attribution = require("third_party_attribution.mix")
-$ps = $graph.closure($root)
+$optional = $o.opts.optional
+$ps = $graph.closure($root, $optional)
 $conf = load_data($o.opts.policy ?? ($root .. "/tools/third-party.conf.mix"))
-$fallback = filter($conf.fallback ?? [], fn($e) = $e.when_member == nil or is_file($root .. "/services/" .. $e.when_member .. "/Cargo.toml"))
+$fallback = filter($conf.fallback ?? [], fn($e) = $e.when_member == $optional or ($optional != nil and $e.when_member == nil and any($ps, fn($p) = $p.name == $e.crate and $p.version == $e.version)))
 $bundled = $conf.bundled ?? {}
 $used = []
 $items = []
@@ -114,16 +115,21 @@ for $p in $ps
   $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $source_code .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
 end
 for $name in keys($conf.supplemental ?? {})
-  if not contains($supplemental_used, $name) then raise("STALE_SUPPLEMENTAL", $name) end
+  if $optional == nil and not contains($supplemental_used, $name) then raise("STALE_SUPPLEMENTAL", $name) end
 end
 for $e in $fallback
   if not contains($used, $e.crate .. "-" .. $e.version) then raise("STALE_FALLBACK", $e.crate .. "-" .. $e.version) end
 end
-for $f in $conf.extra
+$extra_files = if $optional == nil then $conf.extra else [] end
+for $f in $extra_files
   push($items, item($root .. "/" .. safe($f), "licenses/incorporated/" .. $f,$root,"extra " .. $f))
 end
 $items = $paths.unique_items($items)
-$notice = "MixViu third-party notices\nNormal and build dependency union of the release set; no dev dependencies.\n\n" .. join(map(sort(keys($blocks)), fn($k) = $blocks[$k]), "\n") .. "\nIncorporated code:\n" .. join(map($conf.extra, fn($f) = "  licenses/incorporated/" .. $f), "\n") .. "\n"
+$subject = if $optional == nil then "the default release set" else $optional end
+$notice = "MixViu third-party notices\nNormal and build dependencies of " .. $subject .. "; no dev dependencies.\n\n" .. join(map(sort(keys($blocks)), fn($k) = $blocks[$k]), "\n")
+if len($extra_files) > 0 then
+  $notice = $notice .. "\nIncorporated code:\n" .. join(map($extra_files, fn($f) = "  licenses/incorporated/" .. $f), "\n") .. "\n"
+end
 $temporary = $o.opts.dest == nil
 if $temporary and not $o.opts.check then raise("USAGE", "supply --dest STAGE or --check") end
 $temp_parent = $paths.directory(env("TMPDIR","/tmp"),false)

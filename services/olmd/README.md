@@ -1,14 +1,13 @@
 # olmd
 
-The optional Matrix crypto personality of `mixd`, registered as `olm`.
+The optional Matrix crypto daemon, registered as `olm`.
 HTTP, room membership, sync scheduling and application policy stay in Mix.
 
-Build the Matrix role with `cargo build -p mixd --features olmd`. The default
-feature set excludes it; mail and DNS role builds do not select it. The
-installer discovers personalities from `mixd --personalities` and installs
-the `olmd` symlink to that same binary. `tools/olmd_gate.mix` separately builds
-the crypto service with `CC_FORCE_DISABLE=1`; existing mixd C debt is outside
-that standalone build. Maintainer builds run on the build service.
+Build with `cargo build -p olmd --bin olmd`. On Matrix nodes, pass
+`--with-olmd` to the release installer to install the signed olmd overlay.
+It includes `bin/olmd`, the olmd unit template and the notices under
+`share/mixviu/olmd/`. `tools/olmd_gate.mix` builds the crypto service with
+`CC_FORCE_DISABLE=1`. Maintainer builds run on the build service.
 
 Configure `$XDG_CONFIG_HOME/mix/olmd.conf.mix` (default
 `$HOME/.config/mix/olmd.conf.mix`) as strict data:
@@ -84,4 +83,4 @@ The protected recipient uses `SupervisedClient::verified_unix`, with fatal
 registration rejection and no anonymous fallback. Native hello epoch and
 live generation fence queued deliveries across reconnects. Production
 logging is pinned to warn before constructing the SDK, overriding inherited
-RUST_LOG; the personality exposes no filter reload. No bodies or keys are logged.
+RUST_LOG. The daemon exposes no filter reload and logs no bodies or keys.

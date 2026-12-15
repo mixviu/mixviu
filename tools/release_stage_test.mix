@@ -27,7 +27,8 @@ try
   chmod($tmp .. "/shim/pacman",0o755)
   export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
-  for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
+  $release = load_data("tools/release-set.conf.mix")
+  for $b in concat($release.binaries, $release.optional_binaries) write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
   chmod($tmp .. "/bin/mixd",0o755)
   run_argv_must(["ssh-keygen","-q","-t","ed25519","-N","","-f",$tmp .. "/key"])
@@ -39,7 +40,11 @@ try
   write_file($tmp .. "/bundle/share/mixviu/licenses/fixture","fixture licence")
   write_file($tmp .. "/bundle/app-fixture","desktop")
   tar_pack($tmp .. "/bundle",$tmp .. "/apps.tar",{codec:"none"})
-  $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--out"]
+  $legal = $tmp .. "/optional/olmd/share/mixviu"
+  mkdir($legal .. "/licenses", {parents:true})
+  write_file($legal .. "/THIRD-PARTY-NOTICES", "olmd notices")
+  write_file($legal .. "/licenses/fixture", "olmd licence")
+  $stage = ["tools/release_stage.mix","--version","1.0.0-preview.1","--bin",$tmp .. "/bin","--apps",$tmp .. "/apps.tar","--sign-cmd",$tmp .. "/sign.mix","--optional-notices",$tmp .. "/optional","--out"]
   invoke($mix,concat($stage,[$tmp .. "/assets"]))
   invoke($mix,concat($stage,[$tmp .. "/again"]))
   if read_file($tmp .. "/assets/SHA256SUMS") != read_file($tmp .. "/again/SHA256SUMS") then raise("TEST","non-deterministic release") end
@@ -63,6 +68,22 @@ try
   copy($tmp .. "/assets/revoked_signers",$tmp .. "/pinned/revoked_signers")
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
+  if exists($tmp .. "/prefix/bin/olmd") or exists($tmp .. "/prefix/share/mixviu/olmd") then raise("TEST", "default server included olmd") end
+  $olmd_install = concat($install, ["--profile", "server", "--with-olmd"])
+  $olmd_asset = $tmp .. "/assets/mixviu-olmd-1.0.0-preview.1-x86_64.tar.zst"
+  rename($olmd_asset, $olmd_asset .. ".original")
+  write_file($olmd_asset, "corrupt")
+  $previous = read_link($tmp .. "/prefix")
+  $r = run_argv(concat([$mix], $olmd_install))
+  if $r.ok or not contains($r.stderr, "CHECKSUM") or read_link($tmp .. "/prefix") != $previous then raise("TEST", "corrupt olmd overlay changed install") end
+  rename($olmd_asset .. ".original", $olmd_asset)
+  invoke($mix, $olmd_install)
+  if read_file($tmp .. "/prefix/bin/olmd") != "fixture olmd" or stat($tmp .. "/prefix/bin/olmd", {follow_symlinks:false}).is_symlink then raise("TEST", "standalone olmd binary missing") end
+  if read_file($tmp .. "/prefix/share/mixviu/olmd/THIRD-PARTY-NOTICES") != "olmd notices" or read_file($tmp .. "/prefix/share/mixviu/THIRD-PARTY-NOTICES") != "fixture notices" then raise("TEST", "olmd notices mixed with default notices") end
+  for $unit in ["matrix@.service", "olmd@.service"]
+    if not is_file($tmp .. "/prefix/share/mixviu/units/" .. $unit) then raise("TEST", "Matrix overlay missing " .. $unit) end
+  end
+  if not is_file($tmp .. "/prefix/lib/matrix/matrix.mix") then raise("TEST", "Matrix overlay missing citizen") end
   $previous = read_link($tmp .. "/prefix")
   write_file($tmp .. "/missing", "missing")
   $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
@@ -70,6 +91,7 @@ try
   invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
   remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
+  if exists($tmp .. "/prefix/bin/olmd") or exists($tmp .. "/prefix/share/mixviu/olmd") then raise("TEST", "default desktop included olmd") end
   -- Correctly signed but ambiguous checksum lists are still refused.
   $entry = filter(lines($sums),fn($l)=ends_with($l,"  mixviu-server-1.0.0-preview.1-x86_64.tar.zst"))[0]
   write_file($tmp .. "/assets/SHA256SUMS",$sums .. $entry .. "\n")

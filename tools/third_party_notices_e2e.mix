@@ -38,14 +38,29 @@ try
     assertion(hash_file($a .. "/" .. $parser_dir .. "/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
   end
   $policy = load_data("tools/third-party.conf.mix")
-  $policy.fallback = filter($policy.fallback, fn($e) = $e.when_member == nil or is_file(dirname(dirname(realpath($0))) .. "/services/" .. $e.when_member .. "/Cargo.toml"))
+  $policy.fallback = filter($policy.fallback, fn($e) = $e.when_member == nil)
   assertion(len(filter(lines($r.stdout),fn($line) = starts_with($line,"ATTRIBUTION_OK "))) == len($policy.fallback),"EVERY_ATTRIBUTION_CHECKED")
   $blocks = split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
-  for $p in $packages
-    if $p.source != "registry+https://github.com/rust-lang/crates.io-index" or not re_match($p.license ?? "", "\\bMPL-2\\.0\\b") then continue end
-    $header = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\n"
-    $pointer = "Source code: https://crates.io/api/v1/crates/" .. $p.name .. "/" .. $p.version .. "/download"
-    assertion(any($blocks, fn($block) = starts_with($block, $header) and contains(lines($block), $pointer)), "MPL_SOURCE_" .. $p.name .. "-" .. $p.version)
+  for $optional in load_data("tools/release-set.conf.mix").optional_binaries ?? []
+    $optional_stage = $tmp .. "/" .. $optional.name
+    $optional_args = ["--optional", $optional.name, "--dest", $optional_stage]
+    $r = generate($optional_args)
+    if not $r.ok then eprint($r.stderr) end
+    assertion($r.ok, "OPTIONAL_CLOSURE_" .. $optional.name)
+    assertion(generate(concat(["--check"], $optional_args)).ok, "OPTIONAL_SHIPPED_TEXT_" .. $optional.name)
+    $optional_blocks = split(read_file($optional_stage .. "/share/mixviu/THIRD-PARTY-NOTICES"), "\n\n")
+    if $optional.name == "olmd" then
+      $mpl = filter($optional_blocks, fn($block) = contains(lines($block), "SPDX: MPL-2.0"))
+      $names = map($mpl, fn($block) = replace(lines($block)[0], "Name: ", ""))
+      assertion(deep_eq(sort($names), ["as_variant", "eyeball", "eyeball-im", "imbl", "imbl-sized-chunks", "readlock", "readlock-tokio"]), "OLMD_MPL_COVERAGE")
+      for $block in $mpl
+        $name = replace(lines($block)[0], "Name: ", "")
+        $version = replace(lines($block)[1], "Version: ", "")
+        $pointer = "Source code: https://crates.io/api/v1/crates/" .. $name .. "/" .. $version .. "/download"
+        assertion(contains(lines($block), $pointer), "MPL_SOURCE_" .. $name .. "-" .. $version)
+        assertion(not any($blocks, fn($core) = starts_with($core, "Name: " .. $name .. "\n")), "MPL_OUTSIDE_DEFAULT_" .. $name)
+      end
+    end
   end
   $sorted_rows = true
   for $block in $blocks

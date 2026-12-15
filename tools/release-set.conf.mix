@@ -1,4 +1,4 @@
--- Every independently shipped binary. Personalities remain in mixd.
+-- Default binaries and overlays installed only when explicitly selected.
 {targets: ["x86_64-unknown-linux-gnu"], binaries: [
   {package: "mix", name: "mix"},
   {package: "mixd", name: "mixd"},
@@ -8,4 +8,6 @@
   {package: "inputd", name: "inputd"},
   {package: "portald", name: "portald"},
   {package: "mix-mcp", name: "mix-mcp"}
+], optional_binaries: [
+  {package: "olmd", name: "olmd", service: "matrix"}
 ]}

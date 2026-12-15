@@ -13,6 +13,9 @@
     "seatd",
     "systemd-libs"
   ],
+  "olmd": [
+    "sqlite"
+  ],
   "schema": 1,
   "server": [
     "libgcc"

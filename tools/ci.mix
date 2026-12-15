@@ -201,6 +201,9 @@ end
 
 fn stage_mix_notices($mix, $test_env)
   run_step([$mix, "tools/third_party_notices.mix", "--check"])
+  for $b in load_data("tools/release-set.conf.mix").optional_binaries ?? []
+    run_step([$mix, "tools/third_party_notices.mix", "--check", "--optional", $b.name])
+  end
   run_step([$mix, "tools/third_party_notices_test.mix"], $test_env)
 end
 

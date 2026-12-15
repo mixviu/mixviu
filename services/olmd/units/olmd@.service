@@ -9,6 +9,7 @@ PartOf=session@%i.target
 Type=simple
 User=mix
 EnvironmentFile=@{etc}/session/%i.env
+# The standalone executable comes from the Matrix overlay.
 ExecStart=@{prefix}/bin/olmd serve
 UMask=0077
 Restart=on-failure

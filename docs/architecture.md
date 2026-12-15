@@ -70,9 +70,11 @@ only after a measured, diagnosed performance failure.
   not interpret natural language. Agents do that, and they act by running Mix
   and calling Bus commands.
 - **mixd, the headless host.** One multi-call binary: the Mix engine's
-  service profile plus every headless personality. `mixd serve` runs Mix
+  service profile plus its headless personalities. `mixd serve` runs Mix
   services as Bus citizens. It is built for servers and contains no display
-  code.
+  code. Alongside `inputd`, `portald` and `av`, `olmd` ships as a separate
+  binary so Matrix nodes can opt in and its MPL-2.0 dependencies stay in
+  that file.
 - **viud, the compositor.** Only the compositor: scanout, rendering, input,
   capture, window and output authority (including global corner and edge
   triggers) and the `comp` Bus service. It contains no widget toolkit.

@@ -17,7 +17,7 @@ pub fn main() -> anyhow::Result<()> {
         logging::LogDefaults::daemon("olmd").with_stats(false),
     )?;
     // Replace any inherited RUST_LOG before constructing the SDK or Bus client.
-    // No reload handle is exposed by this personality.
+    // The daemon exposes no reload handle.
     _guard
         .reload_handle()
         .ok_or_else(|| anyhow::anyhow!("LOGGING"))?
@@ -77,10 +77,12 @@ async fn serve() -> anyhow::Result<()> {
     let mut deliveries = connection
         .deliveries()
         .ok_or_else(|| anyhow::anyhow!("NATIVE_REQUIRED"))?;
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         let delivery = tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
-                delivery = deliveries.recv() => match delivery { Some(d) => d, None => anyhow::bail!("BROKER_DISCONNECTED") },
+            _ = terminate.recv() => break,
+            delivery = deliveries.recv() => match delivery { Some(d) => d, None => anyhow::bail!("BROKER_DISCONNECTED") },
         };
         let command = delivery.command();
         let (rc, value) = handle_delivery(&mut citizen, &connection, &delivery).await;

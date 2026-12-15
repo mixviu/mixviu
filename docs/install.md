@@ -137,6 +137,19 @@ This writes the app's own agent list, `ArtCraft/mcp/apps.json`, and
 out of the list, and removes the list when it is empty, which turns agents
 off.
 
+## Matrix encryption
+
+Add `--with-olmd` when installing or upgrading a node that runs the Matrix
+citizen with encryption. The installer verifies the signed optional overlay
+alongside the selected server or desktop archives. The overlay supplies the
+Matrix scripts, unit templates, standalone `/opt/mix/bin/olmd` and its
+licences under `/opt/mix/share/mixviu/olmd/`. Start the configured Matrix
+and olmd units explicitly. The overlay requires the Arch `sqlite` package.
+
+The release rehearsal builds this overlay. For manual staging, use
+`tools/third_party_notices.mix --optional olmd --dest DIR/olmd` and pass
+`--optional-notices DIR` to `tools/release_stage.mix`.
+
 Release maintainers: `tools/release_stage.mix --sign-cmd EXECUTABLE` invokes
 that executable with the absolute `SHA256SUMS` path as its sole argument.
 The command must write `SHA256SUMS.sig` (OpenSSH signing namespace

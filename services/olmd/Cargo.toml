@@ -1,6 +1,6 @@
 [package]
 name = "olmd"
-description = "Local Matrix cryptography personality; HTTP remains in Mix"
+description = "Local Matrix cryptography service; HTTP remains in Mix"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,6 +17,10 @@ contract = "none"
 
 [lints.clippy]
 mod_module_files = "deny"
+
+[[bin]]
+name = "olmd"
+path = "src/main.rs"
 
 [dependencies]
 matrix-sdk-crypto = { version = "=0.20.0", default-features = false }

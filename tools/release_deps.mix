@@ -8,10 +8,12 @@
 fn profile($name)
   return if contains(["mix", "mixd", "mix-mcp"], $name) then "server" else "desktop" end
 end
-fn derive($bin)
+fn derive($bin, $optional)
   $packages = {schema:1, server:[], desktop:[]}
   $owners = {}
-  for $b in load_data("tools/release-set.conf.mix").binaries
+  for $b in concat(load_data("tools/release-set.conf.mix").binaries, $optional)
+    $pr = if contains($optional, $b) then $b.name else profile($b.name) end
+    $packages[$pr] = $packages[$pr] ?? []
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
     if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
     -- soname => path, as this host's loader resolves it.
@@ -37,17 +39,17 @@ fn derive($bin)
         if not re_match($owner, '^[a-z0-9][a-z0-9@._+-]*$') then raise("RELEASE_DEPS", "invalid package owner for " .. $lib) end
         $owners[$lib] = $owner
       end
-      $pr = profile($b.name)
       if $owners[$lib] != "glibc" then $packages[$pr] = sort(unique(concat($packages[$pr], [$owners[$lib]]))) end
     end
   end
   return $packages
 end
-fn check($bin, $conf)
-  $derived = derive($bin)
-  for $pr in ["server", "desktop"]
+fn check($bin, $conf, $optional = [])
+  $derived = derive($bin, $optional)
+  for $pr in concat(["server", "desktop"], map($optional, fn($b) = $b.name))
+    $allowed = if contains(["server", "desktop"], $pr) then $conf[$pr] else concat($conf.server, $conf[$pr] ?? []) end
     for $pkg in $derived[$pr]
-      if not contains($conf[$pr], $pkg) then raise("RELEASE_DEPS", $pr .. " requires unlisted Arch package " .. $pkg .. "; regenerate etc/release/deps.conf.mix on the release worker") end
+      if not contains($allowed, $pkg) then raise("RELEASE_DEPS", $pr .. " requires unlisted Arch package " .. $pkg .. "; regenerate etc/release/deps.conf.mix on the release worker") end
     end
   end
   print("DERIVED_DEPS " .. data_encode($derived))

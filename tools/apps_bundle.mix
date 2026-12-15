@@ -92,7 +92,8 @@ for $f in tracked("libraries/viu/mix") place($stage, $f, "share/mixviu/" .. $f) 
 -- Exec=/opt/mix/bin/<app>) gets bin/<app> and share/applications/<id>.desktop.
 -- Term brings its own launcher (term.mix); the others are copies of
 -- tools/app_launcher.mix. A launcher may not shadow a release-set binary.
-$engines = map(load_data("tools/release-set.conf.mix").binaries, fn($b) = $b.name)
+$release = load_data("tools/release-set.conf.mix")
+$engines = map(concat($release.binaries, $release.optional_binaries ?? []), fn($b) = $b.name)
 $template = read_file("tools/app_launcher.mix")
 $launchers = []
 mkdir($stage .. "/bin", {parents: true})

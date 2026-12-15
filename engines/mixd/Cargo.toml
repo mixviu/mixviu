@@ -22,7 +22,6 @@ path = "src/main.rs"
 # Headless personalities, chosen by argv[0] (a `noded` symlink to mixd runs
 # the broker). Each is its component's library `main`.
 default = ["noded", "settingsd", "editd", "monitord", "dnsd", "blobd", "hostd", "mixtrayd", "maild", "webd", "indexd"]
-olmd = ["dep:olmd"]
 maild = ["dep:maild"]
 webd = ["dep:webd"]
 indexd = ["dep:indexd"]
@@ -36,7 +35,6 @@ settingsd = ["dep:settingsd"]
 editd = ["dep:editd"]
 
 [dependencies]
-olmd = { path = "../../services/olmd", optional = true }
 media-vfl = { path = "../../libraries/media/vfl" }
 mix-shell = { path = "../../libraries/mix-shell", features = ["service-builtins", "serve"] }
 noded = { path = "../../services/noded", optional = true }

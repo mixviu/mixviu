@@ -2,18 +2,22 @@
 $paths = require("third_party_files.mix")
 $release = require("release_set.mix")
 fn targets($table) = $release.targets($table)
-fn closure($root)
+fn closure($root, $optional = nil)
   $packages = {}
   $table = load_data($root .. "/tools/release-set.conf.mix")
+  $binaries = $table.binaries
+  if $optional != nil then
+    $binaries = filter($table.optional_binaries ?? [], fn($b) = $b.name == $optional)
+    if len($binaries) != 1 then raise("RELEASE_ROOT", "unknown optional binary: " .. $optional) end
+  end
   for $target in targets($table)
-    $features = if is_file($root .. "/services/olmd/Cargo.toml") then ["--features", "mixd/olmd"] else [] end
-    $meta = json_parse(run_argv_must(concat(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], $features), {timeout:900, max_output:268435456}))
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], {timeout:900, max_output:268435456}))
     $by_id = {}
     $nodes = {}
     for $p in $meta.packages $by_id[$p.id] = $p end
     for $n in $meta.resolve.nodes $nodes[$n.id] = $n end
     $todo = []
-    for $b in $table.binaries
+    for $b in $binaries
       $found = filter($meta.packages, fn($p) = $p.name == $b.package and contains($meta.workspace_members, $p.id))
       if len($found) != 1 then raise("RELEASE_ROOT", $b.package) end
       push($todo, $found[0].id)
