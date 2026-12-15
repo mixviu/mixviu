@@ -3070,7 +3070,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
         let orphan_reply = bus_msg.is_uncorrelated_reply();
         let one_way_event = bus_msg.message_type() == Some("event");
-        if !orphan_reply && !one_way_event && bus_msg.command_name() == Some("noded.identity.challenge") {
+        if !orphan_reply
+            && !one_way_event
+            && bus_msg.command_name() == Some("noded.identity.challenge")
+        {
             if let Some(wire) = reverse_identity_answer(
                 &state,
                 &bus_msg,
@@ -3083,7 +3086,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
             continue;
         }
-        let admission_bootstrap = !one_way_event && bus_msg.command_name() == Some("noded.admit.response")
+        let admission_bootstrap = !one_way_event
+            && bus_msg.command_name() == Some("noded.admit.response")
             && service_name.is_none()
             && !state.session_admission.response_seen
             && state.session_admission.admitted_node.is_none();
@@ -3163,10 +3167,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             let _ = tx.try_send(reply.to_wire());
             continue;
         }
-        if one_way_event && bus_msg.command_name().is_some_and(|command| {
-            matches!(command, "noded.identity.challenge" | "noded.admit.response")
-                || command.starts_with("noded.session.")
-        }) {
+        if one_way_event
+            && bus_msg.command_name().is_some_and(|command| {
+                matches!(command, "noded.identity.challenge" | "noded.admit.response")
+                    || command.starts_with("noded.session.")
+            })
+        {
             refuse_broker_event(&state.observe, &tx, &mut bus_msg, service_name.as_deref());
             continue;
         }
@@ -4572,7 +4578,10 @@ fn refuse_broker_event(
         .with_header("from", "noded")
         .with_header("rc", "10")
         .with_header("error_code", "REQUEST_REQUIRED")
-        .with_header("error", "Broker commands require send. Emit targets citizen events.");
+        .with_header(
+            "error",
+            "Broker commands require send. Emit targets citizen events.",
+        );
     if let Some(command) = event.command_name() {
         reply.set("command", command);
     }
