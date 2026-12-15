@@ -241,7 +241,7 @@ fn house_form() -> String {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// The sun's state, from the daylight citizen; None while it has never
-    /// written (Auto is then disabled in Prefs, and resolves dark).
+    /// written (Auto is then disabled in prefs, and resolves dark).
     pub daylight: Option<bool>,
     /// A manual `dark` or `light` while the mode is `auto`, held until the
     /// next sunrise or sunset.

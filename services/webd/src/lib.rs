@@ -464,7 +464,7 @@ pub(crate) struct VhostState {
     www_dir: PathBuf,
     redirect: Option<String>,
     headers: HeaderMap,
-    /// Per-vhost JMAP upstream URL. `None` ⇒ `/jmap` routes 404.
+    /// Per-vhost maild upstream URL for JMAP and DAV.
     jmap_upstream: Option<String>,
     /// Per-vhost broker WebSocket URL. `None` ⇒ `/ws` routes 404.
     noded_ws: Option<String>,
@@ -907,6 +907,7 @@ struct NodeState {
     /// HTTP client used by the JMAP reverse proxy and the autoconfig
     /// MX probe.
     http_client: reqwest::Client,
+    dav_proxy_client: reqwest::Client,
     /// Cached maild Bearer tokens for the `dev_session` / `public_read`
     /// jmap() SERVICE identities (perf). The cookie-session jmap() path
     /// already sends a Bearer; only these two seams sent HTTP Basic, which
@@ -3247,13 +3248,12 @@ async fn delete_post(
 }
 
 // ---------------------------------------------------------------------------
-// JMAP reverse proxy
+// Maild reverse proxy
 // ---------------------------------------------------------------------------
 
-/// Hard cap on a BUFFERED JMAP JSON request (method calls / session). The
-/// blob/eventsource endpoints bypass this — they pass through unbuffered (see
-/// [`proxy_jmap`]).
-const JMAP_JSON_CAP: usize = 10 * 1024 * 1024;
+/// Hard cap on buffered JMAP and DAV requests. JMAP blob uploads stream
+/// under their own cap.
+const MAIL_PROXY_BODY_CAP: usize = 10 * 1024 * 1024;
 /// Hard cap on a STREAMED blob upload — bounded but generous (attachments). The
 /// body is streamed (never fully held in RAM) but still byte-counted, so a
 /// hostile client can't push unbounded bytes through to maild.
@@ -3293,13 +3293,13 @@ fn connection_nominated(headers: &HeaderMap) -> std::collections::HashSet<String
     set
 }
 
-/// Reject a proxied JMAP path that carries dot-segments or percent-encoded
-/// separators/dots. `proxy_jmap` classifies the route by raw-path PREFIX but
+/// Reject a proxied maild path that carries dot-segments or encoded
+/// separators/dots. The proxy classifies the route by raw-path PREFIX but
 /// then joins the raw path into an absolute URL the `url` crate NORMALIZES — so
 /// without this guard `/jmap/blob/../../x` would be classified as a blob route
 /// yet rewritten to a different upstream path (a path-confusion / SSRF-shaped
 /// escape). axum does not normalize the request path, so we must.
-fn jmap_path_is_safe(path: &str) -> bool {
+fn mail_proxy_path_is_safe(path: &str) -> bool {
     if let Some(ids) = path.strip_prefix("/jmap/download/") {
         let segments: Vec<_> = ids.split('/').collect();
         if segments.len() != 2 || segments.iter().any(|s| s.is_empty()) {
@@ -3308,11 +3308,51 @@ fn jmap_path_is_safe(path: &str) -> bool {
     }
     // Deliberately path-only: the download template puts the filename in the
     // query, where encoded slashes/dots are data and must pass through unchanged.
-    if path.contains("%2e") || path.contains("%2E") || path.contains("%2f") || path.contains("%2F")
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || path.contains('\\')
     {
         return false;
     }
     !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+fn is_dav_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/dav" | "/.well-known/caldav" | "/.well-known/carddav"
+    ) || path.starts_with("/dav/")
+}
+
+fn dav_proxy_client(accept_invalid_certs: bool) -> Result<reqwest::Client, reqwest::Error> {
+    reqwest::Client::builder()
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
+/// Rebase same-origin absolute DAV headers, preserving the original path and
+/// query. Relative references already resolve against the recipient's origin.
+fn rebase_dav_header(
+    value: &axum::http::HeaderValue,
+    from: &reqwest::Url,
+    to: &reqwest::Url,
+) -> Option<axum::http::HeaderValue> {
+    let raw = value.to_str().ok()?;
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    let uri: axum::http::Uri = raw.parse().ok()?;
+    let suffix = uri.path_and_query()?;
+    if parsed.origin() != from.origin()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    format!("{}{suffix}", to.origin().ascii_serialization())
+        .parse()
+        .ok()
 }
 
 async fn jmap_proxy(
@@ -3320,18 +3360,18 @@ async fn jmap_proxy(
     Extension(vhost): Extension<Arc<VhostState>>,
     req: axum::extract::Request,
 ) -> Result<Response, AppError> {
-    let Some(upstream_base) = vhost.jmap_upstream.clone() else {
+    let Some(upstream_base) = vhost.jmap_upstream.as_deref() else {
         let body = serde_json::json!({ "error": "jmap not configured for this host" });
         return Ok((StatusCode::NOT_FOUND, Json(body)).into_response());
     };
-    proxy_jmap(&node.http_client, &upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
+    proxy_maild(&node.http_client, upstream_base, req, JMAP_BLOB_UPLOAD_CAP).await
 }
 
-/// Reverse-proxy a JMAP request to the vhost's maild upstream.
+/// Reverse-proxy a JMAP or DAV request to the vhost's maild upstream.
 ///
-/// JSON method calls (`POST /jmap`, `/.well-known/jmap`) are **buffered** under
-/// [`JMAP_JSON_CAP`] (no evaluator caps apply here, so the byte cap is the only
-/// bound). The blob + eventsource endpoints **pass through unbuffered**:
+/// DAV requests and JMAP JSON requests are buffered under
+/// [`MAIL_PROXY_BODY_CAP`]. DAV responses always stream. The JMAP blob and
+/// eventsource endpoints also pass through unbuffered:
 /// - `POST /jmap/upload/{accountId}` — the REQUEST body STREAMS to maild
 ///   (byte-capped by [`JMAP_BLOB_UPLOAD_CAP`], never fully buffered), so a large
 ///   attachment doesn't sit in webd's heap.
@@ -3348,7 +3388,7 @@ async fn jmap_proxy(
 /// hop-by-hop headers are dropped. Client-disconnect cancellation is automatic:
 /// when the browser drops, axum drops the streamed `Body`, the reqwest stream
 /// is dropped, and the upstream connection is cancelled.
-async fn proxy_jmap(
+async fn proxy_maild(
     client: &reqwest::Client,
     upstream_base: &str,
     req: axum::extract::Request,
@@ -3358,8 +3398,14 @@ async fn proxy_jmap(
     // Reject dot-segments / encoded separators BEFORE classifying or joining —
     // the URL join normalizes them, which would desync the route classification
     // from the upstream path actually hit.
-    if !jmap_path_is_safe(&path) {
-        return Ok((StatusCode::BAD_REQUEST, "bad jmap path").into_response());
+    let is_dav = is_dav_path(&path);
+    if !mail_proxy_path_is_safe(&path) {
+        let message = if is_dav {
+            "bad dav path"
+        } else {
+            "bad jmap path"
+        };
+        return Ok((StatusCode::BAD_REQUEST, message).into_response());
     }
     let query = req
         .uri()
@@ -3373,17 +3419,30 @@ async fn proxy_jmap(
     // prefix like `/jmap/uploadX` or `/jmap/eventsourceX` must NOT inherit
     // streamed behaviour — it falls through to the buffered JSON path (and
     // maild 404s it), as it did before this change.
-    use axum::http::Method;
+    use axum::http::{Method, header};
     let is_upload = method == Method::POST && path.starts_with("/jmap/upload/");
-    let stream_response = method == Method::GET
-        && (path.starts_with("/jmap/blob/")
-            || path.starts_with("/jmap/download/")
-            || path == "/jmap/eventsource");
+    let stream_response = is_dav
+        || (method == Method::GET
+            && (path.starts_with("/jmap/blob/")
+                || path.starts_with("/jmap/download/")
+                || path == "/jmap/eventsource"));
 
     // Headers the request itself nominates hop-by-hop via `Connection`.
     let req_conn_skip = connection_nominated(&headers);
 
     let upstream_url = format!("{upstream_base}{path}{query}");
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    let dav_origins = if is_dav {
+        host.map(|host| -> Result<_, AppError> {
+            Ok((
+                reqwest::Url::parse(&format!("https://{host}"))?,
+                reqwest::Url::parse(&upstream_url)?,
+            ))
+        })
+        .transpose()?
+    } else {
+        None
+    };
     let mut upstream_req = client.request(method, &upstream_url);
     for (name, value) in &headers {
         if name == axum::http::header::HOST
@@ -3397,14 +3456,15 @@ async fn proxy_jmap(
         {
             continue;
         }
-        upstream_req = upstream_req.header(name, value);
+        let destination = dav_origins
+            .as_ref()
+            .filter(|_| name == "destination")
+            .and_then(|(public, upstream)| rebase_dav_header(value, public, upstream));
+        upstream_req = upstream_req.header(name, destination.as_ref().unwrap_or(value));
     }
     // Use the Host that passed vhost dispatch, never forwarding metadata
     // supplied by the client. Set these after Connection filtering as well.
-    if let Some(host) = headers
-        .get(axum::http::header::HOST)
-        .and_then(|h| h.to_str().ok())
-    {
+    if let Some(host) = host {
         let host = host
             .strip_suffix(":443")
             .unwrap_or(host)
@@ -3414,7 +3474,7 @@ async fn proxy_jmap(
     upstream_req = upstream_req.header("x-forwarded-proto", "https");
 
     // REQUEST body: stream a blob upload (byte-capped); buffer + cap everything
-    // else (JSON method calls / session).
+    // else.
     if is_upload {
         let mut total: u64 = 0;
         let capped = req.into_body().into_data_stream().map(move |res| {
@@ -3429,7 +3489,7 @@ async fn proxy_jmap(
         });
         upstream_req = upstream_req.body(reqwest::Body::wrap_stream(capped));
     } else {
-        let body = axum::body::to_bytes(req.into_body(), JMAP_JSON_CAP).await?;
+        let body = axum::body::to_bytes(req.into_body(), MAIL_PROXY_BODY_CAP).await?;
         upstream_req = upstream_req.body(body);
     }
 
@@ -3438,12 +3498,13 @@ async fn proxy_jmap(
     let resp_headers = resp.headers().clone();
     let resp_conn_skip = connection_nominated(&resp_headers);
 
-    // RESPONSE body: stream blob download + eventsource; buffer JSON.
+    // RESPONSE body: stream DAV, blob downloads and eventsource; buffer JSON.
     let mut response = if stream_response {
         (status, Body::from_stream(resp.bytes_stream())).into_response()
     } else {
         (status, resp.bytes().await?).into_response()
     };
+    let mut forwarded_headers = HeaderMap::new();
     for (name, value) in &resp_headers {
         if is_hop_by_hop(name) || resp_conn_skip.contains(name.as_str()) {
             continue;
@@ -3455,8 +3516,13 @@ async fn proxy_jmap(
         if stream_response && name == axum::http::header::CONTENT_LENGTH {
             continue;
         }
-        response.headers_mut().insert(name, value.clone());
+        let location = dav_origins
+            .as_ref()
+            .filter(|_| name == header::LOCATION)
+            .and_then(|(public, upstream)| rebase_dav_header(value, upstream, public));
+        forwarded_headers.append(name, location.unwrap_or_else(|| value.clone()));
     }
+    response.headers_mut().extend(forwarded_headers);
     Ok(response)
 }
 
@@ -4125,6 +4191,17 @@ async fn serve_static(
     scope: Option<Extension<ListenerScope>>,
     mut req: axum::extract::Request,
 ) -> Response {
+    // DAV takes precedence over Mix handlers and files on maild-backed hosts.
+    // Dispatch directly so extension methods reach maild unchanged.
+    if let Some(upstream) = vhost.jmap_upstream.as_deref()
+        && is_dav_path(req.uri().path())
+    {
+        return match proxy_maild(&node.dav_proxy_client, upstream, req, JMAP_BLOB_UPLOAD_CAP).await
+        {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        };
+    }
     // Slice #3 — consult the `webd.handlers` route table before
     // static-file serving. The hard-coded routes (`/api/posts`, `/jmap`,
     // …) already won via axum's matcher; `webd.handlers` governs the
@@ -6712,6 +6789,7 @@ async fn run_static_dev_server(
         http_client: reqwest::Client::builder()
             .build()
             .context("building dev-mode HTTP client")?,
+        dav_proxy_client: dav_proxy_client(false)?,
         session: Arc::new(session::SessionSealer::ephemeral()),
         served_mail_domains: HashSet::new(),
         autoconfig_mail_host: None,
@@ -7653,6 +7731,7 @@ async fn async_main(shutdown: shutdown::Shutdown) -> Result<()> {
                         http_client: reqwest::Client::builder()
                             .danger_accept_invalid_certs(true)
                             .build()?,
+                        dav_proxy_client: dav_proxy_client(true)?,
                         // Pre-ACME :80 listener never serves login traffic →
                         // an ephemeral sealer is fine (and avoids touching the
                         // key file before the real node owns it).
@@ -8321,6 +8400,7 @@ async fn async_main(shutdown: shutdown::Shutdown) -> Result<()> {
                 http_client: reqwest::Client::builder()
                     .danger_accept_invalid_certs(true)
                     .build()?,
+                dav_proxy_client: dav_proxy_client(true)?,
                 session,
                 served_mail_domains,
                 autoconfig_mail_host,
@@ -9437,6 +9517,7 @@ vhost: [
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
+            dav_proxy_client: dav_proxy_client(true).unwrap(),
             // Test fixture — ephemeral sealer (no login traffic).
             session: Arc::new(session::SessionSealer::ephemeral()),
             // Autoconfig admission opens "example.org" so the
@@ -10728,10 +10809,14 @@ mod session_login_tests {
     /// `err=unavailable` (pinned by
     /// `login_with_indeterminate_mfa_fails_closed`).
     pub(crate) fn synth_jmap_node(td: &TempDir, stub: &str) -> Arc<NodeState> {
-        synth_jmap_node_with(td, stub, true)
+        synth_jmap_node_with(td, Some(stub), true)
     }
 
-    fn synth_jmap_node_with(td: &TempDir, stub: &str, mfa_break_glass: bool) -> Arc<NodeState> {
+    pub(super) fn synth_jmap_node_with(
+        td: &TempDir,
+        stub: Option<&str>,
+        mfa_break_glass: bool,
+    ) -> Arc<NodeState> {
         let www = td.path().join("pim-www");
         std::fs::create_dir_all(&www).unwrap();
         // derive_handler_root(www) == www (not a `public` dir), so the
@@ -10752,7 +10837,7 @@ mod session_login_tests {
             fqdn: VHOST.into(),
             db: Some(Arc::new(tokio::sync::Mutex::new(mem))),
             www_dir: www,
-            jmap_upstream: Some(stub.to_string()),
+            jmap_upstream: stub.map(str::to_owned),
             noded_ws: None,
             docs_dir: None,
             dev_session_email: None,
@@ -10808,6 +10893,7 @@ mod session_login_tests {
                 .danger_accept_invalid_certs(true)
                 .build()
                 .unwrap(),
+            dav_proxy_client: dav_proxy_client(true).unwrap(),
             session: Arc::new(session::SessionSealer::ephemeral()),
             served_mail_domains: HashSet::new(),
             autoconfig_mail_host: None,
@@ -11406,7 +11492,7 @@ mod session_login_tests {
     async fn login_with_indeterminate_mfa_fails_closed() {
         let td = TempDir::new().unwrap();
         let (stub, state) = stub_maild().await;
-        let node = synth_jmap_node_with(&td, &stub, false);
+        let node = synth_jmap_node_with(&td, Some(&stub), false);
 
         let resp = build_router(node.clone())
             .oneshot(get(VHOST, "/auth/login", &[]))
@@ -11553,10 +11639,13 @@ mod session_login_tests {
 }
 
 #[cfg(test)]
+mod dav_proxy_tests;
+
+#[cfg(test)]
 mod jmap_proxy_tests {
     //! Part B — the JMAP reverse proxy's blob/eventsource streaming + JSON
     //! buffering split, auth propagation, and the streamed-upload byte cap.
-    //! Each test drives `proxy_jmap` directly against a stub maild on an
+    //! Each test drives `proxy_maild` directly against a stub maild on an
     //! ephemeral port (no NodeState/VhostState needed).
     use super::*;
     use axum::Router;
@@ -11574,7 +11663,7 @@ mod jmap_proxy_tests {
         saw_x_secret: bool,
     }
 
-    /// Stub maild with the four endpoints `proxy_jmap` routes between. Returns
+    /// Stub maild with the four endpoints `proxy_maild` routes between. Returns
     /// the base URL + a capture handle (auth header seen, cookie presence,
     /// upload body). The blob endpoint returns a 512 KiB body to exercise the
     /// streaming path; the eventsource returns a finite SSE body promptly.
@@ -11705,7 +11794,7 @@ mod jmap_proxy_tests {
                     .header("connection", "x-forwarded-host, x-forwarded-proto")
                     .body(Body::empty())
                     .unwrap();
-                let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+                let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
                     .await
                     .unwrap();
                 assert!(resp.status().is_success(), "{path}");
@@ -11739,7 +11828,7 @@ mod jmap_proxy_tests {
             .header("content-type", "application/json")
             .body(Body::from(r#"{"using":[],"methodCalls":[]}"#))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -11762,7 +11851,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/blob/Gabc")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -11788,7 +11877,7 @@ mod jmap_proxy_tests {
             .unwrap();
         let resp = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP),
+            proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP),
         )
         .await
         .expect("proxy must return before upstream EOF")
@@ -11822,7 +11911,7 @@ mod jmap_proxy_tests {
                 .uri(path)
                 .body(Body::empty())
                 .unwrap();
-            let resp = proxy_jmap(
+            let resp = proxy_maild(
                 &reqwest::Client::new(),
                 "http://127.0.0.1:1",
                 req,
@@ -11844,7 +11933,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/eventsource?types=Email&closeafter=no&ping=30")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);
@@ -11873,7 +11962,7 @@ mod jmap_proxy_tests {
             .header("content-type", "message/rfc822")
             .body(Body::from(payload.clone()))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::CREATED);
@@ -11896,7 +11985,7 @@ mod jmap_proxy_tests {
             .body(Body::from(vec![b'Z'; 4096]))
             .unwrap();
         // cap = 1 KiB, body = 4 KiB → the capping stream errors, failing the send.
-        let r = proxy_jmap(&reqwest::Client::new(), &base, req, 1024).await;
+        let r = proxy_maild(&reqwest::Client::new(), &base, req, 1024).await;
         assert!(r.is_err(), "an over-cap upload must fail, got {r:?}");
     }
 
@@ -11911,7 +12000,7 @@ mod jmap_proxy_tests {
             .uri("/jmap/blob/../secret")
             .body(Body::empty())
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy returns a response");
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -11947,7 +12036,7 @@ mod jmap_proxy_tests {
             if let Some(auth) = auth {
                 req = req.header("authorization", auth);
             }
-            let resp = proxy_jmap(
+            let resp = proxy_maild(
                 &reqwest::Client::new(),
                 &base,
                 req.body(Body::empty()).unwrap(),
@@ -11971,7 +12060,7 @@ mod jmap_proxy_tests {
             .header("x-secret", "leak")
             .body(Body::from("{}"))
             .unwrap();
-        let resp = proxy_jmap(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
+        let resp = proxy_maild(&reqwest::Client::new(), &base, req, JMAP_BLOB_UPLOAD_CAP)
             .await
             .expect("proxy ok");
         assert_eq!(resp.status(), StatusCode::OK);

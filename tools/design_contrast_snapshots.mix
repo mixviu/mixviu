@@ -1,0 +1,65 @@
+-- Refresh only the six toolkit images affected by continuous contrast repair.
+-- Maintainer use: run through cbc-build from the repository root. Print the
+-- binary diff for local application and restore this job's worker checkout.
+$clean = run_argv(["git", "diff", "HEAD", "--quiet"])
+if $clean.exit_code != 0 then
+    print("Snapshot refresh requires a clean tracked worktree")
+    exit(1)
+end
+$cases = [
+    "file_chooser::tests::minimum_window_file_chooser_renders",
+    "file_chooser::tests::file_chooser_save_snapshot",
+    "file_chooser::contract_tests::email_save_suggested_name_appends_extension_and_round_trips_choices",
+    "file_chooser::contract_tests::opening_from_a_still_recorded_menu_raises_above_the_parent_dialog",
+    "macros::tests::macro_title_field_snapshot",
+    "macros::tests::macro_empty_menu_right_edge_snapshot"
+]
+$images = [
+    "minimum_window_file_chooser.png", "file_chooser_save.png",
+    "file_chooser_contract_save.png", "file_chooser_menu_open.png",
+    "macros_title_field.png", "macros_menu_empty_right_edge.png"
+]
+$allowed = {}
+for $name in $images
+    $allowed["libraries/toolkit/tests/snapshots/" .. $name] = true
+end
+$rc = 0
+for $case in $cases
+    print("SNAPSHOT_CASE " .. $case)
+    $r = run_argv(["cargo", "test", "-p", "toolkit", "--lib", $case, "--quiet", "--", "--exact"],
+        {timeout: 0, env: {UPDATE_SNAPSHOTS: "1"}, stdout: "inherit", stderr: "inherit"})
+    if $r.exit_code != 0 then
+        $rc = $r.exit_code
+        break
+    end
+end
+$changed_text = trim(run_argv_must(["git", "diff", "--name-only"]))
+$changed = if $changed_text == "" then [] else split($changed_text, "\n") end
+for $path in $changed
+    if $allowed[$path] != true then
+        print("Unexpected snapshot change: " .. $path)
+        exit(1)
+    end
+end
+if $rc == 0 then
+    for $sub in ["clippy", "test"]
+        $r = run_argv(["cargo", $sub, "-p", "toolkit", "--all-targets", "--quiet"],
+            {timeout: 0, stdout: "inherit", stderr: "inherit"})
+        print("CRATE_RC=" .. to_string($r.exit_code) .. " crate=toolkit command=" .. $sub)
+        if $r.exit_code != 0 then
+            $rc = $r.exit_code
+            break
+        end
+    end
+end
+print("SNAPSHOT_DIFF_BEGIN")
+print(run_argv_must(["git", "diff", "--binary"]))
+print("SNAPSHOT_DIFF_END")
+if len($changed) > 0 then
+    $restore = ["git", "checkout", "-q", "--"]
+    for $path in $changed
+        push($restore, $path)
+    end
+    print(run_argv_must($restore))
+end
+exit($rc)

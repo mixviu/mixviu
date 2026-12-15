@@ -364,7 +364,7 @@ fn now_epoch() -> i64 {
 
 /// An address inside an allowed-IPs entry to send a handshake-starting
 /// datagram to: the entry's own address, or the next one when the entry is
-/// a network (`10.0.0.0/24` -> `10.0.0.1`), or a documentation address for
+/// a network (`192.0.2.0/24` -> `192.0.2.1`), or a documentation address for
 /// a default route (`0.0.0.0/0`), which WireGuard still sends to this peer.
 pub fn probe_target(addr: IpAddr, prefix: u8) -> IpAddr {
     match addr {

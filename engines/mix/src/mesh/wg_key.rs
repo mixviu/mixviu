@@ -111,12 +111,8 @@ mod tests {
 
     #[test]
     fn node_key_is_private_create_only_and_recoverable() {
-        let dir = std::env::temp_dir().join(format!(
-            "mesh-sign-wg-key-{}-{}",
-            std::process::id(),
-            rand::random::<u64>()
-        ));
-        std::fs::create_dir(&dir).unwrap();
+        let temp = tempfile::TempDir::new().expect("create temporary test directory");
+        let dir = temp.path();
         let path = dir.join("wg.key");
         let public = generate(&path).unwrap();
         let original = std::fs::read(&path).unwrap();
@@ -134,6 +130,5 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(public_key(&path).is_err());
         assert!(generate(Path::new("relative.key")).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

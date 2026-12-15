@@ -1,4 +1,4 @@
-Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-Prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
+Current integrated acceptance: **ACCEPTED** at runtime `e1bbea99071c2fa8793a7e0e52aed381707d536f` on `lab/gold-parity`. All eight apps passed exact-release revalidation; see [eight-app integration acceptance](eight-app-integration-acceptance.md) for the complete gate, native/Bus/live-prefs/deadline results, all 405 raw comparisons and matched supplements, performance and the four-engine hashes. Historical records below retain their original sources and results.
 
 # Email gold parity
 
@@ -19,7 +19,7 @@ The fetched `viu` (source `d80c067ca5f602f90a63828e7cb0406606869c7f`)
 and `viu.json` verify source, release profile and the SHA256 above. These
 bytes are identical to the executable used by every release suite below;
 `final-release-receipt.json` records the equality proof.
-The intervening gate at `ab0d62feb7e7` predates the Prefs-launch repair.
+The intervening gate at `ab0d62feb7e7` predates the prefs-launch repair.
 No installation, desktop restart or production change is part of this record.
 
 All evidence names below are relative to the private
@@ -39,7 +39,7 @@ Narrow captures use 760×680 and compact captures 600×680. No image is resized.
 | Compose, MIME send/delivery, reply/forward, quote position, identities, stale sender and send errors | `native.IPmqHI` (117 requests), `native.m1XnN0` (52); independent same-PID windows use local intents |
 | Drafts, restore, fixed-root ownership, disabled accounts, documents and close/Quit gates | `native.kGQ983` (57), `native.YrvZRA` (48); Open/Save As/overwrite/Cancel/Replace and parked-root revival |
 | Calendar/contact CRUD, native forms, filtering/completion and details | `native.IPmqHI`, `pair.CLi31d`, `pair.3YbLAI`; Refresh reloads children and clears details with late-read fences |
-| Menus, shortcuts, command search, print, macros, desktop activation and Prefs launch | `pair.3YbLAI`, `pair.kmDqEB`; identical print HTML, async Prefs absence and positive section routing, macro run/output/stop/move/remove, Show and Quit |
+| Menus, shortcuts, command search, print, macros, desktop activation and prefs launch | `pair.3YbLAI`, `pair.kmDqEB`; identical print HTML, async prefs absence and positive section routing, macro run/output/stop/move/remove, Show and Quit |
 
 Gold inventory corrections remain binding: there is no conversation-thread
 view, mailbox search field or desktop notification implementation. Threading
@@ -57,7 +57,7 @@ search are exact full-image and in header/content/status regions. Print HTML
 is byte-identical. `pair.X4LwyJ`: all five narrow/compact/tree-cursor captures
 are exact full-image and in header/content/status. Originals were inspected.
 
-Live Prefs in `pair.CLi31d` keep both PIDs and draft text: ten variants cover
+Live prefs in `pair.CLi31d` keep both PIDs and draft text: ten variants cover
 mode, scheme, style/accent, density/roundness, fonts/scale, mono/icon/tune,
 app overrides, automatic day/night and reader/composer settings. Every main
 region is exact. All composer content/bottom regions and eight full images
@@ -109,7 +109,7 @@ The source and executable equality proof makes the release captures evidence
 for the final exact-source artifact, rather than debug or earlier bytes.
 
 Overall **ACCEPTED**: feature inventory, compatible Bus surface, inspected
-visual gate and live Prefs response pass, with the standing C1 repair and
+visual gate and live prefs response pass, with the standing C1 repair and
 AA/runtime-data classifications above. No open item or Fable question remains.
 Following commits which only update this record are receipt-only commits;
 the tested code SHA remains the one stated above.
@@ -122,7 +122,7 @@ Native native.agzK2d at 0a21fb52a6a8de3eb00568d1a47298d4f2ca66bb passes 32 reque
 
 **Gold defect, Fable C1:** in pair.JoSejA the expanded attachment panel matches gold geometry, but gold paints the reader body across the upper part of the disclosure, count and Save all controls. Both gold and candidate originals are retained, including gold-attachments-expanded.png and mix-attachments-expanded.png; the inspected regional comparison isolates the one-pixel header clip elsewhere. The port now clips message painting vertically to the remaining body rectangle, preserving the full attachment controls. This fixes hidden function under the standing C1 ruling; it needs its own native capture. Cosmetic layout stays as gold.
 
-The paperclip repair is closed in diagnostic pair.pRs6SZ: every baseline region and composer content region is exact. Two scaled composer headers retain only inspected rounded-edge antialiasing, full SSIM distortion 1.58862e-10 / RMSE .00000427878. Release pair.pPCV5C completed all main states and ten live Prefs variants, but exposed one-pixel reader clipping and a short status-border extension after attachment changes. Repairs and the final exact-source release repeat remain required.
+The paperclip repair is closed in diagnostic pair.pRs6SZ: every baseline region and composer content region is exact. Two scaled composer headers retain only inspected rounded-edge antialiasing, full SSIM distortion 1.58862e-10 / RMSE .00000427878. Release pair.pPCV5C completed all main states and ten live prefs variants, but exposed one-pixel reader clipping and a short status-border extension after attachment changes. Repairs and the final exact-source release repeat remain required.
 
 The 2,000-row release median remains 13.752336 ms at the previously documented source and receipt. No later release projection is claimed yet. Complete Bus success/stale/topic/Quit coverage and the remaining inventory witnesses are still open. No proposed deviation requires a Fable decision.
 
@@ -132,7 +132,7 @@ Latest formatted code: 9077408a8d7687143bc832faf6b45ded1e8931a8. CI gate passed 
 
 Settled-state capture now waits for Calendar details in the rendered widget tree. Private round2/pair.g0x2Wa at fa565275e521870f258daec8703bee8a45584e7e has zero SSIM/RMSE distortion for all six baseline states and every region: inbox, dark/light reader, calendar, contacts and composer. Calendar originals, montage and difference were inspected. The previous premature calendar capture is superseded, not discarded. All eight owned processes stopped.
 
-The live Prefs run keeps both PIDs and draft contents. Every main-window variant is exact. Composer light, scheme, style/accent, compact density/roundness, app overrides, auto-night/day and own-surface settings are exact. Font/scale and mono/icon/tune variants retain a paperclip alignment difference (full SSIM distortion 0.000153700, RMSE 0.00393402; header 0.00000000111203 / 0.0000113206). The inspected diff isolates the attachment control. Native stacked-row layout is now ported; its capture repeat is pending. No unexplained difference is accepted.
+The live prefs run keeps both PIDs and draft contents. Every main-window variant is exact. Composer light, scheme, style/accent, compact density/roundness, app overrides, auto-night/day and own-surface settings are exact. Font/scale and mono/icon/tune variants retain a paperclip alignment difference (full SSIM distortion 0.000153700, RMSE 0.00393402; header 0.00000000111203 / 0.0000113206). The inspected diff isolates the attachment control. Native stacked-row layout is now ported; its capture repeat is pending. No unexplained difference is accepted.
 
 Private round2/pair.uiG2dG at dee1267051a9a9897ce507e04265aef202bdbc4f has no refusal mismatches across 255 same-request probes, and exact HELP/app.describe including all 86 descriptors. Dynamic actions match too. Repairs cover validation order, complete dialog reply fields and exclusivity, debug parser routing, descriptor deduplication, compose success fields and the debug baseline. Truthful PID, compositor window identities, capture paths and AccessKit IDs differ; these need explicit field-level classification. This is not yet a full success/stale/topic/Quit acceptance matrix.
 
@@ -142,19 +142,19 @@ CI gate passed focused checks. Debug SHA256 at dee1267: c831b8531a951ad0a0c2c88d
 
 Release-byte 2,000-row evidence remains the verified earlier cohort: median 13.752336 ms, p95 19.176699 ms, p99 21.413170 ms. Final release bytes/captures, remaining inventory and full Bus coverage remain open. No deviation is proposed.
 
-## Round 3 native, Prefs and Bus checkpoint: OPEN
+## Round 3 native, prefs and Bus checkpoint: OPEN
 
 Code checkpoint `d0c003814fbf0bf2433ba5386ba19901c0fd85f5` remains incomplete. The latest real-maild witness, private `round2/native.4L2vTD`, passed **89 Bus requests and 99 total evidence records** at `69ac705d8dd5f2d22cee3f6b435391c636dc1a40`, debug SHA256 `e1ab8a2500eaa83639e7d8ee3d3107a6579a29ea693380bb146b416aa964588d`. The earlier `native.3wUH77` has the same counts; 99 denotes records, not requests. These cover account, mail and PIM CRUD, partial failures, MIME send/delivery/body readback, attachment byte/collision saves, native PIM form submission, contact completion, two same-PID composers with native edits and independent Keep/Discard, reply/forward, Show and restart/restore. All six owned PIDs stopped. A failed intervening restore-close probe was a missing draw barrier in the harness; the retained failure and corrected run are separate receipts.
 
 Private `round2/pair.mumAqf` at `3140dbebeb93cb62aee1c7dbad10eb243c7cb557` records exact inbox, dark/light reader, calendar, contacts and basic composer captures, including the former status border and composer spacer. Private `pair.0xNmjO` repeats with independent `MIXOS_APP_HOME` roots: inbox, dark/light reader, contacts and composer are exact in every region. Calendar was captured before the selected detail model had drawn; its nonzero comparison remains a failed capture, requiring a settled-state repeat. This correction prevents gold's cached app state from seeding the candidate. These are debug diagnostics, not final release acceptance.
 
-Live Prefs diagnostics `pair.wgbFhf` and the isolated-root repeat `pair.Kw7ofC` retain unchanged gold/candidate PIDs and draft contents through mode, scheme, style/accent, density/roundness, fonts/scale, mono/icon/tune inputs, app overrides, automatic day/night, reader/composer settings, invalid input and settings-authority loss/recovery. Light, scheme and style/accent captures are exact for both windows. Remaining density/scaling differences were traced through AccessKit rectangles to fractional toolbar advances and composer scroll-origin snapping. Repairs are committed; their rerun is pending. Authority cleanup receipts confirm every owned process stopped. No visual threshold or unexplained difference is accepted.
+Live prefs diagnostics `pair.wgbFhf` and the isolated-root repeat `pair.Kw7ofC` retain unchanged gold/candidate PIDs and draft contents through mode, scheme, style/accent, density/roundness, fonts/scale, mono/icon/tune inputs, app overrides, automatic day/night, reader/composer settings, invalid input and settings-authority loss/recovery. Light, scheme and style/accent captures are exact for both windows. Remaining density/scaling differences were traced through AccessKit rectangles to fractional toolbar advances and composer scroll-origin snapping. Repairs are committed; their rerun is pending. Authority cleanup receipts confirm every owned process stopped. No visual threshold or unexplained difference is accepted.
 
 The same-request Bus diagnostic `pair.Xgi9mM` runs **255 probes per implementation**, including empty objects, arrays and scalars across 85 commands (Quit excluded from this first matrix). It exposes refusal-code, validation-order and dialog-payload differences. Repairs now configure the generic host's argument error contract, preserve gold's window-routing errors, return the full dialog description, and validate requests in gold's observable order in Mix. This matrix is diagnostic and is not a claim that all replies match; successful payloads, asynchronous/stale/topic cases and Quit still require matched verification.
 
 CI repair jobs passed focused tests/debug builds. Cache poison-pill and pinned legacy identity migration tests pass. A gate failed because the existing Markdown dependency's HTML feature was disabled; the feature and inert-export test passed in the next job. Another gate caught a nil access in the new composer footer, since repaired. The queued geometry/footer run does not attest subsequent source changes. Final heavy exact-source release checks remain required.
 
-Still open: native identity-editor and stale-From witnesses; complete attachments/inline previews/open/save-all; deferred bulk-ID selection and cancellation; owner-close/launch/document gates; saved layouts/narrow captures; full matched Bus success/refusal/stale/topic coverage; remaining live Prefs differences; every-main-state release captures and acceptance. Print, account cache/migration, reply-position controls and footer rendering have code and focused checks in progress; they are not accepted by implementation alone. Gold has no mailbox search field: mail search is its Bus surface, while the visible search action searches commands. Do not invent a mailbox field to satisfy the old inventory wording.
+Still open: native identity-editor and stale-From witnesses; complete attachments/inline previews/open/save-all; deferred bulk-ID selection and cancellation; owner-close/launch/document gates; saved layouts/narrow captures; full matched Bus success/refusal/stale/topic coverage; remaining live prefs differences; every-main-state release captures and acceptance. Print, account cache/migration, reply-position controls and footer rendering have code and focused checks in progress; they are not accepted by implementation alone. Gold has no mailbox search field: mail search is its Bus surface, while the visible search action searches commands. Do not invent a mailbox field to satisfy the old inventory wording.
 
 Overall **OPEN / INCOMPLETE**. No proposed deviation or Fable question.
 
@@ -170,7 +170,7 @@ Matched diagnostic `round2/pair.js7Buv` at that source has calendar and contacts
 
 CI gate passed focused checks/debug at `2a4a7e59ccbbab9d134c06a114410c73789dfab3`; formatting returned and applied. Matched `round2/pair.OB5gwe` closes composer **header and form regions exactly (0/0)**. Body/full remain 0.00456722 / 0.0261336 and 0.00439362 / 0.0226108: an extra six-pixel spacer was identified and repaired. Originals inspected; figures retained, further figure inspection and final rerun remain required. This repair adds Mix-owned PIM/triage forms, draft restore/debounce/quit gates, contact-first completions, document chooser/save/replace flows and a reusable native command-search renderer. These newer flows remain under test.
 
-Still required: identity editing/stale identity reconciliation; account cache/migration/authority recovery; complete attachment previews/open/save-all and print; bulk selection/search/narrow/saved layouts; all Bus replies/refusals/stale/topic cases; live Prefs matrix; all main-state release comparisons and the final exact-source gate. No omission is approved. Overall **OPEN / INCOMPLETE**, with no proposed deviation or Fable question.
+Still required: identity editing/stale identity reconciliation; account cache/migration/authority recovery; complete attachment previews/open/save-all and print; bulk selection/search/narrow/saved layouts; all Bus replies/refusals/stale/topic cases; live prefs matrix; all main-state release comparisons and the final exact-source gate. No omission is approved. Overall **OPEN / INCOMPLETE**, with no proposed deviation or Fable question.
 
 ## Round 3 native composer/PIM checkpoint, 2026-11-07: IN PROGRESS
 
@@ -224,7 +224,7 @@ fixture-only benchmark now calls the modern projection on actual host bytes;
 no release timing or release acceptance is claimed yet. Debug observations
 range about 95–106 ms and are not substituted for release evidence.
 
-Overall **INCOMPLETE**. Full inventory, Bus/refusal/stale cases, live Prefs
+Overall **INCOMPLETE**. Full inventory, Bus/refusal/stale cases, live prefs
 matrix/authority recovery, narrow/overflow/forms/attachments/composer states,
 release-byte measurement and final exact-source gate/acceptance remain open.
 No deviation from gold is proposed and no Fable question is pending.
@@ -282,7 +282,7 @@ Required work remains: account cache/migration/conflict recovery; attachment
 transfers/previews; full native composers, MIME send, identities, quoting,
 suggestions, drafts/documents and close gates; PIM views/forms; remaining UI
 actions, search, narrow layouts and saved state; complete Bus/refusal/staleness
-suite; full live Prefs matrix and authority recovery; all main-state matched
+suite; full live prefs matrix and authority recovery; all main-state matched
 captures, exact-source release gate and acceptance record. No omission has
 approval; overall parity is **INCOMPLETE**.
 
@@ -331,7 +331,7 @@ Region rectangles: header `[0,0,1040,38]`, content `[0,38,1040,612]`, status
 Nine states exercise dark/light, About, shortcuts, accent, density, roundness,
 font and text scale on unchanged PIDs. The shortcuts comparison revealed a
 missing grid-key projection and a shared renderer that ignored grid rows, subsequently repaired. Compact frame geometry
-and no-account content still differ. The complete Prefs matrix (including
+and no-account content still differ. The complete prefs matrix (including
 authority loss/recovery) remains required. Process cleanup receipts show all
 owned applications, compositor, settingsd and private broker stopped.
 
@@ -341,7 +341,7 @@ mailbox/message/PIM CRUD; paged selection and actions; rich reader and
 attachments; separate native composers, identities/suggestions/quoting;
 durable drafts and mail documents; close gates; menus/search/macros/saved
 layouts; complete asynchronous ABP replies, refusals and topics; all matched
-visual states and live Prefs cases. The generic host currently owns one app
+visual states and live prefs cases. The generic host currently owns one app
 viewport; separate composer windows require reusable native runtime support.
 No replacement process/Bus route or deviation from gold is approved.
 

@@ -74,7 +74,7 @@ fn hover_popup($node,$call)
   return $menus.hover($call,$ctx.loader,values($POPUPS),$row.name,$inventory)
 end
 -- Launch buttons: the desktop entry to start and the icon to show.
-$LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Term"},
+$LAUNCH = {term: {app: "mixviu.term", icon: "icon:file-terminal", label: "Terminal"},
   files: {app: "dev.mix.dopus", icon: "dev.mix.dopus-symbolic", label: "Files"},
   shot: {app: "dev.mix.screenshot", icon: "dev.mix.screenshot-symbolic", label: "Screenshot"},
   settings: {app: "dev.mix.prefs", icon: "dev.mix.prefs-symbolic", label: "Settings"}}

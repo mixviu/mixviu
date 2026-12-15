@@ -23,6 +23,8 @@ pub struct Window {
     pub super_key: String,
     pub edge_gravity: bool,
     pub focus_follows_cursor: bool,
+    /// `anywhere` or `titlebar`.
+    pub raise_on_click: String,
     /// Used only while `focus_follows_cursor` (C2).
     pub focus_delay_ms: u32,
     pub cursor_follows_focus: bool,
@@ -84,9 +86,36 @@ impl View for Window {
             super_key: r.text("window.super_key"),
             edge_gravity: r.bool("window.edge_gravity"),
             focus_follows_cursor: r.bool("window.focus_follows_cursor"),
+            raise_on_click: r.text("window.raise_on_click"),
             focus_delay_ms: r.uint("window.focus_delay_ms"),
             cursor_follows_focus: r.bool("window.cursor_follows_focus"),
             framing: View::read(r),
+        }
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+    #[test]
+    fn focus_defaults_and_the_four_independent_policy_combinations() {
+        let default = Window::of(&Default::default());
+        assert!(default.focus_follows_cursor);
+        assert_eq!(default.focus_delay_ms, 250);
+        assert_eq!(default.raise_on_click, "titlebar");
+        for follows in [false, true] {
+            for raise in ["anywhere", "titlebar"] {
+                let values = std::collections::BTreeMap::from([
+                    (
+                        "window.focus_follows_cursor".into(),
+                        serde_json::json!(follows),
+                    ),
+                    ("window.raise_on_click".into(), serde_json::json!(raise)),
+                ]);
+                let view = Window::of(&values);
+                assert_eq!(view.focus_follows_cursor, follows);
+                assert_eq!(view.raise_on_click, raise);
+            }
         }
     }
 }

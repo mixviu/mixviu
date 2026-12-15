@@ -199,8 +199,9 @@
         handle.reserve(1, now);
         assert!(handle.poll_launch(1, now).is_none());
         assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
-        assert_eq!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
+        assert_eq!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err(), BROKER_UNAVAILABLE);
         assert_eq!(handle.2.load(Ordering::Acquire), 0);
+        assert_eq!(handle.creates_for_test(1), 0);
         assert!(!handle.launched(1));
         drop(paused);
     }

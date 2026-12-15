@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scan tracked public text. Report locations without echoing matched content.
+
+fn hygiene_rules()
+  $octet = '0*(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
+  $blocks = '(?:10\.0\.0\.0/8|172\.16\.0\.0/12|192\.168\.0\.0/16)'
+  $private = '0*(?:10\.' .. $octet .. '|172\.0*(?:1[6-9]|2[0-9]|3[01])|192\.0*168)\.' .. $octet .. '\.' .. $octet
+  return [
+    {name: "hub-path", pattern: '(?<![[:alnum:]_.-])\.(?:viu|ns)/'},
+    {name: "home-path", pattern: '(?<![[:alnum:]_./~-])/home/(?!user(?![[:alnum:]_-]|\.[[:alnum:]_.-]))[[:alnum:]_][[:alnum:]_.-]*'},
+    {name: "rfc1918", pattern: '(?<![[:alnum:]_.])(?!' .. $blocks .. '(?![[:alnum:]_/:+-]|\.[[:alnum:]_]))' .. $private .. '(?![[:alnum:]_]|\.[0-9])'}
+  ]
+end
+
+fn hygiene_matches($root, $rule)
+  -- Vendored upstream sources are maintained outside this repository.
+  $r = run_argv(["git", "grep", "--no-color", "--full-name", "-n", "-z", "-I", "-P", "-e", $rule.pattern,
+    "--", ".", ":(exclude,top)vendor/"], {cwd: $root, timeout: 10})
+  if $r.exit_code == 1 and $r.stdout == "" and $r.stderr == "" then return [] end
+  if not $r.ok or $r.stderr != "" or $r.stdout_truncated or $r.utf8_lossy then
+    raise("HYGIENE_GREP", $rule.name .. " git grep failed or returned incomplete output")
+  end
+  -- NUL separates path, line number and text. Only text ends at a newline,
+  -- so colons and newlines inside filenames cannot shift the fields.
+  return re_find($r.stdout, '(?:^|\n)([^\x00]+)\x00([0-9]+)\x00([^\n]*)')
+end
+
+fn scan_public_text($root, $policy)
+  $fixture_counts = {}
+  for $entry in $policy.fixtures
+    for $sha in $entry.lines
+      $key = json_encode([$entry.path, $entry.rule, $sha])
+      $fixture_counts[$key] = ($fixture_counts[$key] ?? 0) + 1
+    end
+  end
+  $debt = {}
+  for $entry in $policy.debt
+    if not has_key($debt, $entry.path) then $debt[$entry.path] = {} end
+    $debt[$entry.path][$entry.sha256] = true
+  end
+  $accepted_debt = {}
+  $failed = false
+  for $rule in hygiene_rules()
+    for $record in hygiene_matches($root, $rule)
+      $path = $record.groups[0]
+      $line = $record.groups[1]
+      $sha = hash_sha256($record.groups[2])
+      $key = json_encode([$path, $rule.name, $sha])
+      if ($fixture_counts[$key] ?? 0) > 0 then
+        $fixture_counts[$key] = $fixture_counts[$key] - 1
+        continue
+      end
+      if has_key($debt, $path) then
+        if ($debt[$path][$sha] ?? false) then
+          -- A debt entry pardons one occurrence, including across rules.
+          $key = json_encode([$path, $sha])
+          $accepted_debt[$key] = $accepted_debt[$key] ?? $line
+          if $accepted_debt[$key] == $line then continue end
+        end
+      end
+      print("hygiene " .. $rule.name .. " " .. replace(replace($path, "\n", "\\n"), "\r", "\\r") .. ":" .. $line)
+      $failed = true
+    end
+  end
+  return if $failed then 1 else 0 end
+end
+
+try
+  $policy = load_data(path_join(dirname(script_path()), "hygiene.conf.mix"))
+  $debt_count = len($policy.debt)
+  print("hygiene debt entries: " .. $debt_count)
+  if $debt_count > 3 then raise("HYGIENE_DEBT", "debt exceeds the pinned limit of 3") end
+  $root = trim(run_argv_must(["git", "rev-parse", "--show-toplevel"], {timeout: 5}))
+  exit(scan_public_text($root, $policy))
+catch $message
+  eprint("hygiene tool error: " .. $message)
+  exit(2)
+end

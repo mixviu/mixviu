@@ -3,4 +3,4 @@
 -- version: 0.2.0
 -- Install as /opt/mix/bin/term; use the apps.tar shared bundle layout.
 exec_argv(concat(["/opt/mix/bin/viu", "run", "/opt/mix/share/mixviu/apps/term",
-  "--service", "term", "--app-id", "mixviu.term", "--title", "Term"], args()))
+  "--service", "term", "--app-id", "mixviu.term", "--title", "Terminal"], args()))
