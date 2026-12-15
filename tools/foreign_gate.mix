@@ -113,8 +113,7 @@ if len(keys($admitted)) > 0 then
     $closures[$member] = closure($member, ["--all-features"], "normal,build,dev", "all")
   end
 end
-$profiles = require("olmd_policy.mix").profiles($doc, $root, $members, $closures, $pass)
-$fail = $admission.check($policy, $profiles.members, $profiles.closures)
+$fail = $admission.check($policy, $members, $closures)
 $reach = {}
 for each $c in $strict
   if not contains($members, $c) then
