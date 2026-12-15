@@ -52,8 +52,8 @@ relative, absolute or miscellaneous capabilities gets an
 `inputd passthrough <original name>` companion device. It forwards those
 events in their original report frames and disappears when the grab ends.
 `--grab DEVICE` selects a specific event node.
-`--grab-name NAME` selects the first available event node with that exact
-name. Both accept virtual keyboards such as keyd's. If the explicit device
+`--grab-name NAME` selects the first available keyboard-capable node with
+that exact name. Both accept virtual keyboards such as keyd's. If the explicit device
 is missing or unavailable, inputd logs the reason and waits for it.
 
 Each node has its own modifier state, so a binding chord cannot span
@@ -111,7 +111,7 @@ companion sees its events on a separate evdev node.
 | `--observe DEVICE` | read a keyboard without grabbing it, and log what each key would do |
 | `--grab-keyboards` | grab physical keyboard nodes as they appear |
 | `--grab DEVICE` | grab this event node, including a virtual keyboard |
-| `--grab-name NAME` | grab the first available event node with this exact name |
+| `--grab-name NAME` | grab the first available keyboard-capable node with this exact name |
 | `--vt N[,M...]` | hold the grab only on these VTs |
 | `--grab-timeout SECONDS` | exit after this long, which releases the grab |
 | `--keymap PATH` | the keymap file (default: `keymap.json` in the configuration directory) |

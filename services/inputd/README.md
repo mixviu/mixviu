@@ -14,9 +14,9 @@ Use `--grab-keyboards --vt N` to intercept physical keyboards on VT N.
 inputd discovers devices as they connect and disconnect, including
 separate keyboard and consumer-control interfaces on composite devices.
 Standalone pointer nodes stay with the compositor.
-Use `--grab-name NAME` to select the first
-available event node with an exact name, or `--grab DEVICE` to select a
-specific event node. Both accept keyd's virtual keyboard. Explicit selections
+Use `--grab-name NAME` to select the first available keyboard-capable node
+with an exact name, or `--grab DEVICE` to select a specific event node.
+Both accept keyd's virtual keyboard. Explicit selections
 log missing or refused devices and wait for them to become available.
 The grab re-emits keys on a shared virtual keyboard. A grabbed node with
 relative, absolute or miscellaneous events gets a companion device with

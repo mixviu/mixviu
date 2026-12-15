@@ -622,7 +622,19 @@ fn explicit_issue(
         ))
         .then(|| format!("{}: {}", skipped.device.node, skipped.reason));
     }
+    if let Some((_, skipped)) = matched
+        .clone()
+        .find(|(item, _)| matches!(item.skipped, Some(SkipReason::Unavailable(_))))
+    {
+        return Some(format!("{}: {}", skipped.device.node, skipped.reason));
+    }
     if let Some((_, skipped)) = matched.next() {
+        if let Selection::Name(name) = selection {
+            return Some(format!(
+                "no keyboard-capable node named {name:?} is eligible ({}: {})",
+                skipped.device.node, skipped.reason
+            ));
+        }
         return Some(format!("{}: {}", skipped.device.node, skipped.reason));
     }
     Some(match selection {
@@ -979,6 +991,10 @@ mod tests {
             (
                 Selection::Name("Absent keyboard".into()),
                 "no event node named",
+            ),
+            (
+                Selection::Name("USB OPTICAL MOUSE ".into()),
+                "no keyboard-capable node named",
             ),
             (
                 Selection::Path("/dev/input/event16".into()),

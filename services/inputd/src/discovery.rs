@@ -164,7 +164,7 @@ impl SkipReason {
             Self::NotKeyboard => "no keyboard capabilities",
             Self::Virtual => "virtual keyboard requires --grab-name or --grab",
             Self::NotSelected => "does not match selection",
-            Self::EarlierName => "an earlier available event node has this name",
+            Self::EarlierName => "an earlier available keyboard node has this name",
             Self::Unavailable(reason) => reason,
         }
     }
@@ -200,11 +200,12 @@ pub fn candidates(
                     Some(SkipReason::NotSelected)
                 }
                 _ if owns_output(&device.name) => Some(SkipReason::OwnOutput),
-                Some(Selection::Keyboards) if device.pointer && !device.primary => {
-                    Some(SkipReason::Pointer)
-                }
-                Some(Selection::Keyboards) if !device.keyboard(inventory) => {
-                    Some(SkipReason::NotKeyboard)
+                Some(Selection::Keyboards | Selection::Name(_)) if !device.keyboard(inventory) => {
+                    Some(if device.pointer {
+                        SkipReason::Pointer
+                    } else {
+                        SkipReason::NotKeyboard
+                    })
                 }
                 Some(Selection::Keyboards) if device.virtual_device() => Some(SkipReason::Virtual),
                 Some(Selection::Name(_)) if matched_name => Some(SkipReason::EarlierName),
@@ -378,7 +379,7 @@ pub mod tests {
 
     #[test]
     fn keyboard_selection_keeps_composite_bindings_and_leaves_pointer_nodes_alone() {
-        let mut devices = parse(FIXTURE);
+        let devices = parse(FIXTURE);
         assert_eq!(devices[0].name, "USB OPTICAL MOUSE ");
         assert!(devices[0].pointer);
         assert_eq!(devices[2].vendor, "05ac");
@@ -399,14 +400,6 @@ pub mod tests {
             "desk4 mouse keyboard advertises letter keys"
         );
 
-        // Exact names use kernel order even when the first node is a pointer.
-        devices.swap(2, 4);
-        devices.swap(3, 4);
-        let selection = Selection::Name("Compx Flow84@Lofree".into());
-        let named = candidates(&devices, Some(&selection), fake_node);
-        assert!(named[2].skipped.is_none());
-        assert!(matches!(named[3].skipped, Some(SkipReason::EarlierName)));
-        assert!(matches!(named[4].skipped, Some(SkipReason::EarlierName)));
         assert_eq!(
             selected(&devices, Selection::Name("keyd virtual keyboard".into())),
             ["/dev/input/event19"]
@@ -427,6 +420,27 @@ pub mod tests {
             ),
             ["/dev/input/event15"]
         );
+    }
+
+    #[test]
+    fn flow84_name_selects_first_keyboard_and_reports_other_exact_matches() {
+        let name = "Compx Flow84@Lofree";
+        let selection = Selection::Name(name.into());
+        let mut devices: Vec<_> = parse(FIXTURE)
+            .into_iter()
+            .filter(|device| device.name == name)
+            .collect();
+        assert_eq!(selected(&devices, Selection::Name(name.into())), ["/dev/input/event4"]);
+        devices.rotate_right(1);
+        let named = candidates(&devices, Some(&selection), fake_node);
+        assert!(named.iter().all(|item| item.explicit));
+        assert_eq!(named[0].device.node, "/dev/input/event6");
+        assert!(matches!(named[0].skipped, Some(SkipReason::Pointer)));
+        assert_eq!(named[1].device.node, "/dev/input/event4");
+        assert!(named[1].skipped.is_none());
+        assert_eq!(named[2].device.node, "/dev/input/event5");
+        assert!(matches!(named[2].skipped, Some(SkipReason::EarlierName)));
+        assert_eq!(selected(&devices, Selection::Path("/dev/input/event6".into())), ["/dev/input/event6"]);
     }
 
     #[test]

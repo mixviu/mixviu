@@ -55,9 +55,9 @@ struct Args {
     #[arg(long, value_name = "DEVICE")]
     grab: Option<String>,
 
-    /// Grab the first available event node with this name in /proc/bus/input/devices
-    /// (for example "keyd virtual keyboard"); the eventN shifts across
-    /// restarts, so a unit should use this.
+    /// Grab the first available keyboard-capable node with this exact name
+    /// in /proc/bus/input/devices (for example "keyd virtual keyboard").
+    /// Use this in a unit when eventN can change across restarts.
     #[arg(long, value_name = "NAME", conflicts_with = "grab")]
     grab_name: Option<String>,
 
