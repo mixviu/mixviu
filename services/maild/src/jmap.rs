@@ -805,7 +805,6 @@ fn ping_interval(requested: Option<u64>) -> u64 {
 const PUSH_TYPES: &[&str] = &[
     "Email",
     "Mailbox",
-    "Thread",
     "EmailDelivery",
     "Calendar",
     "CalendarEvent",

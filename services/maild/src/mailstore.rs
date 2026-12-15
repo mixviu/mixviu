@@ -1690,9 +1690,8 @@ impl SqliteMailStore {
         let mut states = Vec::new();
         if before.0 != after.0 {
             states.push(("Email", after.0.to_string()));
-            // Thread still uses the legacy changelog; the stream resolves
-            // this marker from that source, never from the Email token.
-            states.push(("Thread", String::new()));
+            // Thread/get and Thread/changes still use the legacy changelog,
+            // which mail store writes do not advance.
             if delivery {
                 states.push(("EmailDelivery", after.0.to_string()));
             }
@@ -1769,7 +1768,7 @@ impl SqliteMailStore {
         if let Some(sender) = self.push.read().unwrap().as_ref() {
             let _ = sender.send(crate::jmap::StateChange {
                 account_id: account,
-                changed: ["Email", "Mailbox", "Thread"]
+                changed: ["Email", "Mailbox"]
                     .into_iter()
                     .map(|kind| (kind.into(), String::new()))
                     .collect(),
