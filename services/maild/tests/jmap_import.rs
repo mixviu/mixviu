@@ -533,7 +533,10 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         ("header:X-Repeat", json!(" last")),
         ("header:X-Repeat:asRaw:all", json!([" first", " last"])),
         ("header:X-Repeat:all", json!([" first", " last"])),
-        ("header:X-Text:asText", json!("prefix=?UTF-8?Q?word?= goodword")),
+        (
+            "header:X-Text:asText",
+            json!("prefix=?UTF-8?Q?word?= goodword"),
+        ),
         ("header:X-Missing:asText", Value::Null),
         ("header:X-Missing:all", json!([])),
         ("header:X-Bad-Date:asDate", Value::Null),
