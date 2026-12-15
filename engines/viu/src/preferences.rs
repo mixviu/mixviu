@@ -87,7 +87,7 @@ impl Preferences {
                 &error.to_string(),
             )
         })?
-        .with_gap(if id == "top" { 0 } else { panel.gap_px });
+        .with_gap(panel.gap_px);
         self.records[edge.index()] = Some(Record {
             id: id.into(),
             pages: panel.pages.clone(),
@@ -123,7 +123,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn effective_gap_reaches_native_preferences_and_top_stays_scene_owned() {
+    fn effective_gap_reaches_native_preferences() {
         for (window, expected) in [(0, 8), (4, 4), (12, 12)] {
             let policy = Preferences::prepare(&panels_of(&[
                 ("shell.panels.bottom.gap", json!(true)),

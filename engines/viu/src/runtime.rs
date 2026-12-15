@@ -488,13 +488,10 @@ impl State {
         {
             return 0;
         }
-        let gap = if edge == edges::Edge::Top {
-            0
-        } else {
-            self.preferences
-                .record(edge)
-                .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32)
-        };
+        let gap = self
+            .preferences
+            .record(edge)
+            .map_or(0, |r| r.preference.gap().min(i32::MAX as u32) as i32);
         // Keep popups clear of the full bar while it opens or closes.
         (snap.thickness_px as i32).saturating_add(gap)
     }
