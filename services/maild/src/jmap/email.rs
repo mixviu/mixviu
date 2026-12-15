@@ -178,15 +178,11 @@ fn apply_email_properties(
         if p == "id" {
             continue;
         }
-        if let Some(value) = map.get(p) {
-            out.insert(p.clone(), value.clone());
-        } else if matches!(
-            p.as_str(),
-            "bodyStructure" | "attachments" | "textBody" | "htmlBody" | "bodyValues"
-        ) {
-            // The MIME projection can be unavailable. Retain known keys.
-            out.insert(p.clone(), serde_json::Value::Null);
-        }
+        // The MIME projection can be unavailable. Retain validated keys.
+        out.insert(
+            p.clone(),
+            map.get(p).cloned().unwrap_or(serde_json::Value::Null),
+        );
     }
     serde_json::Value::Object(out)
 }
@@ -562,30 +558,62 @@ pub async fn get(
         .get("ids")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
-    // RFC 8620 §5.1 `properties` filter. `None` = full projection;
-    // `Some(empty)` = id-only; otherwise the named subset (plus id,
-    // which is always returned per RFC). Parse strictly: a non-array
-    // value surfaces `invalidArguments` rather than being silently
-    // treated as full projection (legacy handler swallowed shape
-    // errors via `serde_json::from_value(...).ok()`).
+    // RFC 8620 §5.1 requires invalidArguments for invalid property names.
+    // A null or omitted argument selects the default projection.
     let properties: Option<Vec<String>> = match args.get("properties") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Array(arr)) => {
             let mut v = Vec::with_capacity(arr.len());
             for item in arr {
-                match item {
-                    serde_json::Value::String(s) => v.push(s.clone()),
-                    other => {
-                        return Err(JmapMethodError {
-                            error_type: "invalidArguments".into(),
-                            description: Some(format!(
-                                "properties[] entry not a string: {}",
-                                type_name_of_json(other)
-                            )),
-                        }
-                        .into());
+                let Some(property) = item.as_str() else {
+                    return Err(JmapMethodError {
+                        error_type: "invalidArguments".into(),
+                        description: Some(format!(
+                            "properties[] entry not a string: {}",
+                            type_name_of_json(item)
+                        )),
                     }
+                    .into());
+                };
+                if !matches!(
+                    property,
+                    "id" | "blobId"
+                        | "threadId"
+                        | "mailboxIds"
+                        | "keywords"
+                        | "size"
+                        | "receivedAt"
+                        | "headers"
+                        | "messageId"
+                        | "inReplyTo"
+                        | "references"
+                        | "sender"
+                        | "from"
+                        | "to"
+                        | "cc"
+                        | "bcc"
+                        | "replyTo"
+                        | "subject"
+                        | "sentAt"
+                        | "hasAttachment"
+                        | "preview"
+                        | "bodyStructure"
+                        | "bodyValues"
+                        | "textBody"
+                        | "htmlBody"
+                        | "attachments"
+                        // Legacy maild extensions.
+                        | "date"
+                        | "spamScore"
+                        | "spamVerdict"
+                ) {
+                    return Err(JmapMethodError {
+                        error_type: "invalidArguments".into(),
+                        description: Some(format!("unknown properties entry: {property}")),
+                    }
+                    .into());
                 }
+                v.push(property.to_owned());
             }
             Some(v)
         }
@@ -3975,13 +4003,9 @@ mod tests {
     }
 
     #[test]
-    fn apply_email_properties_ignores_unknown_and_retains_unavailable_fields() {
+    fn apply_email_properties_retains_unavailable_fields() {
         let v = record_to_jmap(&sample_record());
-        let props = vec![
-            "subject".to_string(),
-            "bodyStructure".to_string(),
-            "unknownProperty".to_string(),
-        ];
+        let props = vec!["subject".to_string(), "bodyStructure".to_string()];
         let filtered = apply_email_properties(v, Some(&props));
         let obj = filtered.as_object().unwrap();
         assert!(obj.contains_key("id"));
