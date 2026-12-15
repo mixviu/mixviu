@@ -93,13 +93,23 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
         assert_eq!(text, raw);
         if i == 0 {
             let changed = raw.replace(&format!("{property}:{folded}"), "item1.N:Brown;Jan;;;");
-            let put = f.client.put(&url).basic_auth("alice@example.com", Some("password"))
-                .header("content-type", "text/vcard").body(changed).send().await.unwrap();
+            let put = f
+                .client
+                .put(&url)
+                .basic_auth("alice@example.com", Some("password"))
+                .header("content-type", "text/vcard")
+                .body(changed)
+                .send()
+                .await
+                .unwrap();
             assert_eq!(put.status(), 204);
             let card = f.call("ContactCard/get", json!({"ids":[id]})).await;
-            assert_eq!(card["list"][0]["name"]["components"], json!([
-                {"kind":"surname","value":"Brown"}, {"kind":"given","value":"Jan"}
-            ]));
+            assert_eq!(
+                card["list"][0]["name"]["components"],
+                json!([
+                    {"kind":"surname","value":"Brown"}, {"kind":"given","value":"Jan"}
+                ])
+            );
         }
 
         // Create independently through JMAP: a raw DAV stash cannot mask emission bugs.
@@ -158,7 +168,10 @@ async fn structured_names_roundtrip_between_carddav_and_contactcard() {
             let parsed = davproto::vcard::parse_vcf(&text).unwrap();
             assert_eq!(parsed.data["name"]["components"], replacement);
             if i == 0 {
-                assert_eq!(text.matches("\r\nitem1.N:").count(), usize::from(!replacement.is_null()));
+                assert_eq!(
+                    text.matches("\r\nitem1.N:").count(),
+                    usize::from(!replacement.is_null())
+                );
                 assert!(!text.contains("\r\nN:"), "{text}");
             }
         }
@@ -200,9 +213,14 @@ async fn photo_upload_rejects_non_images_and_unknown_blobs() {
                 )
                 .await;
             assert_eq!(card["list"][0]["media"]["p"]["mediaType"], "image/png");
-            let projected = f.call("ContactCard/get", json!({
-                "ids":[r["created"]["photo"]["id"]],"properties":["uid"]
-            })).await;
+            let projected = f
+                .call(
+                    "ContactCard/get",
+                    json!({
+                        "ids":[r["created"]["photo"]["id"]],"properties":["uid"]
+                    }),
+                )
+                .await;
             assert!(projected["list"][0].get("media").is_none());
             assert!(projected["list"][0]["uid"].is_string());
         } else {
@@ -217,17 +235,37 @@ async fn photo_upload_rejects_non_images_and_unknown_blobs() {
 async fn contact_size_limits_reject_oversized_photos_and_cards() {
     use base64::Engine;
     let f = Fixture::new().await;
-    let session: Value = f.client.get(format!("{}/.well-known/jmap", f.url))
-        .basic_auth("alice@example.com", Some("password")).send().await.unwrap().json().await.unwrap();
+    let session: Value = f
+        .client
+        .get(format!("{}/.well-known/jmap", f.url))
+        .basic_auth("alice@example.com", Some("password"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let limits = &session["accounts"]["1"]["accountCapabilities"]["https://mixviu.ai/jmap/pim"];
     let media_limit = limits["maxSizeContactMedia"].as_u64().unwrap() as usize;
     let card_limit = limits["maxSizeContactCard"].as_u64().unwrap() as usize;
     let mut image = vec![0; media_limit + 1];
     image[..6].copy_from_slice(b"GIF89a");
-    let upload: Value = f.client.post(format!("{}/jmap/upload/1", f.url))
+    let upload: Value = f
+        .client
+        .post(format!("{}/jmap/upload/1", f.url))
         .basic_auth("alice@example.com", Some("password"))
-        .header("content-type", "image/gif").body(image.clone()).send().await.unwrap().json().await.unwrap();
-    let uri = format!("data:image/gif;base64,{}", base64::engine::general_purpose::STANDARD.encode(image));
+        .header("content-type", "image/gif")
+        .body(image.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let uri = format!(
+        "data:image/gif;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(image)
+    );
     let books = f.call("AddressBook/get", json!({})).await;
     let book = books["list"][0]["id"].as_str().unwrap();
     let result = f.call("ContactCard/set", json!({"create":{
@@ -235,8 +273,14 @@ async fn contact_size_limits_reject_oversized_photos_and_cards() {
         "inline":{"addressBookIds":{book:true},"media":{"p":{"kind":"photo","uri":uri}}},
         "card":{"addressBookIds":{book:true},"notes":{"n":{"note":"a".repeat(card_limit)}}}
     }})).await;
-    assert_eq!(result["notCreated"]["uploaded"]["properties"], json!(["media/p"]));
-    assert_eq!(result["notCreated"]["inline"]["properties"], json!(["media/p"]));
+    assert_eq!(
+        result["notCreated"]["uploaded"]["properties"],
+        json!(["media/p"])
+    );
+    assert_eq!(
+        result["notCreated"]["inline"]["properties"],
+        json!(["media/p"])
+    );
     assert_eq!(result["notCreated"]["card"]["type"], "invalidProperties");
 }
 
@@ -308,14 +352,25 @@ async fn rfc_initial_fetch_default_switch_and_dav_roundtrip() {
     assert_eq!(got["list"][0]["name"]["full"], "Joseph Bloggs");
     assert_eq!(got["list"][0]["emails"]["0"]["address"], "joe@example.com");
     assert_eq!(got["list"][0]["emails"]["0"]["contexts"]["private"], true);
-    assert_eq!(got["list"][0]["emails"]["1"]["address"], "other@example.com");
+    assert_eq!(
+        got["list"][0]["emails"]["1"]["address"],
+        "other@example.com"
+    );
     assert_eq!(got["list"][0]["notes"]["n"]["note"], "Preserve this");
-    let extension = f.call("ContactCard/get", json!({
-        "ids":[id],"properties":["https://example.com/contact-extension"]
-    })).await;
-    assert_eq!(extension["list"], json!([{
-        "id":id,"https://example.com/contact-extension":"preserve"
-    }]));
+    let extension = f
+        .call(
+            "ContactCard/get",
+            json!({
+                "ids":[id],"properties":["https://example.com/contact-extension"]
+            }),
+        )
+        .await;
+    assert_eq!(
+        extension["list"],
+        json!([{
+            "id":id,"https://example.com/contact-extension":"preserve"
+        }])
+    );
     let edit = f
         .call(
             "ContactCard/set",
@@ -366,24 +421,41 @@ async fn set_reports_invalid_arguments_and_destroys_a_card_once() {
     })).await;
     let card = &created["created"]["card"]["id"];
     let before = &created["newState"];
-    let invalid = f.call("ContactCard/set", json!({
-        "update": {card.as_str().unwrap():{"name/components/0/value":"Bob"}}
-    })).await;
-    assert_eq!(invalid["notUpdated"][card.as_str().unwrap()]["type"], "invalidPatch");
+    let invalid = f
+        .call(
+            "ContactCard/set",
+            json!({
+                "update": {card.as_str().unwrap():{"name/components/0/value":"Bob"}}
+            }),
+        )
+        .await;
+    assert_eq!(
+        invalid["notUpdated"][card.as_str().unwrap()]["type"],
+        "invalidPatch"
+    );
     for mut args in [
         json!({"create":[]}),
         json!({"update": {card.as_str().unwrap():null}}),
         json!({"destroy":[123]}),
     ] {
         args["accountId"] = "1".into();
-        let response = f.request(json!([["ContactCard/set",args,"invalid"]])).await;
+        let response = f
+            .request(json!([["ContactCard/set", args, "invalid"]]))
+            .await;
         assert_eq!(response["methodResponses"][0][0], "error");
-        assert_eq!(response["methodResponses"][0][1]["type"], "invalidArguments");
+        assert_eq!(
+            response["methodResponses"][0][1]["type"],
+            "invalidArguments"
+        );
     }
-    let deleted = f.call("ContactCard/set", json!({"destroy":[card, card]})).await;
+    let deleted = f
+        .call("ContactCard/set", json!({"destroy":[card, card]}))
+        .await;
     assert_eq!(deleted["destroyed"], json!([card]));
     assert_eq!(deleted["notDestroyed"], json!({}));
-    let changes = f.call("ContactCard/changes", json!({"sinceState":before})).await;
+    let changes = f
+        .call("ContactCard/changes", json!({"sinceState":before}))
+        .await;
     assert_eq!(changes["destroyed"], json!([card]));
 }
 
@@ -397,15 +469,25 @@ async fn contact_operations_respect_account_ownership() {
     let card = uuid::Uuid::new_v4().to_string();
     {
         let conn = f.built.app_state.db.conn.lock().unwrap();
-        conn.execute("INSERT INTO accounts(id,email,password) VALUES (2,'bob@example.com','unused')", []).unwrap();
-        conn.execute("INSERT INTO addressbooks(id,account_id,name) VALUES (?1,2,'Bob')", [&book]).unwrap();
+        conn.execute(
+            "INSERT INTO accounts(id,email,password) VALUES (2,'bob@example.com','unused')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO addressbooks(id,account_id,name) VALUES (?1,2,'Bob')",
+            [&book],
+        )
+        .unwrap();
         conn.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,2,?2,'bob','{}')", [&card,&book]).unwrap();
     }
     let store = &f.built.app_state.mailstore;
     store.ensure_account_set(2).unwrap();
     let bytes = b"GIF89a";
     let hash = store.mds().put_blob(bytes).unwrap();
-    store.create_blob_ref(2, hash, bytes.len() as u64, i64::MAX).unwrap();
+    store
+        .create_blob_ref(2, hash, bytes.len() as u64, i64::MAX)
+        .unwrap();
     assert!(store.owns_blob_hash(2, &hash).unwrap());
 
     let own = f.call("AddressBook/get", json!({})).await;
@@ -414,15 +496,31 @@ async fn contact_operations_respect_account_ownership() {
         "foreignBook":{"addressBookIds":{&book:true}},
         "foreignMedia":{"addressBookIds":{own:true},"media":{"p":{"kind":"photo","blobId":mds::blob::hex(&hash)}}}
     }})).await;
-    assert_eq!(created["notCreated"]["foreignBook"]["properties"], json!(["addressBookIds"]));
-    assert_eq!(created["notCreated"]["foreignMedia"]["properties"], json!(["media/p"]));
-    let foreign_account = f.request(json!([["ContactCard/copy", {
+    assert_eq!(
+        created["notCreated"]["foreignBook"]["properties"],
+        json!(["addressBookIds"])
+    );
+    assert_eq!(
+        created["notCreated"]["foreignMedia"]["properties"],
+        json!(["media/p"])
+    );
+    let foreign_account = f
+        .request(json!([["ContactCard/copy", {
         "accountId":"1","fromAccountId":"2","create":{}
-    }, "copy"]])).await;
-    assert_eq!(foreign_account["methodResponses"][0][1]["type"], "fromAccountNotFound");
-    let copy = f.call("ContactCard/copy", json!({
-        "fromAccountId":"1","create":{"foreign":{"id":card}}
-    })).await;
+    }, "copy"]]))
+        .await;
+    assert_eq!(
+        foreign_account["methodResponses"][0][1]["type"],
+        "fromAccountNotFound"
+    );
+    let copy = f
+        .call(
+            "ContactCard/copy",
+            json!({
+                "fromAccountId":"1","create":{"foreign":{"id":card}}
+            }),
+        )
+        .await;
     assert_eq!(copy["notCreated"]["foreign"]["type"], "notFound");
 }
 
@@ -437,8 +535,11 @@ async fn upgrade_preserves_dav_history_and_edits_to_preexisting_uid_copies() {
     let db = &f.built.app_state.db;
     let before = {
         let conn = db.conn.lock().unwrap();
-        conn.execute_batch("ALTER TABLE addressbooks DROP COLUMN is_default;
-                            ALTER TABLE addressbooks DROP COLUMN is_subscribed;").unwrap();
+        conn.execute_batch(
+            "ALTER TABLE addressbooks DROP COLUMN is_default;
+                            ALTER TABLE addressbooks DROP COLUMN is_subscribed;",
+        )
+        .unwrap();
         conn.execute("INSERT INTO addressbooks(id,account_id,name,sort_order) VALUES (?1,1,'First',-1),(?2,1,'Second',10)", [&first,&second]).unwrap();
         conn.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,1,?2,'same','{}'),(?3,1,?4,'same','{}')", [&a,&first,&b,&second]).unwrap();
         conn.execute("INSERT INTO changelog(account_id,object_type,object_id,change_type) VALUES (1,'Contact',?1,'updated')", [&a]).unwrap();
@@ -450,29 +551,64 @@ async fn upgrade_preserves_dav_history_and_edits_to_preexisting_uid_copies() {
     db.migrate().await.unwrap();
     db.migrate().await.unwrap();
     let books = f.call("AddressBook/get", json!({})).await;
-    let defaults: Vec<_> = books["list"].as_array().unwrap().iter()
-        .filter(|book| book["isDefault"] == true).map(|book| &book["id"]).collect();
+    let defaults: Vec<_> = books["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|book| book["isDefault"] == true)
+        .map(|book| &book["id"])
+        .collect();
     assert_eq!(defaults, vec![&json!(first)]);
     let url = format!("{}/dav/addressbooks/1/{first}/", f.url);
-    let report = format!(r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>https://mixos.invalid/ns/sync/{before}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#);
-    let response = f.client.request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &url)
-        .basic_auth("alice@example.com", Some("password")).body(report).send().await.unwrap();
+    let report = format!(
+        r#"<D:sync-collection xmlns:D="DAV:"><D:sync-token>https://mixos.invalid/ns/sync/{before}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>"#
+    );
+    let response = f
+        .client
+        .request(reqwest::Method::from_bytes(b"REPORT").unwrap(), &url)
+        .basic_auth("alice@example.com", Some("password"))
+        .body(report)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(response.status(), 207);
     assert!(response.text().await.unwrap().contains("removed.vcf"));
-    let dav = f.client.put(format!("{url}same.vcf")).basic_auth("alice@example.com", Some("password"))
-        .body("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nFN:DAV Copy\r\nEND:VCARD\r\n").send().await.unwrap();
+    let dav = f
+        .client
+        .put(format!("{url}same.vcf"))
+        .basic_auth("alice@example.com", Some("password"))
+        .body("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:same\r\nFN:DAV Copy\r\nEND:VCARD\r\n")
+        .send()
+        .await
+        .unwrap();
     assert_eq!(dav.status(), 204);
-    let response = f.call("ContactCard/set", json!({
-        "update": {&b:{"name":{"full":"JMAP Copy"}}},
-        "create": {"duplicate":{"uid":"same","addressBookIds":{&first:true}}}
-    })).await;
+    let response = f
+        .call(
+            "ContactCard/set",
+            json!({
+                "update": {&b:{"name":{"full":"JMAP Copy"}}},
+                "create": {"duplicate":{"uid":"same","addressBookIds":{&first:true}}}
+            }),
+        )
+        .await;
     assert!(response["updated"].get(&b).is_some(), "{response}");
-    assert_eq!(response["notCreated"]["duplicate"]["properties"], json!(["uid"]));
-    let legacy = f.call("Contact/set", json!({"create":{
-        "duplicate":{"uid":"same","addressBookId":first},
-        "fresh":{"uid":"fresh","addressBookId":first}
-    }})).await;
-    assert_eq!(legacy["notCreated"]["duplicate"]["properties"], json!(["uid"]));
+    assert_eq!(
+        response["notCreated"]["duplicate"]["properties"],
+        json!(["uid"])
+    );
+    let legacy = f
+        .call(
+            "Contact/set",
+            json!({"create":{
+                "duplicate":{"uid":"same","addressBookId":first},
+                "fresh":{"uid":"fresh","addressBookId":first}
+            }}),
+        )
+        .await;
+    assert_eq!(
+        legacy["notCreated"]["duplicate"]["properties"],
+        json!(["uid"])
+    );
     assert!(legacy["created"]["fresh"]["id"].is_string(), "{legacy}");
 }
 
@@ -494,7 +630,14 @@ async fn filters_sorts_errors_and_account_isolation() {
     assert_eq!(cards["notCreated"]["unknown"]["type"], "invalidProperties");
     let a = &cards["created"]["a"]["id"];
     let z = &cards["created"]["z"]["id"];
-    assert_eq!(f.call("ContactCard/query", json!({"filter":{"text":"internal-producer"}})).await["ids"], json!([]));
+    assert_eq!(
+        f.call(
+            "ContactCard/query",
+            json!({"filter":{"text":"internal-producer"}})
+        )
+        .await["ids"],
+        json!([])
+    );
     for filter in [
         json!({"name/given":"alice"}),
         json!({"text":"Example Alice"}),
