@@ -605,28 +605,35 @@ async fn contact_operations_respect_account_ownership() {
     let f = Fixture::new().await;
     let book = uuid::Uuid::new_v4().to_string();
     let card = uuid::Uuid::new_v4().to_string();
-    {
+    let other_account = {
         let conn = f.built.app_state.db.conn.lock().unwrap();
+        let account: i32 = conn
+            .query_row(
+                "INSERT INTO accounts(email,password) VALUES ('contact-owner@example.com','unused') RETURNING id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
         conn.execute(
-            "INSERT INTO accounts(id,email,password) VALUES (2,'bob@example.com','unused')",
-            [],
+            "INSERT INTO addressbooks(id,account_id,name) VALUES (?1,?2,'Other contacts')",
+            rusqlite::params![book, account],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO addressbooks(id,account_id,name) VALUES (?1,2,'Bob')",
-            [&book],
+            "INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,?2,?3,'other','{}')",
+            rusqlite::params![card, account, book],
         )
         .unwrap();
-        conn.execute("INSERT INTO contacts(id,account_id,addressbook_id,uid,data) VALUES (?1,2,?2,'bob','{}')", [&card,&book]).unwrap();
-    }
+        account
+    };
     let store = &f.built.app_state.mailstore;
-    store.ensure_account_set(2).unwrap();
+    store.ensure_account_set(other_account).unwrap();
     let bytes = b"GIF89a";
     let hash = store.mds().put_blob(bytes).unwrap();
     store
-        .create_blob_ref(2, hash, bytes.len() as u64, i64::MAX)
+        .create_blob_ref(other_account, hash, bytes.len() as u64, i64::MAX)
         .unwrap();
-    assert!(store.owns_blob_hash(2, &hash).unwrap());
+    assert!(store.owns_blob_hash(other_account, &hash).unwrap());
 
     let own = f.call("AddressBook/get", json!({})).await;
     let own = own["list"][0]["id"].as_str().unwrap();
@@ -644,7 +651,7 @@ async fn contact_operations_respect_account_ownership() {
     );
     let foreign_account = f
         .request(json!([["ContactCard/copy", {
-        "accountId":"1","fromAccountId":"2","create":{}
+        "accountId":"1","fromAccountId":other_account.to_string(),"create":{}
     }, "copy"]]))
         .await;
     assert_eq!(
