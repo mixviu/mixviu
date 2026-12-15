@@ -20,9 +20,19 @@ async fn body_collections_round_trip_from_scripts_and_shell_input() {
                 .unwrap()
                 .unwrap();
             if command.command == "probe.changed" {
+                assert_eq!(
+                    command.headers.get("type").map(String::as_str),
+                    Some("event")
+                );
+                assert!(command.id.is_none());
                 assert_eq!(command.body, r#"{"params":{},"services":["term"]}"#);
                 continue;
             }
+            assert_eq!(
+                command.headers.get("type").map(String::as_str),
+                Some("request")
+            );
+            assert!(command.id.is_some());
             let body = json!({"args": serde_json::from_str::<Value>(&command.body).ok(),
                 "body": command.body});
             service
