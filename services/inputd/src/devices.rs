@@ -102,7 +102,10 @@ impl EvdevDevice {
             )
         })?;
         let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-        Ok(Self { file, name: String::from_utf8_lossy(&name[..len]).into_owned() })
+        Ok(Self {
+            file,
+            name: String::from_utf8_lossy(&name[..len]).into_owned(),
+        })
     }
 
     pub fn fd(&self) -> RawFd {
@@ -113,7 +116,11 @@ impl EvdevDevice {
         let mut bits = 0u64;
         // SAFETY: EVIOCGBIT and EVIOCGPROP write at most the encoded length.
         check(unsafe {
-            libc::ioctl(self.fd(), evdev_read_ioctl(number, size_of::<u64>()), &mut bits as *mut u64)
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(number, size_of::<u64>()),
+                &mut bits as *mut u64,
+            )
         })?;
         Ok(bits)
     }
@@ -122,7 +129,11 @@ impl EvdevDevice {
         let mut info = AbsInfo::default();
         // SAFETY: EVIOCGABS writes a struct input_absinfo into this buffer.
         check(unsafe {
-            libc::ioctl(self.fd(), evdev_read_ioctl(0x40 + code, size_of::<AbsInfo>()), &mut info as *mut AbsInfo)
+            libc::ioctl(
+                self.fd(),
+                evdev_read_ioctl(0x40 + code, size_of::<AbsInfo>()),
+                &mut info as *mut AbsInfo,
+            )
         })?;
         Ok(info)
     }
@@ -151,7 +162,10 @@ impl GrabDevice for EvdevDevice {
     fn grab(&mut self, on: bool) -> io::Result<()> {
         // Confirm against the open fd as eventN can be reused after a scan.
         if on && owns_output(&self.name) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "inputd re-emitter"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "inputd re-emitter",
+            ));
         }
         // SAFETY: an int argument to an ioctl on an fd this struct owns.
         check(unsafe { libc::ioctl(self.fd(), EVIOCGRAB, libc::c_int::from(on)) })
@@ -176,7 +190,9 @@ impl GrabDevice for EvdevDevice {
         if rel | abs | msc == 0 {
             return Ok(None);
         }
-        let capabilities = PassthroughCaps::from_bits(rel, abs, msc, self.bits(0x09)?, |code| self.abs_info(code))?;
+        let capabilities = PassthroughCaps::from_bits(rel, abs, msc, self.bits(0x09)?, |code| {
+            self.abs_info(code)
+        })?;
         let name = format!("{PASSTHROUGH_PREFIX}{}", self.name);
         let device = UinputDevice::create(&name, 3, |fd| capabilities.configure(fd))
             .map_err(|error| io::Error::new(error.kind(), format!("create {name}: {error}")))?;
@@ -186,13 +202,13 @@ impl GrabDevice for EvdevDevice {
 
 #[repr(C)]
 #[derive(Default, Debug, PartialEq, Eq)]
-pub(crate) struct AbsInfo {
-    pub(crate) value: i32,
-    pub(crate) minimum: i32,
-    pub(crate) maximum: i32,
-    pub(crate) fuzz: i32,
-    pub(crate) flat: i32,
-    pub(crate) resolution: i32,
+struct AbsInfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
 }
 
 #[repr(C)]
@@ -205,7 +221,7 @@ struct AbsSetup {
 pub(crate) struct PassthroughCaps {
     pub(crate) rel: u64,
     pub(crate) msc: u64,
-    pub(crate) props: u64,
+    props: u64,
     abs: Vec<AbsSetup>,
 }
 
@@ -222,9 +238,20 @@ impl PassthroughCaps {
         mut abs_info: impl FnMut(u16) -> io::Result<AbsInfo>,
     ) -> io::Result<Self> {
         let abs = bit_codes(abs)
-            .map(|code| Ok(AbsSetup { code, padding: 0, info: abs_info(code)? }))
+            .map(|code| {
+                Ok(AbsSetup {
+                    code,
+                    padding: 0,
+                    info: abs_info(code)?,
+                })
+            })
             .collect::<io::Result<_>>()?;
-        Ok(Self { rel, msc, props, abs })
+        Ok(Self {
+            rel,
+            msc,
+            props,
+            abs,
+        })
     }
 
     fn configure(&self, fd: RawFd) -> io::Result<()> {
@@ -277,11 +304,7 @@ impl UinputDevice {
         const REL_Y: u16 = 0x01;
         const REL_HWHEEL: u16 = 0x06;
         const REL_WHEEL: u16 = 0x08;
-        Self::key_output(
-            VIRTUAL_POINTER,
-            2,
-            &[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL],
-        )
+        Self::key_output(VIRTUAL_POINTER, 2, &[REL_X, REL_Y, REL_WHEEL, REL_HWHEEL])
     }
 
     fn key_output(name: &str, product: u16, axes: &[u16]) -> io::Result<Self> {
@@ -300,7 +323,11 @@ impl UinputDevice {
         })
     }
 
-    fn create(name: &str, product: u16, configure: impl FnOnce(RawFd) -> io::Result<()>) -> io::Result<Self> {
+    fn create(
+        name: &str,
+        product: u16,
+        configure: impl FnOnce(RawFd) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let file = OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_CLOEXEC)
@@ -419,29 +446,66 @@ pub(crate) mod tests {
 
     pub(crate) fn fixture_caps(node: &str) -> PassthroughCaps {
         let handler = node.rsplit('/').next().unwrap();
-        let block = FIXTURE.split("\n\n").find(|block| {
-            block.lines().any(|line| {
-                line.starts_with("H: Handlers=") && line.split_whitespace().any(|word| word == handler)
+        let block = FIXTURE
+            .split("\n\n")
+            .find(|block| {
+                block.lines().any(|line| {
+                    line.starts_with("H: Handlers=")
+                        && line.split_whitespace().any(|word| word == handler)
+                })
             })
-        }).unwrap();
-        let bits = |prefix| block.lines().find_map(|line| line.strip_prefix(prefix))
-            .map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap());
+            .unwrap();
+        let bits = |prefix| {
+            block
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .map_or(0, |hex| u64::from_str_radix(hex, 16).unwrap())
+        };
         PassthroughCaps::from_bits(
-            bits("B: REL="), bits("B: ABS="), bits("B: MSC="), bits("B: PROP="),
-            |code| Ok(AbsInfo { value: 3, minimum: -5, maximum: 127, fuzz: 2, flat: 1, resolution: i32::from(code) }),
-        ).unwrap()
+            bits("B: REL="),
+            bits("B: ABS="),
+            bits("B: MSC="),
+            bits("B: PROP="),
+            |code| {
+                Ok(AbsInfo {
+                    value: 3,
+                    minimum: -5,
+                    maximum: 127,
+                    fuzz: 2,
+                    flat: 1,
+                    resolution: i32::from(code),
+                })
+            },
+        )
+        .unwrap()
     }
 
     #[test]
     fn passthrough_caps_keep_all_absolute_axes_and_absinfo() {
         let mouse = fixture_caps("/dev/input/event15");
         let flow = fixture_caps("/dev/input/event5");
-        assert_eq!(mouse.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(), [32]);
-        assert_eq!(flow.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(), [32, 40]);
-        assert_eq!(mouse.abs[0].info, AbsInfo {
-            value: 3, minimum: -5, maximum: 127, fuzz: 2, flat: 1, resolution: 32
-        });
-        let caps = PassthroughCaps::from_bits(0, 0, 1 << 4, (1 << 2) | (1 << 4), |_| unreachable!()).unwrap();
+        assert_eq!(
+            mouse.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
+            [32]
+        );
+        assert_eq!(
+            flow.abs.iter().map(|axis| axis.code).collect::<Vec<_>>(),
+            [32, 40]
+        );
+        assert_eq!(
+            mouse.abs[0].info,
+            AbsInfo {
+                value: 3,
+                minimum: -5,
+                maximum: 127,
+                fuzz: 2,
+                flat: 1,
+                resolution: 32
+            }
+        );
+        let caps =
+            PassthroughCaps::from_bits(0, 0, 1 << 4, (1 << 2) | (1 << 4), |_| unreachable!())
+                .unwrap();
         assert_eq!(bit_codes(caps.props).collect::<Vec<_>>(), [2, 4]);
     }
 
@@ -470,7 +534,10 @@ pub(crate) mod tests {
         assert_eq!(UI_SET_MSCBIT, ioc(1, b'U', 104, 4));
         assert_eq!(UI_SET_PROPBIT, ioc(1, b'U', 110, 4));
         assert_eq!(UI_ABS_SETUP, ioc(1, b'U', 4, size_of::<AbsSetup>() as u64));
-        assert_eq!(evdev_read_ioctl(0x40 + 32, size_of::<AbsInfo>()), ioc(2, b'E', 0x40 + 32, 24));
+        assert_eq!(
+            evdev_read_ioctl(0x40 + 32, size_of::<AbsInfo>()),
+            ioc(2, b'E', 0x40 + 32, 24)
+        );
         assert_eq!(evdev_read_ioctl(0x20 + EV_REL, 8), ioc(2, b'E', 0x22, 8));
     }
 

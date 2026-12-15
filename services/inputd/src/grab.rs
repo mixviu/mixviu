@@ -317,7 +317,7 @@ impl<D: GrabDevice, E: Emit> Grabber<D, E> {
         }
         match kind {
             // Report frames keep the re-emitted stream well formed.
-            EV_SYN => self.put(kind, code, value).map(|()| None),
+            EV_SYN if code == SYN_REPORT => self.put(kind, code, value).map(|()| None),
             EV_KEY => {
                 let step = self.keys.key(resolver, code, value);
                 if step.orphan {
@@ -552,6 +552,7 @@ mod tests {
         /// that held a key transition changes it.
         after_drain: Option<KeyState>,
         keys_fail: bool,
+        passthrough_fails: bool,
         /// Answers for the next key_state calls, before `held` and
         /// `keys_fail` apply.
         script: VecDeque<KeyState>,
@@ -583,6 +584,13 @@ mod tests {
                 self.held = state;
             }
             Ok(())
+        }
+
+        fn open_passthrough(&self) -> io::Result<Option<Box<dyn Emit>>> {
+            if self.passthrough_fails {
+                return Err(io::Error::other("passthrough setup failed"));
+            }
+            Ok(None)
         }
     }
 
@@ -629,6 +637,7 @@ mod tests {
                 held: KeyState::NONE,
                 after_drain: None,
                 keys_fail: false,
+                passthrough_fails: false,
                 script: VecDeque::new(),
             };
             let out = FakeOut {
@@ -1037,6 +1046,16 @@ mod tests {
         let log = rig.take_log();
         assert_eq!(log.iter().filter(|l| *l == "emit 1 30 1").count(), 3);
         assert_eq!(log.iter().filter(|l| *l == "emit 1 30 0").count(), 3);
+    }
+
+    #[test]
+    fn passthrough_setup_failure_releases_the_grab() {
+        let mut rig = Rig::new(None, 0);
+        rig.grabber.device_mut().passthrough_fails = true;
+        let error = rig.grabber.start(rig.now).unwrap_err();
+        assert_eq!(error.to_string(), "passthrough setup failed");
+        assert!(!rig.grabber.is_grabbed());
+        assert_eq!(rig.take_log(), ["keys", "grab 1", "drain", "keys", "grab 0"]);
     }
 
     #[test]

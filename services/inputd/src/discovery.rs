@@ -47,12 +47,12 @@ impl Device {
         self.primary
             || !self.pointer
                 && self.has_keys
-                    && (self.name.ends_with(" Keyboard")
-                        || self.name.ends_with(" Consumer Control")
-                        || !self.physical.is_empty()
-                            && inventory.iter().any(|other| {
-                                other.physical == self.physical && (other.primary || other.pointer)
-                            }))
+                && (self.name.ends_with(" Keyboard")
+                    || self.name.ends_with(" Consumer Control")
+                    || !self.physical.is_empty()
+                        && inventory.iter().any(|other| {
+                            other.physical == self.physical && (other.primary || other.pointer)
+                        }))
     }
 }
 
@@ -200,7 +200,9 @@ pub fn candidates(
                     Some(SkipReason::NotSelected)
                 }
                 _ if owns_output(&device.name) => Some(SkipReason::OwnOutput),
-                Some(Selection::Keyboards) if device.pointer && !device.primary => Some(SkipReason::Pointer),
+                Some(Selection::Keyboards) if device.pointer && !device.primary => {
+                    Some(SkipReason::Pointer)
+                }
                 Some(Selection::Keyboards) if !device.keyboard(inventory) => {
                     Some(SkipReason::NotKeyboard)
                 }
@@ -392,7 +394,10 @@ pub mod tests {
                 "/dev/input/event23"
             ]
         );
-        assert!(devices[1].primary, "desk4 mouse keyboard advertises letter keys");
+        assert!(
+            devices[1].primary,
+            "desk4 mouse keyboard advertises letter keys"
+        );
 
         // Exact names use kernel order even when the first node is a pointer.
         devices.swap(2, 4);
@@ -432,9 +437,16 @@ pub mod tests {
         output.name = name.clone();
         output.node = "/dev/input/event42".into();
         devices.push(output);
-        for selection in [Selection::Keyboards, Selection::Name(name), Selection::Path("/dev/input/event42".into())] {
+        for selection in [
+            Selection::Keyboards,
+            Selection::Name(name),
+            Selection::Path("/dev/input/event42".into()),
+        ] {
             let roster = candidates(&devices, Some(&selection), fake_node);
-            assert!(matches!(roster.last().unwrap().skipped, Some(SkipReason::OwnOutput)));
+            assert!(matches!(
+                roster.last().unwrap().skipped,
+                Some(SkipReason::OwnOutput)
+            ));
         }
     }
 
@@ -442,6 +454,8 @@ pub mod tests {
     fn a_full_keyboard_with_pointer_axes_is_selected() {
         let mut devices = parse(FIXTURE);
         devices[1].pointer = true;
-        assert!(selected(&devices, Selection::Keyboards).contains(&"/dev/input/event15".to_owned()));
+        assert!(
+            selected(&devices, Selection::Keyboards).contains(&"/dev/input/event15".to_owned())
+        );
     }
 }

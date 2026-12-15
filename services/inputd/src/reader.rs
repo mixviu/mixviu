@@ -747,7 +747,9 @@ mod tests {
 
     impl Emit for FakePassthrough {
         fn emit(&mut self, kind: u16, code: u16, value: i32) -> io::Result<()> {
-            self.0.borrow_mut().push(PassthroughAction::Event(kind, code, value));
+            self.0
+                .borrow_mut()
+                .push(PassthroughAction::Event(kind, code, value));
             Ok(())
         }
     }
@@ -781,52 +783,82 @@ mod tests {
         let mouse = Rc::new(RefCell::new(Vec::new()));
         let flow = Rc::new(RefCell::new(Vec::new()));
         let nodes = discovery::candidates(&inventory, Some(&Selection::Keyboards), fake_node);
-        readers.update(nodes, now, |node| {
-            let passthrough = match node {
-                "/dev/input/event15" => Some(Rc::clone(&mouse)),
-                "/dev/input/event5" => Some(Rc::clone(&flow)),
-                _ => None,
-            };
-            if passthrough.is_some() {
-                let caps = fixture_caps(node);
-                assert_eq!(caps.rel, 1 << 6 | 1 << 12);
-                assert_eq!(caps.msc, 1 << 4);
-            }
-            Ok(FakeDevice { passthrough, ..FakeDevice::default() })
-        }).unwrap();
+        readers
+            .update(nodes, now, |node| {
+                let passthrough = match node {
+                    "/dev/input/event15" => Some(Rc::clone(&mouse)),
+                    "/dev/input/event5" => Some(Rc::clone(&flow)),
+                    _ => None,
+                };
+                if passthrough.is_some() {
+                    let caps = fixture_caps(node);
+                    assert_eq!(caps.rel, 1 << 6 | 1 << 12);
+                    assert_eq!(caps.msc, 1 << 4);
+                }
+                Ok(FakeDevice {
+                    passthrough,
+                    ..FakeDevice::default()
+                })
+            })
+            .unwrap();
         for node in ["/dev/input/event15", "/dev/input/event5"] {
             assert!(readers.report().grabbed.iter().any(|d| d.node == node));
             let grabber = &mut readers.live.get_mut(node).unwrap().grabber;
-            grabber.events(&resolver, &[
-                (EV_MSC, 4, 0x70004),
-                (EV_KEY, 30, 1),
-                (EV_REL, 6, 1),
-                (EV_REL, 12, 120),
-                (EV_ABS, 32, 2),
-                (EV_SYN, SYN_REPORT, 0),
-                (EV_REL, 6, 7),
-                (EV_SYN, SYN_DROPPED, 0),
-                (EV_SYN, SYN_REPORT, 0),
-            ]).unwrap();
+            grabber
+                .events(
+                    &resolver,
+                    &[
+                        (EV_MSC, 4, 0x70004),
+                        (EV_KEY, 30, 1),
+                        (EV_REL, 6, 1),
+                        (EV_REL, 12, 120),
+                        (EV_ABS, 32, 2),
+                        (EV_SYN, SYN_REPORT, 0),
+                        (EV_REL, 6, 7),
+                        (EV_SYN, SYN_DROPPED, 0),
+                        (EV_SYN, SYN_REPORT, 0),
+                    ],
+                )
+                .unwrap();
             grabber.events(&resolver, &[(EV_REL, 6, 8)]).unwrap();
         }
         readers.console(Some(4), now).unwrap();
         assert!(readers.report().grabbed.is_empty());
         for (node, log) in [("/dev/input/event15", mouse), ("/dev/input/event5", flow)] {
             let grabber = &mut readers.live.get_mut(node).unwrap().grabber;
-            grabber.events(&resolver, &[(EV_REL, 6, 9), (EV_SYN, SYN_REPORT, 0)]).unwrap();
-            assert_eq!(*log.borrow(), [
-                Opened, Event(EV_MSC, 4, 0x70004), Event(EV_REL, 6, 1), Event(EV_REL, 12, 120),
-                Event(EV_ABS, 32, 2), Event(EV_SYN, SYN_REPORT, 0), Closed,
-            ]);
+            grabber
+                .events(&resolver, &[(EV_REL, 6, 9), (EV_SYN, SYN_REPORT, 0)])
+                .unwrap();
+            assert_eq!(
+                *log.borrow(),
+                [
+                    Opened,
+                    Event(EV_MSC, 4, 0x70004),
+                    Event(EV_REL, 6, 1),
+                    Event(EV_REL, 12, 120),
+                    Event(EV_ABS, 32, 2),
+                    Event(EV_SYN, SYN_REPORT, 0),
+                    Closed,
+                ]
+            );
             grabber.console(Some(5), now).unwrap();
             assert_eq!(log.borrow().last(), Some(&Opened));
             grabber.shutdown().unwrap();
             assert_eq!(log.borrow().last(), Some(&Closed));
         }
-        assert_eq!(readers.out.0.borrow().device.0.iter().filter(|e| e.0 == EV_KEY).copied().collect::<Vec<_>>(), [
-            (EV_KEY, 30, 1), (EV_KEY, 30, 0),
-        ]);
+        assert_eq!(
+            readers
+                .out
+                .0
+                .borrow()
+                .device
+                .0
+                .iter()
+                .filter(|e| e.0 == EV_KEY)
+                .copied()
+                .collect::<Vec<_>>(),
+            [(EV_KEY, 30, 1), (EV_KEY, 30, 0)].repeat(2)
+        );
     }
 
     #[test]
