@@ -18,6 +18,7 @@ Thanks to the ArtCraft team for the H.264, ISO BMFF and AAC implementations.
 ## Code imports
 
 - `crates/theme/src/contrast.rs@2d21b372f` → `libraries/design/src/roles.rs`: quantised multi-background lightness repair, searching both directions; extended to score the existing PAIRS constraints together.
+- `UCSLabs/mailcraft@0760c222e23b53719bd7f42e4425f16519ae74f3` (MIT OR Apache-2.0) is maild’s dev-only JMAP and CardDAV test oracle.
 
 MIT License
 

@@ -60,10 +60,10 @@ fn equal_grid_rows_are_independent_and_stacked_cells_need_no_fixed_height() {
 fn measured_rows_share_remaining_width_with_fill_children() {
     for row in ["cross_align:\"center\"", "align:\"start\""] {
         for flex in ["", ",shrink:1", ",basis:100"] {
-            if row.starts_with("align") && flex.is_empty() {
-                continue;
-            }
             for count in 1..=2 {
+                if row.starts_with("align") && flex.is_empty() && count == 1 {
+                    continue;
+                }
                 let kids = if count == 1 {
                     r#""a","b""#
                 } else {
