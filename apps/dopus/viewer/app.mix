@@ -85,7 +85,7 @@ on viu.job.completed
   end
   $state.busy=false
   if $a.rc==0 then
-    for $k in ["path","files","image","message"] $state[$k]=$a.body[$k] end
+    for $k in ["path","files","image","message","hint"] $state[$k]=$a.body[$k] end
     $state.index=index_of($state.files,$state.path)
     $state=$core.view($state,"fit",{})
     if $a.body.truncated then $state.message=$state.message.." Folder list limited to 4096 entries." end

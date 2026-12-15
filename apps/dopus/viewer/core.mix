@@ -7,6 +7,24 @@ end
 fn supported($path)
   return contains(["png","jpg","jpeg","webp","gif","svg"],lower(split($path,".")[-1]))
 end
+-- A helpful refusal for a file the viewer cannot decode: what, why, and the
+-- exact command (real file names, external tool named) that makes it viewable.
+-- nil for a format the viewer handles, so its own decode error stands.
+fn refusal($path)
+  if supported($path) then return nil end
+  $name=basename($path)
+  $ext=if contains($name,".") then lower(split($name,".")[-1]) else "" end
+  $out=re_replace($path,"\\.[^./]*$","")..".png"
+  if contains(["heic","heif"],$ext) then
+    $what=upper($ext);$reason=$what.." is patent-encumbered, so MixViu does not decode it";$tool="heif-convert";$pkg="libheif"
+  elif $ext=="avif" then
+    $what="AVIF";$reason="AVIF stills are not supported in the viewer yet";$tool="avifdec";$pkg="libavif"
+  else
+    $what=if $ext=="" then "This file type" else upper($ext) end;$reason="the viewer opens PNG, JPEG, WebP, GIF and SVG";$tool="magick";$pkg="ImageMagick"
+  end
+  $command=$tool.." "..shell_quote($path).." "..shell_quote($out)
+  return {message:$what.." is not supported here: "..$reason..". Convert it with `"..$command.."` ("..$pkg..", not part of MixViu), then open "..basename($out)..".",hint:{command:$command,reason:$reason}}
+end
 fn view($s,$id,$p)
   if $id=="fit" or $id=="actual" then
     $s.actual=$id=="actual";$s.zoom=1;$s.pan={x:0,y:0}
