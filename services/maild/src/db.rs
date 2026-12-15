@@ -231,6 +231,12 @@ impl Db {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             }
+            for column in ["is_default INTEGER NOT NULL DEFAULT 0", "is_subscribed INTEGER NOT NULL DEFAULT 1"] {
+                if let Err(e) = conn.execute(&format!("ALTER TABLE addressbooks ADD COLUMN {column}"), [])
+                    && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            }
+            // One stream for CardDAV, legacy Contact and RFC ContactCard clients.
+            conn.execute_batch("UPDATE changelog SET object_type='ContactCard' WHERE object_type='Contact'; UPDATE dav_tombstones SET object_type='ContactCard' WHERE object_type='Contact';")?;
             // (email-2FA): per-account opt-in second-factor flag. Pre-existing
             // accounts tables lack the column, so the COALESCE(mfa_enabled, 0)
             // SELECTs in props/accounts.rs would fail without it; an additive

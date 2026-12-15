@@ -5,6 +5,7 @@
 
 pub mod calendar;
 pub mod contact;
+pub mod contact_card;
 pub mod email;
 pub mod mailbox;
 mod mutation;
@@ -21,7 +22,7 @@ use anyhow::Result;
 use axum::extract::{Json, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 
 use mds::Mds;
 
@@ -82,6 +83,19 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     };
     state.jmap_activity.touch(account_id);
 
+    let username = match db::account::get_by_id(&state.db.conn, account_id).await {
+        Ok(Some(account)) => account.email,
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
+    };
+    Json(session_document(
+        account_id,
+        username,
+        session_base_url(&state, &headers),
+    ))
+    .into_response()
+}
+
+fn session_document(account_id: i32, username: String, base_url: &str) -> Session {
     let acct = account_id.to_string();
     let mut capabilities = HashMap::new();
     capabilities.insert(
@@ -94,24 +108,44 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
             "maxCallsInRequest": 16,
             "maxObjectsInGet": 500,
             "maxObjectsInSet": 500,
+            "collationAlgorithms": [],
         }),
     );
     capabilities.insert(CAPABILITY_MAIL.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
-    capabilities.insert(CAPABILITY_CALENDARS.into(), serde_json::json!({}));
+    capabilities.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
     capabilities.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
 
     let mut account_caps = HashMap::new();
-    account_caps.insert(CAPABILITY_MAIL.into(), serde_json::json!({}));
-    account_caps.insert(CAPABILITY_SUBMISSION.into(), serde_json::json!({}));
-    account_caps.insert(CAPABILITY_CALENDARS.into(), serde_json::json!({}));
-    account_caps.insert(CAPABILITY_CONTACTS.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_MAIL.into(),
+        serde_json::json!({
+            "maxMailboxesPerEmail": null,
+            "maxMailboxDepth": null,
+            "maxSizeMailboxName": mailbox::MAX_MAILBOX_NAME_BYTES,
+            "maxSizeAttachmentsPerEmail": crate::attachments::MAX_MESSAGE,
+            "emailQuerySortOptions": ["receivedAt", "subject", "from"],
+            "mayCreateTopLevelMailbox": true,
+        }),
+    );
+    account_caps.insert(
+        CAPABILITY_SUBMISSION.into(),
+        serde_json::json!({
+            "maxDelayedSend": 0,
+            "submissionExtensions": {},
+        }),
+    );
+    account_caps.insert(CAPABILITY_PIM.into(), serde_json::json!({}));
+    account_caps.insert(
+        CAPABILITY_CONTACTS.into(),
+        serde_json::json!({"maxAddressBooksPerCard":1,"mayCreateAddressBook":true}),
+    );
 
     let mut accounts = HashMap::new();
     accounts.insert(
         acct.clone(),
         AccountInfo {
-            name: format!("Account {acct}"),
+            name: username.clone(),
             is_personal: true,
             is_read_only: false,
             account_capabilities: account_caps,
@@ -121,25 +155,38 @@ pub async fn session(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     let mut primary = HashMap::new();
     primary.insert(CAPABILITY_MAIL.into(), acct.clone());
     primary.insert(CAPABILITY_SUBMISSION.into(), acct.clone());
-    primary.insert(CAPABILITY_CALENDARS.into(), acct.clone());
+    primary.insert(CAPABILITY_PIM.into(), acct.clone());
     primary.insert(CAPABILITY_CONTACTS.into(), acct);
 
-    let state_val = "0".to_string();
+    let state_val = session_state(&username, &accounts, &capabilities);
 
-    let base_url = session_base_url(&state, &headers);
-    let session = Session {
+    Session {
         capabilities,
         accounts,
         primary_accounts: primary,
-        username: String::new(),
+        username,
         api_url: format!("{base_url}/jmap"),
-        download_url: format!("{base_url}/jmap/blob/{{blobId}}"),
+        download_url: format!(
+            "{base_url}/jmap/download/{{accountId}}/{{blobId}}?name={{name}}&accept={{type}}"
+        ),
         upload_url: format!("{base_url}/jmap/upload/{{accountId}}"),
-        event_source_url: format!("{base_url}/jmap/eventsource"),
+        event_source_url: format!(
+            "{base_url}/jmap/eventsource?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"
+        ),
         state: state_val,
-    };
+    }
+}
 
-    Json(session).into_response()
+fn session_state(
+    username: &str,
+    accounts: &HashMap<String, AccountInfo>,
+    capabilities: &HashMap<String, serde_json::Value>,
+) -> String {
+    // Value's ordered maps make this independent of HashMap iteration order.
+    let visible = serde_json::json!([username, accounts, capabilities]);
+    blake3::hash(visible.to_string().as_bytes())
+        .to_hex()
+        .to_string()
 }
 
 fn session_base_url<'a>(state: &'a AppState, headers: &HeaderMap) -> &'a str {
@@ -176,6 +223,12 @@ pub async fn api(
             .into_response();
     };
     state.jmap_activity.touch(account_id);
+
+    let account = match db::account::get_by_id(&state.db.conn, account_id).await {
+        Ok(Some(account)) => account,
+        _ => return (StatusCode::INTERNAL_SERVER_ERROR, "account lookup failed").into_response(),
+    };
+    let session_state = session_document(account_id, account.email, &state.base_url).state;
 
     let mut responses = Vec::new();
     let return_created_ids = request.created_ids.is_some();
@@ -226,8 +279,14 @@ pub async fn api(
                 // Identity / Calendar / Contact /...) still flow
                 // through `db::changelog` until their own migration
                 // tasks land.
-                if method.ends_with("/set") || method.ends_with("/import") {
-                    let object_type = method.split('/').next().unwrap_or("");
+                if method.ends_with("/set")
+                    || method.ends_with("/import")
+                    || method == "ContactCard/copy"
+                {
+                    let object_type = match method.split('/').next().unwrap_or("") {
+                        "Contact" => "ContactCard",
+                        kind => kind,
+                    };
                     let new_state_opt: Option<String> = if object_type == "Email" {
                         let ms = state.mailstore.clone();
                         match tokio::task::spawn_blocking(move || ms.email_state(account_id)).await
@@ -244,6 +303,17 @@ pub async fn api(
                         let _ = state.state_tx.send(StateChange {
                             account_id,
                             object_type: object_type.to_string(),
+                            new_state,
+                        });
+                    }
+                    if method == "AddressBook/set"
+                        && let Ok(new_state) =
+                            db::changelog::current_state(&state.db.conn, account_id, "ContactCard")
+                                .await
+                    {
+                        let _ = state.state_tx.send(StateChange {
+                            account_id,
+                            object_type: "ContactCard".into(),
                             new_state,
                         });
                     }
@@ -288,7 +358,7 @@ pub async fn api(
 
     let resp = JmapResponse {
         method_responses: responses,
-        session_state: "0".into(),
+        session_state,
         created_ids: return_created_ids.then_some(created_ids),
     };
 
@@ -352,10 +422,16 @@ async fn dispatch(
         "CalendarEvent/set" => calendar::event_set(db, account_id, args).await,
         "CalendarEvent/changes" => calendar::event_changes(db, account_id, args).await,
 
-        "AddressBook/get" => contact::get(db, account_id, args).await,
+        "AddressBook/get" => contact_card::call(db, mailstore, account_id, method, args).await,
         "AddressBook/query" => contact::query(db, account_id, args).await,
-        "AddressBook/set" => contact::set(db, account_id, args).await,
-        "AddressBook/changes" => contact::changes(db, account_id, args).await,
+        "AddressBook/set" => contact_card::call(db, mailstore, account_id, method, args).await,
+        "AddressBook/changes" => contact_card::changes(db, account_id, "AddressBook", args).await,
+        "ContactCard/changes" => contact_card::changes(db, account_id, "ContactCard", args).await,
+        "ContactCard/get"
+        | "ContactCard/query"
+        | "ContactCard/queryChanges"
+        | "ContactCard/set"
+        | "ContactCard/copy" => contact_card::call(db, mailstore, account_id, method, args).await,
 
         "Contact/get" => contact::contact_get(db, account_id, args).await,
         "Contact/query" => contact::contact_query(db, account_id, args).await,
@@ -394,6 +470,131 @@ async fn dispatch(
 ///
 /// Part IDs are resolved before UUIDs and raw hashes. Legacy aliases remain
 /// account-scoped during migration; global CAS existence never authorises a read.
+#[derive(serde::Deserialize)]
+pub struct DownloadParams {
+    name: Option<String>,
+    accept: Option<String>,
+}
+
+pub async fn download(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path((account, blob)): Path<(String, String)>,
+    Query(params): Query<DownloadParams>,
+) -> axum::response::Response {
+    let Some(account_id) = auth::authenticate(&state.db, &headers).await else {
+        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    };
+    if account != account_id.to_string() {
+        return (StatusCode::NOT_FOUND, "blob not found").into_response();
+    }
+    let response = blob_download(State(state), headers, Path(blob))
+        .await
+        .into_response();
+    download_headers(response, params)
+}
+
+fn download_headers(
+    mut response: axum::response::Response,
+    params: DownloadParams,
+) -> axum::response::Response {
+    if response.status() != StatusCode::OK {
+        return response;
+    }
+    let mut disposition = String::from("attachment; filename*=UTF-8''");
+    for byte in params.name.as_deref().unwrap_or("download").bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            disposition.push(char::from(byte));
+        } else {
+            disposition.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    let mime = params
+        .accept
+        .as_deref()
+        .filter(|v| valid_media_type(v))
+        .unwrap_or("application/octet-stream");
+    let headers = response.headers_mut();
+    headers.insert("content-type", mime.parse().expect("validated media type"));
+    headers.insert(
+        "content-disposition",
+        disposition.parse().expect("ASCII RFC 5987 value"),
+    );
+    headers.insert(
+        "x-content-type-options",
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        "content-security-policy",
+        axum::http::HeaderValue::from_static("sandbox"),
+    );
+    response
+}
+
+fn valid_media_type(value: &str) -> bool {
+    fn token(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+    }
+    fn take_token(bytes: &mut &[u8]) -> bool {
+        let n = bytes.iter().take_while(|b| token(**b)).count();
+        *bytes = &bytes[n..];
+        n != 0
+    }
+    let mut bytes = value.as_bytes();
+    if !take_token(&mut bytes) || !bytes.starts_with(b"/") {
+        return false;
+    }
+    bytes = &bytes[1..];
+    if !take_token(&mut bytes) {
+        return false;
+    }
+    while !bytes.is_empty() {
+        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
+            bytes = &bytes[1..];
+        }
+        if bytes.is_empty() {
+            return true;
+        }
+        if !bytes.starts_with(b";") {
+            return false;
+        }
+        bytes = &bytes[1..];
+        while bytes.starts_with(b" ") || bytes.starts_with(b"\t") {
+            bytes = &bytes[1..];
+        }
+        if !take_token(&mut bytes) || !bytes.starts_with(b"=") {
+            return false;
+        }
+        bytes = &bytes[1..];
+        if bytes.starts_with(b"\"") {
+            bytes = &bytes[1..];
+            loop {
+                let Some((&b, rest)) = bytes.split_first() else {
+                    return false;
+                };
+                bytes = rest;
+                if b == b'"' {
+                    break;
+                }
+                if b == b'\\' {
+                    let Some((&escaped, rest)) = bytes.split_first() else {
+                        return false;
+                    };
+                    if !(escaped == b'\t' || (32..=126).contains(&escaped)) {
+                        return false;
+                    }
+                    bytes = rest;
+                } else if !(b == b'\t' || (32..=126).contains(&b)) {
+                    return false;
+                }
+            }
+        } else if !take_token(&mut bytes) {
+            return false;
+        }
+    }
+    true
+}
+
 pub async fn blob_download(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -708,7 +909,19 @@ pub struct EventSourceParams {
     #[serde(rename = "closeafter")]
     pub close_after: Option<String>,
     /// Client-requested ping interval in seconds.
+    #[serde(default, deserialize_with = "empty_ping_is_absent")]
     pub ping: Option<u64>,
+}
+
+fn empty_ping_is_absent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    use serde::Deserialize;
+    let value = Option::<String>::deserialize(deserializer)?;
+    value
+        .filter(|v| !v.is_empty())
+        .map(|v| v.parse().map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 /// GET /jmap/eventsource — Server-Sent Events for state changes (RFC 8620 §7.3).
@@ -723,7 +936,7 @@ pub async fn eventsource(
     state.jmap_activity.touch(account_id);
 
     let close_after_state = params.close_after.as_deref() == Some("state");
-    let ping_secs = params.ping.unwrap_or(30).clamp(1, 300);
+    let ping_secs = params.ping.unwrap_or(30).min(300);
 
     // Parse which types to listen for
     let type_filter: Option<Vec<String>> = params
@@ -773,14 +986,12 @@ pub async fn eventsource(
                         Err(_) => break,
                     }
                 }
-                _ = tokio::time::sleep(std::time::Duration::from_secs(ping_secs)) => {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(ping_secs)), if ping_secs != 0 => {
                     yield Ok(Event::default().comment("ping"));
                 }
             }
         }
     };
 
-    Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(ping_secs)))
-        .into_response()
+    Sse::new(stream).into_response()
 }

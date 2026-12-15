@@ -26,6 +26,34 @@ pub(super) async fn call(
     }
     if !method.ends_with("/set") {
         references::resolve_mail_creation_references(method, &mut args, ids);
+        if method == "ContactCard/copy" {
+            let result = invoke(state, account, method, args.clone()).await?;
+            let mut destroy = Vec::new();
+            if args["onSuccessDestroyOriginal"] == true
+                && let Some(created) = result["created"].as_object()
+            {
+                for key in created.keys() {
+                    if let Some(id) = args["create"][key]["id"].as_str() {
+                        destroy.push(id.to_owned());
+                    }
+                }
+            }
+            let extra = if destroy.is_empty() {
+                None
+            } else {
+                Some((
+                    "ContactCard/set".into(),
+                    invoke(
+                        state,
+                        account,
+                        "ContactCard/set",
+                        json!({"destroy":destroy}),
+                    )
+                    .await?,
+                ))
+            };
+            return Ok((result, extra));
+        }
         return Ok((invoke(state, account, method, args).await?, None));
     }
     validate_arguments(method, &args)?;
@@ -51,6 +79,7 @@ pub(super) async fn call(
         "destroy",
         "onSuccessUpdateEmail",
         "onSuccessDestroyEmail",
+        "onSuccessSetIsDefault",
     ] {
         base.as_object_mut()
             .ok_or_else(|| JmapMethodError {
@@ -166,9 +195,34 @@ pub(super) async fn call(
         }
     }
     if !resolved.is_empty() {
-        let mut call = base;
+        let mut call = base.clone();
         call["destroy"] = resolved.into();
         merge(&mut response, invoke(state, account, method, call).await?);
+    }
+    if method == "AddressBook/set"
+        && ["notCreated", "notUpdated", "notDestroyed"]
+            .iter()
+            .all(|k| response[k].as_object().is_none_or(|m| m.is_empty()))
+        && let Some(id) = args["onSuccessSetIsDefault"]
+            .as_str()
+            .and_then(|id| resolve_id(id, ids))
+    {
+        let mut call = base;
+        call["onSuccessSetIsDefault"] = id.into();
+        let mut next = invoke(state, account, method, call).await?;
+        if let Some(updates) = next["updated"].as_object().cloned() {
+            for (id, properties) in updates {
+                if let Some(created) = response["created"]
+                    .as_object_mut()
+                    .and_then(|entries| entries.values_mut().find(|v| v["id"] == id))
+                    && let Some(properties) = properties.as_object()
+                {
+                    created.as_object_mut().unwrap().extend(properties.clone());
+                    next["updated"].as_object_mut().unwrap().remove(&id);
+                }
+            }
+        }
+        merge(&mut response, next);
     }
     let extra = if method == "EmailSubmission/set" {
         // RFC 8621 §7.5: these keys name submissions, not emails. Only a
@@ -356,6 +410,17 @@ fn record_references(
                     return Err("mailboxIds".into());
                 }
             }
+        }
+    }
+    if method == "ContactCard/set"
+        && let Some(books) = entry
+            .get_mut("addressBookIds")
+            .and_then(Value::as_object_mut)
+    {
+        let original = std::mem::take(books);
+        for (key, value) in original {
+            let id = resolve_id(&key, ids).ok_or("addressBookIds")?;
+            books.insert(id, value);
         }
     }
     Ok(())
