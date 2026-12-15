@@ -12,8 +12,7 @@ use std::io::Read;
 use uuid::Uuid;
 
 pub(super) const MAX_MEDIA_BYTES: usize = 1024 * 1024;
-const CONTACT_ROWS_SQL: &str =
-    "SELECT id,addressbook_id,uid,
+const CONTACT_ROWS_SQL: &str = "SELECT id,addressbook_id,uid,
             CASE WHEN NOT json_valid(data) THEN '{}'
                  WHEN ?2 THEN json_remove(data,?4,?5)
                  ELSE json_remove(data,?4,?5,'$.media') END
@@ -1260,7 +1259,8 @@ mod tests {
         conn.execute(
             "INSERT INTO contacts VALUES ('card', 'book', 1, 'uid', ?1)",
             [data.to_string()],
-        ).unwrap();
+        )
+        .unwrap();
         for include_media in [false, true] {
             let mut stmt = conn.prepare(CONTACT_ROWS_SQL).unwrap();
             let mut rows = contact_rows_query(&mut stmt, 1, include_media, None).unwrap();

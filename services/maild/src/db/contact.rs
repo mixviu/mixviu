@@ -524,16 +524,7 @@ pub async fn conditional_upsert_contact_by_uid(
                 tx.execute(
                     "UPDATE contacts SET data = ?4, full_name = ?5, email = ?6, company = ?7, \
                      updated_at = ?8 WHERE account_id = ?1 AND addressbook_id = ?2 AND uid = ?3",
-                    params![
-                        account_id,
-                        ab,
-                        uid,
-                        stored,
-                        full_name,
-                        email,
-                        company,
-                        now
-                    ],
+                    params![account_id, ab, uid, stored, full_name, email, company, now],
                 )?;
                 crate::db::changelog::record_tx(&tx, account_id, "ContactCard", id, "updated")?;
                 UpsertOutcome::Updated(id)
