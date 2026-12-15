@@ -778,8 +778,8 @@ async fn malformed_oversized_and_unreadable_messages_keep_rows_among_good_messag
             assert!(row["to"].is_array());
             assert_eq!(row["preview"], "");
             assert_eq!(row["hasAttachment"], false);
+            assert!(row.get("undecodable").is_none());
             if properties.is_null() {
-                assert_eq!(row["undecodable"], true);
                 assert!(row.get("attachments").is_none());
                 assert!(row.get("bodyValues").is_none());
                 assert!(row.get("headers").is_none());

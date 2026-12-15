@@ -18,6 +18,9 @@ pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_MESSAGE_IDS: usize = 100;
 pub(crate) const MAX_MESSAGE_ID_BYTES: usize = 900;
 pub(crate) const MAX_MESSAGE_ID_LIST_BYTES: usize = 16 * 1024;
+// Per-call limits for individual Email/get header properties.
+pub(crate) const MAX_HEADER_PROPERTIES: usize = 64;
+pub(crate) const MAX_HEADER_PROJECTION_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PARTS: usize = 1000;

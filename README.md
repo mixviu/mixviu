@@ -57,6 +57,7 @@ another; every other boundary is the Bus.
 
 See the [CI recipe](.github/workflows/ci.yml) for system dependencies;
 the desktop needs libinput >= 1.26, newer than Ubuntu 24.04 provides.
+See [Alpha known limits and support](docs/known-limits.md) for details.
 
 ### One Bus, two commands
 
@@ -255,8 +256,9 @@ with the shell and the services, and open an issue if you want to try it.
 
 ## Contributing
 
-Contributions are welcome from people and from AI agents. The full rules are
-in [CONTRIBUTING.md](CONTRIBUTING.md); in short:
+Contributions are welcome from people and from AI agents. See
+[CONTRIBUTING.md](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
+and the [security policy](SECURITY.md).
 
 - **Talk first.** Open an issue for anything bigger than a fix, so direction
   is settled before code is written.
