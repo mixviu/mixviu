@@ -78,7 +78,7 @@ fn nodes($root,$count=2)
       unix_socket:$socket,admission:"enforce",frame_policy:"enforce",name_owners:$owners}}),0o600)
     write_file($dir .. "/etc/mesh.conf.mix",data_encode({node_name:$name,peers:[]}))
     $e=fixture($dir,$socket,$cfg)
-    if env("CHAT_LAB_TRACE")!=nil then $e.CHAT_LAB_TRACE="1" end
+    if env("CHAT_LAB_TRACE","")!="" then $e.CHAT_LAB_TRACE="1" end
     $pid=launch([$root .. "/noded","serve","--no-monitor","--no-log"],$e,$dir .. "/noded.log")
     $start=monotonic()
     while not exists($socket)

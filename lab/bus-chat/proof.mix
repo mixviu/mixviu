@@ -47,7 +47,7 @@ $sub=$f.rpc($a,"outsider","peer.subscribe")
 $f.require_ok($sub.rc==0,"ordinary topic subscribe was refused")
 $probe='send noded "topic.publish" name="chat.probe.private" body="---\ncommand: topic.probe\ntype: event\n---\n{\"synthetic\":true}"
 print(json_encode({rc:$rc,out:$result}))'
-$publication=run_argv(["/usr/local/bin/mix","-"],{stdin:$probe,env:$a.env,clear_env:true,timeout:4})
+$publication=run_argv([env("CHAT_LAB_MIX","/usr/local/bin/mix"),"-"],{stdin:$probe,env:$a.env,clear_env:true,timeout:4})
 $f.require_ok($publication.ok and json_parse(trim($publication.stdout)).rc==0,json_encode($publication))
 received($outsider.log,"topic")
 print("PASS ordinary topic accepted a chat nonmember and delivered synthetic data")
@@ -113,7 +113,7 @@ fn wire_totals($path)
   return $totals
 end
 print(json_encode({alpha_wire:wire_totals($wa),beta_wire:wire_totals($wb)}))
-if env("CHAT_LAB_TRACE")!=nil then
+if env("CHAT_LAB_TRACE","")!="" then
   $frames=[]
   for $node in [$a,$b]
     for $line in lines(read_file($node.dir .. "/noded.log.err"))

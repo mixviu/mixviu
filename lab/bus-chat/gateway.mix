@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mail=require("jmap.mix")
+$store=sqlopen(env("CHAT_LAB_GATEWAY_DB"),"rwc")
+$client=$mail.session(env("CHAT_LAB_JMAP"),"private@example.test",env("CHAT_LAB_MAIL_PASSWORD"),env("CHAT_LAB_MAIL_CERT"))
+$drafts=$mail.mailbox_id($client,"Drafts")
+$replies=$mail.mailbox_id($client,"Chat replies")
+$outside="outside@example.test"
+$home="chat"
+sqlexec($store,"CREATE TABLE IF NOT EXISTS thread (mail_id TEXT PRIMARY KEY, chat_id INTEGER NOT NULL UNIQUE)")
+sqlexec($store,"CREATE TABLE IF NOT EXISTS imported (email_id TEXT PRIMARY KEY)")
+
+fn normal_id($id)
+  return "<" .. trim(trim($id),"<>") .. ">"
+end
+
+fn outbound($row)
+  $id=$row.id
+  $mail_id="<chat-private-" .. $id .. "@example.test>"
+  if sqlexec($store,"SELECT chat_id FROM thread WHERE chat_id=?",[$id])[0]!=nil then return end
+  $known=sqlexec($store,"SELECT mail_id FROM thread WHERE chat_id=?",[$row.reply_to])[0] ?? {}
+  $parent=$known.mail_id
+  $headers=["From: " .. $client.user,"To: " .. $outside,"Reply-To: " .. $client.user,
+    "Date: " .. date_format(time(),"%a, %d %b %Y %H:%M:%S +0000"),"Message-ID: " .. $mail_id,
+    "Subject: [private] Bus chat","MIME-Version: 1.0","Content-Type: text/plain; charset=utf-8","Content-Transfer-Encoding: 8bit"]
+  if $parent!=nil then
+    push($headers,"In-Reply-To: " .. $parent)
+    push($headers,"References: " .. $parent)
+  end
+  $body=replace(replace($row.text,"\r\n","\n"),"\r","\n")
+  $raw=join($headers,"\r\n") .. "\r\n\r\n" .. replace($body,"\n","\r\n") .. "\r\n"
+  $mail.submit($client,$drafts,$raw)
+  sqlexec($store,"INSERT INTO thread VALUES (?,?)",[$mail_id,$id])
+end
+
+fn import_replies()
+  $imported=0
+  for $msg in $mail.messages($client,$replies)
+    if sqlexec($store,"SELECT email_id FROM imported WHERE email_id=?",[$msg.id])[0]!=nil then continue end
+    if len($msg.from ?? [])!=1 or $msg.from[0].email!=$outside or not any($msg.to ?? [],fn($to)=$to.email==$client.user) then continue end
+    $parent=nil
+    for $candidate in concat($msg.inReplyTo ?? [],reverse($msg.references ?? []))
+      $known=sqlexec($store,"SELECT chat_id FROM thread WHERE mail_id=?",[normal_id($candidate)])[0] ?? {}
+      $parent=$known.chat_id
+      if $parent!=nil then break end
+    end
+    if $parent==nil then continue end
+    $part=filter($msg.textBody ?? [],fn($p)=$p.type=="text/plain")[0]
+    if $part==nil then continue end
+    $text=$msg.bodyValues[$part.partId].value
+    if type($text)!="string" or trim($text)=="" then continue end
+    $source=$msg.messageId[0] ?? $msg.id
+    send $home chat.post body=json_encode({channel:"private",text:trim($text),reply_to:$parent,key:"mail:" .. hash_sha256($source)})
+    if $rc!=0 then raise("LAB_CHAT_REPLY",json_encode($result)) end
+    sqlexec($store,"INSERT INTO imported VALUES (?)",[$msg.id])
+    $imported=$imported+1
+  end
+  return $imported
+end
+
+on chat.message
+  if $event.headers.broker_origin!="local" or $event.headers.from!=$home then return end
+  $row=json_parse($event.body)
+  if $row.channel=="private" and $row.outside==$outside then outbound($row) end
+end
+on bus.connected
+  send $home chat.join body=json_encode({channel:"private"})
+  write_file(env("CHAT_LAB_GATEWAY_DB") .. ".ready",json_encode({rc:$rc,result:$result}))
+end
+on gateway.scan
+  -- The lab client calls once after SMTP's acceptance. P3 needs a native
+  -- mailbox change wake and a durable outgoing submission queue.
+  reply(0,json_encode({imported:import_replies()}))
+end

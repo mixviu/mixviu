@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$j=require("jmap.mix")
+$here=dirname(realpath(script_path()))
+$root=trim(run_argv_must(["mktemp","-d","/tmp/chat-mail-XXXXXXXX"]))
+print("Evidence: " .. $root)
+$a=$f.nodes($root,1).alpha
+$channel="private@example.test"
+$outside="outside@example.test"
+$password=uuid()
+$http=$f.tcp_port("127.0.0.1")
+$smtp=$f.tcp_port("127.0.0.2")
+$submission=$f.tcp_port("127.0.0.3")
+$imap=$f.tcp_port("127.0.0.4")
+$base="https://127.0.0.1:" .. $http
+$cert=$a.dir .. "/cert.pem"
+$key=$a.dir .. "/key.pem"
+run_argv_must(["openssl","req","-x509","-newkey","ed25519","-keyout",$key,"-out",$cert,"-days","1","-nodes",
+  "-subj","/CN=example.test","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:FALSE"])
+chmod($key,0o600)
+$cfg=$a.dir .. "/etc/maild.conf.mix"
+write_new($cfg,data_encode({listen:"127.0.0.1:" .. $http,base_url:$base,hostname:"example.test",
+  database_path:$a.dir .. "/mail.db",blob_dir:$a.dir .. "/blobs",mds_dir:$a.dir .. "/mds",
+  smtp_inbound:"127.0.0.2:" .. $smtp,smtp_smtps:"127.0.0.3:" .. $submission,imap_imaps:"127.0.0.4:" .. $imap,
+  tls_cert:$cert,tls_key:$key,inbound_filter:$here .. "/inbound-filter.mix",spam_enabled:false}),0o600)
+$maild=env("CHAT_LAB_MAILD","")
+if $maild=="" then
+  $maild=$root .. "/maild"
+  symlink(env("CHAT_LAB_MIXD","/opt/mix/bin/mixd"),$maild)
+end
+$cli=[$maild,"--config",$cfg]
+$f.launch(concat($cli,["serve"]),$a.env,$a.dir .. "/maild.log")
+$deadline=monotonic()+8
+while true
+  $response=http_request("GET",$base .. "/.well-known/jmap",nil,{}, {timeout:1,max_redirects:0,ca_file:$cert})
+  if $response.status==401 then break end
+  $f.require_ok(monotonic()<$deadline,"maild startup: " .. read_file($a.dir .. "/maild.log.err"))
+  sleep(0.02)
+end
+fn mail_cli($args,$input="")
+  return run_argv_must(concat($cli,$args),{env:$a.env,clear_env:true,stdin:$input,timeout:10})
+end
+mail_cli(["domain","add","example.test"])
+for $account in [$channel,$outside]
+  mail_cli(["account","add",$account,"--stdin"],$password .. "\n")
+end
+$gateway=$j.session($base,$channel,$password,$cert)
+$holding=$j.create_box($gateway,"Chat holding")
+$replies=$j.create_box($gateway,"Chat replies")
+
+fn smtp_read($socket,$code)
+  loop
+    $line=tcp_recv_line($socket,{timeout:4})
+    $f.require_ok($line!=nil and starts_with($line,$code),"SMTP " .. $code .. ": " .. to_string($line))
+    if not starts_with($line,$code .. "-") then return $line end
+  end
+end
+fn smtp_step($socket,$text,$code)
+  tcp_send($socket,$text .. "\r\n")
+  return smtp_read($socket,$code)
+end
+fn outside_reply($id,$body,$parent=nil)
+  $socket=tcp_connect("127.0.0.3",$submission,{timeout:4,tls:true,insecure:true})
+  smtp_read($socket,"220")
+  smtp_step($socket,"EHLO client.example.test","250")
+  smtp_step($socket,"AUTH PLAIN " .. base64_encode(chr(0) .. $outside .. chr(0) .. $password),"235")
+  smtp_step($socket,"MAIL FROM:<" .. $outside .. ">","250")
+  smtp_step($socket,"RCPT TO:<" .. $channel .. ">","250")
+  smtp_step($socket,"DATA","354")
+  $headers=["From: " .. $outside,"To: " .. $channel,"Message-ID: " .. $id,
+    "Subject: Re: Bus chat","Content-Type: text/plain; charset=utf-8"]
+  if $parent!=nil then
+    push($headers,"In-Reply-To: " .. $parent)
+    push($headers,"References: " .. $parent)
+  end
+  smtp_step($socket,join($headers,"\r\n") .. "\r\n\r\n" .. $body .. "\r\n.","250")
+  smtp_step($socket,"QUIT","221")
+  $_closed=tcp_close($socket)
+end
+fn imap_step($socket,$tag,$command)
+  tcp_send($socket,$tag .. " " .. $command .. "\r\n")
+  $rows=[]
+  loop
+    $line=tcp_recv_line($socket,{timeout:5})
+    $f.require_ok($line!=nil,"IMAP timed out waiting for " .. $tag)
+    if starts_with($line,$tag .. " ") then
+      $f.require_ok(starts_with($line,$tag .. " OK"),$line)
+      return join($rows,"\n")
+    end
+    push($rows,$line)
+  end
+end
+fn outside_fetch($index,$message_id)
+  $socket=tcp_connect("127.0.0.4",$imap,{timeout:5,tls:true,insecure:true})
+  $f.require_ok(starts_with(tcp_recv_line($socket,{timeout:4}),"* OK"),"IMAP greeting")
+  imap_step($socket,"a1","LOGIN " .. $outside .. " " .. $password)
+  $deadline=monotonic()+6
+  loop
+    imap_step($socket,"a2","SELECT INBOX")
+    $hit=imap_step($socket,"a3","SEARCH HEADER Message-ID " .. json_encode($message_id))
+    if trim($hit)=="* SEARCH " .. $index then break end
+    $f.require_ok(monotonic()<$deadline,"IMAP could not find the chat email: " .. $hit)
+    sleep(0.04)
+  end
+  $raw=imap_step($socket,"a4","FETCH " .. $index .. " BODY.PEEK[]")
+  imap_step($socket,"a5","LOGOUT")
+  $_closed=tcp_close($socket)
+  return $raw
+end
+
+outside_reply("<control@example.test>","filter control")
+$f.require_ok(len($j.messages($gateway,$holding))==1,"inbound filter did not file the control mail")
+$rule='require "fileinto"; if exists "In-Reply-To" { fileinto "Chat replies"; stop; }'
+$put=$f.rpc($a,"maild","maild.sieve.put",{account:$channel,name:"lab",source:$rule})
+$f.require_ok($put.rc==0,json_encode($put))
+$active=$f.rpc($a,"maild","maild.sieve.activate",{account:$channel,name:"lab"})
+$f.require_ok($active.rc==0,json_encode($active))
+print("PASS SMTP inbound filter filed control mail and the Sieve script is active")
+
+$f.citizen($a,"chat.mix","chat",{CHAT_LAB_DB:$a.dir .. "/chat.db"})
+$f.peer($a,"owner","chat")
+$f.ready($a,"chat","INFO")
+$f.ready($a,"owner","INFO")
+fn chat($verb,$args)
+  $r=$f.rpc($a,"owner","peer.call",{verb:$verb,args:$args})
+  $f.require_ok($r.rc==0 and $r.body.rc==0,json_encode($r))
+  return $r.body.body
+end
+chat("create",{channel:"private"})
+chat("join",{channel:"private",member:"gateway"})
+$f.citizen($a,"gateway.mix","gateway",{CHAT_LAB_GATEWAY_DB:$a.dir .. "/gateway.db",CHAT_LAB_JMAP:$base,CHAT_LAB_MAIL_PASSWORD:$password,CHAT_LAB_MAIL_CERT:$cert})
+$f.ready($a,"gateway","INFO")
+$deadline=monotonic()+5
+while not exists($a.dir .. "/gateway.db.ready")
+  $f.require_ok(monotonic()<$deadline,"gateway did not join")
+  sleep(0.02)
+end
+$f.require_ok(json_parse(read_file($a.dir .. "/gateway.db.ready")).rc==0,"gateway join was refused")
+$sent=monotonic()
+$one=chat("post",{channel:"private",text:"Plain text from Bus chat",outside:$outside}).message
+$id="<chat-private-" .. $one.id .. "@example.test>"
+$raw=outside_fetch(1,$id)
+$first_delivery=monotonic()
+$f.require_ok(contains(lower($raw),"message-id: " .. $id) and contains(lower($raw),"reply-to: " .. $channel) and contains(lower($raw),"content-type: text/plain") and contains($raw,$one.text),"missing expected raw IMAP headers or body: " .. $raw)
+write_file($root .. "/outside-imap-first.txt",$raw)
+$two=chat("post",{channel:"private",text:"Threaded follow-up",reply_to:$one.id,outside:$outside}).message
+$id2="<chat-private-" .. $two.id .. "@example.test>"
+$second=outside_fetch(2,$id2)
+$f.require_ok(contains(lower($second),"in-reply-to: " .. $id) and contains(lower($second),"references: " .. $id),"threading headers missing: " .. $second)
+write_file($root .. "/outside-imap-second.txt",$second)
+
+$reply_start=monotonic()
+outside_reply("<outside-reply@example.test>","Outside client reply",$id2)
+$f.require_ok(len($j.messages($gateway,$replies))==1,"Sieve did not file threaded reply")
+$scan=$f.rpc($a,"gateway","gateway.scan")
+$f.require_ok($scan.rc==0 and $scan.body.imported==1,json_encode($scan))
+$end=monotonic()
+$history=chat("history",{channel:"private"})
+$last=$history.rows[2]
+$f.require_ok(len($history.rows)==3 and $last.from=="gateway" and $last.reply_to==$two.id and $last.text=="Outside client reply",json_encode($history))
+$again=$f.rpc($a,"gateway","gateway.scan")
+$f.require_ok($again.rc==0 and $again.body.imported==0,"second scan duplicated reply")
+write_file($root .. "/chat-history.json",json_encode($history))
+print(json_encode({round_trip:"PASS",initial_post_to_imap_ms:1000*($first_delivery-$sent),
+  smtp_reply_to_chat_ms:1000*($end-$reply_start),first:$one.id,follow_up:$two.id,replied_to:$last.reply_to,reply:$last.id}))

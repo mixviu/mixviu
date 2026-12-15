@@ -84,13 +84,13 @@ fn request($verb,$a,$peer)
       sqlexec($store,"INSERT OR IGNORE INTO members(channel,peer,joined) VALUES (?,?,0)",[$channel,$a.member])
       return {invited:$a.member}
     end
-    if $m.joined!=1 then
+    if $m==nil or $m.joined!=1 then
       sqlexec($store,"INSERT INTO members(channel,peer,joined) VALUES (?,?,1) ON CONFLICT(channel,peer) DO UPDATE SET joined=1",[$channel,$peer])
       notify_members("chat.presence",$channel,{channel:$channel,from:$peer,state:"joined"},$peer)
     end
     return {channel:$channel}
   end
-  if $m.joined!=1 then return refused("membership_required","Join the channel before using this action") end
+  if $m==nil or $m.joined!=1 then return refused("membership_required","Join the channel before using this action") end
   if $verb=="leave" then
     sqlexec($store,"UPDATE members SET joined=0 WHERE channel=? AND peer=?",[$channel,$peer])
     notify_members("chat.presence",$channel,{channel:$channel,from:$peer,state:"left"},$peer)
