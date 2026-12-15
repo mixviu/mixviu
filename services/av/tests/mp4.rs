@@ -453,7 +453,10 @@ fn audio_m4a_masters_probes_and_decodes() {
     );
     let command = hint["hint"]["command"].as_str().unwrap();
     assert_eq!(command, "av decode master.M4A --wav master.wav --json");
-    let video_refusal = run(root, &["decode", "master.M4A", "--y4m", "out.y4m", "--json"]);
+    let video_refusal = run(
+        root,
+        &["decode", "master.M4A", "--y4m", "out.y4m", "--json"],
+    );
     assert_eq!(video_refusal.status.code(), Some(2));
     assert_eq!(video_refusal.stdout, refused.stdout);
     let args: Vec<_> = command.split_whitespace().skip(1).collect();

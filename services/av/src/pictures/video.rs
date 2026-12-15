@@ -74,17 +74,18 @@ fn picture(frame: &media_av1::DecodedFrame) -> Result<Image> {
         1 | 2 => (0.2126, 0.0722), // Use BT.709 when the stream leaves the matrix unspecified.
         4 => (0.30, 0.11),
         5 | 6 => (0.299, 0.114), // BT.601, including SMPTE ST 170.
-        7 => (0.212, 0.087),    // SMPTE ST 240.
+        7 => (0.212, 0.087),     // SMPTE ST 240.
         9 => (0.2627, 0.0593),
         12 if matches!(frame.primaries, 1 | 9 | 12) => {
             let [kr, _, kb] = still::luma_weights(frame.primaries);
             (kr, kb)
         }
         12 => {
-            return Err(
-                format!("unsupported primaries {} for video colour matrix 12", frame.primaries)
-                    .into(),
-            );
+            return Err(format!(
+                "unsupported primaries {} for video colour matrix 12",
+                frame.primaries
+            )
+            .into());
         }
         matrix => return Err(format!("unsupported video colour matrix {matrix}").into()),
     };
@@ -550,13 +551,28 @@ mod tests {
             matrix: 6,
             full_range: true,
         };
-        assert_eq!(picture(&frame).unwrap().to_rgba8(), [159, 80, 50, 255].repeat(4));
+        assert_eq!(
+            picture(&frame).unwrap().to_rgba8(),
+            [159, 80, 50, 255].repeat(4)
+        );
         frame.matrix = 7;
-        assert_eq!(picture(&frame).unwrap().to_rgba8(), [166, 86, 49, 255].repeat(4));
+        assert_eq!(
+            picture(&frame).unwrap().to_rgba8(),
+            [166, 86, 49, 255].repeat(4)
+        );
         frame.matrix = 8;
-        assert_eq!(picture(&frame).err().unwrap().to_string(), "unsupported video colour matrix 8");
+        assert_eq!(
+            picture(&frame).err().unwrap().to_string(),
+            "unsupported video colour matrix 8"
+        );
         frame.matrix = 12;
-        assert!(picture(&frame).err().unwrap().to_string().contains("unsupported primaries 6"));
+        assert!(
+            picture(&frame)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("unsupported primaries 6")
+        );
         frame.primaries = 1;
         let derived = picture(&frame).unwrap().to_rgba8();
         frame.matrix = 1;
