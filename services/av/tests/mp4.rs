@@ -443,19 +443,19 @@ fn audio_m4a_masters_probes_and_decodes() {
             .duration(),
         SAMPLES
     );
-    let refusal = run(root, &["decode", "master.M4A"]);
-    assert_eq!(refusal.status.code(), Some(2));
-    let refused: Value = serde_json::from_slice(&refusal.stdout).unwrap();
-    assert_eq!(refused["published"], false);
+    let refused = run(root, &["decode", "master.M4A"]);
+    assert_eq!(refused.status.code(), Some(2));
+    let hint: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(hint["published"], false);
     assert_eq!(
-        refused["hint"]["reason"],
+        hint["hint"]["reason"],
         "audio input accepts only WAV output"
     );
-    let command = refused["hint"]["command"].as_str().unwrap();
+    let command = hint["hint"]["command"].as_str().unwrap();
     assert_eq!(command, "av decode master.M4A --wav master.wav");
     let video_refusal = run(root, &["decode", "master.M4A", "--y4m", "out.y4m"]);
     assert_eq!(video_refusal.status.code(), Some(2));
-    assert_eq!(video_refusal.stdout, refusal.stdout);
+    assert_eq!(video_refusal.stdout, refused.stdout);
     let args: Vec<_> = command.split_whitespace().skip(1).collect();
     let decoded = receipt(&run(root, &args));
     assert_eq!(decoded["frames"], 0);
