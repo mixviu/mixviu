@@ -5,7 +5,7 @@
 
 mod header_property;
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use anyhow::Result;
 use mail_parser::HeaderValue;
@@ -17,7 +17,7 @@ use maild_rules::AccountId;
 use mds::{BlobHash, ContainerId, Flags, ItemId, Mds, Tags};
 use uuid::Uuid;
 
-use self::header_property::{HeaderProperty, clean_name};
+use self::header_property::{HeaderProperty, clean_name, project_headers};
 use super::types::*;
 use crate::db::{self, Db};
 use crate::mailstore::{
@@ -571,7 +571,8 @@ pub async fn get(
     let properties: Option<Vec<String>> = match args.get("properties") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::Array(arr)) => {
-            let mut v = Vec::with_capacity(arr.len());
+            let mut v = Vec::new();
+            let mut seen = HashSet::new();
             for item in arr {
                 let Some(property) = item.as_str() else {
                     return Err(JmapMethodError {
@@ -583,6 +584,9 @@ pub async fn get(
                     }
                     .into());
                 };
+                if !seen.insert(property) {
+                    continue;
+                }
                 if property.starts_with("header:") {
                     let header =
                         HeaderProperty::parse(property).ok_or_else(|| JmapMethodError {
@@ -831,9 +835,7 @@ pub async fn get(
                     |message, inspection| {
                         let mut projection =
                             header_projection(&data, message, include_headers, include_preview);
-                        for header in requested_headers.iter() {
-                            projection[&header.key] = header.project(message);
-                        }
+                        project_headers(message, &requested_headers, &mut projection);
                         if include_structure {
                             let parts = inspection
                                 .parts
@@ -2520,12 +2522,13 @@ fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> 
 }
 
 fn dot_atom(value: &str) -> bool {
-    value.split('.').all(|atom| {
-        !atom.is_empty()
-            && atom
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b))
-    })
+    value
+        .split('.')
+        .all(|atom| !atom.is_empty() && atom.bytes().all(is_atext))
+}
+
+fn is_atext(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
 }
 
 /// Accept the common RFC 5322 dot-atom addr-spec, never a mailbox/list/group.

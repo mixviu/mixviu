@@ -3,14 +3,16 @@
 
 //! Individual Email header properties (RFC 8621 §§4.1.2–4.1.3).
 
+use std::collections::HashMap;
+
 use mail_parser::{
-    Address, HeaderForm, HeaderValue, Message, decoders::charsets::map::charset_decoder,
+    Address, Header, HeaderForm, HeaderValue, Message, decoders::charsets::map::charset_decoder,
     parsers::MessageStream,
 };
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use super::{email_address_objects, email_addresses};
+use super::{email_address_objects, email_addresses, is_atext};
 
 pub(super) struct HeaderProperty {
     pub(super) key: String,
@@ -51,28 +53,10 @@ impl HeaderProperty {
         }
         Some(Self {
             key: key.to_owned(),
-            name: name.to_owned(),
+            name: name.to_ascii_lowercase(),
             form,
             all,
         })
-    }
-
-    pub(super) fn project(&self, message: &Message<'_>) -> Value {
-        let mut values = message
-            .headers()
-            .iter()
-            .filter(|header| header.name.as_str().eq_ignore_ascii_case(&self.name))
-            .map(|header| {
-                message
-                    .raw_message
-                    .get(header.offset_start as usize..header.offset_end as usize)
-                    .map_or(Value::Null, |bytes| parse_value(self.form, bytes))
-            });
-        if self.all {
-            Value::Array(values.collect())
-        } else {
-            values.next_back().unwrap_or(Value::Null)
-        }
     }
 
     pub(super) fn missing(&self) -> Value {
@@ -81,6 +65,36 @@ impl HeaderProperty {
         } else {
             Value::Null
         }
+    }
+}
+
+pub(super) fn project_headers(
+    message: &Message<'_>,
+    properties: &[HeaderProperty],
+    projection: &mut Value,
+) {
+    if properties.is_empty() {
+        return;
+    }
+    let mut by_name: HashMap<String, Vec<&Header<'_>>> = HashMap::new();
+    for header in message.headers() {
+        by_name
+            .entry(header.name.as_str().to_ascii_lowercase())
+            .or_default()
+            .push(header);
+    }
+    for property in properties {
+        let parse = |header: &&Header<'_>| {
+            message
+                .raw_message
+                .get(header.offset_start as usize..header.offset_end as usize)
+                .map_or(Value::Null, |bytes| parse_value(property.form, bytes))
+        };
+        projection[&property.key] = match by_name.get(&property.name) {
+            Some(headers) if property.all => Value::Array(headers.iter().map(parse).collect()),
+            Some(headers) => headers.last().map_or(Value::Null, parse),
+            None => property.missing(),
+        };
     }
 }
 
@@ -190,6 +204,7 @@ fn decode_word(word: &str) -> Option<String> {
     if !charset.eq_ignore_ascii_case("utf-8") && !charset.eq_ignore_ascii_case("utf8") {
         charset_decoder(charset.as_bytes())?;
     }
+    // The vendored decoder expects the stream immediately after the opening '='.
     let mut stream = MessageStream::new(encoded.as_bytes());
     let decoded = stream.decode_rfc2047()?;
     (stream.remaining() == 0).then(|| clean_name(&decoded))
@@ -218,7 +233,9 @@ fn after_cfws(mut value: &str) -> Option<&str> {
     }
 }
 
-fn parse_message_ids(mut raw: &str) -> Option<Vec<&str>> {
+fn parse_message_ids(mut raw: &str) -> Option<Vec<String>> {
+    use crate::attachments::{MAX_MESSAGE_ID_BYTES, MAX_MESSAGE_ID_LIST_BYTES, MAX_MESSAGE_IDS};
+
     let mut ids = Vec::new();
     let mut bytes = 0;
     loop {
@@ -226,23 +243,81 @@ fn parse_message_ids(mut raw: &str) -> Option<Vec<&str>> {
         if raw.is_empty() {
             return (!ids.is_empty()).then_some(ids);
         }
-        let (id, rest) = raw.strip_prefix('<')?.split_once('>')?;
-        let (left, right) = id.rsplit_once('@')?;
-        bytes += id.len() + 2;
-        if left.is_empty()
-            || right.is_empty()
-            || id
-                .bytes()
-                .any(|byte| byte == b'<' || byte.is_ascii_whitespace() || byte.is_ascii_control())
-            || ids.len() >= crate::attachments::MAX_MESSAGE_IDS
-            || id.len() + 2 > crate::attachments::MAX_MESSAGE_ID_BYTES
-            || bytes > crate::attachments::MAX_MESSAGE_ID_LIST_BYTES
-        {
+        if ids.len() >= MAX_MESSAGE_IDS {
+            return None;
+        }
+        let (id, rest) = message_id(raw)?;
+        let len = id.len() + 2;
+        bytes += len;
+        if len > MAX_MESSAGE_ID_BYTES || bytes > MAX_MESSAGE_ID_LIST_BYTES {
             return None;
         }
         ids.push(id);
         raw = rest;
     }
+}
+
+// RFC 5322 §§3.6.4 and 4.5.4. For obsolete IDs, keep the quoted
+// local-part or literal and discard CFWS between syntactic tokens.
+fn message_id(raw: &str) -> Option<(String, &str)> {
+    let mut raw = after_cfws(raw.strip_prefix('<')?)?;
+    let mut id = String::new();
+    raw = id_atoms(raw, &mut id, true)?.strip_prefix('@')?;
+    id.push('@');
+    raw = after_cfws(raw)?;
+    let rest = if raw.starts_with('[') {
+        let (literal, rest) = delimited_id(
+            raw,
+            b']',
+            |byte| matches!(byte, 33..=90 | 94..=126 | b' ' | b'\t'),
+        )?;
+        id.push_str(literal);
+        after_cfws(rest)?
+    } else {
+        id_atoms(raw, &mut id, false)?
+    };
+    Some((id, rest.strip_prefix('>')?))
+}
+
+fn id_atoms<'a>(mut raw: &'a str, id: &mut String, quoted: bool) -> Option<&'a str> {
+    loop {
+        raw = after_cfws(raw)?;
+        let (word, rest) = if quoted && raw.starts_with('"') {
+            delimited_id(raw, b'"', |byte| matches!(byte, 32..=126 | b'\t'))?
+        } else {
+            let end = raw.bytes().take_while(|&byte| is_atext(byte)).count();
+            if end == 0 {
+                return None;
+            }
+            raw.split_at(end)
+        };
+        id.push_str(word);
+        let rest = after_cfws(rest)?;
+        let Some(next) = rest.strip_prefix('.') else {
+            return Some(rest);
+        };
+        id.push('.');
+        raw = next;
+    }
+}
+
+fn delimited_id(raw: &str, closing: u8, allowed: impl Fn(u8) -> bool) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (index, byte) in raw.bytes().enumerate().skip(1) {
+        if escaped {
+            if !(byte == b'\t' || (32..=126).contains(&byte)) {
+                return None;
+            }
+            escaped = false;
+        } else if byte == closing {
+            return Some(raw.split_at(index + 1));
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if !allowed(byte) {
+            return None;
+        }
+    }
+    None
 }
 
 fn parse_urls(mut raw: &str) -> Option<Vec<String>> {

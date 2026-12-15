@@ -472,23 +472,35 @@ async fn email_get_header_contract() {
 #[tokio::test]
 async fn email_get_projects_individual_headers_in_rfc_forms() {
     let f = Fixture::new().await;
-    let raw = concat!(
+    let mut raw = concat!(
         "From: Alice <alice@example.com>\r\n",
         "To: Bob <bob@example.net>, Friends: =?UTF-8?Q?Zo=C3=AB?= <zoe@example.net>;\r\n",
-        "Subject: Example\r\n",
+        "Subject: \tExample  \r\n",
         "Date: Mon, 1 Jan 2024 10:00:00 +1000\r\n",
-        "List-Id: =?UTF-8?Q?Cafe=CC=81?= =?UTF-8?Q?_news?=\r\n",
+        "List-Id: =?UTF-8?B?Q2FmZcyB?= =?UTF-8?Q?_news?=\r\n",
         "\t<news.example.com>\r\n",
-        "List-Post: (news) <mailto:news@example.com>, <https://example.com/news>\r\n",
-        "References: (thread) <one@example.com>\r\n\t<two@example.com>\r\n",
+        "List-Post: (news (with \\) escapes)) <mailto:news@example.com>, <https://example.com/\r\n\tnews>\r\n",
+        "References: (thread) <one@example.com>\r\n\t<two@[IPv6:2001:db8::1]>\r\n",
         "X-Repeat: first\r\n",
+        "X-REPEAT: middle\r\n",
         "x-repeat: last\r\n",
         "X-Text: prefix=?UTF-8?Q?word?= =?UTF-8?Q?good=00word?=\r\n",
         "X-Bad-Date: yesterday\r\n",
         "X-Bad-Id: missing-brackets@example.com\r\n",
-        "List-Archive: unavailable\r\n",
-        "\r\nHello\r\n",
-    );
+        "X-Bad-Atom: <bad..id@example.com>\r\n",
+        "X-Bad-Separator: <bad@id@example.com>\r\n",
+        "X-Obsolete-Id: <\"old.id\" (comment) @ example.com>\r\n",
+        "X-Unclosed-Comment: (unterminated <one@example.com>\r\n",
+        "X-Empty-Addresses: \r\n",
+        "X-Unknown-Charset: =?unknown-charset?Q?value?=\r\n",
+        "X-Bad-Base64: =?UTF-8?B?@@@@?=\r\n",
+        "List-Archive: (unterminated <https://example.com/archive>\r\n",
+    ).as_bytes().to_vec();
+    raw.extend_from_slice(b"X-Invalid-Utf8: \xff\x00\r\nX-Many-Ids:");
+    for _ in 0..101 {
+        raw.extend_from_slice(b"\r\n <one@example.com>");
+    }
+    raw.extend_from_slice(b"\r\n\r\nHello\r\n");
     let blob = f.upload_message(raw).await;
     let created = f
         .call(
@@ -498,10 +510,11 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         .await;
     let id = &created["created"]["a"]["id"];
     let cases = [
-        ("header:sUbJeCt", json!(" Example")),
+        ("header:sUbJeCt", json!(" \tExample  ")),
+        ("header:Subject:asText", json!("\tExample  ")),
         (
             "header:List-Id:asRaw",
-            json!(" =?UTF-8?Q?Cafe=CC=81?= =?UTF-8?Q?_news?=\r\n\t<news.example.com>"),
+            json!(" =?UTF-8?B?Q2FmZcyB?= =?UTF-8?Q?_news?=\r\n\t<news.example.com>"),
         ),
         (
             "header:List-Id:asText",
@@ -523,7 +536,7 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         ),
         (
             "header:References:asMessageIds",
-            json!(["one@example.com", "two@example.com"]),
+            json!(["one@example.com", "two@[IPv6:2001:db8::1]"]),
         ),
         ("header:Date:asDate", json!("2024-01-01T10:00:00+10:00")),
         (
@@ -531,8 +544,11 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
             json!(["mailto:news@example.com", "https://example.com/news"]),
         ),
         ("header:X-Repeat", json!(" last")),
-        ("header:X-Repeat:asRaw:all", json!([" first", " last"])),
-        ("header:X-Repeat:all", json!([" first", " last"])),
+        (
+            "header:X-Repeat:asRaw:all",
+            json!([" first", " middle", " last"]),
+        ),
+        ("header:x-REPEAT:all", json!([" first", " middle", " last"])),
         (
             "header:X-Text:asText",
             json!("prefix=?UTF-8?Q?word?= goodword"),
@@ -541,9 +557,26 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         ("header:X-Missing:all", json!([])),
         ("header:X-Bad-Date:asDate", Value::Null),
         ("header:X-Bad-Id:asMessageIds", Value::Null),
+        ("header:X-Bad-Atom:asMessageIds", Value::Null),
+        ("header:X-Bad-Separator:asMessageIds", Value::Null),
+        (
+            "header:X-Obsolete-Id:asMessageIds",
+            json!(["\"old.id\"@example.com"]),
+        ),
+        ("header:X-Unclosed-Comment:asMessageIds", Value::Null),
+        ("header:X-Many-Ids:asMessageIds", Value::Null),
+        ("header:X-Empty-Addresses:asAddresses", json!([])),
+        ("header:X-Empty-Addresses:asGroupedAddresses", json!([])),
+        (
+            "header:X-Unknown-Charset:asText",
+            json!("=?unknown-charset?Q?value?="),
+        ),
+        ("header:X-Bad-Base64:asText", json!("=?UTF-8?B?@@@@?=")),
+        ("header:X-Invalid-Utf8:asRaw", json!(" �")),
         ("header:List-Archive:asURLs", Value::Null),
     ];
-    let properties: Vec<_> = cases.iter().map(|(name, _)| name).collect();
+    let mut properties: Vec<_> = cases.iter().map(|&(name, _)| name).collect();
+    properties.extend(std::iter::repeat_n("header:X-Repeat:asRaw:all", 1000));
     let got = f
         .call("Email/get", json!({"ids":[id],"properties":properties}))
         .await;
@@ -564,6 +597,10 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         "header:From:asDate",
         "header:Received:asDate",
         "header:List-Post:asAddresses",
+        "bodyValues.textBody",
+        "bodyValues.1",
+        "previewLocation",
+        "previewTextType",
     ] {
         let got = f
             .request(
@@ -574,6 +611,13 @@ async fn email_get_projects_individual_headers_in_rfc_forms() {
         assert_eq!(call[0], "error", "{property}");
         assert_eq!(call[1]["type"], "invalidArguments", "{property}");
     }
+    let omitted = f.call("Email/get", json!({"ids":[id]})).await;
+    let explicit_null = f
+        .call("Email/get", json!({"ids":[id],"properties":null}))
+        .await;
+    assert_eq!(omitted, explicit_null);
+    assert!(omitted["list"][0].get("bodyStructure").is_none());
+    assert!(omitted["list"][0].get("headers").is_none());
 }
 
 #[tokio::test]
@@ -809,13 +853,13 @@ impl Fixture {
         self.upload_message(&raw).await
     }
 
-    async fn upload_message(&self, raw: &str) -> String {
+    async fn upload_message(&self, raw: impl AsRef<[u8]>) -> String {
         let response = self
             .client
             .post(format!("{}/jmap/upload/1", self.url))
             .basic_auth("alice@example.com", Some("password"))
             .header("Content-Type", "message/rfc822")
-            .body(raw.to_owned())
+            .body(raw.as_ref().to_vec())
             .send()
             .await
             .unwrap()
