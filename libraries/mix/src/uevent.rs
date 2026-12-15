@@ -237,7 +237,8 @@ pub(crate) mod linux {
             while !c.is_null() {
                 if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_CREDENTIALS {
                     if uid.is_some()
-                        || (*c).cmsg_len as usize != libc::CMSG_LEN(size_of::<libc::ucred>() as _) as usize
+                        || (*c).cmsg_len as usize
+                            != libc::CMSG_LEN(size_of::<libc::ucred>() as _) as usize
                     {
                         return Err(io::Error::other("invalid credentials"));
                     }
