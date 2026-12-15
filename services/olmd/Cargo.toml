@@ -46,6 +46,9 @@ anyhow.workspace = true
 zeroize.workspace = true
 http = "1"
 
+[build-dependencies]
+buildinfo.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 test-broker = { path = "../../libraries/test-broker" }
