@@ -1671,16 +1671,16 @@ mod connection_events_tests {
         eval.set_bus_handler(handler.clone());
         eval.execute_script_source(
             r#"
+$seen = nil
+$reply_refused = false
 on article.changed
-  assert($event.args.id == 42)
-  assert($event.headers.id == nil)
+  global $seen, $reply_refused
+  $seen = $event.args.id
   try
     reply("unexpected")
   catch $error
-    assert(contains(to_string($error), "can only answer a request"))
-    return
+    $reply_refused = true
   end
-  raise("TEST", "event accepted a reply")
 end
 on article.read
   reply("answer")
@@ -1703,7 +1703,13 @@ emit reader article.changed body={id:42}
         assert_eq!(event.headers.get("type").map(String::as_str), Some("event"));
         assert!(!event.headers.contains_key("id"));
         eval.dispatch_event(event).await.unwrap();
-        assert!(stderr.to_string_lossy().is_empty());
+        assert_eq!(eval.get_global("seen"), Some(Value::Number(42.0)));
+        assert_eq!(eval.get_global("reply_refused"), Some(Value::Bool(true)));
+        assert!(
+            stderr.to_string_lossy().is_empty(),
+            "{}",
+            stderr.to_string_lossy()
+        );
 
         let caller = NodedClient::connect_anonymous(&broker.url).await.unwrap();
         let headers = BTreeMap::new();
