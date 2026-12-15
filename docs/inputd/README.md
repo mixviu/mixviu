@@ -51,7 +51,8 @@ Standalone pointer nodes stay with the compositor. A grabbed node with
 relative or absolute axes gets an
 `inputd passthrough <original name>` companion device. It forwards those
 axis events, button events and miscellaneous events in complete report
-frames. It disappears when the grab ends.
+frames. Companion button events bypass key bindings. The companion
+disappears when the grab ends.
 `--grab DEVICE` selects a specific event node.
 `--grab-name NAME` selects the first available keyboard-capable node with
 that exact name. Both accept virtual keyboards such as keyd's. If the explicit device
@@ -76,7 +77,8 @@ is active.
   up to 5 s, even when there is no device or VT change.
 - **If the kernel drops events** (`SYN_DROPPED`), inputd re-reads which
   keys are down, releases every key it had passed on, and swallows any key
-  still held until it is released.
+  still held until it is released. It reconciles held buttons on the
+  companion from the same snapshot.
 
 VT changes wake inputd through `/sys/class/tty/tty0/active`, and device
 changes wake it through inotify. The compositor needs access to the
