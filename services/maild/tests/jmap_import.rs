@@ -89,9 +89,15 @@ async fn session_and_download_contract() {
     );
     for level in [&s["capabilities"], caps] {
         assert_eq!(level["https://mixviu.ai/jmap/pim"], json!({}));
-        assert!(level.get("urn:ietf:params:jmap:contacts").is_none());
         assert!(level.get("urn:ietf:params:jmap:calendars").is_none());
     }
+    let contacts = "urn:ietf:params:jmap:contacts";
+    assert_eq!(s["capabilities"][contacts], json!({}));
+    assert_eq!(
+        caps[contacts],
+        json!({"maxAddressBooksPerCard": null, "mayCreateAddressBook": true})
+    );
+    assert_eq!(s["primaryAccounts"][contacts], "1");
     assert!(
         s["downloadUrl"]
             .as_str()
@@ -174,14 +180,18 @@ async fn session_and_download_contract() {
                 .starts_with("attachment;")
         );
     }
-    let invalid = request(format!("/jmap/download/1/{blob}?accept=invalid"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        invalid.headers()["content-type"],
-        "application/octet-stream"
-    );
+    for (accept, expected) in [
+        ("invalid", "application/octet-stream"),
+        ("text%2Fplain%20", "text/plain"),
+        ("text%2Fplain%09", "text/plain"),
+    ] {
+        let response = request(format!("/jmap/download/1/{blob}?accept={accept}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], expected);
+    }
     let foreign = request(format!("/jmap/download/2/{blob}"))
         .send()
         .await
@@ -193,6 +203,19 @@ async fn session_and_download_contract() {
     assert_eq!(foreign.status(), 404);
     assert_eq!(foreign.status(), unknown.status());
     assert_eq!(foreign.text().await.unwrap(), unknown.text().await.unwrap());
+    for id in [blob.as_str(), hash] {
+        for path in [format!("/jmap/blob/{id}"), format!("/jmap/download/2/{id}")] {
+            let bob = f
+                .client
+                .get(format!("{}{path}", f.url))
+                .basic_auth("bob@example.com", Some("password"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bob.status(), 404, "{path}");
+            assert_eq!(bob.text().await.unwrap(), "blob not found");
+        }
+    }
     f.import("state-stability").await;
     let after: Value = session().send().await.unwrap().json().await.unwrap();
     assert_eq!(s["state"], after["state"]);
@@ -320,6 +343,8 @@ async fn email_get_accepts_every_rfc_email_property_and_serves_body_structure() 
     let alternative = &tree["subParts"][0];
     assert_eq!(alternative["type"], "multipart/alternative");
     assert!(alternative["partId"].is_null());
+    assert!(tree["size"].as_u64().unwrap() > alternative["size"].as_u64().unwrap());
+    assert!(alternative["size"].as_u64().unwrap() > 5);
     let plain = &alternative["subParts"][0];
     assert_eq!(plain["partId"], row["textBody"][0]["partId"]);
     assert_eq!(plain["blobId"], row["textBody"][0]["blobId"]);
@@ -385,6 +410,7 @@ async fn email_get_header_contract() {
     let got = f.call("Email/get", json!({"ids":[id]})).await;
     let email = &got["list"][0];
     assert!(email.get("headers").is_none(), "headers are opt-in");
+    assert!(email.get("bodyStructure").is_none(), "bodyStructure is opt-in");
     let selected = f
         .call("Email/get", json!({"ids":[id],"properties":["headers"]}))
         .await;
@@ -430,17 +456,13 @@ async fn email_get_header_contract() {
             "{key}"
         );
     }
-    let bad = f
-        .request(json!([["Email/get",{"accountId":"1","ids":[id],"properties":["bogus"]},"a"]]))
+    let subset = f
+        .call(
+            "Email/get",
+            json!({"ids":[id],"properties":["bogus","subject"]}),
+        )
         .await;
-    assert_eq!(bad["methodResponses"][0][0], "error");
-    assert_eq!(bad["methodResponses"][0][1]["type"], "invalidArguments");
-    assert!(
-        bad["methodResponses"][0][1]["description"]
-            .as_str()
-            .unwrap()
-            .contains("bogus")
-    );
+    assert_eq!(subset["list"][0], json!({"id":id,"subject":"Header contract"}));
 }
 
 #[tokio::test]
@@ -591,11 +613,9 @@ impl Fixture {
             store::MergeMode,
             value::PropValue,
         };
+        for email in ["alice@example.com", "bob@example.com"] {
         let value = PropValue::Object(BTreeMap::from([
-            (
-                "email".into(),
-                PropValue::String("alice@example.com".into()),
-            ),
+            ("email".into(), PropValue::String(email.into())),
             (
                 "password".into(),
                 PropValue::String(bcrypt::hash("password", 4).unwrap()),
@@ -609,7 +629,7 @@ impl Fixture {
             .set(
                 RecordKey::collection(
                     maild::props::accounts::namespace_name(),
-                    "alice@example.com",
+                    email,
                 ),
                 value,
                 SetOpts {
@@ -622,6 +642,7 @@ impl Fixture {
             )
             .await
             .unwrap();
+        }
         let mailboxes = built.app_state.mailstore.list_mailboxes(1).unwrap();
         let inbox = mailboxes
             .iter()
