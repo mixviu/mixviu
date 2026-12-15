@@ -45,7 +45,7 @@ async fn body_collections_round_trip_from_scripts_and_shell_input() {
     let expected = json!({"args": {"params": {}, "services": ["term"]},
         "body": r#"{"params":{},"services":["term"]}"#});
     let source = r#"$body = {params: {}, services: ["term"]}
-emit honest-probe probe.changed body={services: ["term"], params: {}}
+emit honest-probe probe.changed type=request id="legacy-id" body={services: ["term"], params: {}}
 send honest-probe probe.args body={services: ["term"], params: {}}
 print(json_encode($result))
 send honest-probe probe.args body=$body

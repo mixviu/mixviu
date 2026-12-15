@@ -1424,9 +1424,9 @@ impl NodedClient {
     /// latent partial-truth hazard: a future `respond` that reads more
     /// `IncomingCommand` fields would silently misbehave against the
     /// fake. `to` is the requester (the inbound `from`), `command` echoes
-    /// the inbound command, `id` correlates the response (omitted from
-    /// the wire when `None`, matching `respond`'s prior behaviour for an
-    /// id-less command), `rc` is the Bus return code, `body` the payload.
+    /// the inbound command, `id` correlates the response, `rc` is the Bus
+    /// return code, and `body` is the payload. An absent or empty
+    /// correlation ID suppresses the reply.
     pub async fn respond_parts(
         &self,
         to: &str,
@@ -1435,16 +1435,16 @@ impl NodedClient {
         rc: u8,
         body: &str,
     ) -> Result<()> {
+        let Some(id) = id.filter(|id| !id.is_empty()) else {
+            return Ok(());
+        };
         let mut msg = BusMessage::new()
             .with_header("command", command)
             .with_header("from", &self.name())
             .with_header("to", to)
             .with_header("type", "response")
-            .with_header("rc", &rc.to_string());
-
-        if let Some(id) = id {
-            msg = msg.with_header("id", id);
-        }
+            .with_header("rc", &rc.to_string())
+            .with_header("id", id);
 
         if !body.is_empty() {
             msg.body = body.to_string();
@@ -1749,9 +1749,8 @@ impl NodedClient {
             // Responses are NEVER incoming commands: an orphan response (no id, or id with no
             // pending caller) is dropped, not redispatched. Treating it as a command was the
             // origin of the indexd↔noded feedback loop fixed on 2026-05-04.
-            let msg_type_is_response = msg.get("type").is_some_and(|t| t == "response");
-            if msg_type_is_response {
-                if let Some(ref id) = msg_id {
+            if msg_type == "response" || msg.is_uncorrelated_reply() {
+                if let Some(id) = msg_id.as_ref().filter(|id| !id.is_empty()) {
                     // sync-mutex: `pending` deliberately uses
                     // `std::sync::Mutex` so [`PendingGuard::drop`] can
                     // remove an entry without an executor; this brief
@@ -1789,7 +1788,10 @@ impl NodedClient {
                     body: msg.body.clone(),
                     headers: msg.headers.clone(),
                 };
-                let help = if cmd.command == "HELP" && msg_type != "event" {
+                let help = if cmd.command == "HELP"
+                    && msg_type != "event"
+                    && cmd.id.as_deref().is_some_and(|id| !id.is_empty())
+                {
                     command_names
                         .read()
                         .expect("commands lock poisoned")

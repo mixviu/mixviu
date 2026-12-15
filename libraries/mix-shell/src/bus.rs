@@ -950,8 +950,7 @@ impl BusHandler for MixBusHandler {
             // `call` instead, or pass a single non-Map arg. Any Map arg is
             // treated as a header set; `body=` is the explicit body channel.
             //
-            let (mut headers, body) = emit_parts(args)?;
-            headers.extend(macro_headers());
+            let (headers, body) = emit_parts(args, macro_headers())?;
             match client
                 .send_with_headers(target, command, &headers, &body)
                 .await
@@ -960,7 +959,7 @@ impl BusHandler for MixBusHandler {
                 Err(e) => {
                     self.mark_lost_if_current(&client).await;
                     Err(mesh_unavailable(&format!(
-                        "emit send({target}, {command}) failed: {e}"
+                        "emit send_with_headers({target}, {command}) failed: {e}"
                     )))
                 }
             }
@@ -1896,7 +1895,7 @@ impl BusHandler for MixServeHandler {
             // mesh_unavailable — exactly like the transient handler's
             // broker link. A citizen that needs delivery uses
             // `send`/`call` and inspects the rc.
-            let (headers, body) = emit_parts(args)?;
+            let (headers, body) = emit_parts(args, BTreeMap::new())?;
             match self
                 .supervised
                 .send_with_headers(target, command, &headers, &body)
@@ -1904,7 +1903,7 @@ impl BusHandler for MixServeHandler {
             {
                 Ok(()) => Ok(()),
                 Err(e) => Err(mesh_unavailable(&format!(
-                    "serve emit send({target}, {command}) transport failure: {e}"
+                    "serve emit send_with_headers({target}, {command}) transport failure: {e}"
                 ))),
             }
         })
@@ -2146,14 +2145,16 @@ fn wants_header_routing(command: &str, map: &IndexMap<String, Value>) -> bool {
     map.contains_key("body") || (command.contains(".props.") && map.contains_key("namespace"))
 }
 
-fn emit_parts(args: &Value) -> MixResult<(BTreeMap<String, String>, String)> {
+fn emit_parts(
+    args: &Value,
+    additional_headers: BTreeMap<String, String>,
+) -> MixResult<(BTreeMap<String, String>, String)> {
     let (mut headers, body) = match args {
         Value::Map(map) => split_headers_body(map)?,
         _ => (BTreeMap::new(), rpc_body(&value_to_json(args))),
     };
-    headers
-        .entry("type".into())
-        .or_insert_with(|| "event".into());
+    headers.extend(additional_headers);
+    headers.insert("type".into(), "event".into());
     Ok((headers, body))
 }
 
@@ -2216,6 +2217,32 @@ fn split_headers_body(
     }
 
     Ok((headers, body))
+}
+
+#[cfg(test)]
+mod emit_tests {
+    use super::*;
+
+    #[test]
+    fn non_map_emit_bodies_match_the_legacy_send_encoding() {
+        for value in [
+            Value::Nil,
+            Value::Bool(true),
+            Value::Number(42.0),
+            Value::String("quoted \"text\"".into()),
+            json_to_value(&serde_json::json!([1, "two", null])),
+        ] {
+            let old_args = value_to_json(&value);
+            let old_body = if old_args.is_null() {
+                String::new()
+            } else {
+                serde_json::to_string(&old_args).unwrap()
+            };
+            let (headers, body) = emit_parts(&value, BTreeMap::new()).unwrap();
+            assert_eq!(headers["type"], "event");
+            assert_eq!(body, old_body);
+        }
+    }
 }
 
 /// Convert a Mix Value to serde_json::Value.

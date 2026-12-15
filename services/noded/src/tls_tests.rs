@@ -273,19 +273,36 @@ async fn directed_events_deliver_one_frame_per_reader_without_replies() {
         bus_mod::parse(&text).unwrap()
     }
     for (address, _, _) in &readers {
-        let event = BusMessage::new()
+        let mut event = BusMessage::new()
             .with_header("type", "event")
             .with_header("command", "article.changed")
             .with_header("to", address)
             .with_body(r#"{"id":42}"#);
+        if *address == "third.beta.bus" {
+            event.set("id", "legacy-event-id");
+        }
         sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
     }
-    for (_, _, stream) in &mut readers {
+    for (address, sink, stream) in &mut readers {
         let event = frame(stream).await;
         assert_eq!(event.message_type(), Some("event"));
         assert_eq!(event.command_name(), Some("article.changed"));
         assert_eq!(event.get("id"), None, "event acquired a correlation ID");
         assert_eq!(event.body, r#"{"id":42}"#);
+        // An old reader answers the event as if it were a command.
+        let return_address = if *address == "third.beta.bus" {
+            "writer.alpha.bus"
+        } else {
+            "writer"
+        };
+        let mut reply = BusMessage::new()
+            .with_header("command", event.command_name().unwrap())
+            .with_header("to", return_address)
+            .with_header("rc", "0");
+        if *address != "second" {
+            reply.set("type", "response");
+        }
+        sink.send(WsMessage::Text(reply.to_wire().into())).await.unwrap();
     }
     // Missing local and remote recipients must also leave the sender silent.
     for address in ["missing", "missing.beta.bus"] {
@@ -317,10 +334,52 @@ async fn directed_events_deliver_one_frame_per_reader_without_replies() {
         assert_eq!(reply.get("id"), Some("read-42"));
         assert_eq!(reply.body, "answer");
     }
+    for (address, sink, stream) in &mut readers[..2] {
+        let subscribe = BusMessage::new()
+            .with_header("command", "topic.subscribe")
+            .with_header("name", "articles")
+            .with_header("id", address);
+        assert_eq!(raw_call(sink, stream, subscribe, address).await.rc(), Some(0));
+    }
+    let topic_event = BusMessage::new()
+        .with_header("type", "event")
+        .with_header("id", "old-topic-event")
+        .with_header("command", "article.changed")
+        .with_body(r#"{"id":43}"#);
+    let publish = BusMessage::new()
+        .with_header("command", "topic.publish")
+        .with_header("id", "publish")
+        .with_header("name", "articles")
+        .with_body(&topic_event.to_wire());
+    sender.send(WsMessage::Text(publish.to_wire().into())).await.unwrap();
+    // The publish itself is an RPC. The two inner event deliveries have no replies.
+    let receipt = frame(&mut replies).await;
+    assert_eq!(receipt.get("id"), Some("publish"));
+    assert_eq!(receipt.rc(), Some(0));
+    for (_, _, stream) in &mut readers[..2] {
+        let event = frame(stream).await;
+        assert_eq!(event.message_type(), Some("event"));
+        assert_eq!(event.command_name(), Some("article.changed"));
+        assert_eq!(event.get("topic"), Some("articles"));
+        assert_eq!(event.get("id"), None);
+        assert_eq!(event.body, r#"{"id":43}"#);
+    }
+    for target in ["noded", "alpha.bus", "noded.beta.bus", "beta.bus"] {
+        let event = BusMessage::new()
+            .with_header("type", "event")
+            .with_header("command", "noded.ping")
+            .with_header("to", target);
+        sender.send(WsMessage::Text(event.to_wire().into())).await.unwrap();
+        let refusal = frame(&mut replies).await;
+        assert_eq!(refusal.message_type(), Some("response"));
+        assert_eq!(refusal.get("id"), None);
+        assert_eq!(refusal.rc(), Some(10));
+        assert!(refusal.error_message().contains("Broker commands require send"));
+    }
     for stream in readers.iter_mut().map(|(_, _, stream)| stream).chain([&mut replies]) {
         assert!(tokio::time::timeout(Duration::from_millis(100), stream.next()).await.is_err());
     }
-    println!("event frames: local=2, remote=1, replies=0; request replies: local=2, remote=1");
+    println!("directed event frames: local=2, remote=1, command frames from legacy replies=0; request replies: local=2, remote=1; topic events=2, topic event replies=0");
     for task in tasks {
         task.abort();
     }

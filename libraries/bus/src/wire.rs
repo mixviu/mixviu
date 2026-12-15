@@ -200,6 +200,17 @@ impl BusMessage {
         self.get("type")
     }
 
+    /// A reply-shaped envelope without a usable correlation ID. Legacy
+    /// replies could carry only the return-code header.
+    pub fn is_uncorrelated_reply(&self) -> bool {
+        self.get("id").is_none_or(str::is_empty)
+            && match self.message_type() {
+                Some("response" | "reply") => true,
+                None => self.get("rc").is_some(),
+                _ => false,
+            }
+    }
+
     /// The `rc` header as a number; `None` when absent or not an integer.
     pub fn rc(&self) -> Option<u8> {
         self.get("rc").and_then(|rc| rc.parse().ok())

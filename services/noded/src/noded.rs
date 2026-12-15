@@ -605,10 +605,6 @@ impl PendingMeshObservation {
     }
 }
 
-fn is_one_way_event(msg: &BusMessage) -> bool {
-    msg.message_type() == Some("event") && msg.get("id").is_none()
-}
-
 impl AppState {
     #[cfg(test)]
     fn honours_manifest(&self, name: &str) -> bool {
@@ -824,11 +820,6 @@ async fn mesh_incoming_loop(
         // wire copy for observation.
         let observing = observe_for_mesh.is_active();
         let target = msg.to_addr().unwrap_or("").to_string();
-        let correlation_id = if observing {
-            msg.get("id").map(ToString::to_string)
-        } else {
-            None
-        };
         // Mesh ingress has no authenticated remote-service identity yet.
         // Canonicalise before route classification so both accepted and
         // route-rejected observations describe the broker-owned envelope.
@@ -847,6 +838,28 @@ async fn mesh_incoming_loop(
         } else {
             TrafficClass::Legacy
         });
+        if msg.is_uncorrelated_reply() {
+            if observing {
+                observe_for_mesh.observe(
+                    Observation::canonical(
+                        ObserveDirection::MeshIn,
+                        ObserveOutcome::Rejected,
+                        &msg,
+                        None,
+                    )
+                    .with_peer(&peer),
+                );
+            }
+            continue;
+        }
+        if msg.message_type() == Some("event") {
+            msg.headers.remove("id");
+        }
+        let correlation_id = if observing {
+            msg.get("id").map(ToString::to_string)
+        } else {
+            None
+        };
         // SPEC 01 §4 cross-mesh routing is reserved-but-refused at the
         // parser until federation transport exists; if a remote hub
         // attempts to relay a `to: <local>@<fqdn>` address through this
@@ -3026,7 +3039,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         let mut bus_msg = if let Some(command) = raw_session_command(&text) {
             match bus::native_session::parse_bootstrap(text.as_bytes()) {
                 Ok(request) => request.message,
-                Err(_) => invalid_bootstrap_envelope(&text, command),
+                Err(_) => match bus::parse(&text) {
+                    Ok(message) if message.is_uncorrelated_reply() => message,
+                    _ => invalid_bootstrap_envelope(&text, command),
+                },
             }
         } else {
             match bus::parse(&text) {
@@ -3047,7 +3063,8 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         if bus_msg.is_empty_message() {
             continue;
         }
-        if bus_msg.command_name() == Some("noded.identity.challenge") {
+        let orphan_reply = bus_msg.is_uncorrelated_reply();
+        if !orphan_reply && bus_msg.command_name() == Some("noded.identity.challenge") {
             if let Some(wire) = reverse_identity_answer(
                 &state,
                 &bus_msg,
@@ -3100,14 +3117,18 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
         }
         strip_principal(&mut bus_msg);
-        let response_class = if bus_msg.message_type() == Some("response") {
+        let response_class = if orphan_reply {
+            if state.protected_responses.load(Ordering::Acquire) {
+                TrafficClass::NativeSession
+            } else {
+                TrafficClass::Legacy
+            }
+        } else if bus_msg.message_type() == Some("response") {
             if let Some(id) = bus_msg.get("id") {
                 state
                     .pending_responses
                     .response_class(id, state.protected_responses.load(Ordering::Acquire))
                     .await
-            } else if state.protected_responses.load(Ordering::Acquire) {
-                TrafficClass::NativeSession
             } else {
                 TrafficClass::Legacy
             }
@@ -3116,6 +3137,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         };
         state.observe =
             connection_observe.for_class(TrafficClass::command(&bus_msg).merge(response_class));
+        if orphan_reply {
+            // Older citizens may answer id-less deliveries. Drop their
+            // orphan replies before any command dispatch or mesh forwarding.
+            observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
+            continue;
+        }
         if broker_only_session_event(&bus_msg) {
             let mut reply = BusMessage::new()
                 .with_header("type", "response")
@@ -3554,13 +3581,29 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             // into the general local/mesh/retention paths.
             continue;
         }
-        let one_way_event = is_one_way_event(&bus_msg);
-        match route {
-            Route::LocalNoded if one_way_event => {
-                // Ordinary directed events target citizens. Broker commands
-                // use the request path, and private events were handled above.
-                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+        let one_way_event = bus_msg.message_type() == Some("event");
+        if one_way_event {
+            // Old clients used to attach a request ID to explicit events.
+            bus_msg.headers.remove("id");
+            if matches!(route, Route::LocalNoded)
+                || matches!(&parsed, Some(BusTarget::Local(addr))
+                    if addr.service.as_deref().unwrap_or("noded") == "noded")
+            {
+                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
+                let mut reply = BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("from", "noded")
+                    .with_header("rc", "10")
+                    .with_header("error_code", "REQUEST_REQUIRED")
+                    .with_header("error", "Broker commands require send; emit targets citizen events");
+                if let Some(command) = bus_msg.command_name() {
+                    reply.set("command", command);
+                }
+                deliver_observed_response(&state.observe, &tx, &reply, ObserveDirection::Local, None);
+                continue;
             }
+        }
+        match route {
             Route::LocalNoded => {
                 // SPEC 13 §9a (2-c-2b) — the register-time enforce gate. Per
                 // register (a connection can re-register / alias), and ONLY
@@ -3974,7 +4017,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             | Route::MalformedAddress { .. }
                 if one_way_event =>
             {
-                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
             }
             Route::UnknownMeshNode { node } => {
                 let mut err = BusMessage::new()
@@ -3984,7 +4027,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 if let Some(id) = bus_msg.get("id") {
                     err.set("id", id);
                 }
-                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
                 deliver_observed_response(
                     &state.observe,
                     &tx,
@@ -4009,7 +4052,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 if let Some(id) = bus_msg.get("id") {
                     err.set("id", id);
                 }
-                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
                 deliver_observed_response(
                     &state.observe,
                     &tx,
@@ -4030,7 +4073,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 if let Some(id) = bus_msg.get("id") {
                     err.set("id", id);
                 }
-                observe_rejected_local_route(&state, &mut bus_msg, service_name.as_deref());
+                observe_rejected_local_route(&state.observe, &mut bus_msg, service_name.as_deref());
                 deliver_observed_response(
                     &state.observe,
                     &tx,
@@ -4498,15 +4541,15 @@ async fn fenced_delivery_read<'a>(
 }
 
 fn observe_rejected_local_route(
-    state: &AppState,
+    observe: &ObserveManager,
     message: &mut BusMessage,
     service_name: Option<&str>,
 ) {
-    if !state.observe.is_active() {
+    if !observe.is_active() {
         return;
     }
     canonicalize_connection_from(message, service_name);
-    state.observe.observe(Observation::canonical(
+    observe.observe(Observation::canonical(
         ObserveDirection::Local,
         ObserveOutcome::Rejected,
         message,
@@ -4679,7 +4722,7 @@ async fn route_local(
     mesh_connection: Option<&str>,
     mesh_protected: bool,
 ) -> LocalRouteResult {
-    let one_way_event = is_one_way_event(msg);
+    let one_way_event = msg.message_type() == Some("event");
     let reply_to_caller = |observe: &ObserveManager, reply: &BusMessage| {
         if !one_way_event {
             deliver_observed_response(
@@ -8413,6 +8456,14 @@ pub(crate) mod tests {
         let body: serde_json::Value = serde_json::from_str(&structured.body).unwrap();
         assert_eq!(body["error_code"], "SERVICE_NOT_FOUND");
         assert_eq!(body["service"], "ghost");
+        let missing_event = BusMessage::new()
+            .with_header("command", "ghost.changed")
+            .with_header("to", "ghost")
+            .with_header("type", "event");
+        alice_sink
+            .send(WsMessage::Text(missing_event.to_wire().into()))
+            .await
+            .unwrap();
 
         let mut collision_canonical = false;
         let mut failed_command_rejected = false;
@@ -8420,6 +8471,7 @@ pub(crate) mod tests {
         let mut admit_rejected = false;
         let mut route_request_rejected = false;
         let mut route_response_delivered = false;
+        let mut event_route_rejected = false;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -8457,12 +8509,17 @@ pub(crate) mod tests {
             route_response_delivered |= correlation == Some("missing-route-1")
                 && body["message_type"] == "response"
                 && body["outcome"] == "delivered";
+            event_route_rejected |= correlation.is_none()
+                && body["message_type"] == "event"
+                && body["outcome"] == "rejected"
+                && body["name_len"] == "ghost.changed".len();
             if collision_canonical
                 && failed_command_rejected
                 && orphan_rejected
                 && admit_rejected
                 && route_request_rejected
                 && route_response_delivered
+                && event_route_rejected
             {
                 break;
             }
@@ -8478,6 +8535,7 @@ pub(crate) mod tests {
         assert!(orphan_rejected, "orphan response was not observed");
         assert!(admit_rejected, "admit response was not observed");
         assert!(route_request_rejected, "rejected route request was omitted");
+        assert!(event_route_rejected, "rejected one-way event was omitted");
         assert!(
             route_response_delivered,
             "synthetic rejected-route response was omitted"
