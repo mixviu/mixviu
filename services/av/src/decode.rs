@@ -83,15 +83,24 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(probe_wav(Path::new(&input))?);
     }
     if !is_mp4 && audio_file::Source::sniff(&bytes) {
-        if y4m.is_some() || framemd5.is_some() {
-            return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
-        }
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > INPUT_LIMIT {
             return Err("INPUT_LIMIT: audio input exceeds 256 MiB".into());
         }
-        let source = audio_file::Source::open(&bytes)?.ok_or("invalid audio input")?;
+        let source = match audio_file::Source::open(&bytes) {
+            Err(error) if error.is::<audio_file::OggOpus>() => {
+                let wav = Path::new(&input).with_extension("wav");
+                return Err(refusal(
+                    error.to_string(),
+                    format!("ffmpeg -i {} {}", quote_arg(&input), quote_arg(wav.as_os_str())),
+                ));
+            }
+            result => result?.ok_or("invalid audio input")?,
+        };
+        if y4m.is_some() || framemd5.is_some() {
+            return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
+        }
         if probe {
             return print_probe(source.probe()?);
         }
@@ -112,6 +121,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     } else {
         let remaining = INPUT_LIMIT + 1 - bytes.len() as u64;
         file.take(remaining).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > INPUT_LIMIT {
+            return Err("INPUT_LIMIT: WebM input exceeds 256 MiB".into());
+        }
         Source::Webm(Demuxer::new(&bytes)?)
     };
     let audio_webm = matches!(&source, Source::Webm(d)
@@ -156,7 +168,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         return print_probe(receipt);
     }
     let wants_video = y4m.is_some() || framemd5.is_some();
-    if audio_webm && wants_video {
+    if audio_webm && (wants_video || wav.is_none()) {
         return Err(wav_only(&input, wav.as_deref(), max_output_bytes));
     }
     if !wants_video && (!(is_mp4 || audio_webm) || wav.is_none()) {
@@ -169,10 +181,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         {
             let quote =
                 |s: &std::ffi::OsStr| format!("'{}'", s.to_string_lossy().replace('\'', "'\\''"));
-            let mut rewritten = Path::new(&input)
-                .file_name()
-                .unwrap_or(&input)
-                .to_os_string();
+            let mut rewritten = input.clone();
             rewritten.push(".rewritten.mp4");
             let rewritten = quote(&rewritten);
             let mut decode = format!("av decode {rewritten}");

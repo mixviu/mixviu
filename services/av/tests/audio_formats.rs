@@ -274,13 +274,20 @@ fn codec_options_refuse_invalid_values_and_containers() {
         ("ogg", "--vorbis-quality", "NaN", "-1"),
         ("ogg", "--vorbis-quality", "-2", "10"),
     ] {
-        for (out, value) in [(format!("out.{ext}"), bad), ("out.webm".into(), good)] {
+        for (out, value) in [
+            (format!("out.{ext}"), bad),
+            ("out.webm".into(), bad),
+            ("out.webm".into(), good),
+        ] {
             let output = run(
                 root.path(),
                 &["audio", "unused", "--out", &out, flag, value],
             );
             assert_eq!(output.status.code(), Some(2));
             assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+            if value == bad {
+                assert!(output.stdout.is_empty());
+            }
             assert!(!root.path().join(out).exists());
         }
     }
@@ -411,6 +418,22 @@ fn mismatches_print_copyable_commands_and_receipts() {
 }
 
 #[test]
+fn render_audio_options_offer_a_working_audio_command() {
+    let root = fixture();
+    refusal_hint(
+        run(root.path(), &["render", "audio.json", "--out", "mix.mp4", "--title", "Coast"]),
+        "av audio audio.json --out mix.mp3 --title Coast",
+    );
+    receipt(run(root.path(), &["audio", "audio.json", "--out", "mix.mp3", "--title", "Coast"]));
+
+    let invalid = run(root.path(), &["audio", "audio.json", "--out", "mix.webm", "--aac-kbps", "999"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("--aac-kbps"));
+    assert!(invalid.stdout.is_empty());
+    receipt(run(root.path(), &["audio", "audio.json", "--out", "mix.mp4", "--aac-kbps", "192"]));
+}
+
+#[test]
 fn av_opus_extension_probes_and_decodes_as_webm() {
     let root = fixture();
     let root = root.path();
@@ -422,6 +445,7 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
     );
     let probe = receipt(run(root, &["probe", "out.opus"]));
     assert_eq!(probe["tracks"][0]["codec"], "A_OPUS");
+    refusal_hint(run(root, &["decode", "out.opus"]), "av decode out.opus --wav out.wav");
     receipt(run(root, &["decode", "out.opus", "--wav", "out.wav"]));
     assert_eq!(
         hound::WavReader::open(root.join("out.wav"))
@@ -429,6 +453,42 @@ fn av_opus_extension_probes_and_decodes_as_webm() {
             .duration(),
         SAMPLES
     );
+}
+
+#[test]
+fn foreign_ogg_opus_names_the_unsupported_format() {
+    let root = tempfile::tempdir().unwrap();
+    let mut writer = craft_media::ogg::PageWriter::new(1);
+    let mut bytes = writer.header(b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0");
+    bytes.extend(writer.header(b"OpusTags\0\0\0\0\0\0\0\0"));
+    bytes.extend(writer.finish(None));
+    fs::write(root.path().join("foreign.ogg"), bytes).unwrap();
+    for verb in ["probe", "decode"] {
+        let result = run(root.path(), &[verb, "foreign.ogg"]);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Ogg Opus reading is unsupported"));
+        refusal_hint(result, "ffmpeg -i foreign.ogg foreign.wav");
+    }
+}
+
+#[test]
+fn lame_fixture_keeps_head_alignment_and_sample_count() {
+    let root = tempfile::tempdir().unwrap();
+    let mp3 = include_bytes!("fixtures/lame-chirp.mp3");
+    assert_eq!(&mp3[162..165], &[0x24, 0x04, 0xe0]); // 576 encoder delay, 1248 padding
+    fs::write(root.path().join("lame.mp3"), mp3).unwrap();
+    receipt(run(root.path(), &["decode", "lame.mp3", "--wav", "lame.wav"]));
+    let wav = hound::WavReader::open(root.path().join("lame.wav")).unwrap();
+    let samples: Vec<_> = wav.into_samples::<f32>().map(Result::unwrap).collect();
+    assert_eq!(samples.len(), 12_000);
+    let error = |offset: i32| {
+        samples[..2048].iter().enumerate().map(|(i, &actual)| {
+            let i = i as f64 + f64::from(offset);
+            let expected = (0.6 + 0.067 * i + 0.000005 * i * i).sin() * (15000.0 / 32768.0);
+            (f64::from(actual) - expected).powi(2)
+        }).sum::<f64>()
+    };
+    assert!(error(0) / 2048.0 < 0.002);
+    assert!(error(0) < error(-1) && error(0) < error(1));
 }
 
 fn flac20() -> (Vec<u8>, [i32; 5]) {
@@ -446,11 +506,15 @@ fn flac20() -> (Vec<u8>, [i32; 5]) {
 
 fn append_ape_footer(bytes: &mut Vec<u8>) {
     let item = b"\x01\0\0\0\0\0\0\0Title\0x";
+    let record = |bytes: &mut Vec<u8>, flags| {
+        bytes.extend_from_slice(b"APETAGEX");
+        for field in [2000, (item.len() + 32) as u32, 1, flags, 0, 0] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+    };
+    record(bytes, 0xa000_0000);
     bytes.extend_from_slice(item);
-    bytes.extend_from_slice(b"APETAGEX");
-    for field in [2000, (item.len() + 32) as u32, 1, 0, 0, 0] {
-        bytes.extend_from_slice(&field.to_le_bytes());
-    }
+    record(bytes, 0x8000_0000);
 }
 
 #[test]
