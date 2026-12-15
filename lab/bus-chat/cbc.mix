@@ -7,7 +7,7 @@ fn checked($args,$opts={})
 end
 
 checked(["cargo","build","--locked","-p","noded"])
-checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild"])
+checked(["cargo","build","--locked","-p","mixd","--no-default-features","--features","maild,blobd"])
 checked(["cargo","build","--locked","-p","mix"])
 $target=realpath(env("CARGO_TARGET_DIR","target") .. "/debug")
 export CHAT_LAB_NODED=$target .. "/noded"
@@ -16,5 +16,6 @@ export CHAT_LAB_MIX=$target .. "/mix"
 export MIX_TEST_MIX_EXE=$target .. "/mix"
 checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/proof.mix"])
 checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/proof.mix"],{env:{CHAT_LAB_TRACE:"1"}})
+checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/attachment-proof.mix"])
 checked([env("MIX_TEST_MIX_EXE"),"lab/bus-chat/mail-proof.mix"])
 checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","chat_host","--","--nocapture"])

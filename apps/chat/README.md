@@ -1,8 +1,8 @@
 # Chat
 
 Run `viu run apps/chat`. The generic app host owns the normal window and
-shared gold frame. Chat is a view of the `matrix` Bus citizen; it contains
-no Matrix protocol implementation.
+shared gold frame. In this lab Chat connects to the `chat-home` Bus citizen.
+The channel field creates a channel, and clicking an available channel joins it.
 
 Room rows use app selection roles and keep unread counts at the right edge,
 as Email's navigation does. Duplicate display names show the synced canonical
@@ -20,7 +20,7 @@ rooms leave the window open with a note. Unknown target keys are ignored.
 and latest completed action. Focus/bottom state and notification activation
 are after Solstice. The app has no launch, restore or window-focus code.
 
-All Matrix RPCs run through Viu's existing Jobs facility, as in Email. The
+All chat RPCs run through Viu's existing Jobs facility, as in Email. The
 interpreter applies their completions to the reviewed reducer: refreshes carry
 the room-version snapshot, pages carry the selection generation, and live
 events can update the model while those jobs wait. Plain Bus callers get an
@@ -35,15 +35,7 @@ to follow new messages until the user scrolls back, and a one-shot
 viewport port removes the old 280-point list cap inside the app's pane.
 This list support is the only production Rust change in the port.
 
-`mix apps/chat/tests/chat_test.mix` runs the moved integration checks against
-a private Bus and the real citizen with scripted HTTP transport. Only the app
-owner/Jobs boundary is stubbed; no window or Matrix server is opened. The
-`chat_host` Rust test reruns the checks against the real native owner and Jobs,
-including a held rooms snapshot, selection/send during that hold, and a live
-unread increment that the eventual snapshot must preserve. No native window
-is opened. CBC's
-`mix apps/chat/check.mix` runs the standalone checks, the eight-wide test pool
-(including `app_mix`), all affected library targets and CI-form clippy.
-The scoped helper explicitly skips two unrelated `design_validation` failures
-reproduced before this port: `generic_save_gets_late_report_and_bad_context_switch_is_refused`
-and `startup_fallback_surfaces_in_app_info_and_painted_notice`. All other tests run.
+The native `chat_host` test drives this scene and its real Jobs owner against
+the lab chat citizen. See [Bus chat L0](../../lab/bus-chat/README.md) for the
+CBC entry point. The archived Matrix fixtures are baseline evidence for the
+original scene.

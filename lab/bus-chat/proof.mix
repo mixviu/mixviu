@@ -126,7 +126,10 @@ if env("CHAT_LAB_TRACE","")!="" then
     $sum=$bytes[$key] ?? {frames:0,bytes:0}
     $bytes[$key]={frames:$sum.frames+1,bytes:$sum.bytes+to_number($frame[7])}
   end
-  $f.require_ok(len($frames)==300,"expected 30 posts × 10 socket legs; got " .. len($frames) .. " " .. json_encode($bytes))
+  -- Request and reply each cross two sockets. Each local fan-out crosses
+  -- two sockets and the mesh reader adds a third leg at the remote broker.
+  $f.require_ok(len($frames)==330 and len(keys($bytes))==11 and all(values($bytes),fn($bucket)=$bucket.frames==30),
+    "expected 30 posts × 11 socket legs; got " .. json_encode($bytes))
   print(json_encode({socket_frames:len($frames),socket_legs:$bytes}))
 end
 $f.require_ok(len(filter(rows($outsider.log),fn($v)=$v.kind=="message"))==0,"direct feed reached nonmember")

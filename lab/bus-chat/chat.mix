@@ -127,7 +127,7 @@ fn request($verb,$a,$peer)
       return refused("invalid_message","Enter up to 4096 characters or attach up to four blobd references")
     end
     for $file in $files
-      if type($file)!="map" or type($file.blob)!="string" or not re_match($file.blob,"^b3:[0-9a-f]{64}$") or type($file.size)!="number" or $file.size<0 or floor($file.size)!=$file.size or type($file.mime)!="string" or type($file.origin)!="string" or ($file.name!=nil and type($file.name)!="string") then
+      if type($file)!="map" or any(keys($file),fn($key)=not contains(["blob","size","mime","origin","name"],$key)) or type($file.blob)!="string" or not re_match($file.blob,"^b3:[0-9a-f]{64}$") or type($file.size)!="number" or $file.size<0 or floor($file.size)!=$file.size or type($file.mime)!="string" or len($file.mime)>127 or type($file.origin)!="string" or len($file.origin)>63 or ($file.name!=nil and (type($file.name)!="string" or len($file.name)>255)) then
         return refused("invalid_attachment","Supply the blobd reference object with blob, size, mime and origin")
       end
     end
@@ -158,9 +158,21 @@ fn dispatch($verb,$event)
   reply($out.error_code==nil ? 0 : 10,json_encode($out))
 end
 
-$verbs=["create","list","join","leave","members","post","history","read","typing","presence"]
+$actions=[
+  {id:"create",params:{channel:"name",open:"optional boolean"}},
+  {id:"list",params:{}},
+  {id:"join",params:{channel:"name",member:"optional citizen route, owner invitation"}},
+  {id:"leave",params:{channel:"name"}},
+  {id:"members",params:{channel:"name"}},
+  {id:"post",params:{channel:"name",text:"plain text",reply_to:"optional message ID",
+    attachments:"optional blobd reference objects",key:"optional retry key",outside:"optional fixture address"}},
+  {id:"history",params:{channel:"name",before:"optional older-page cursor",limit:"optional 1–100"}},
+  {id:"read",params:{channel:"name",id:"message ID"}},
+  {id:"typing",params:{channel:"name",state:"started or stopped"}},
+  {id:"presence",params:{channel:"name",state:"online, away or offline"}}
+]
 on chat.actions
-  reply(0,json_encode({actions:map($verbs,fn($verb)={id:$verb,command:"chat." .. $verb})}))
+  reply(0,json_encode({actions:map($actions,fn($action)=merge($action,{command:"chat." .. $action.id}))}))
 end
 on chat.execute
   $a=arguments($event)

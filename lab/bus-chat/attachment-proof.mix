@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$f=require("fixture.mix")
+$root=trim(run_argv_must(["mktemp","-d","/tmp/chat-blob-XXXXXXXX"]))
+print("Evidence: " .. $root)
+$node=$f.nodes($root,1).alpha
+$blob=$root .. "/blobd"
+symlink(env("CHAT_LAB_MIXD","/opt/mix/bin/mixd"),$blob)
+$cfg=$node.dir .. "/etc/blobd.conf"
+write_file($cfg,"root: " .. $root .. "/cas\ncas_group: " .. trim(run_argv_must(["id","-gn"])) .. "\n")
+$f.launch([$blob,"--config",$cfg],$node.env,$node.dir .. "/blobd.log")
+$f.citizen($node,"chat.mix","chat",{CHAT_LAB_DB:$node.dir .. "/chat.db"})
+$f.peer($node,"owner","chat")
+$f.ready($node,"blobd","blob.info")
+$f.ready($node,"chat","INFO")
+$f.ready($node,"owner","INFO")
+$path=$node.dir .. "/attachment.txt"
+write_file($path,"Bus chat attachment proof\n")
+$blob_ref=$f.rpc($node,"blobd","blob.put",{path:$path,mime:"text/plain",owner:"chat-lab"})
+$f.require_ok($blob_ref.rc==0 and $blob_ref.body.size==stat($path).size,json_encode($blob_ref))
+fn chat($verb,$args)
+  $r=$f.rpc($node,"owner","peer.call",{verb:$verb,args:$args})
+  $f.require_ok($r.rc==0 and $r.body.rc==0,json_encode($r))
+  return $r.body.body
+end
+chat("create",{channel:"blob"})
+chat("post",{channel:"blob",text:"",attachments:[$blob_ref.body]})
+$message=chat("history",{channel:"blob"}).rows[0]
+$f.require_ok(deep_eq($message.attachments,[$blob_ref.body]),"chat altered the reference")
+$stat=$f.rpc($node,"blobd","blob.stat",{blob:$message.attachments[0].blob})
+$f.require_ok($stat.rc==0 and $stat.body.present and $stat.body.size==$blob_ref.body.size,"history reference did not resolve")
+print(json_encode({attachment:"PASS",ref:$message.attachments[0],chat_row_bytes:byte_length(json_encode($message))}))
