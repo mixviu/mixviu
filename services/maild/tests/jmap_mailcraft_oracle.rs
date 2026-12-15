@@ -148,6 +148,7 @@ fn messages() -> Vec<Vec<u8>> {
         plain("unicode", "=?UTF-8?B?Wm/DqyBQYXJr?= <zoe@example.com>"),
         format!(concat!(
             "From: Zoe Park <zoe@example.com>\r\nTo: Alice <{0}>\r\nSubject: attachment\r\n",
+            "List-Post: <mailto:list@example.com>\r\n",
             "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=oracle\r\n\r\n",
             "--oracle\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n",
             "--alt\r\nContent-Type: text/plain\r\n\r\nAttachment preview.\r\n",
@@ -368,7 +369,8 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
                     "id", "blobId", "threadId", "mailboxIds", "keywords", "size", "receivedAt",
                     "messageId", "inReplyTo", "references", "sender", "from", "to", "cc", "bcc",
                     "replyTo", "subject", "sentAt", "hasAttachment", "preview", "headers",
-                    "bodyStructure", "textBody", "htmlBody", "bodyValues", "attachments"
+                    "bodyStructure", "textBody", "htmlBody", "bodyValues", "attachments",
+                    "header:List-Post:asURLs"
                 ],
                 "fetchTextBodyValues": true,
                 "fetchHTMLBodyValues": true,
@@ -382,6 +384,8 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
     let emails = connection.http().emails.take();
     assert_eq!(emails.len(), 1);
     let email = &emails[0];
+    let list_post: Vec<String> = decode(&email.extra["header:List-Post:asURLs"]);
+    assert_eq!(list_post, ["mailto:list@example.com"]);
     let headers = email.headers.as_ref().expect("Email headers");
     assert_eq!(headers[2].name, "Subject");
     assert_eq!(headers[2].value, " attachment");
