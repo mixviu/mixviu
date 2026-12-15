@@ -35,9 +35,8 @@ fn decode<T: DeserializeOwned>(value: &Value) -> T {
     })
 }
 
-// Do not merely decode the envelope: each method's arguments have their own
-// independent model, including the individual objects inside /get and /set.
-fn shapes(kind: RequestKind, body: &[u8]) {
+// Decode both envelopes and the object shapes exercised by the oracle.
+fn shapes(kind: RequestKind, body: &[u8], request: Option<&Value>) {
     if !matches!(kind, RequestKind::Session | RequestKind::Api) {
         return;
     }
@@ -66,12 +65,14 @@ fn shapes(kind: RequestKind, body: &[u8]) {
                 let _: wire::QueryResponse = decode(args);
             }
             "AddressBook/get" | "ContactCard/get" => {
-                let _: wire::GetResponse<Value> = decode(args);
+                let request = request.unwrap()["methodCalls"].as_array().unwrap().iter()
+                    .find(|request| request[2] == call[2]).unwrap();
+                contact_shapes::get(call[0].as_str().unwrap(), args, &request[1]["properties"]);
             }
             "AddressBook/set" | "ContactCard/set" => {
-                let _: wire::SetResponse<Value> = decode(args);
+                contact_shapes::set(call[0].as_str().unwrap(), args);
             }
-            "ContactCard/changes" => {
+            "AddressBook/changes" | "ContactCard/changes" => {
                 let _: wire::ChangesResponse = decode(args);
             }
             "Identity/get" => {
@@ -99,8 +100,9 @@ struct RouterExchange {
 
 impl HttpExchange for RouterExchange {
     async fn exchange(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
-        if request.kind() == RequestKind::Api {
-            let value: Value = serde_json::from_slice(request.body()).unwrap();
+        let api_request = (request.kind() == RequestKind::Api)
+            .then(|| serde_json::from_slice::<Value>(request.body()).unwrap());
+        if let Some(value) = &api_request {
             self.calls
                 .borrow_mut()
                 .extend(value["methodCalls"].as_array().unwrap().iter().cloned());
@@ -123,7 +125,7 @@ impl HttpExchange for RouterExchange {
             .await
             .map_err(|_| TransportError::BodyTooLarge)?;
         if parts.status.is_success() {
-            shapes(request.kind(), &bytes);
+            shapes(request.kind(), &bytes, api_request.as_ref());
             if request.kind() == RequestKind::Api {
                 let value: Value = serde_json::from_slice(&bytes).unwrap();
                 for call in value["methodResponses"].as_array().unwrap() {
@@ -391,6 +393,9 @@ async fn maild_session_sync_download_and_submission() -> Result<()> {
 
 #[path = "support/mailcraft_contacts.rs"]
 mod contacts;
+
+#[path = "support/mailcraft_contact_shapes.rs"]
+mod contact_shapes;
 
 async fn create_account(built: &maild::runtime::BuiltMaild, email: &str) -> Result<()> {
     use props::{
